@@ -188,6 +188,26 @@ func TestPkiRotateCA_KeyInThePlan(t *testing.T) {
 	}
 }
 
+// The commands that issue with the CA say when a rotation makes that useless.
+func TestPkiIssue_DuringARotation(t *testing.T) {
+	_, plan := rotateDir(t, rotatePlan)
+	commands := [][]string{{"pki", "issue-node-ca", "-c", plan, "--force"}, {"pki", "issue-intermediate", "--name", "mesh", "-c", plan, "--force"}}
+	issue := func(warnings int) {
+		t.Helper()
+		for _, args := range commands {
+			code, stdout, stderr := execute(t, args...)
+			if code != exitOK || !strings.Contains(stdout, "[OK]") || strings.Count(stdout, "[WARN] A rotation of the cluster CA") != warnings {
+				t.Errorf("%s: exit %d, %q, %q", args, code, stdout, stderr)
+			}
+		}
+	}
+	issue(0)
+	if code, _, stderr := execute(t, "pki", "rotate-ca", "-c", plan); code != exitOK {
+		t.Fatal(stderr)
+	}
+	issue(1)
+}
+
 // --immediately says what it costs and asks.
 func TestPkiRotateCA_Immediately(t *testing.T) {
 	_, plan := rotateDir(t, rotatePlan)

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/crypto"
 	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 	"github.com/bacanoo-io/norca-pki"
@@ -74,6 +75,17 @@ func rotatingSet(plan *config.DeploymentPlan, store *state.Store) (*caSet, error
 		return nil, err
 	}
 	return files.set(rot, true)
+}
+
+// SignerWarning is what a user should know about a certificate that the cluster CA signs now, ""
+// when there is nothing. In the first steps of a rotation the old CA signs.
+func SignerWarning(plan *config.DeploymentPlan, vault *crypto.Vault) (string, error) {
+	rot, err := newCARotationFiles(plan, state.OpenReadOnly(plan, vault), true).read()
+	if rot == nil || err != nil || rot.other || rot.Step != caPrepared && rot.Step != caTrust {
+		return "", err
+	}
+	return fmt.Sprintf("A rotation of the cluster CA is at the step %q, and the old CA signs (%s). After the rotation no agent "+
+		"trusts what it signed: issue this again with --force once the rotation is at the step %q", rot.Step, describeCA(rot.old), caIssue), nil
 }
 
 // protectRotationKeys encrypts the keys of the deployer that are in plain text, once there is a

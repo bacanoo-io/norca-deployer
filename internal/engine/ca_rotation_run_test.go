@@ -527,6 +527,72 @@ func TestIssueNodeCA_Rotation(t *testing.T) {
 	}
 }
 
+// The commands that issue with the CA are no runs of the rotation: a change that stopped waits for
+// the next apply.
+func TestIssueNodeCA_LeavesTheRotation(t *testing.T) {
+	c := newRotationCase(t, nil, false).at(t, caTrust)
+	f := c.files()
+	f.disk = &stoppingDisk{f.disk, 1}
+	if err := f.advance(c.rot, caIssue); !errors.Is(err, errStopped) || c.rot.Step != caIssue {
+		t.Fatalf("step %s, %v", c.rot.Step, err)
+	}
+	before := dirTree(t, c.plan.BaseDir())
+	var issued []string
+	for _, issue := range []func() ([]string, error){
+		func() ([]string, error) { return IssueNodeCA(c.plan, NodeCAOptions{}) },
+		func() ([]string, error) {
+			return IssueIntermediate(c.plan, IntermediateOptions{Name: "mesh", Years: 1})
+		},
+	} {
+		files, err := issue()
+		if err != nil {
+			t.Fatal(err)
+		}
+		issued = append(issued, files...)
+	}
+	for _, path := range issued {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after := dirTree(t, c.plan.BaseDir())
+	delete(before, c.path("certs")) // the time of the directory
+	delete(after, c.path("certs"))
+	sameTree(t, before, after)
+}
+
+// What the old CA signs is of no use after the rotation, and the one who issues it learns that.
+func TestSignerWarning(t *testing.T) {
+	for _, step := range allCASteps {
+		c := newRotationCase(t, testVault(t), false).at(t, step)
+		before := dirTree(t, c.plan.BaseDir())
+		got, err := SignerWarning(c.plan, c.vault)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := step == caPrepared || step == caTrust; (got != "") != want {
+			t.Errorf("%s: got %q", step, got)
+		} else if want {
+			for _, w := range []string{string(step), describeCA(c.old.Certificate), `"issue"`, "--force"} {
+				if !strings.Contains(got, w) {
+					t.Errorf("%s: %s\nwants %q", step, got, w)
+				}
+			}
+		}
+		sameTree(t, before, dirTree(t, c.plan.BaseDir()))
+	}
+	if got, err := SignerWarning(newRotationCase(t, nil, false).plan, nil); got != "" || err != nil {
+		t.Errorf("without a rotation: %q, %v", got, err)
+	}
+	c := newRotationCase(t, nil, false).at(t, caTrust)
+	cert, key := testCA(t, func(*x509.Certificate) {})
+	writeFiles(t, c.plan.BaseDir(), map[string]string{ownCACert: cert, ownCAKey: key})
+	c.nameCA(ownCACert, ownCAKey)
+	if got, err := SignerWarning(c.plan, nil); got != "" || err != nil {
+		t.Errorf("a plan with another CA: %q, %v", got, err)
+	}
+}
+
 // agent is what an agent has on its disk at a step.
 type agent struct {
 	pool *x509.CertPool
