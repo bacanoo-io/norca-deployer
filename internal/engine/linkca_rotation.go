@@ -342,7 +342,8 @@ type LinkRootRotation struct {
 //
 // By default it prepares the next root now, which becomes the root after
 // the activation delay, as apply and gitops daemon do on their own when the
-// root nears its end. With immediately (a compromised root) it replaces the
+// root nears its end. If the key of the root is encrypted, that needs its
+// master key. With immediately (a compromised root) it replaces the
 // root at once: the old root, and a next or previous root, are listed as
 // replaced, and each region moves to the new root at its next apply or
 // daemon pass with the old roots dropped from its link bundle at once; the
@@ -384,6 +385,11 @@ func RotateLinkRoot(p *config.DeploymentPlan, vault *crypto.Vault, immediately b
 		return res, fmt.Errorf("the previous link root (SHA-256 fingerprint %s) stays trusted until %s: a new rotation "+
 			"starts after that (or use --immediately for a compromised root)", rot.PreviousFingerprint,
 			rot.DropPreviousAt.Format(time.RFC3339))
+	}
+	// The key of the next root is as safe as the one of the root.
+	if _, err := root.readKey(vault); err != nil {
+		return res, fmt.Errorf("no next link root was prepared: %w\n"+
+			"If that master key is lost, --immediately replaces the root at once", err)
 	}
 	if next, err = f.prepareNext(&rot, vault, now); err != nil {
 		return res, err

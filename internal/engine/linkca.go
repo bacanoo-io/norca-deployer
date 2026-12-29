@@ -90,11 +90,10 @@ type LinkCAResult struct {
 	RootFingerprint string
 	// RootCreated reports that the step created the root.
 	RootCreated bool
-	// KeyEncrypted reports that the step encrypted a root key it found in
-	// the clear; KeyInTheClear that the root key of ca_dir is in the clear
-	// and no master key was given to encrypt it.
-	KeyEncrypted  bool
-	KeyInTheClear bool
+	// KeysEncrypted are the files of root keys that the step found in the
+	// clear and encrypted, KeysInTheClear those of ca_dir that stay in the
+	// clear: the key of the root, and that of the next root.
+	KeysEncrypted, KeysInTheClear []string
 	// Installed reports that the step installed a new intermediate, and
 	// Reason why. Due is the reason of an intermediate that is due but was
 	// not installed (LinkCAOptions.ReportOnly).
@@ -117,12 +116,16 @@ type LinkCAResult struct {
 	RotationDue  []string
 	CADirChanged bool
 	TrustWarning string
+	// NextRootWaits is why the step made no next root although one is due: it cannot read
+	// the key of the root, which is encrypted, so it could not encrypt the one of the next
+	// root with the same master key.
+	NextRootWaits string
 }
 
 // Changed reports whether the step created or rewrote the root, installed
 // an intermediate or did a step of a rotation.
 func (r LinkCAResult) Changed() bool {
-	return r.RootCreated || r.KeyEncrypted || r.Installed || len(r.Rotation) > 0
+	return r.RootCreated || len(r.KeysEncrypted) > 0 || r.Installed || len(r.Rotation) > 0
 }
 
 // String says what the step did and what the region has, on one line, and
@@ -136,8 +139,8 @@ func (r LinkCAResult) String() string {
 	if r.RootCreated {
 		fmt.Fprintf(&b, "link root created (%s, SHA-256 fingerprint %s); ", r.RootCert, r.RootFingerprint)
 	}
-	if r.KeyEncrypted {
-		fmt.Fprintf(&b, "link root key %s encrypted with the master key; ", r.RootKey)
+	for _, path := range r.KeysEncrypted {
+		fmt.Fprintf(&b, "link root key %s encrypted with the master key; ", path)
 	}
 	until := r.NotAfter.UTC().Format(time.DateOnly)
 	switch {
@@ -163,9 +166,10 @@ func (r LinkCAResult) String() string {
 }
 
 // Warnings returns the warnings of the result, one [WARN] line each: a root
-// key the step encrypted in place, a root key in the clear, the end of a
-// root the deployer does not rotate, a ca_dir that a rotation changed and a
-// next root that ca_dir does not hold. Empty without one.
+// key the step encrypted in place, a root key in the clear, a next root that
+// waits for the master key, the end of a root the deployer does not rotate, a
+// ca_dir that a rotation changed and a next root that ca_dir does not hold.
+// Empty without one.
 func (r LinkCAResult) Warnings() string {
 	lines := r.steadyWarnings()
 	if r.CADirChanged {
@@ -184,15 +188,18 @@ func (r LinkCAResult) SteadyWarnings() string {
 
 func (r LinkCAResult) steadyWarnings() []string {
 	var lines []string
-	if r.KeyEncrypted {
+	for _, path := range r.KeysEncrypted {
 		// The plans of the other regions read the same key: a run of one of
 		// them without this master key fails from now on.
 		lines = append(lines, fmt.Sprintf("[WARN] The link root key %s is now encrypted with the master key of this run: "+
-			"every other plan that shares %s needs this same master key from now on", r.RootKey, filepath.Dir(r.RootKey)))
+			"every other plan that shares %s needs this same master key from now on", path, filepath.Dir(path)))
 	}
-	if r.KeyInTheClear {
+	for _, path := range r.KeysInTheClear {
 		lines = append(lines, fmt.Sprintf("[WARN] The link root key is stored UNENCRYPTED in %s "+
-			"(create a master key with 'secret create-key'; the next apply encrypts it)", r.RootKey))
+			"(the next apply with a master key encrypts it; 'secret create-key' creates one)", path))
+	}
+	if r.NextRootWaits != "" {
+		lines = append(lines, "[WARN] Link root rotation: a next link root is due, and this run does not make it: "+r.NextRootWaits)
 	}
 	if r.Warning != "" {
 		lines = append(lines, "[WARN] "+r.Warning)
@@ -261,7 +268,7 @@ func EnsureLinkCA(ctx context.Context, p *config.DeploymentPlan, client gitops.A
 		if root, err = createLinkRoot(certPath, keyPath, opts.Vault, now); err != nil {
 			return res, err
 		}
-		res.RootCreated, res.KeyInTheClear = true, opts.Vault == nil
+		res.RootCreated = true
 	}
 	files, _ := linkCADir(p)
 	files.readOnly = opts.ReportOnly
@@ -321,8 +328,8 @@ func EnsureLinkCA(ctx context.Context, p *config.DeploymentPlan, client gitops.A
 	var keyPEM []byte
 	switch {
 	case mayWrite:
-		if auto && !res.RootCreated {
-			if res.KeyEncrypted, res.KeyInTheClear, err = protectLinkRootKey(p, keyPath, opts.Vault); err != nil {
+		if auto {
+			if err := res.protectKey(p, keyPath, opts.Vault); err != nil {
 				return res, err
 			}
 		}
@@ -331,9 +338,20 @@ func EnsureLinkCA(ctx context.Context, p *config.DeploymentPlan, client gitops.A
 		if keyPEM, err = root.key(opts.Vault); err != nil {
 			return res, err
 		}
+		if next != nil {
+			// After the key of the root, which tells whether it is the right master key.
+			if err := res.protectKey(p, next.keyPath, opts.Vault); err != nil {
+				return res, err
+			}
+		}
 	case auto:
-		if res.KeyInTheClear, err = linkRootKeyInTheClear(keyPath); err != nil {
+		if err := res.noteKeyInTheClear(keyPath); err != nil {
 			return res, err
+		}
+		if next != nil {
+			if err := res.noteKeyInTheClear(next.keyPath); err != nil {
+				return res, err
+			}
 		}
 	}
 	if opts.Plan {
@@ -428,8 +446,9 @@ func EnsureLinkCA(ctx context.Context, p *config.DeploymentPlan, client gitops.A
 // keepCADir does the steps of the rotation of an AUTO_GENERATE link root in
 // ca_dir that are due at now: the next root becomes the root once its
 // activation time came, the previous root is let go once its leaves can
-// have expired, and a root that nears its end gets its next root. It
-// returns the root and the next root after them.
+// have expired, and a root that nears its end gets its next root, unless the
+// run cannot read the encrypted key of the root (NextRootWaits). It returns the
+// root and the next root after them.
 func (r *LinkCAResult) keepCADir(f linkCADirFiles, rot *linkRotation, root, next *linkRoot, vault *crypto.Vault,
 	now time.Time,
 ) (*linkRoot, *linkRoot, error) {
@@ -454,7 +473,11 @@ func (r *LinkCAResult) keepCADir(f linkCADirFiles, rot *linkRotation, root, next
 		r.Rotation = append(r.Rotation, fmt.Sprintf("the previous link root %s is no longer trusted", previous))
 	}
 	if next == nil && rot.PreviousFingerprint == "" && f.rotationDue(root, now) {
-		var err error
+		_, err := root.readKey(vault)
+		if err != nil {
+			r.NextRootWaits = err.Error()
+			return root, nil, nil //nolint:nilerr // the root is good for a while, and a warning has the reason
+		}
 		if next, err = f.prepareNext(rot, vault, now); err != nil {
 			return root, nil, err
 		}
@@ -612,27 +635,37 @@ func readLinkRoot(certPath, keyPath string) (*linkRoot, error) {
 // key reads the key of the root, decrypting one encrypted with the master
 // key, and checks that it is the key of the certificate.
 func (r *linkRoot) key(vault *crypto.Vault) ([]byte, error) {
-	data, err := os.ReadFile(r.keyPath)
+	key, err := r.readKey(vault)
 	if err != nil {
-		return nil, fmt.Errorf("reading the link root key: %w", err)
-	}
-	key := strings.TrimSpace(string(data))
-	if strings.HasPrefix(key, crypto.EncryptedPrefix) {
-		if vault == nil {
-			return nil, fmt.Errorf("the link root key %s is encrypted with the master key, and no master key is available "+
-				"(--secret-key, --secret-key-file or NORCA_DEPLOYER_SECRET_KEY)", r.keyPath)
-		}
-		if key, err = vault.Decrypt(key); err != nil {
-			return nil, fmt.Errorf("the link root key %s can't be decrypted with the master key of this run, most likely "+
-				"because another master key encrypted it: every plan that shares the link root (its ca_dir) must use the "+
-				"same master key (the same --secret-key, --secret-key-file, NORCA_DEPLOYER_SECRET_KEY or "+
-				".norca-deployer.key): %w", r.keyPath, err)
-		}
+		return nil, err
 	}
 	if _, err := tls.X509KeyPair(r.certPEM, []byte(key)); err != nil {
 		return nil, fmt.Errorf("the link root key %s is not the key of its certificate: %w", r.keyPath, err)
 	}
 	return []byte(key), nil
+}
+
+// readKey reads the key of the root, decrypting one encrypted with the master key.
+func (r *linkRoot) readKey(vault *crypto.Vault) (string, error) {
+	data, err := os.ReadFile(r.keyPath)
+	if err != nil {
+		return "", fmt.Errorf("reading the link root key: %w", err)
+	}
+	key := strings.TrimSpace(string(data))
+	if !isEncryptedKey(data) {
+		return key, nil
+	}
+	if vault == nil {
+		return "", fmt.Errorf("the link root key %s is encrypted with the master key, and no master key is available "+
+			"(--secret-key, --secret-key-file or NORCA_DEPLOYER_SECRET_KEY)", r.keyPath)
+	}
+	if key, err = vault.Decrypt(key); err != nil {
+		return "", fmt.Errorf("the link root key %s can't be decrypted with the master key of this run, most likely "+
+			"because another master key encrypted it: every plan that shares the link root (its ca_dir) must use the "+
+			"same master key (the same --secret-key, --secret-key-file, NORCA_DEPLOYER_SECRET_KEY or "+
+			".norca-deployer.key): %w", r.keyPath, err)
+	}
+	return key, nil
 }
 
 // createLinkRoot creates a link root and writes its files, the key first
@@ -675,39 +708,47 @@ func createLinkRoot(certPath, keyPath string, vault *crypto.Vault, now time.Time
 	return &linkRoot{certPEM: certPEM, cert: cert, fingerprint: fingerprint, keyPath: keyPath}, nil
 }
 
-// protectLinkRootKey encrypts the root key of ca_dir in place when it is in
-// the clear and a master key is given, as apply does with the key of the
-// cluster CA. It reports whether it encrypted the key, and whether the key
-// stays in the clear.
-func protectLinkRootKey(p *config.DeploymentPlan, keyPath string, vault *crypto.Vault) (encrypted, plain bool, err error) {
+// protectKey encrypts a root key of ca_dir in place when it is in the clear and a
+// master key is given, as apply does with the key of the cluster CA. Without one it
+// notes that the key is in the clear.
+func (r *LinkCAResult) protectKey(p *config.DeploymentPlan, keyPath string, vault *crypto.Vault) error {
 	data, err := os.ReadFile(keyPath)
-	if err != nil {
-		return false, false, fmt.Errorf("reading the link root key: %w", err)
-	}
-	if strings.HasPrefix(strings.TrimSpace(string(data)), crypto.EncryptedPrefix) {
-		return false, false, nil
-	}
-	if vault == nil {
-		return false, true, nil
+	switch {
+	case err != nil:
+		return fmt.Errorf("reading the link root key: %w", err)
+	case isEncryptedKey(data):
+		return nil
+	case vault == nil:
+		r.KeysInTheClear = append(r.KeysInTheClear, keyPath)
+		return nil
 	}
 	store, err := state.Open(p, vault)
 	if err != nil {
-		return false, true, err
+		return err
 	}
 	if _, err := store.WriteSecret(keyPath, string(data)); err != nil {
-		return false, true, fmt.Errorf("encrypting the link root key %s: %w", keyPath, err)
+		return fmt.Errorf("encrypting the link root key %s: %w", keyPath, err)
 	}
-	return true, false, nil
+	r.KeysEncrypted = append(r.KeysEncrypted, keyPath)
+	return nil
 }
 
-// linkRootKeyInTheClear reports whether the root key of ca_dir is in the
-// clear, for the runs that never rewrite it (gitops run and gitops daemon).
-func linkRootKeyInTheClear(keyPath string) (bool, error) {
+// noteKeyInTheClear notes a root key of ca_dir that is in the clear, for the runs that
+// never rewrite it (gitops run and gitops daemon).
+func (r *LinkCAResult) noteKeyInTheClear(keyPath string) error {
 	data, err := os.ReadFile(keyPath)
 	if err != nil {
-		return false, fmt.Errorf("reading the link root key: %w", err)
+		return fmt.Errorf("reading the link root key: %w", err)
 	}
-	return !strings.HasPrefix(strings.TrimSpace(string(data)), crypto.EncryptedPrefix), nil
+	if !isEncryptedKey(data) {
+		r.KeysInTheClear = append(r.KeysInTheClear, keyPath)
+	}
+	return nil
+}
+
+// isEncryptedKey says whether the text of a key file is encrypted with a master key.
+func isEncryptedKey(data []byte) bool {
+	return strings.HasPrefix(strings.TrimSpace(string(data)), crypto.EncryptedPrefix)
 }
 
 // writeNewFile writes data to a file that must not exist yet, and flushes

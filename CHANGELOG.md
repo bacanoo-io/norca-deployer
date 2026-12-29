@@ -475,6 +475,12 @@ GitHub release.
 - A decommission entry with a connection of its own, for a node that is not in the list of installed nodes, has to name
   the `host`. Without it the deployer connected to the machine on which it runs. The error for such an entry without
   `role` now says first that the entry has to go when an earlier `apply` removed the node.
+- Security: the key of the next link root (`link-root-next.key` in the `ca_dir` of the region links) is as safe as the
+  one of the root. When that one is encrypted and a run has no master key, or another one, `apply`, `gitops run` and
+  `gitops daemon` make no next root: they say that it is due and needs the master key, and `gitops` goes on with its
+  bindings. They wrote the new key in the clear before. `pki rotate-link-root` without `--immediately` refuses it too.
+  An `apply` with the master key encrypts a `link-root-next.key` in the clear in place. If you committed such a key,
+  replace the root with `pki rotate-link-root --immediately` and a master key.
 - With `default_deny`, a ufw that refuses the policy or does not turn on is an error of the node, as with nftables. It
   was a warning, and the node stayed open. A refused rule for an SSH port ends the firewall step before ufw denies
   anything: ufw denied after it, and could lock the deployer out.

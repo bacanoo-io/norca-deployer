@@ -544,9 +544,15 @@ func (c *clusterRead) linkCA() error {
 		c.refused(name, err)
 		return nil
 	}
-	if res.KeyInTheClear && c.vault != nil {
-		res.KeyInTheClear = false
-		c.add(connector.ChangeUpdate, name, "the key of the link root on this machine is encrypted with the master key, which every plan that shares it needs then")
+	if c.vault != nil {
+		for _, path := range res.KeysInTheClear {
+			which := "the next link root"
+			if path == res.RootKey {
+				which = "the link root"
+			}
+			c.add(connector.ChangeUpdate, name, "the key of "+which+" on this machine is encrypted with the master key, which every plan that shares it needs then")
+		}
+		res.KeysInTheClear = nil
 	}
 	for line := range strings.Lines(res.Warnings()) {
 		c.printf("    %s\n", strings.TrimSpace(line))
