@@ -175,7 +175,9 @@ For the cluster, it sends requests through the `norca` program on the first serv
 - the right to list the secrets and Variables of `secrets.bootstrap`,
 - for the Rigger stack, the rights of a [binding that only plans](gitops.md#only-the-stacks-that-changed).
 
-If the token does not have one of them, the line of that part has the sign `?` and names the missing right. The other parts are still compared.
+If the token does not have one of them, the line of that part has the sign `?` and names the missing right. The other parts are still compared. The servers can also refuse a job of the Rigger stack because of a right that your token lacks. An `apply` does not ask with your token, so this line has the sign `?` too, and not `!`.
+
+If the `apply` changes nothing before the Rigger stack, an error of the servers for the stack has the sign `!`. If it does, that change can repair the error, for example a script or a new node pool. The sign is `?` then.
 
 `plan` writes in two places. It keeps the files that it downloads in the cache `.norca-deployer/cache/`, so the first `plan` can make this directory. For the moment of a request, private files with the token are on the first server. On a node with `dnf`, the programs `dnf` and `rpm` can also write to their own logs and caches, although `plan` only asks them for versions.
 
@@ -187,7 +189,7 @@ If the token does not have one of them, the line of that part has the sign `?` a
 
 A step can depend on an earlier change. For example, an `apply` adds a package repository first, and only then the version of a package in it is known. The line of such a step says so, with `version known after ...` or `depends on: ...`. If another package replaces the one that the plan names, the version in the line can be wrong. `plan` says that a script will run, and not what the script does. It also does not say what a decommission removes from the machine.
 
-`plan` does not open the key of the CA. If the key is damaged and a certificate is due, only the `apply` finds out. If an `apply` is going to encrypt the key with the master key, `plan` says so.
+`plan` does not open the key of the CA. If the key is damaged and a certificate is due, only the `apply` finds out. If the key is not encrypted and there is a master key, an `apply` encrypts it, or it stops because the key does not belong to the CA. `plan` cannot tell which, so the line has the sign `?`.
 
 In the cluster, `plan` does not find what somebody changed by hand in an ACL policy, a node pool, a secret with `overwrite` or a Variable of the node scaling operator. It compares these with the record of the last `apply` on this machine and not with the cluster, as `apply` does. If the first server runs Windows, `plan` compares nothing in the cluster.
 
@@ -209,7 +211,7 @@ A `plan` that ran to its end exits with `0`, with or without changes. With `--de
 | `3` | An `apply` will stop at one of its checks, for example because a server was not reached, or at an object of the cluster |
 | `130` | The command was interrupted. It prints what it compared until then |
 
-The nodes are compared after all of them answered or failed to, so an early interrupt shows no change. A server that was reached and then gave an error counts as not compared and has the code `2`.
+The nodes are compared after all of them answered or failed to, so an early interrupt shows no change. A server that was reached and then gave an error counts as not compared and has the code `2`. An `apply` can stop there too.
 
 A CI job can use the exit code and keep the result as a JSON document:
 
