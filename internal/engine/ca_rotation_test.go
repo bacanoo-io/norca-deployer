@@ -1051,6 +1051,30 @@ func TestCARotationFiles_ReadRefuses(t *testing.T) {
 	}
 }
 
+// Nobody knows which CA is in a file that cannot be read now, so the plan does not count as one
+// with another CA.
+func TestCARotationFiles_PlanCACannotBeRead(t *testing.T) {
+	for _, tt := range []struct {
+		configured bool
+		cert       string
+	}{{false, "certs/norca-ca.pem"}, {true, ownCACert}} {
+		c := newRotationCase(t, nil, tt.configured).at(t, caTrust)
+		if err := os.Remove(c.path(tt.cert)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(c.path(tt.cert), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		before := dirTree(t, c.plan.BaseDir())
+		for name, f := range map[string]caRotationFiles{"apply": c.files(), "plan": c.reader()} {
+			if rot, err := f.read(); err == nil || !strings.Contains(err.Error(), c.path(tt.cert)) {
+				t.Errorf("%s, configured %t: got %+v, %v", name, tt.configured, rot, err)
+			}
+		}
+		sameTree(t, before, dirTree(t, c.plan.BaseDir()))
+	}
+}
+
 // What can be made again from the state is made again.
 func TestCARotationFiles_ReadRepairs(t *testing.T) {
 	for _, step := range []caStep{caPrepared, caTrust, caIssue, caDrop, caCancel} {

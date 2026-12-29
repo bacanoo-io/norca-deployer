@@ -355,11 +355,11 @@ func (f caRotationFiles) ofAnotherCA(rot *caRotation) (bool, error) {
 	if f.planNames {
 		path = f.planCert
 	}
-	var certs []*x509.Certificate
 	data, err := f.store.ReadUserFile(path)
-	if err == nil {
-		certs = pemCertificates(data)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("cannot tell which CA of the rotation in %s the plan uses: %w", f.state, err)
 	}
+	certs := pemCertificates(data)
 	if !rot.Configured && !f.planNames {
 		// A file that is not there or has nothing is made again.
 		if i := slices.IndexFunc(certs, func(c *x509.Certificate) bool { return !c.Equal(rot.old) && !c.Equal(rot.next) }); i >= 0 {
