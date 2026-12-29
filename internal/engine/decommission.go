@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -735,7 +736,18 @@ func (r *Runner) removeNorca(n *decomNode, d *config.DecommissionNode) error {
 	if err := programs.Remove(r.abortCtx(), conn, strings.EqualFold(d.Platform, "windows")); err != nil {
 		return err
 	}
-	steps := n.drivers.Service.RemoveSteps(paths)
+	ex := &step.Executor{Conn: conn, Host: d.Host, Windows: strings.EqualFold(d.Platform, "windows"), Out: r.out()}
+	if _, _, err := ex.RunAll(r.abortCtx(), n.drivers.Service.RemoveSteps(paths)); err != nil {
+		return err
+	}
+	// A service without a configuration is that of another node for the next apply (elsewhere),
+	// so the files stay until the service is gone.
+	if r.reading == nil {
+		if there, err := n.drivers.Service.IsInstalled(conn); err != nil || there {
+			return cmp.Or(err, errors.New("the service norca is still there"))
+		}
+	}
+	var steps []step.Step
 	if strings.EqualFold(d.Platform, "windows") {
 		steps = append(steps, step.Step{Name: "norca files removed", PowerShell: true,
 			Apply: windowsUninstallScript(paths, d.PurgeData), Preview: windowsUninstallPreview(paths, d.PurgeData)})
@@ -749,7 +761,6 @@ func (r *Runner) removeNorca(n *decomNode, d *config.DecommissionNode) error {
 		steps = append(steps, step.Step{Name: "norca files removed", Apply: linuxUninstallScript(paths, d.PurgeData, frag),
 			Preview: linuxUninstallPreview(paths, d.PurgeData, frag != "")})
 	}
-	ex := &step.Executor{Conn: conn, Host: d.Host, Windows: strings.EqualFold(d.Platform, "windows"), Out: r.out()}
 	_, _, err := ex.RunAll(r.abortCtx(), steps)
 	return err
 }

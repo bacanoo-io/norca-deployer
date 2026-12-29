@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
 	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -452,6 +453,7 @@ type fakeAPI struct {
 	leaveOnInt    map[string]bool
 	noHCL         map[string]bool   // nodes without a norca.hcl
 	noNorca       map[string]bool   // nodes that have nothing of Norca but its data
+	processes     map[string]string // the command lines of the norca processes of a node
 	hcl           map[string]string // the norca.hcl of a node, when not the default
 	slowStart     map[string]bool
 	clientNode    string // the name of the client node n2; "" is w2
@@ -515,7 +517,12 @@ func (a *fakeAPI) node(name string) *connector.FakeConnector {
 		if a.down == nil {
 			a.down, a.leaveOnInt = map[string]bool{}, map[string]bool{}
 		}
+		if strings.Contains(cmd, "rm -f "+service.UnitPath) {
+			delete(f.Files, service.UnitPath)
+		}
 		switch {
+		case strings.HasPrefix(cmd, "for norca_proc in /proc/"):
+			return a.processes[name] + "norca-end\n", nil, true
 		case strings.Contains(cmd, "systemctl restart norca"):
 			a.events = append(a.events, "restart "+name)
 			a.down[name] = a.slowStart[name]

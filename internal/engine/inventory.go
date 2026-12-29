@@ -81,8 +81,12 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 				d.NodeConfig = withEntry(e.Node, d.NodeConfig)
 			} else {
 				c := withConnection(e.Node.Connection, d.Connection)
+				paths := d.PathOverrides
 				d.NodeConfig = e.Node
 				d.Connection = c
+				if paths != nil {
+					d.PathOverrides = paths
+				}
 			}
 			d.Source = source // the place of the entry; the list has none
 			if d.Role == "" {

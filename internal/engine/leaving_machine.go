@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -41,15 +42,23 @@ func (r *Runner) checkMachine(n *decomNode, d *config.DecommissionNode) error {
 	switch {
 	case err != nil:
 		unsure = fmt.Sprintf("%s cannot be read: %v", path, err)
-	case !there && len(certs) == 0:
-		if err := r.lookForNorca(n, d); err != nil {
+	case !there:
+		found, err := elsewhere(n)
+		if err == nil && len(found) == 0 && len(certs) == 0 {
+			err = r.lookForNorca(n, d)
+		}
+		if err != nil {
 			return fmt.Errorf("cannot tell whether Norca is on the machine %s (nothing was changed for it): %w", d.Host, err)
+		}
+		if len(found) > 0 {
+			return leftAlone("If the node has other directories, set path_overrides on its inventory.decommission entry. If the old node is gone for good, "+
+				"set unreachable: true on it, which only takes it out of this cluster",
+				"the machine %s has Norca, but not in the directories of the node %s: there is %s, and %s does not exist (the program was looked for in %s)",
+				d.Host, d.Hostname, strings.Join(found, " and "), path, n.paths.BinDir)
 		}
 		if n.noNorca {
 			return nil
 		}
-		fallthrough
-	case !there:
 		unsure = path + " does not exist"
 	default:
 		region, name := textIn(hcl, agentRegionRe), textIn(hcl, agentNameRe)
@@ -67,16 +76,35 @@ func (r *Runner) checkMachine(n *decomNode, d *config.DecommissionNode) error {
 	return nil
 }
 
-// otherOwner is the error for a machine that has to be left alone. The error that it wraps has
-// only the reason, for a plan.
+// otherOwner is the error for a machine that is another node.
 func otherOwner(format string, args ...any) error {
-	return fmt.Errorf("%w (nothing was changed for it)\n"+
-		"  If the old node is gone for good, set unreachable: true on its inventory.decommission entry, which only takes it out of this cluster",
-		fmt.Errorf(format, args...))
+	return leftAlone("If the old node is gone for good, set unreachable: true on its inventory.decommission entry, which only takes it out of this cluster",
+		format, args...)
 }
 
-// lookForNorca sets n.noNorca when a machine without a configuration and a CA has no program and
-// no service of Norca either. Then n.dataThere are the directories of the node that are left.
+// leftAlone is the error for a machine that has to be left alone, with what the user can do. The
+// error that it wraps has only the reason, for a plan.
+func leftAlone(todo, format string, args ...any) error {
+	return fmt.Errorf("%w (nothing was changed for it)\n  %s", fmt.Errorf(format, args...), todo)
+}
+
+// elsewhere finds the service and the running agents of a machine that has no norca.hcl where the
+// node has it. They are not of this node: an installation writes the configuration before the
+// service, and an uninstall removes it after all else (removeNorca).
+func elsewhere(n *decomNode) ([]string, error) {
+	there, err := n.drivers.Service.IsInstalled(n.conn)
+	if err != nil {
+		return nil, err
+	}
+	found, err := service.Agents(n.conn, strings.EqualFold(n.paths.Platform, "windows"))
+	if there {
+		found = append([]string{"the service norca"}, found...)
+	}
+	return found, err
+}
+
+// lookForNorca sets n.noNorca when a machine without a configuration, a CA, a service and an agent
+// has no program of Norca either. Then n.dataThere are the directories of the node that are left.
 func (r *Runner) lookForNorca(n *decomNode, d *config.DecommissionNode) error {
 	program := "norca"
 	if strings.EqualFold(n.paths.Platform, "windows") {
@@ -84,9 +112,6 @@ func (r *Runner) lookForNorca(n *decomNode, d *config.DecommissionNode) error {
 	}
 	there, err := n.conn.FileExists(joinPath(n.paths, n.paths.BinDir, program))
 	if err != nil || there {
-		return err
-	}
-	if there, err = n.drivers.Service.IsInstalled(n.conn); err != nil || there {
 		return err
 	}
 	for _, dir := range dataDirs(n.paths) {

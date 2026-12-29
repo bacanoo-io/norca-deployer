@@ -30,8 +30,9 @@
 # purge_data the data, log and application directories are deleted too.
 # A node that cannot be reached, or whose uninstall fails, fails the apply
 # and stays in the list. So does a machine that is a node of another cluster by
-# now: nothing on it is changed. A machine that no longer exists gets
-# unreachable: true: it is only removed from the cluster.
+# now, and one that has Norca in other directories than the node (set
+# path_overrides on the entry): nothing on it is changed. A machine that no
+# longer exists gets unreachable: true: it is only removed from the cluster.
 
 metadata:
   name: norca-prod
