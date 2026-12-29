@@ -71,7 +71,7 @@ func lostHint(o *target, masters []*target, lost map[*target]string) string {
 		}
 	}
 	return fmt.Sprintf("\n  The agents of these servers still have the addresses from before, so the others do not reach them: %s.\n"+
-		"  If they are the majority, the cluster has no leader, and an apply does not repair that: give their network cards the old addresses back and apply again. "+
+		"  If the others are not more than half, the cluster has no leader, and an apply does not repair that: give their network cards the old addresses back and apply again. "+
 		"Then change the address of one server at a time, with an apply after each", strings.Join(names, ", "))
 }
 

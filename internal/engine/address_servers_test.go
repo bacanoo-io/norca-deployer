@@ -301,7 +301,7 @@ func TestApply_MostServersMoved(t *testing.T) {
 	run := c.limitedApply(t, nil)
 	const want = "server [10.0.0.1] is not healthy (no leader elected yet): restarting [10.0.0.2] now could lose the quorum; bring it back first\n" +
 		"  The agents of these servers still have the addresses from before, so the others do not reach them: s2 (10.8.0.2, and 10.8.0.72 now), s3 (10.8.0.3, and 10.8.0.73 now).\n" +
-		"  If they are the majority, the cluster has no leader, and an apply does not repair that: give their network cards the old addresses back and apply again. " +
+		"  If the others are not more than half, the cluster has no leader, and an apply does not repair that: give their network cards the old addresses back and apply again. " +
 		"Then change the address of one server at a time, with an apply after each (rolling restart stopped; the remaining servers were not restarted)"
 	if run.err == nil || run.err.Error() != want {
 		t.Errorf("err = %v\nwant  %s", run.err, want)
