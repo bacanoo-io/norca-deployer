@@ -375,7 +375,9 @@ All servers start at once, and `apply` keeps its records of what it wrote to the
 
 If the machines were set up anew and the state of the cluster is lost, move the file `.norca-deployer/nodes-<region>.json` away and run `apply` again. It then sets up a new cluster.
 
-`apply` also stops if a standby or an observer runs and no voter does. A voter with an empty disk makes a new cluster beside the server that still has the state. Use the flag only if the voters still have their state on their disks. If they lost it, do not move the list away: the server that runs has the last copy of the state.
+`apply` also stops if a standby or an observer runs and no voter does. The roles in the plan count here. If the plan makes an observer of a voter that runs, that server still votes until it starts again with the new role. To replace a voter, add the new one to the plan first, and change the role of the old one in a later `apply`.
+
+A voter with an empty disk makes a new cluster beside the server that still has the state. Use the flag only if the voters still have their state on their disks. If they lost it, do not move the list away: the server that runs has the last copy of the state.
 
 ## Local state
 

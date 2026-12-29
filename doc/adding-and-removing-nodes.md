@@ -109,7 +109,7 @@ The entries can stay in the plan: a later `apply` reports them as decommissioned
 
 To replace a machine under the same name, decommission the old node in one `apply`, then add the new machine in the next. To change a node's role, do the same: decommission it, then add it with the new role.
 
-**Replacing servers:** add the new servers first, then remove the old ones. Add the new servers to `masters` while the old ones are still there and apply: they join the running cluster. Then move the old ones to `inventory.decommission` and apply again. An `apply` that would replace all servers at once (no server of the plan runs, and `inventory.decommission` lists servers) is refused before the first change: the new servers would bootstrap a second, empty cluster, and the decommission would then uninstall the servers that hold the cluster's state. Servers marked `unreachable: true` (gone for good) do not count.
+**Replacing servers:** add the new servers first, then remove the old ones. Add the new servers to `masters` while the old ones are still there and apply: they join the running cluster. Then move the old ones to `inventory.decommission` and apply again. An `apply` that would replace all servers at once (no voter of the plan runs, and `inventory.decommission` lists servers) is refused before the first change: the new servers would bootstrap a second, empty cluster, and the decommission would then uninstall the servers that hold the cluster's state. Servers marked `unreachable: true` (gone for good) do not count.
 
 ## Renaming a node
 

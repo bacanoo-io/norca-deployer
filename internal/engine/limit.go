@@ -508,18 +508,29 @@ func startsVoterAlone(masters []*target) bool {
 	return starts
 }
 
-// noVoteText is the second line of a stop that finds only servers without a vote running.
+// noVoteText is for a stop that finds only servers running which are no voters in the plan.
 const noVoteText = "  A voter with an empty disk makes a new cluster beside the server that still has the state.\n"
 
-// withoutVote names the servers that run, for a run that found no voter running.
-func withoutVote(masters []*target) string {
-	var names []string
+// withoutVote names the servers that run, for a run that found no voter running. One whose role
+// changes in the plan can still be a voter of the cluster.
+func (r *Runner) withoutVote(masters []*target) string {
+	var names, voters []string
 	for _, t := range masters {
-		if t.wasRunning {
-			names = append(names, config.NodeKey(t.node))
+		if !t.wasRunning {
+			continue
+		}
+		key := config.NodeKey(t.node)
+		names = append(names, key)
+		if e := r.installed.Nodes[key]; e != nil && e.Installed() && isVoter(&e.Node) {
+			voters = append(voters, key)
 		}
 	}
-	return "The servers that run have no vote: " + strings.Join(names, ", ") + "."
+	text := "The servers that run are no voters in the plan: " + strings.Join(names, ", ") + ".\n"
+	if len(voters) == 0 {
+		return text
+	}
+	return text + "  The last apply installed these as voters, and they vote until they start again with their new role: " + strings.Join(voters, ", ") + ".\n" +
+		"  To replace a voter, add the new one to the plan first, and change the role of the old one in a later apply.\n"
 }
 
 // checkLimited decides whether a run that is limited to some nodes may start: with a cluster that
@@ -605,7 +616,7 @@ func (r *Runner) refuseNewCluster(masters []*target, until string) error {
 		if none == noServerRuns {
 			return errNoServerRuns(until)
 		}
-		return errors.New(none + ", and a run with --limit never starts a cluster (" + until + "). " + withoutVote(masters) + "\n" + noVoteText +
+		return errors.New(none + ", and a run with --limit never starts a cluster (" + until + "). " + r.withoutVote(masters) + noVoteText +
 			"  Run apply without --limit. If the voters still have their state, start them with --start-stopped-cluster")
 	}
 	return cmp.Or(r.checkNoServerReplacement(none, until), r.checkStoppedCluster(masters, none, until))
@@ -827,9 +838,9 @@ func (r *Runner) checkStoppedCluster(masters []*target, none, until string) erro
 		return nil
 	}
 	if none == noVoterRuns {
-		return fmt.Errorf("%s, and an earlier apply installed %s (%s). %s\n%s"+
+		return fmt.Errorf("%s, and an earlier apply installed %s (%s). %s%s"+
 			"  If the voters still have their state, run apply with --start-stopped-cluster: it starts them and keeps the records of the cluster",
-			none, strings.Join(stopped, ", "), until, withoutVote(masters), noVoteText)
+			none, strings.Join(stopped, ", "), until, r.withoutVote(masters), noVoteText)
 	}
 	return fmt.Errorf("%s, and an earlier apply installed %s (%s).\n"+
 		"  If the cluster was only stopped, run apply with --start-stopped-cluster: it starts the servers and keeps the records of the cluster.\n"+

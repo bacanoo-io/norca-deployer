@@ -43,9 +43,9 @@ func TestApply_NoVoterRuns(t *testing.T) {
 		starts  []string
 	}{
 		{name: "the voter is selected", limit: []string{"s1"}, stopped: []string{voter},
-			want: []string{"no voter of the plan runs, and a run with --limit never starts a cluster (nothing was changed)", "have no vote: s2, s3", beside, "--start-stopped-cluster"}},
+			want: []string{"no voter of the plan runs, and a run with --limit never starts a cluster (nothing was changed)", "The servers that run are no voters in the plan: s2, s3.\n", beside, "--start-stopped-cluster"}},
 		{name: "all servers are selected", limit: []string{"role=master"}, stopped: []string{voter, standby},
-			want: []string{"no voter of the plan runs", "have no vote: s2.", beside}},
+			want: []string{"no voter of the plan runs", "The servers that run are no voters in the plan: s2.\n", beside}},
 		{name: "no apply installed the voter that is selected", limit: []string{"s1"}, stopped: []string{voter},
 			list: func(nodes map[string]*state.InstalledNode) { delete(nodes, "s1") },
 			want: []string{"no voter of the plan runs", beside}},
@@ -55,7 +55,7 @@ func TestApply_NoVoterRuns(t *testing.T) {
 		{name: "another voter runs", plan: threeServersPlan, limit: []string{"s1"}, stopped: []string{voter, observer}, starts: []string{voter}},
 
 		{name: "a full run", stopped: []string{voter},
-			want: []string{"no voter of the plan runs, and an earlier apply installed s1, s2, s3 (nothing was changed)", "have no vote: s2, s3", beside, "--start-stopped-cluster"}},
+			want: []string{"no voter of the plan runs, and an earlier apply installed s1, s2, s3 (nothing was changed)", "The servers that run are no voters in the plan: s2, s3.\n", beside, "--start-stopped-cluster"}},
 		{name: "a full run, and no apply installed the voter", stopped: []string{voter},
 			list: func(nodes map[string]*state.InstalledNode) { nodes["s1"].State = state.StateInstalling },
 			want: []string{"an earlier apply installed s2, s3 (nothing was changed)", beside}},
@@ -119,6 +119,47 @@ func TestApply_NoVoterRuns(t *testing.T) {
 				if got := l.changes(); len(got) > 0 {
 					t.Errorf("%s was changed: %q", host, got)
 				}
+			}
+		})
+	}
+}
+
+// A server that is an observer in the plan and was a voter until now still votes. The text does not
+// say that it has no vote, and says how its role can change.
+func TestApply_RoleOfRunningVoterChanges(t *testing.T) {
+	const how = "  The last apply installed these as voters, and they vote until they start again with their new role: s1.\n" +
+		"  To replace a voter, add the new one to the plan first, and change the role of the old one in a later apply.\n"
+	for _, tt := range []struct {
+		name  string
+		limit []string
+		list  func(nodes map[string]*state.InstalledNode)
+		want  bool
+	}{
+		{name: "a full run", want: true},
+		{name: "a limited run", limit: []string{"s2"}, want: true},
+		{name: "it is an observer in the list too", list: func(nodes map[string]*state.InstalledNode) {
+			nodes["s1"].Node.ServerSettings = &config.ServerSettings{Role: config.ServerRoleObserver}
+		}},
+		{name: "no apply ended with it", list: func(nodes map[string]*state.InstalledNode) {
+			nodes["s1"].State = state.StateInstalling
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := appliedThreeServers(t, oneVoterPlan)
+			if tt.list != nil {
+				c.changeList(t, tt.list)
+			}
+			c.plan.Inventory.Masters[0].ServerSettings = &config.ServerSettings{Role: config.ServerRoleObserver}
+			c.plan.Inventory.Masters[1].ServerSettings = nil // the new voter
+			for _, host := range []string{"10.0.0.2", "10.0.0.3"} {
+				stopAgent(c.hosts[host])
+			}
+			err := c.limitedApply(t, nil, tt.limit...).err
+			if err == nil || !strings.Contains(err.Error(), "The servers that run are no voters in the plan: s1.\n") {
+				t.Fatalf("err %v", err)
+			}
+			if strings.Contains(err.Error(), how) != tt.want || strings.Contains(err.Error(), "have no vote") {
+				t.Errorf("want the way to change the role: %t, err %v", tt.want, err)
 			}
 		})
 	}
