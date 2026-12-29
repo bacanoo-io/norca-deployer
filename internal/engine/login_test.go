@@ -748,6 +748,30 @@ func TestCheckLogins_CertificateEndsSoon(t *testing.T) {
 	}
 }
 
+// A certificate of a node that leaves is the matter of the commands that decommission it or say so.
+// The check of the daemon does not connect this node, so it says nothing about its login.
+func TestCheckLogins_CertificateOfALeavingNode(t *testing.T) {
+	ca, key := sshtest.NewKey(t), sshtest.NewPrivateKey(t)
+	c, _ := newStatusCluster(t, twoClientsPlan)
+	writeBeside(t, c.plan, "key", key)
+	writeBeside(t, c.plan, "cert.pub", sshtest.PublicKeyFile(sshtest.NewCertificate(t, ca, sshtest.PublicKeyOf(t, key), "deploy", sshtest.ValidFor(time.Now().Add(-time.Hour), time.Now().Add(5*time.Minute)))))
+	changeInstalled(t, c.plan, "c2", func(c *config.ConnectionConfig) {
+		*c = config.ConnectionConfig{Mode: "ssh", SSHUser: "deploy", SSHKeyPath: "key", SSHCertificatePath: "cert.pub"}
+	})
+	c.plan.Inventory.Clients = c.plan.Inventory.Clients[:1]
+	c.plan.Inventory.Decommission = []config.DecommissionNode{{Hostname: "c2"}}
+	commands := c.commands(t, func(string) {})
+	for name, want := range map[string]bool{"plan": true, "status": true, "check of the daemon": false} {
+		warnings, err := commands[name]()
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if got := slices.ContainsFunc(warnings, func(w string) bool { return strings.Contains(w, "c2") && strings.Contains(w, "it ends at ") }); got != want {
+			t.Errorf("%s: warnings %q", name, warnings)
+		}
+	}
+}
+
 // The daemon starts with a login that can work again later, and warns: a certificate that ended,
 // and an agent that is away or lacks the key. What only a change of the plan or of a file
 // repairs still stops it.

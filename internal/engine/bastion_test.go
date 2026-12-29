@@ -259,6 +259,7 @@ func TestBastion_WarningOfAFailedLogin(t *testing.T) {
 		{"clients", direct, "  clients:\n    - {host: 10.1.0.21, " + behind + "\n    - {host: 10.1.0.22, " + behind + "\n", 1},
 		{"a leaving node", direct, "  decommission:\n    - {hostname: w1, host: 10.1.0.21, role: client, " + behind + "\n", 1},
 		{"a server", "{host: 10.1.0.11, " + behind, "", 0},
+		{"a server and a client", "{host: 10.1.0.11, " + behind, "  clients:\n    - {host: 10.1.0.21, " + behind + "\n", 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := bastionRunner(t, nil, bastionPlan(bastion, ", ssh_user: jump, ssh_password: wrong-secret", tt.master)+tt.rest)

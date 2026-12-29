@@ -327,6 +327,31 @@ func TestAgentLine_TimeAtTheAgent(t *testing.T) {
 	})
 }
 
+// A wait that another limit ended names the agent when it was waited for. An answer of the
+// machine and the end of the run have nothing to do with the agent.
+func TestAgentLine_CutShort(t *testing.T) {
+	refusal, waits := errors.New("the login was refused"), &agentLine{}
+	waits.open.Store(&errAgentWaits)
+	named := waits.cutShort(context.DeadlineExceeded)
+	if got := named.Error(); got != "the SSH agent did not answer: context deadline exceeded" || !errors.Is(named, context.DeadlineExceeded) || Silent(named) {
+		t.Errorf("got %q", got)
+	}
+	for _, tt := range []struct {
+		name  string
+		line  *agentLine
+		cause error
+	}{
+		{"named already", waits, fmt.Errorf("the login: %w", named)},
+		{"a refusal", waits, refusal},
+		{"the end of the run", waits, context.Canceled},
+		{"no question", &agentLine{}, context.DeadlineExceeded},
+	} {
+		if got := tt.line.cutShort(tt.cause); got.Error() != tt.cause.Error() {
+			t.Errorf("%s: %v", tt.name, got)
+		}
+	}
+}
+
 // A connection to the agent that failed takes no turn from the logins after it.
 func TestLogin_FailedConnectionGivesItsTurnBack(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", filepath.Join(t.TempDir(), "none"))
@@ -472,6 +497,9 @@ func TestLogin_FullAgent(t *testing.T) {
 		err := within(t, 20*time.Second, login)
 		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "no SSH agent") || strings.Contains(err.Error(), "touch") {
 			t.Errorf("%s: %v, want %q", name, err, want)
+		}
+		if name == "node" && Silent(err) {
+			t.Errorf("the node is silent for %v", err)
 		}
 	}
 }
