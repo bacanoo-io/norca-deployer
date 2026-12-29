@@ -78,16 +78,21 @@ func (p *DeploymentPlan) riggerNode(n *NodeConfig, master bool) RiggerNode {
 		}
 	}
 	if rn.Client {
-		rn.NodePool = defaultNodePool
+		rn.NodePool = ClientNodePool(n)
 		if cs := n.ClientSettings; cs != nil {
-			if cs.NodePool != "" {
-				rn.NodePool = cs.NodePool
-			}
 			rn.NodeClass = cs.NodeClass
 			maps.Copy(rn.Meta, cs.Meta)
 		}
 	}
 	return rn
+}
+
+// ClientNodePool is the node pool of a node that runs a client.
+func ClientNodePool(n *NodeConfig) string {
+	if cs := n.ClientSettings; cs != nil && cs.NodePool != "" {
+		return cs.NodePool
+	}
+	return defaultNodePool
 }
 
 // riggerNodeName is the key of a node in var.deployer_nodes.
