@@ -25,7 +25,7 @@ The deployer refuses these systems before it changes anything:
 - A version that is older than the minimum in the table:
   - Debian 10 and Ubuntu 18.04, because their glibc is too old and they have no deb822 `Signed-By`.
   - RHEL 8 and its rebuilds, because they have glibc 2.28 and Norca needs 2.31.
-  - Alpine before 3.22, because Alpine does not support these versions any more.
+  - Alpine before 3.22, because Alpine does not support these versions anymore.
 
 The [install script of scaled machines](node-scaling-machines.md#what-the-script-does) refuses the same families and versions. It does not check the init system, because it can also run while an image is built.
 

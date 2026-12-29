@@ -381,7 +381,7 @@ You can take a pending request back: remove `sync_request` from the spec, or set
 2. It lists the stacks, each as `<namespace>/<name>`, and the releases that they own. Then it asks you, unless you give `--yes`.
 3. It sets `spec.paused` and `spec.pause_reason`, so that the operator does not install the stack again. From here on the object stays paused, whatever fails. `gitops resume --object` ends the pause.
 4. It waits, up to 30 seconds, until the status says that the operator took the pause and that no run is under way, and reads the object again. If the operator does not answer in this time, if a run that started before the pause is still under way at its end, or if the stacks or their releases are not the ones from the list, nothing is destroyed. In each of these cases, run the command again.
-5. It destroys the stacks. It does not send a stack that owns no release any more to the servers.
+5. It destroys the stacks. It does not send a stack that owns no release anymore to the servers.
 6. It writes the status of a destroyed binding and leaves the other fields of the status as they are. This status has `paused` and no `lastGoodCommit`, so the run after `resume` installs the stack again. If other writers get in the way, the command tries this write five times.
 
 If the write of step 6 fails, the error says that the stacks are destroyed, that the object is paused and that the status is not written. Run the command again. It uninstalls nothing more and writes the status. Without this status, a `resume` does not install the stacks again.

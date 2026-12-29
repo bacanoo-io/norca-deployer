@@ -75,7 +75,7 @@ Each line begins with one of four levels:
 | `warn` | Something needs attention soon, or is not as the plan says | A warning for working hours |
 | `error` | Something does not work, or does not answer | An alert |
 
-If a server or a node does not answer, that is an `error` and not `unknown`. So a cluster that nobody can ask never looks like a cluster that is well.
+If a server or a node does not answer, that is an `error` and not `unknown`. If `status` cannot reach a machine, the `error` is in the section `Nodes`, and the lines of this machine in the other sections can be `unknown`. So a cluster that nobody can ask never looks like a cluster that is well.
 
 One `error` does not mean that the cluster is down. If one server in a cluster of three does not answer, that is an `error`, but the other two go on with the work. The line `autopilot` says how many more servers can fail.
 
@@ -102,7 +102,7 @@ If the deployer does not download the release (`release.source` is neither `offi
 
 #### Nodes that are not in the plan
 
-If an earlier `apply` installed a node and the node is no longer in the plan, its line is a `warn`.
+If an earlier `apply` installed a node and the node is no longer in the plan, its line is a `warn`. With `--limit`, `status` shows neither these nodes nor the ones under `inventory.decommission`.
 
 `status` does not read a node under `inventory.decommission`, and its line is `unknown`. But if the login to this node uses an SSH agent or a certificate and cannot work, the line is an `error`, because the next `apply` cannot decommission the node.
 
@@ -134,11 +134,12 @@ These things are a `warn`:
 
 - The servers do not agree who the leader is.
 - The number of servers, or one of them, is not as the plan says.
-- A server is not healthy.
+- A server is not healthy, or its clock differs from the clock of the leader.
+- The secret store of a server is sealed or needs a recovery.
 
 ### Clients and other nodes
 
-`Clients` has the clients of the plan with their state in the cluster. A client that is down, or that the servers do not know, is an `error`. A client that takes no new work, because it is draining or not eligible, is a `warn`.
+`Clients` has the clients of the plan with their state in the cluster. A client that is down or disconnected, or that the servers do not know, is an `error`. A client that takes no new work, because it is draining or not eligible, is a `warn`.
 
 `status` finds a client by its `hostname` in the plan. If the plan has no `hostname` for it, `status` uses its address in the cluster, also when this address is on a network card. If nobody knows an IP address for it either, for example because `host` is a DNS name, `status` uses the name that the machine gives itself.
 

@@ -176,10 +176,12 @@ The servers have an embedded NATS with JetStream, and the servers of a region fo
 | The event stream of the region | Stream `NORCA_EVENTS_<region>`, 72 hours by default |
 | The Consul KV of the Consul-compatible API (backend `auto`) | Key-value bucket `consul-kv`, which every node of the region shares |
 | The task group usage that the clients report to the autoscaler and the metrics store | Stream `NORCA_TELEMETRY_<region>`, 1 hour |
+| The logs of the operations of Rigger | Stream `NORCA_RIGGER_LOGS_<region>`, 30 days and 256 MiB by default |
+| The bundles of Rigger that are imported into the cluster | An object store, 1 GiB by default |
 
 Every stream and the bucket have one replica per server, up to three. With one server per datacenter, every datacenter holds a copy, and a majority stays after the loss of one.
 
-The bus is not a broker for applications. They keep their own NATS, as in the example above. [System bus](https://bacanoo-io.github.io/norca-doc/docs/features/system-bus/) describes each of the three.
+The bus is not a broker for applications. They keep their own NATS, as in the example above. [System bus](https://bacanoo-io.github.io/norca-doc/docs/features/system-bus/) describes them.
 
 ### The event stream
 
@@ -187,15 +189,17 @@ The leader publishes the event stream of the region on the bus. The events are a
 
 - The subjects are `norca.<region>.<namespace>.<topic>`, for example `norca.eu.default.Allocation`. Events without a namespace have `_` in its place, such as `norca.eu._.Node`.
 - The stream `NORCA_EVENTS_<region>` has one replica per server (up to three), so the event history survives the loss of a datacenter. An event is delivered at least once, with a stable message ID for deduplication. A new leader continues after the newest event of the stream.
-- The stream keeps 72 hours and 1 GiB by default and drops the oldest events first. It is compressed with S2. The limits are in the `bus` block of the servers, which you set with `extra`.
+- The stream keeps 72 hours and 1 GiB by default and drops the oldest events first. It is compressed with S2. The limits are in the `bus` block of the servers, which you set with `extra`. Do this only if the plan has no section [`bus`](configuration.md#bus), because the servers must not get two `bus` blocks.
 - The routes between the servers use `network.ports.bus_cluster` (4650), and consumers connect to `network.ports.bus` (4649). With `apply_firewall_rules`, both ports are opened to `cluster_cidrs`.
-- A consumer needs an ACL token whose policy has a `cdc` rule, for example [events-reader.hcl](../examples/nodes/policies/events-reader.hcl).
+- A consumer needs an ACL token whose policy has a `cdc` rule, for example [events-reader.hcl](../examples/nodes/policies/events-reader.hcl). This file is for the region `eu-central`. Write the name of your region into its `receive` rule.
 
 ```sh
-nats --server tls://10.10.1.11:4649 --tlsca .norca-deployer/certs/ca.pem --user "$TOKEN" \
+nats --server tls://10.10.1.10:4649 --tlsca certs/norca-ca.pem --user "$TOKEN" \
   sub 'norca.eu.>'
 norca operator bus status               # streams, routes and JetStream state of a server
 ```
+
+The address must be that of a server, because only the servers have the bus. `certs/norca-ca.pem` is the CA that the deployer made, next to the plan. If the plan names your own CA in `security.pki.ca_cert_path`, use that file instead.
 
 ## When a datacenter fails
 

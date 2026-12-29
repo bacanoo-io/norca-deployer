@@ -138,13 +138,14 @@ tuning:
 | TCP 4649 (system bus clients) | Servers | `cluster_cidrs` |
 | TCP 4650 (system bus routes between the servers) | Servers | `cluster_cidrs` |
 | TCP 4652 (system bus leaf nodes, with `bus.leafnodes`) | Servers | `leafnode_cidrs`, default `api_cidrs` |
-| TCP 4651 (direct migration of allocation data, `ports.alloc_migrate`) | Nodes that run a client | `migrate_cidrs` of their datacenter. The default is the cluster addresses of the clients of the same datacenter, see below |
-| TCP/UDP 20000-32000 (allocations) | Nodes that run a client, with `open_ephemeral_ports` | `ephemeral_cidrs`, default `cluster_cidrs`. For bridge mode, this limit works only with `nft` on the node, see below |
+| TCP 4651 (direct migration of allocation data, `ports.alloc_migrate`) | Nodes that run a client | `migrate_cidrs` of their datacenter. The default is the cluster addresses of the Linux clients of the same datacenter, see below |
+| TCP/UDP 20000-32000, or the range of `network.dynamic_ports` (allocations) | Nodes that run a client, with `open_ephemeral_ports` | `ephemeral_cidrs`, default `cluster_cidrs`. For bridge mode, this limit works only with `nft` on the node, see below |
+| TCP 16514 and 49152-49215 (live migration of VMs, `libvirt.migration`) | The VM hosts | `libvirt.migration.cidrs`, default the migration addresses of the other VM hosts (see [libvirt on the hosts](libvirt.md#firewall)) |
 | SSH | All, with `default_deny` | Any source |
 | `extra_ports` | Nodes of their `roles` (default: nodes that run a client) | Their `cidrs`, default `cluster_cidrs` |
 | TCP/UDP 53 (DNS stub of the host on docker0) | Linux nodes with `consul.dns_forwarding.docker` | The subnet of `docker0` (see [DNS of the hosts](#dns-of-the-hosts-the-consul-domain)) |
 
-An empty list means any source, and `plan` prints `ANY source` for such ports.
+If a list and its default are empty, the port is open for any source. `plan` prints `ANY source` for the HTTP API, for RPC and Serf, and for the allocations. It does not show the sources of the other ports.
 
 ### The port of the direct migration
 
@@ -153,7 +154,7 @@ On port 4651, a client takes the `ephemeral_disk { migrate = true }` data of an 
 There is never a direct path between datacenters. There, the data goes through the servers. So the deployer opens the port only between the clients of one datacenter. A node that runs a client is a client, or a master with `client_settings`. It allows the port from these sources:
 
 - `firewall.migrate_cidrs.<datacenter>`, if it is set.
-- Otherwise, the cluster address of every node of its datacenter that runs a client, itself included. Each address is a `/32` (`/128` for IPv6).
+- Otherwise, the cluster address of every Linux node of its datacenter that runs a client, itself included. Each address is a `/32` (`/128` for IPv6). Windows clients are left out without a warning. If the Linux nodes deny other incoming traffic, a migration from a Linux client to a Windows client then uses the relay. To allow the direct path, name the addresses of all clients of the datacenter in `migrate_cidrs`. For the other direction, open the port in the firewall of the Windows node yourself.
 
 ```yaml
 tuning:
@@ -164,13 +165,13 @@ tuning:
 
 The source is [the address of the node](#the-address-of-a-node), also when it is on a network card. These cases are special:
 
-- A client that cannot be reached keeps the rule with the address of its last `apply`. If nobody knows its address, the deployer leaves it out. `apply` then warns that its peers get no rule for it, and that a migration from it uses the relay (mode `auto`).
+- A client that cannot be reached keeps the rule with the address of its last `apply`. If nobody knows its address, the deployer leaves it out. `apply` then warns that its peers get no rule for it. If a peer denies other incoming traffic, a migration from this peer to the client uses the relay with the mode `auto`. With the mode `direct`, the allocation starts without its data.
 - If the address of a node is otherwise no IP address (a DNS name), the deployer leaves the node out with a warning too.
 - If there is no source at all, the deployer does not open the port, because an empty list would mean any source.
 
 Set `migrate_cidrs` for machines that the plan does not list (for example node-group machines), for a DNS name, or to name a range instead of single addresses.
 
-The receiving client chooses the mode with `client_settings.alloc_migrate.mode`: `auto` (the default), `direct` or `relay`. You can also set it in `client_defaults`.
+The receiving client chooses the mode with `client_settings.alloc_migrate.mode`: `auto` (the default), `direct` or `relay`. You can also set it in `client_defaults`. The direct path needs `security.tls_enabled: true`. With `auto`, the data goes through the servers if there is no direct path. With `direct`, it never goes through the servers. So if there is no direct path, for example to another datacenter or without TLS, the allocation starts without its data.
 
 `ports.alloc_migrate` must not be another port of the agent. This includes the leaf node port of the bus, even without `bus.leafnodes`. This is `ports.bus_leafnode` (default 4652), and also 4652 itself, which the agent keeps if the deployer writes no leaf node port.
 
@@ -222,7 +223,7 @@ With `default_deny: true`, the node denies incoming traffic unless a rule allows
 - With the nftables backend (see below), the table of the deployer gets the policy `drop`. It still lets in loopback, replies, ICMP and DHCP replies.
 - If the node has a ufw that is not active, and no `nft`, the deployer turns ufw on with `ufw default deny incoming` and `allow outgoing`.
 - A ufw that is already active gets `deny incoming` and keeps its outgoing policy.
-- A running firewalld already denies by default.
+- A running firewalld already denies by default. The deployer does not change its default zone, and it does not look at it. If your default zone is one that accepts everything, such as `trusted`, `default_deny` has no effect.
 
 Without `nft`, ufw or a running firewalld, `default_deny` fails the node. Install `nftables` (or ufw) with [host packages](host-packages-and-scripts.md).
 
@@ -255,7 +256,7 @@ A restart of `nftables.service` with a ruleset that starts with `flush ruleset` 
 
 ### When the backend of a node changes
 
-A node that has `nft` and no active ufw (for example a Debian 12 node) uses the nftables backend. The iptables rules that an earlier version of the deployer made there stay in the running ruleset until the next reboot. They are `ACCEPT` rules and were never persisted.
+A node that has `nft`, but no active ufw and no running firewalld (for example a Debian 12 node), uses the nftables backend. The iptables rules that an earlier version of the deployer made there stay in the running ruleset until the next reboot. They are `ACCEPT` rules and were never persisted.
 
 If ufw or firewalld filters a node later, the deployer replaces its nftables table with the bridge filter in one transaction. This removes the `input` chain, whose `drop` policy would still filter what the other firewall lets in.
 
@@ -268,9 +269,9 @@ In these cases, the deployer removes the table, the file and the boot unit or se
 
 Every rule has an identifier (`norca:<port>/<proto>:<source>`), which is a comment of ufw, iptables or nftables. A later `apply` first adds the rules that the plan asks for. Then it removes its own rules that the plan no longer asks for, for example after a CIDR changed. This includes the open rules of earlier versions of the deployer. The nftables backend replaces its whole table in one transaction.
 
-The deployer does not touch rules that it did not create. If ufw already has the same rule without a comment of the deployer, for example `ufw allow 22/tcp` of an administrator, the deployer does not add it again. Otherwise, its comment would be on the rule of the administrator.
+With ufw, nftables and iptables, the deployer does not touch rules that it did not create. With firewalld, it also removes foreign rules for the Norca ports, as described below. If ufw already has the same rule without a comment of the deployer, for example `ufw allow 22/tcp` of an administrator, the deployer does not add it again. Otherwise, its comment would be on the rule of the administrator.
 
-firewalld has no comments, so the deployer records the ports and rich rules that it added in `/var/lib/norca-deployer/firewalld`. It removes those that the plan drops (an old extra port, an old HTTP port, a replaced allocation range), and it treats the Norca ports of the plan in the same way. It never removes an SSH port. With firewalld, the deployer removes rules before it adds the new ones, because firewalld joins ranges that overlap. One reload at the end loads both, so a port that stays open is not closed in between. If a port was open before the plan asked for it, it is not in the record, and it stays open when the plan drops it.
+firewalld has no comments, so the deployer records the ports and rich rules that it added in `/var/lib/norca-deployer/firewalld`. It removes those that the plan drops (an old extra port, an old HTTP port, a replaced allocation range), and it treats the Norca ports of the plan in the same way. It never removes an SSH port. With firewalld, the deployer removes rules before it adds the new ones, because firewalld joins ranges that overlap. One reload at the end loads both, so a port that stays open is not closed in between. With firewalld, the Norca ports, the range of the allocations and the ports of `extra_ports` always belong to the deployer. If you opened one of them yourself, as a port or with a rich rule, and the plan does not ask for this rule on the node, `apply` removes it. So give more sources in the plan and not in firewalld. If another port was open before the plan asked for it, it is not in the record, and it stays open when the plan drops it.
 
 ### Notes
 
@@ -387,7 +388,7 @@ The deployer never installs a resolver. It configures the one that the node has,
 - `systemd-resolved`, if it runs and the lookups of the node go through it. That is so if `/etc/resolv.conf` has `127.0.0.53` (or `127.0.0.54`), or if the `hosts` line of `/etc/nsswitch.conf` has `resolve`. For a port other than 53 in `DNS=`, it needs systemd 246 or newer.
 - `dnsmasq`, if it runs, `/etc/resolv.conf` names `127.0.0.1` (or `::1`), and it reads `/etc/dnsmasq.d`. On Debian, the unit passes this directory. Elsewhere, `/etc/dnsmasq.conf` needs `conf-dir=/etc/dnsmasq.d/,*.conf`, which the package of Alpine has. Alpine nodes (OpenRC) have only this resolver: see [Alpine: dnsmasq](#alpine-dnsmasq).
 
-`auto` takes the first that applies. An explicit `method` checks the same conditions for that one. If neither applies to a node, that is an error of the node. The deployer finds it before it changes anything on the node, and says what it found:
+`auto` takes the first that applies. An explicit `method` checks the same conditions for that one. If neither applies to a node, that is an error of the node. The deployer finds it before it changes the DNS of the node or Norca. The host packages, the programs and the tuning are on the node by then. The error says what it found:
 
 ```text
 consul.dns_forwarding: 10.77.0.10 has no local resolver the deployer can forward the consul domain

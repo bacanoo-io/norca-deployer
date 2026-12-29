@@ -44,7 +44,7 @@ The deployer refuses older systems before it changes anything, and it gives the 
 
 - RHEL 8 and its rebuilds: the Linux release needs glibc 2.31, but RHEL 8 has glibc 2.28.
 - Debian 10 and Ubuntu 18.04: the Linux release needs glibc 2.31, but Debian 10 has glibc 2.28 and Ubuntu 18.04 has glibc 2.27. The deployer also writes deb822 sources with `Signed-By`.
-- Alpine before 3.22: Alpine does not support these versions any more.
+- Alpine before 3.22: Alpine does not support these versions anymore.
 
 The [install script of scaled machines](node-scaling-machines.md#what-the-script-does) refuses them with the same reasons.
 

@@ -2,7 +2,7 @@
 
 `norca-deployer workbook` manages the objects of a running Norca platform from a workbook. A workbook is a directory of files that describe the objects of the platform, and it is usually a Git repository.
 
-The objects are namespaces, quotas, node pools, ACL policies, roles, auth methods and binding rules, network policies, service intentions, admission policies, object kinds, jobs, Variables, secrets, external services, objects, and written stacks. The written stacks are the Rigger stacks that you write by hand.
+The objects are namespaces, quotas, node pools, ACL policies, roles, auth methods and binding rules, network policies, service intentions, admission policies, object kinds, jobs, Variables, secrets, external services, CSI volumes, keys of the built-in Consul KV, the scheduler and the autopilot configuration, objects, and written stacks. The written stacks are the Rigger stacks that you write by hand.
 
 The workbook is applied as [Rigger](rigger.md) stacks. The deployer turns each part of the workbook into a stack and sends it to the servers. The release engine of the servers applies the stack, owns what it created, and finds drift, that is, the resources that are missing or modified in the cluster. The deployer keeps no state.
 
@@ -105,7 +105,7 @@ The deployer checks the paths before it reads any file. It refuses:
 - a symbolic link
 - two paths that differ only by case
 - a character or a name that Windows refuses (`<>:"|?*`, a trailing dot or space, `CON`, `NUL`, ...)
-- a path with more than 240 characters
+- a path with more than 240 characters. It warns about a path with more than 200
 
 `_ignore.hcl` is read only at the root of the workbook ([layers](#layers-one-fleet-many-regions)). The deployer refuses one in another directory, so that nobody takes it for a draft.
 
@@ -280,11 +280,13 @@ A workbook has one key space. It must be the key space of the clients that read 
 
 The deployer checks these limits before it sends anything:
 
-- A value has at most 512 KiB (64 KiB on `variables`).
-- There are no `flags` on `bus`.
+- A value has at most 512 KiB, or 64 KiB with `backend = "variables"`.
+- There are no `flags` with `backend = "bus"`.
 - The values are also stored in the release `workbook-shared`, and the content of a revision of this release is at most about 224 KiB compressed. The deployer refuses values that compress to more, because the servers refuse them only when they apply.
 
-The servers check the limits of a value and the `flags` again in their plan.
+The servers check the limits of the backend again in their plan. With `backend = "auto"`, only they know which backend it is. So a value over 64 KiB, or a key with `flags`, can pass `validate` and still be refused by the plan.
+
+On `variables`, the servers have two more rules. The `path` and the key together, with the `/` between them, have at most 128 characters. And the 64 KiB hold for the value in the form in which it is stored. A value that is not UTF-8 is longer there, because it is in base64.
 
 ### Secrets in the KV
 
@@ -444,7 +446,7 @@ region "eu-1" {
 
 ### The way to the API
 
-TLS stays end to end through every hop, that is, through every proxy or bastion on the way. The proxy sees only `host:port`. The certificate is checked against `tls_server_name`, or else against the host of the address.
+TLS stays end to end through every hop, that is, through every proxy or bastion on the way. The proxy sees only `host:port`. A proxy that inspects TLS is the exception: if you trust its CA with `ca_cert`, it can read the requests and the token. The certificate is checked against `tls_server_name`, or else against the host of the address.
 
 The deployer takes the proxy from the first of these places that names one:
 
@@ -500,7 +502,7 @@ The results go into `placement.json` in the cache directory of the user, by regi
 | --- | --- | --- | --- |
 | Source changes | A webhook on loopback or through a reverse proxy, or polling | Polling, unless there is an inbound path | Polling, or a webhook through the node |
 | Token | The file of the ACL bootstrap of the deployer | `!enc:` in the startup configuration, a file or a variable | A local token file |
-| High availability | None | The operator form (later) | The operator form (later) |
+| High availability | None | None. The [GitOps operator](gitops-operator.md) has it | None. The [GitOps operator](gitops-operator.md) has it |
 | Main risk | The host is the single point of failure | Limits of the proxy: timeouts, body size, ports | The deployer dies with the cluster |
 
 ## How the workbook is applied
@@ -516,7 +518,7 @@ The stacks of `shared/` and of the directories of `namespaces/` are the generate
 
 ### The order of the stacks
 
-The stacks are applied one at a time, in this order:
+The stacks are applied one at a time. With `--prune`, the stacks of removed namespace directories go first ([a removed namespace](#a-removed-namespace)). Then comes this order:
 
 1. `workbook-shared`
 2. the stacks of `stack_order`
@@ -544,7 +546,7 @@ The files of a directory become one module. The deployer writes `stack.hcl` and 
 
 Written stacks are sent as they are:
 
-- The name of the directory is the name of the stack, and it must be the `name` of its `rigger` block.
+- The name of the directory is the name of the stack, and it must be the `name` of its `rigger` block. It has lower case letters, digits and `-` (no `_`), and at most 63 characters. The same rule holds for the directories of `modules/`.
 - The namespace of the stack is the `namespace` of the block (default `default`).
 - The region of the stack is the `region` of the block, which must be the region of the run. If the block has no region, the stack is of the region of the run.
 
@@ -558,7 +560,7 @@ The stack names `workbook-shared` and `workbook-ns-*` and the release names `wor
 
 The servers do the prune. Every release names its stack as its owner. What happens depends on what you remove:
 
-- A file of `namespaces/apps/`: the resource leaves the release `workbook-apps`, and the next apply with `--prune` deletes it.
+- A file of `namespaces/apps/`: the resource leaves the release `workbook-apps`, and the next apply with `--prune` deletes it. Without `--prune`, the whole run is blocked, and nothing is applied.
 - A whole namespace directory: its release stays. The plan shows it as `remove`, and an apply with `--prune` uninstalls it.
 - The directory of a written stack: its releases stay installed. The servers do not know that the stack is gone, and the deployer cannot tell its releases from those of other stacks. To retire the stack, first run `workbook destroy --stack S` (or remove its module blocks and apply with `--prune`), and then delete the directory.
 - A secret block: the secret stays in the store, because a stack never deletes a secret.
@@ -578,7 +580,7 @@ Two things keep the namespace also with the flag:
 
 ### Objects that nobody owns
 
-A release takes over an object that nobody owns only with `--adopt`. Such an object exists, but no release owns it, because somebody made it by hand, because an uninstall left it, or because `norca-deployer apply` of a node plan created it. The same flag takes over a release that another stack or tool owns.
+A release takes over an object that nobody owns only with `--adopt`. Such an object exists, but no release owns it, because somebody made it by hand, because an uninstall left it, or because `norca-deployer apply` of a node plan created it. The same flag takes over a release that another stack or tool owns, and the resources of other releases that the workbook also has.
 
 The plan shows every take-over of `--adopt`:
 
@@ -628,7 +630,7 @@ items = {
 overwrite = false
 ```
 
-A resolved value travels only in the values of the request, as a sensitive variable of the stack. It is never written to the files of the stack, and it is removed from the errors that the servers answer. The same forms work in the values of written stacks.
+A resolved value travels only in the values of the request, as a sensitive variable of the stack. It is never written to the files of the stack, and it is removed from the errors that the servers answer. The same forms work in the values of written stacks. The stack must then declare the variable with `sensitive = true`. Otherwise the deployer refuses it, because the servers show the value of any other variable in plans and outputs.
 
 If a text starts with `@`, write `@@` for this `@`: `"@@daily"` is the text `@daily`. The node plan has the same rule.
 
@@ -663,11 +665,19 @@ A binding rule has no name in Norca. The release knows it by its auth method, bi
 
 Every stack is planned before any stack is applied. If a guard blocks the run, nothing is applied. These are the guards:
 
-- The delete of a resource needs `--prune`. The delete of a job, which purges the job, also needs `--prune-jobs`. The delete of a Variable, a CSI volume or a Consul KV key also needs `--prune-data`. So does the delete of a namespace that has secrets or secret engines, and the message names each such namespace and how many it has. All of this also holds for the resources of a release that is removed as a whole.
+- The delete of a resource needs `--prune`. The delete of a job, which purges the job, also needs `--prune-jobs`. The delete of a Variable, a CSI volume or a Consul KV key also needs `--prune-data`. So does the delete of a namespace that has secrets or secret engines, and the message names each such namespace and how many it has. If a release is removed as a whole, the first rule is different: without `--prune`, the release stays, and the run is not blocked. With `--prune`, the deletes of its jobs and data need `--prune-jobs` and `--prune-data` in the same way.
 - The namespace `default` and the ACL policy `anonymous` are never deleted.
-- A stack is blocked if its plan changes a kind outside `limits.kinds` or `--kind`. Both take identifiers of kinds, or the groups `acl`, `network`, `data`, `foundation` and `all`. An unknown word is an error.
+- A stack is blocked if its plan changes a kind outside `limits.kinds` or `--kind`. Both take identifiers of kinds, or these groups:
+
+  - `acl`: ACL policies, roles, auth methods and binding rules
+  - `network`: network policies and admin network policies, but not service intentions
+  - `data`: Variables, secrets, keys of the Consul KV and CSI volumes
+  - `foundation`: every kind except jobs and objects
+  - `all`: every kind
+
+  An unknown word is an error.
 - A run with more changes than `limits.max_changes` (default 50) is blocked, unless you give `--yes-really`.
-- `--prune` is blocked if `limits.prune = false`.
+- If `limits.prune = false`, `--prune` is an error, and the command stops before the plans (exit code 1). A run of a binding with `prune = true` fails in the same way.
 
 The apply of each stack makes a plan of its own, and this plan passes the same guards again.
 
@@ -677,9 +687,7 @@ If one release has a delete and a create of the same kind, the plan notes them a
 
 A namespace directory is one release (`workbook-<ns>`), and Norca takes at most 256 resources in one release. So a namespace directory holds at most 256 objects. There is one object per file: jobs, Variables, external services, objects. The secret manifests of `secrets/` do not count, because they are secrets of the stack.
 
-The compressed content of a revision of the release has a limit too, about 224 KiB. Very large job files can reach it before the directory has 256 objects.
-
-`validate`, `build`, `plan` and `apply` refuse a larger namespace before anything is sent:
+`validate`, `build`, `plan` and `apply` refuse a namespace with more objects before anything is sent:
 
 ```text
 the stack workbook-ns-apps has 257 objects, and its release workbook-apps can hold at most 256: move some of them into a written stack (stacks/)
@@ -687,7 +695,9 @@ the stack workbook-ns-apps has 257 objects, and its release workbook-apps can ho
 
 That is far more than a team usually keeps in one namespace. A plan of 250 jobs takes the servers about 0.2 s.
 
-If you need more, put a group of objects (an application, or the services of a team) into a written stack below `stacks/`. The modules of this stack are releases of their own. `shared/` is one release too (`workbook-shared`), with the same limit.
+If you need more, put a group of objects (an application, or the services of a team) into a written stack below `stacks/`. The modules of this stack are releases of their own. The compressed content of a revision of the release has a limit too, about 224 KiB. Very large job files can reach it before the directory has 256 objects. The deployer does not check this, and a plan does not show it. The servers refuse the stack at the apply.
+
+`shared/` is one release too (`workbook-shared`), with the same limits. Each key of `kv/` counts as one of its objects.
 
 ### Versions
 
@@ -761,7 +771,7 @@ This is a flow for a pull request:
 | `workbook validate --changed-since REF` | Also lists the files that changed since a Git ref, by the stacks and kinds that they change. `modules/<name>/` counts for every written stack that uses it. The manifest and `_ignore.hcl` count for every stack. A changed file of a lower layer counts as one of the workbook |
 | `workbook graph [--format text\|dot\|mermaid]` | Shows the order of the stacks and, for each written stack, which releases wait for which others. It reads this from the files |
 | `workbook plan [--detailed-exitcode] [--format json] [--out FILE] [--full]` | Shows the plan of the servers for every stack that changed since its last apply, and what is blocked. `--full` plans every stack. `--out` saves the plan |
-| `workbook apply [PLAN_FILE] [--yes] [--prune] [--prune-jobs] [--prune-data] [--yes-really] [--test] [--allow-mixed-versions] [--max-plan-age D] [--replan] [--full] [--adopt]` | Plans, shows the plans, asks, and applies the stacks in order. With `PLAN_FILE`, it applies a saved plan. `--adopt` takes over, for this run, the objects that nobody owns and the releases of another owner ([above](#how-the-workbook-is-applied)) |
+| `workbook apply [PLAN_FILE] [--yes] [--prune] [--prune-jobs] [--prune-data] [--yes-really] [--test] [--allow-mixed-versions] [--max-plan-age D] [--replan] [--full] [--adopt]` | Plans, shows the plans, asks, and applies the stacks in order. With `PLAN_FILE`, it applies a saved plan. `--adopt` takes over, for this run, the objects that nobody owns, the objects of other releases and the releases of another owner ([above](#how-the-workbook-is-applied)) |
 | `workbook status [--versions] [--format json] [--addr A]` | Shows the releases of each stack, their revision, status and drift, the last operation of the stack, the orphan releases, and the versions. With `--addr`, it shows the state of a running `workbook watch` |
 | `workbook diff [--detailed-exitcode]` | Shows only the drift of the releases. With `--detailed-exitcode`, it exits with 2 if a release drifted |
 | `workbook runs` | Lists the operations of the stacks of the workbook, the newest first |
@@ -797,10 +807,10 @@ A command has only the flags that it reads. A flag that a command does not use i
 
 | Code | Meaning |
 | --- | --- |
-| 0 | Done. With `plan --detailed-exitcode`: nothing to change |
-| 1 | An error |
-| 2 | A command line that the program cannot use. With `plan --detailed-exitcode`: changes are pending |
-| 3 | The run is blocked: a guard, mixed versions, or a stale saved plan |
+| 0 | Done. With `plan --detailed-exitcode`: nothing to change. Without this flag, `plan` ends with 0 also for pending changes and for a blocked run |
+| 1 | An error. Also if you answer the question of `apply` with no |
+| 2 | A command line that the program cannot use. With `plan --detailed-exitcode`: changes are pending. With `diff --detailed-exitcode`: a release drifted. With `fmt --check`: a file is not formatted |
+| 3 | The run is blocked: a guard, mixed versions (only `apply`), or a stale saved plan. `plan` gives this code only with `--detailed-exitcode` |
 | 4 | A rollback after a failure failed |
 
 ### The JSON output
@@ -863,7 +873,9 @@ A resource file cannot have every name, for example one with upper case letters,
 - In general, the file gets a label that is allowed, and a `name` attribute keeps the name of the object. This holds for namespaces and ACL policies too.
 - A Variable keeps its path in `path`.
 - A quota or a job is named by its own text, so the import leaves it out with the reason.
-- An object of an object kind and an external service with such a name (upper case, dots) are left out too.
+- An admission policy, an object of an object kind and an external service with such a name or ID (upper case, dots) are left out too, with the reason.
+
+If the name of a namespace cannot be the name of a namespace directory, the import leaves out what is in this namespace, with the reason.
 
 A binding rule and an intention have no name in Norca. The file of a binding rule is named after its auth method and bind name. The file of an intention is named after its source and destination (`web-to-db`, with `any` for `*`). If two files get the same name, the next ones have `-2`, `-3`.
 
@@ -885,7 +897,7 @@ The import writes Variables only with `--kind variable`. It writes their items i
 
 It writes the keys of the built-in Consul KV only with `--kind kv-entry`, because an application may keep run-time state in its keys, and an imported key becomes a key of the workbook. The keys come from the key space `--kv-namespace`, `--kv-path` and `--kv-backend` (defaults `default`, `consul/kv`, `auto`).
 
-Each key is a file below `kv/`. The file has one more final newline, which the deployer removes when it loads the workbook. `kv/_kv.hcl` gets the key space and a `sync` prefix for each first segment. A key that cannot be a file, or that has flags, becomes an `entry` block if its value is text without control characters and without `${` and `%{`.
+Each key is a file below `kv/`. The file has one more final newline, which the deployer removes when it loads the workbook. `kv/_kv.hcl` gets the key space and a `sync` prefix for each first segment. A key that cannot be a file, or that has flags, becomes an `entry` block if its value is text without control characters and without `${` and `%{`. If such a value does not fit and the key can be a file, the import writes the file without the flags, with a warning. An apply of this file then removes the flags of the key.
 
 The import leaves out these keys, with the reason:
 
@@ -905,6 +917,7 @@ The import does not write these objects:
 - The built-in node pools `all` and `default`.
 - The kinds of Norca and its operators (`norca.io`, `*.norca.io`) and their objects.
 - An object that a controller manages (`managed_by`, owners), an object of a cluster kind, and an external service of the kind `alias`. The import gives the reason.
+- The Variables below `gitops/`, because they are the state of the GitOps bindings.
 - A kind that the servers refuse to list (ACLs off). The import shows their answer.
 
 ### The first apply after an import
@@ -916,7 +929,7 @@ A release takes such an object as it is. The plan directly after an import shows
 - A job gets the marks of its release (`norca.owner`, `pack.release`) in its meta, and the plan shows them.
 - An object of a custom kind gets its release as an owner reference (`rigger.norca.io/Release`). The plan shows this as an update without a difference.
 
-Those are the only changes. An object of another release is never taken over, because the servers refuse it.
+Those are the only changes. The import leaves out an object that a release owns. But if the workbook has an object of another release for another reason, `--adopt` takes it away from that release. So before you give the flag, look in the plan for the mark `(takes over: <namespace>/<release>)`. Only the objects of a tenant are never taken over, because the servers refuse it.
 
 ## A workbook binding of the GitOps daemon
 
@@ -984,6 +997,8 @@ The startup configuration can have a `region` block for the region of the bindin
 2. the token of the region block
 3. the token of the daemon
 
+If the startup configuration has no `region` block at all, the token of the daemon is used for every stack. If it has `region` blocks but none for this region, the run fails.
+
 If a token is named and gives nothing (an empty variable, or a file that cannot be read), it blocks the run, because a stack is never applied with another token.
 
 A workbook binding does not read an encrypted token. Use `token_env` or `token_file`.
@@ -1024,19 +1039,21 @@ The other drifted releases of the binding are rolled back, as "The drift of a bi
 
 ### A commit that is not applied
 
-The checks before the first apply hold for the whole workbook. If a file is invalid, if a version is outside `requires`, or if a guard blocks a stack, the run applies nothing. The commit is not retried until there is a new one. If the servers are on mixed versions, the run is retried later.
+The checks before the first apply hold for the whole workbook. If a file is invalid, if a version is outside `requires`, or if a guard blocks a stack, the run applies nothing. The commit is not retried until there is a new one.
+
+The policy of a binding has `prune` and `prune_data`, but no key for the deletes of jobs. So a commit that removes the file of a job blocks the whole run. A person must apply this commit with `workbook apply --prune --prune-jobs`. If the servers are on mixed versions, the run is retried later.
 
 The status of the binding keeps the outcome and the operation of each stack.
 
 ### Take-overs in a binding
 
-A binding never takes over an object that nobody owns, or a release of another owner, by itself. The servers refuse its run because of it, and the run shows their reason. `gitops run --adopt --binding NAME` takes the object or the release over in that one run.
+A binding never takes over an object that nobody owns, an object of another release, or a release of another owner, by itself. The servers refuse its run because of it, and the run shows their reason. `gitops run --adopt --binding NAME` takes the object or the release over in that one run.
 
 ## Next to a node plan
 
 A node plan and a workbook must not claim the same object. This is about the post-cluster sections of the node plan: `security.acl.policies`, `secrets.bootstrap`, `namespaces`, `node_pools` and the stack of `rigger`.
 
-With `--deploy-plan cluster-deploy.yaml`, the commands `validate`, `build`, `plan` and `apply` make each of these an error if both have it:
+With `--deploy-plan cluster-deploy.yaml`, the commands that read the stacks of the workbook (`validate`, `build`, `plan`, `apply`, and also `status`, `diff` and others) make each of these an error if both have it:
 
 - an ACL policy
 - the path of a secret or a Variable
@@ -1045,6 +1062,8 @@ With `--deploy-plan cluster-deploy.yaml`, the commands `validate`, `build`, `pla
 - the name of a stack
 
 The stacks of the GitOps bindings of the plan are in their repositories and are not checked.
+
+The `autopilot` section of a node plan and an autopilot file of a workbook exclude each other too. If the plan has a `workbook` block, the plan itself is refused then. `--deploy-plan` does not check it.
 
 ### The workbook block of a node plan
 
@@ -1058,7 +1077,7 @@ workbook {
 }
 ```
 
-The same checks run there, before anything is sent ([configuration](configuration.md#workbook)).
+The same checks run there, before anything is sent ([configuration](configuration.md#workbook)). The first server of the plan must run Linux, because the workbook is sent through its CLI. If it runs Windows, use `workbook apply`.
 
 `prune`, `prune_jobs` and `prune_data` of the block are the flags `--prune`, `--prune-jobs` and `--prune-data`. `norca-deployer apply` deletes a namespace that still has secrets, and these secrets with it, only if the plan has both `prune = true` and `prune_data = true`.
 

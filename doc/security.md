@@ -4,7 +4,7 @@ This page describes the certificates, the keys and the secrets of a cluster: who
 
 ## TLS and the internal CA
 
-With `security.tls_enabled: true`, HTTP and RPC use mutual TLS.
+With `security.tls_enabled: true`, HTTP and RPC use TLS. RPC uses mutual TLS, so both sides need a certificate of the CA. The HTTP API asks its clients for a certificate only with `security.verify_https_client: true`, which is off by default. Without this key, everybody who can reach the API can send requests to it, and only [ACLs](#acls) and the firewall limit them.
 
 The deployer selects the CA in this order:
 
@@ -49,13 +49,13 @@ The deployer keeps an existing certificate on a node while all of these conditio
 
 - The CA signed it.
 - It has the expected names, and exactly the expected SPIFFE ID.
-- It is valid for more than 30 days. Near the end of the CA, it is enough that it is valid until the CA ends, because a new certificate could not live longer.
+- Its key file is on the node, and it has the key of this certificate.
 
 Otherwise, the deployer issues it again, and the agent restarts.
 
 ## SPIFFE IDs
 
-With `security.pki.spiffe.enabled: true`, every certificate that the deployer issues has a SPIFFE ID as URI SAN. SPIFFE consumers identify the nodes by this ID, and they take the trust domain from the certificate chain.
+With `security.pki.spiffe.enabled: true`, every certificate that the deployer issues from the cluster CA has a SPIFFE ID as URI SAN. The certificates of the [libvirt CA](#the-libvirt-ca-per-region) have none. SPIFFE consumers identify the nodes by this ID, and they take the trust domain from the certificate chain.
 
 ```yaml
 security:
@@ -74,7 +74,7 @@ security:
 | A CA generated with SPIFFE on, and intermediates | `spiffe://<trust_domain>` |
 
 - Every certificate has at most one SPIFFE ID, as SPIFFE requires. The `/norca/...` paths do not collide with the IDs of Norca workloads (`/ns/<namespace>/job/...`).
-- If you turn SPIFFE on or change the trust domain, the deployer issues the node certificates again. The agents restart one at a time, as for any change of a certificate.
+- If you turn SPIFFE on or change the trust domain, the deployer issues the node certificates again. The servers restart one at a time, and the clients in batches of `upgrade.max_parallel_clients` (default 1), as for any change of a certificate.
 - An existing CA keeps its subject, so a CA from before SPIFFE was enabled has no SPIFFE ID. This is fine for a consumer that searches the chain from the leaf up and finds the trust domain in the leaf or intermediate certificate. If a CA has a different trust domain, the deployer warns.
 - The trust domain must consist of lower case letters, digits, `.`, `-` and `_`. Node names and the region must be valid SPIFFE path segments (letters, digits, `.`, `-`, `_`). `validate` checks both.
 
@@ -110,7 +110,7 @@ The node CA signs only leaf certificates (path length 0), for server and client 
 - The address `127.0.0.1`.
 - With SPIFFE, the URIs of the trust domain. Without SPIFFE, no URI at all.
 
-A certificate for a server (`server.<region>.norca`), for another region, or with a foreign name, address or trust domain does not pass the check. So nobody can use the key of a node CA to join the Raft cluster or to impersonate a server. But the key can still make client certificates of its region, so keep it where only the operator can read it.
+A certificate for a server (`server.<region>.norca`), for another region, or with a foreign name, address or trust domain does not pass the check. So nobody can use the key of a node CA to join the Raft cluster or to impersonate a server, as long as `verify_server_hostname` is on. With `verify_server_hostname: false`, every certificate that this key signs is enough for both. But the key can still make client certificates of its region, so keep it where only the operator can read it.
 
 An agent presents the chain that it loads from its certificate file. For a node whose certificate a node CA signed, this file holds the leaf, followed by the node CA. Without the node CA in the file, the servers cannot check the certificate. The agents keep the cluster CA as their only trusted CA, and nothing changes on the servers.
 
@@ -219,13 +219,13 @@ The bootstrap uses a secret that the deployer chose and kept before it (`<token 
 
 ### The stored management token
 
-The deployer never sets the stored token aside and never replaces it. Each run asks the cluster whether it accepts the token. Only the answer "ACL token not found" counts as a refusal. If the cluster cannot answer, the run stops after `upgrade.health_timeout` seconds instead.
+The deployer never sets the stored token aside and never replaces it. Each run asks the cluster whether it accepts the token. Only the answer that the token is not found or expired counts as a refusal. If the cluster cannot answer, the run stops after `upgrade.health_timeout` seconds instead.
 
 If the ACLs of the cluster were never bootstrapped (the nodes were set up anew) and the plan has `auto_bootstrap: true`, the deployer bootstraps the cluster with the stored token, so the token stays the same.
 
 If the cluster was bootstrapped with another token, the run stops. Put the management token of the cluster into the file (see "State of an earlier cluster" in [How apply works](how-apply-works.md)).
 
-If the cluster was bootstrapped earlier but the token file is missing, `apply` cannot bootstrap a second time. It warns and skips the tasks that need the token: the link CA of region links, ACL policies, node pools, namespaces, secrets, node scaling Variables, the Rigger stack and GitOps bindings.
+If the cluster was bootstrapped earlier but the token file is missing, `apply` cannot bootstrap a second time. It warns and skips the tasks that need the token: the link CA of region links, the autopilot configuration, ACL policies, node pools, namespaces, secrets, node scaling Variables, the Rigger stack, GitOps bindings and the workbook.
 
 ## Secrets in the plan
 
@@ -258,6 +258,9 @@ These keys accept encrypted values:
 - `programs[].auth.password`
 - `scripts[].env` values
 - `security.gossip_encryption_key`
+- `host_packages.dnf.repositories[].auth.password`
+- The items of `secrets.bootstrap[]`
+- The secrets and the `values` of the GitOps bindings, and the `url` of a notification
 
 If the deployer cannot decrypt an encrypted value, that is an error. It never sends the encrypted value as it is.
 
@@ -283,7 +286,7 @@ If there is a master key, the deployer also stores its own secrets encrypted:
 - The management token, and the bootstrap secret that it keeps before the token.
 - The list of installed nodes.
 - The generated values and NKey seeds.
-- The key of the generated CA.
+- The key of the generated CA, and the key of the generated [libvirt CA](#the-libvirt-ca-per-region).
 - The key of the link root of region links.
 
 If a master key appears later, the next `apply` encrypts the secrets that are still in plain text in place, and it reports each as "encrypted with the master key". Commands that change nothing, such as `plan`, leave them as they are.
@@ -312,7 +315,7 @@ The deployer logs in to the nodes with a private key, with a key in an SSH agent
 | Mode | Behavior |
 | --- | --- |
 | `tofu` (default) | The deployer stores the key that it sees on the first connection in `.norca-deployer/known_hosts`. A changed key is an error |
-| `strict` | The key must already be in `known_hosts_file` |
+| `strict` | The key must already be in `known_hosts_file` or in `.norca-deployer/known_hosts`. So the keys that `tofu` recorded earlier stay trusted |
 | `off` | No check. Use it only in a lab |
 
 If the known hosts files have keys of the node, the deployer asks the node only for those key types. So a file with only the `ssh-ed25519` line of the node (from `ssh-keyscan -t ed25519` or a first OpenSSH login) works, although the node also has an ECDSA key. The deployer refuses a key marked `@revoked` as revoked.
@@ -336,7 +339,7 @@ The deployer cannot find these mistakes:
 - The port leads to a machine that no known hosts file has, or whose keys in the files are out of date.
 - The files know the other machine only through a `@cert-authority` line.
 
-With `strict` and a `known_hosts_file` that has the keys of the nodes, each of them is an error.
+With `strict` and a `known_hosts_file` that has the keys of the nodes, each of them is an error. This is not so for a key that an earlier run with `tofu` recorded. If you change a plan from `tofu` to `strict`, delete `.norca-deployer/known_hosts` first.
 
 If two addresses do lead to one machine, add its key for the second address to the `known_hosts_file`.
 
@@ -346,12 +349,15 @@ The deployer stores the key of a node under its address, without the name of the
 
 ## Files
 
-### Files on the machine of the operator
+The modes in this list protect the files on Linux and macOS. On Windows they have no effect, and a file takes the rights of its directory. So keep the plan and its state in a directory that only you can open, and use a master key.
 
 - `init` writes the plan with mode 0600. It overwrites an existing file only with `--force`.
 - `secret create-key` never overwrites an existing key, because this key decrypts your existing secrets. Do not lose the key. Without it, nobody can read the encrypted CA key and the encrypted link root key.
 - `ca_dir` of `security.region_links` has `link-root.pem` (mode 0644, public) and `link-root.key` (mode 0600). If there is a master key, the key file is encrypted with it. During a rotation it also has `link-root-next.pem` and `link-root-next.key` (with the same modes) and `link-rotation.json` (mode 0644). Only a rotation replaces the root. When a master key exists, the deployer encrypts a key that is in the clear.
-- The key files of `pki issue-intermediate` and `pki issue-node-ca` (`certs/*-ca-key.pem`, mode 0600) are plain text, because the operator or the PKI that uses them needs the key itself.
+- These key files are always plain text (mode 0600), also if there is a master key, because the one who uses them needs the key itself:
+  - `certs/<name>-ca-key.pem` of `pki issue-intermediate`.
+  - `certs/node-ca-<region>-key.pem` of `pki issue-node-ca`.
+  - `certs/client-pool-key.pem` and `certs/cli-key.pem`, the keys of the client certificates that `apply` issues.
 
 ### Files on the nodes
 

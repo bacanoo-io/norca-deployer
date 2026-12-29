@@ -98,7 +98,7 @@ Each key that the entry sets under `connection` counts. The others stay as they 
 
 `ssh_certificate_path` alone is a new certificate for the stored key. `become: false` alone does not switch off a stored `become`, and `ssh_agent: false` alone does not switch off a stored `ssh_agent`.
 
-A node can be missing from the list, because it was installed before the list existed or from another state directory. For such a node, write `role` (`master` or `client`), `hostname` and the connection settings into the entry, as in an inventory entry.
+A node can be missing from the list, because it was installed before the list existed or from another state directory. For such a node, write `role` (`master` or `client`), `host`, `hostname` and the connection settings into the entry, as in an inventory entry.
 
 ### A node behind a bastion
 
@@ -127,13 +127,18 @@ In these cases, `apply` stops and nothing is changed:
 
 ### The order of the removal
 
-The removal runs in the post-cluster stage of the `apply`, after the remaining nodes were rolled out and after the ACL bootstrap. With ACLs, it needs the management token. Clients go first, then servers one at a time.
+The removal runs in the post-cluster stage of the `apply`, after the remaining nodes were rolled out and after the ACL bootstrap. With ACLs, it needs the management token. Clients go first, then servers one at a time. `apply --limit` removes no node.
 
 The deployer connects to the leaving node before it changes anything for it. `norca-deployer plan` connects to it too, and it says before the `apply` whether the node answers and [what goes from the machine](how-apply-works.md#nodes-that-leave).
 
-If a node cannot be reached, or if its uninstall fails, the `apply` fails. The node is not purged or removed from Raft, it stays in the list of installed nodes, and the next `apply` tries again.
+If a node cannot be reached, or if its uninstall fails, the `apply` fails. The node stays in the list of installed nodes, and the next `apply` tries again. A node that cannot be reached is not changed. If the uninstall fails, a client is not purged, but a server left Raft already.
 
-After the removal, the entries can stay in the plan. A later `apply` reports them as decommissioned earlier and does nothing.
+After the removal, an entry without a login of its own can stay in the plan. A later `apply` reports it as decommissioned earlier and does nothing.
+
+If an entry has a login of its own, remove it from the plan before the next `apply`. An entry has one if its `connection` sets `mode: local`, `ssh_user`, an SSH key, `ssh_agent`, a password or `ssh_certificate_path`. This is also so for an entry that you moved from `masters` or `clients` with its `connection`. If such an entry stays in the plan, this happens:
+
+- Without `role`, the next `apply` stops before it changes anything. The node is removed already, so remove the entry, and do not set `role`.
+- With `role`, each `apply` connects to the machine again and uninstalls Norca from it. With `purge_data`, it also deletes the data, log and application directories again. The deployer does not look to which cluster the machine belongs, so it also does this if the machine is a node of another cluster by now. If the machine is gone, the `apply` fails.
 
 ### Removing a client
 
@@ -141,7 +146,7 @@ A client leaves in these steps:
 
 1. `apply` drains the node (`/v1/node/<id>/drain`) with `drain_deadline`. Its allocations are rescheduled on the other clients. Whatever still runs at the deadline is stopped.
 2. The drained allocations are garbage-collected on the client (`/v1/client/gc`). This also removes their networks (the pause containers of bridge mode).
-3. `apply` stops the agent and uninstalls Norca. If Docker containers of Norca allocations are still there, for example because the node could not be reached, `apply` removes them.
+3. `apply` stops the agent and uninstalls Norca. If Docker containers of Norca allocations are still there on a Linux node, for example because the garbage collection could not reach the client, `apply` removes them.
 4. `apply` purges the node from the cluster (`/v1/node/<id>/purge`).
 
 ### Removing a server
@@ -155,7 +160,7 @@ Several servers can leave in one `apply`. They leave one after the other.
 A server leaves in these steps:
 
 1. Before the post-cluster stage, `apply` already restarted the remaining servers one at a time, without the leaving server in their configuration and under the checks of the rolling restart.
-2. Before `apply` touches the leaving server, it asks the leader about the other voting servers (`/v1/operator/autopilot/health`). It waits up to `upgrade.health_timeout` seconds until every one of them is healthy, or until the healthy ones keep a majority of the configuration while the leaving server restarts. If this does not happen in that time, the `apply` stops and the leaving server is left as it is.
+2. Before `apply` touches the leaving server, it asks the leader about the other voting servers (`/v1/operator/autopilot/health`). It waits up to `upgrade.health_timeout` seconds until every one of them is healthy, or until the healthy ones keep a majority of the configuration while the leaving server restarts. If this does not happen in that time, the `apply` stops and the leaving server is left as it is. For a server without a vote (see [Server roles](server-roles.md)), `apply` does not wait for the others.
 3. The leaving server leaves Raft while it still runs, so that the remaining servers keep their quorum. For this, `apply` does the following:
    - It adds `leave_on_interrupt = true` to the `norca.hcl` of the server.
    - It restarts the agent, because Norca does not reload this setting, and waits until the agent is healthy and sees a leader.
@@ -180,10 +185,10 @@ Otherwise `apply` does not stop the server, and the `apply` fails. Then do the f
 The uninstall removes these things from a node:
 
 - The [programs](host-packages-and-scripts.md#programs) of the deployer, with and without `purge_data`.
-- On Linux, the service, `norca.hcl`, the TLS files, the binary and `/var/lib/norca-deployer`.
+- On Linux, the service, `norca.hcl`, the TLS files, the binary, what the deployer added for [libvirt](libvirt.md), and `/var/lib/norca-deployer`.
 - On Windows, the service, the binary, the configuration, the TLS files and `C:\ProgramData\norca-deployer`.
 
-With `purge_data`, the uninstall also deletes the data directory, the log directory and the application directory. Before it deletes the data directory, it unmounts the allocation mounts.
+With `purge_data`, the uninstall also deletes the data directory, the log directory and the application directory. On Linux, it unmounts the allocation mounts before it deletes the data directory.
 
 On Linux, the uninstall also kills what the agent leaves running when it stops, because the service keeps the task executors and log plugins over a restart of the agent. With cgroup v2, it also kills what still runs in the cgroups of the tasks of the agent.
 
@@ -195,7 +200,7 @@ Host packages, CNI plugins, sysctl and firewall settings are left in place. With
 
 Do not use `unreachable: true` for a machine that may come back. If it comes back, its agent joins the cluster again.
 
-If a machine is gone for good, because it was deleted or its disk was wiped, set `unreachable: true` in its entry:
+If a machine is gone for good, because it was deleted or its disk was wiped, set `unreachable: true` in its entry, and take `purge_data` out of it:
 
 ```yaml
 inventory:
@@ -211,7 +216,7 @@ inventory:
 
 ## Replacing a node
 
-To replace a machine under the same name, decommission the old node in one `apply`, and add the new machine in the next one. To change the role of a node, do the same: decommission it, and then add it with the new role.
+To replace a machine under the same name, decommission the old node in one `apply`. For the next one, remove its entry from `inventory.decommission` and add the new machine. The deployer refuses a plan in which both have the same name or address. To change the role of a node, do the same: decommission it, and then add it with the new role.
 
 ### Replacing servers
 
@@ -227,11 +232,11 @@ Add the new servers first, and then remove the old ones:
 A rename is not a removal. To rename a node, use two applies:
 
 1. Take the node out of `masters`/`clients`, list its old name under `inventory.decommission`, and run `apply`. This uninstalls Norca from the node.
-2. Add the node under the new name, and run `apply` again.
+2. Remove the entry of the old name, add the node under the new name, and run `apply` again.
 
 The deployer refuses two other ways:
 
 - The `hostname` of an installed node changes in the plan while its host stays. `apply` stops before anything changes and names the node as renamed.
 - The host of a decommission entry is the host of a node of the plan. Without this check, the decommission uninstalls Norca from the node that runs under the new name.
 
-An entry with `unreachable: true` is not refused, because it uninstalls nothing and takes the old node out of the cluster by its name. So you can decommission a machine that is gone for good after a new node got its address.
+An entry with `unreachable: true` that has only the `hostname` is not refused, because it uninstalls nothing and takes the old node out of the cluster by its name. So you can decommission a machine that is gone for good after a new node got its address.

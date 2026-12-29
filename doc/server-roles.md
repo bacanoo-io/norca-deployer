@@ -20,7 +20,7 @@ A standby can get a vote only when the cluster has a target number of voters. Se
 
 | Key | Norca's default | Description |
 | --- | --- | --- |
-| `target_voters` | (none) | The number of voters that autopilot keeps: `1`, `3`, `5` or `7`. To keep it, autopilot promotes a standby. The number is usually the number of masters with the role `voter`. Without it, a standby never gets a vote |
+| `target_voters` | (none) | The number of voters that autopilot keeps: `1`, `3`, `5` or `7`. To keep it, autopilot promotes a standby. The number is usually the number of masters with the role `voter`. If the cluster has no target, a standby never gets a vote |
 | `standby_failover_after` | `1m` | How long a voter is unhealthy before a standby takes its vote |
 | `standby_cooldown` | `5m` | The shortest time between two changes of the vote of a standby |
 
@@ -40,7 +40,7 @@ The deployer checks these rules:
 
 The deployer does not see a [GitOps](gitops.md) binding or a release in another place that owns the autopilot configuration. If there is one, leave the section out of the plan.
 
-If you leave the key out of the plan, the cluster does not change. To remove the target from a running cluster, so that no standby is promoted any more, run `norca operator autopilot set-config -target-voters 0`.
+If you leave the key out of the plan, the cluster does not change. To remove the target from a running cluster, so that no standby is promoted anymore, run `norca operator autopilot set-config -target-voters 0`.
 
 ## Example: three voters, a standby and an observer
 

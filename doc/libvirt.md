@@ -50,7 +50,7 @@ libvirt:
 | `rbd` | `false` | The RBD storage backend of libvirt and the RBD block driver of QEMU. Needs `daemon` |
 | `development` | `false` | The libvirt headers |
 | `enable_crb` | `false` | On the RHEL family, enable the CRB repository before the install, because `libvirt-devel` comes from there. Needs `development` |
-| `disable_guests_service` | `true` | Disable the `libvirt-guests` service. This service suspends or shuts down the running VMs when the VM host shuts down, and resumes them at boot. Norca rescheduled the allocations elsewhere by then, so the same VM would run twice |
+| `disable_guests_service` | `true` | Disable the `libvirt-guests` service. This service suspends or shuts down the running VMs when the VM host shuts down, and resumes them at boot. Norca rescheduled the allocations elsewhere by then, so the same VM would run twice. The deployer does not stop a service that runs, because the stop itself suspends or shuts down the VMs |
 | `migration.enabled` | `false` | Live migration: the TLS listener, the certificates, the keys of the QEMU configuration and the firewall rules. Needs `daemon` |
 | `migration.interface` | the cluster address | The interface whose first IPv4 address carries the migration traffic |
 | `migration.port_min`, `migration.port_max` | `49152`, `49215` | The ports that QEMU takes for incoming migrations (1024-65535) |
@@ -115,7 +115,7 @@ The block supports these systems on amd64: Debian 12 and newer, Ubuntu 22.04 and
 
 The deployer refuses these nodes before anything changes:
 
-- Debian 11 and Ubuntu 20.04 (`Debian 11 is not supported for libvirt: it needs Debian 12 or newer`, `Ubuntu 20.04 is not supported for libvirt: it needs Ubuntu 22.04 or newer`).
+- A system with an older version than the ones above, for example Debian 11 and Ubuntu 20.04 (`Debian 11 is not supported for libvirt: it needs Debian 12 or newer`, `Ubuntu 20.04 is not supported for libvirt: it needs Ubuntu 22.04 or newer`).
 - A family or init system other than Debian or RHEL with systemd and Alpine with OpenRC (`libvirt: <family>/<init> is not supported`).
 - An architecture other than amd64 and arm64.
 - A node without a package manager.
@@ -243,13 +243,13 @@ The deployer writes the address to these places:
 - The certificate of the VM host: an IP SAN, with the names and addresses of the VM host and `127.0.0.1`.
 - The firewall of the peers: the other VM hosts allow the address, as a /32 (or /128), on port 16514 and on the migration ports. With `migration.cidrs`, the sources are those CIDRs instead.
 
-The deployer resolves all addresses once, before it prepares any node. So a node that is prepared early has the certificate names and firewall sources of the peers that are prepared later.
+The deployer resolves all addresses once, before it prepares any node. So the firewall of a node that is prepared early already allows the peers that are prepared later.
 
 If the apply cannot reach a VM host, this VM host keeps its allowance on the peers. The allowance has its address from the plan or from the last `apply`, or the last address that the records of the peers name (`libvirt: <host> not reached; its plan address <address> is kept in the peers' migration rules`).
 
 ### Migration addresses that apply refuses
 
-The address must be on the node, and `apply` checks it before it changes anything. The errors are:
+The address must be on the node. `apply` checks this for `migration_address` and for the interfaces, before it changes anything. It does not check `cluster_address` and `host`. So if the node itself does not have the address with which the others reach it, for example behind a NAT, set `migration_address` or an interface. The errors are:
 
 - The address is not on the node: `node [<host>]: libvirt migration_address <address> is not an address of the node (nothing was changed)`.
 - The interface of `migration_interface` or `migration.interface` has no IPv4 address on the node: `node [<host>]: libvirt migration interface <interface> has no IPv4 address (nothing was changed)`.
@@ -282,8 +282,8 @@ Each VM host has one certificate, for server and client authentication. The daem
 | Field | Value |
 | --- | --- |
 | Subject | `CN=<hostname, else host>, OU=libvirt-<region>, O=<metadata.name>` |
-| DNS names | the `hostname` of the node, `localhost` |
-| IP addresses | `host`, the address in the cluster, the migration address, `127.0.0.1` |
+| DNS names | the `hostname` of the node, `localhost`, and also `host` and the address in the cluster if they are names |
+| IP addresses | `host` and the address in the cluster if they are IP addresses, the migration address, `127.0.0.1` |
 | Validity | 3 years, but never beyond the end of the CA |
 
 The deployer issues the certificate again in these cases:
@@ -298,7 +298,7 @@ Otherwise, the deployer keeps the certificate, and a second apply writes nothing
 
 ### Which clients a VM host accepts
 
-`tls_allowed_dn_list` limits the clients to the VM hosts of the region. It has one entry: `["O=<metadata.name>,OU=libvirt-<region>,CN=*"]`. The RDNs are in the order of the encoding of the certificate, because libvirt compares them in that order. The log of libvirt shows the peer in that way, for example `Peer DN is O=lab-libvirt,OU=libvirt-r1,CN=nt-r1-dc2` (Debian 12, libvirt 9.0.0, GnuTLS 3.7.9). libvirt refuses the same DN in the order of RFC 4514 (`CN=*,OU=...,O=...`), and Rocky 9 showed the same.
+`tls_allowed_dn_list` limits the clients to the VM hosts of the region. It has one entry: `["O=<metadata.name>,OU=libvirt-<region>,CN=*"]`. The RDNs are in the order of the encoding of the certificate, because libvirt compares them in that order. The log of libvirt shows the peer in that way, for example `Peer DN is O=norca-prod,OU=libvirt-eu-central,CN=vm-01` (Debian 12, libvirt 9.0.0, GnuTLS 3.7.9). libvirt refuses the same DN in the order of RFC 4514 (`CN=*,OU=...,O=...`), and Rocky 9 showed the same.
 
 If a VM host was set up when the list had two entries, the next apply gives it the single entry, because the deployer recognizes its own earlier line.
 
@@ -334,7 +334,7 @@ libvirt has no drop-in directory for its configuration. So the deployer manages 
 
 `apply` checks every node first. If it refuses one node, nothing is changed on any node. It refuses a node in these cases:
 
-- A TLS file is not the deployer's. A target path of the TLS files exists, the record does not name it, and it is not what the deployer would write: `node [<host>]: <path> exists and was not written by norca-deployer; move it away or remove it (nothing was changed)`. But the deployer adopts a CA copy that holds the CA of the region, and a certificate and key that belong to the CA of the region and to this node. It keeps them as they are, and it never deletes the adopted CA copies later.
+- A TLS file is not the deployer's. A target path of the TLS files exists, the record does not name it, and it is not what the deployer would write: `node [<host>]: <path> exists and was not written by norca-deployer; move it away or remove it (nothing was changed)`. But the deployer adopts a CA copy that holds the CA of the region, and it never deletes it later. It also takes over a certificate and key that belong to the CA of the region and to this node. In the cases of [Host certificates](#host-certificates), it issues them again. The removal deletes them.
 - Another program uses port 16514: `port 16514 is in use by another program (<program>)`. The TLS socket unit of the node's own libvirt is no conflict.
 - A systemd `libvirtd` runs with `--listen`, which cannot be combined with socket activation: `node [<host>]: libvirtd runs with --listen (<file>); remove it so <tls unit> can take over, then apply again (nothing was changed)`. The token can be in the `ExecStart` of the unit, or in the `LIBVIRTD_ARGS` that ExecStart passes, set by `Environment=` or by an `EnvironmentFile=` of the unit and its drop-ins. A comment after the value does not count.
 - A configuration key has a third value or is a duplicate (above).
@@ -353,7 +353,7 @@ But the deployer never restarts a daemon during a migration. Before the restart,
 
 The step does not ask a defined domain that does not run, such as a template or the copy that a migration leaves on its source. Such a domain never defers the restart. An active domain that cannot be asked counts as busy, unless it shut off meanwhile.
 
-If a migration runs, the step defers the restart. It first writes the marker `/var/lib/norca-deployer/libvirt-restart-pending`, then warns, and goes on with the files that are already in place: `libvirt: a migration runs (<domains>): the restart of <units> is deferred to the next apply`.
+If a domain is busy, the step defers the restart. It first writes the marker `/var/lib/norca-deployer/libvirt-restart-pending`, then warns, and goes on with the files that are already in place: `libvirt: a migration runs (<domains>): the restart of <units> is deferred to the next apply`. For another job, for example a backup, the message is the same.
 
 If the step cannot tell whether a migration runs, it also defers the restart: `libvirt: cannot determine whether a migration runs: the restart of <units> is deferred to the next apply`. This is so if virsh does not answer and a daemon is active, or if the check ran out of its 60 seconds.
 
@@ -409,7 +409,7 @@ TLS needs a CA, a certificate for each VM host, and a rotation in which the depl
   - `libvirt.migration.interface: "<name>" is not an interface name`.
   - `libvirt.migration.cidrs: "<value>" is not a CIDR or address`.
   - `libvirt.migration: ca_cert_path and ca_key_path go together`.
-  - The ports: `port_min` and `port_max` must be between 1024 and 65535, and `port_min` must not be above `port_max`. The range must not overlap the dynamic ports (`network.dynamic_ports`) or a Norca port (`http`, `rpc`, `serf`, `bus`, `bus_cluster`, and `bus_leafnode` if `bus.leafnodes` is on).
+  - The ports: `port_min` and `port_max` must be between 1024 and 65535, and `port_min` must not be above `port_max`. The range must not overlap the dynamic ports (`network.dynamic_ports`) or a Norca port (`http`, `rpc`, `serf`, `bus`, `bus_cluster`, `alloc_migrate`, and `bus_leafnode` if `bus.leafnodes` is on).
 - The `libvirt` block of a node:
   - `node <host> has libvirt settings but libvirt does not select it`.
   - `node <host>: set migration_interface or migration_address, not both`.
@@ -446,7 +446,7 @@ The order on each node is this ([Host packages and scripts](host-packages-and-sc
 6. Tuning, directories, the Norca binary, CNI, certificates, `norca.hcl`, the firewall with the libvirt rules, and the service.
 7. The `post_install` scripts.
 
-After every node is prepared, the deployer reads the versions of libvirt and QEMU of the selected nodes. If they differ, it warns: `libvirt/QEMU versions differ between the VM hosts (<host>: libvirt <x.y>, QEMU <x.y>; ...): live migration from a newer QEMU to an older one can fail`.
+With migration, the deployer reads the versions of libvirt and QEMU in the libvirt step of each node. After all nodes are prepared, it compares them. If they differ, it warns: `libvirt/QEMU versions differ between the VM hosts (<host>: libvirt <x.y>, QEMU <x.y>; ...): live migration from a newer QEMU to an older one can fail`.
 
 A second apply with the same plan changes nothing on the VM hosts. It installs no package (it does not touch an installed package of the table), writes no file, edits no key, changes no unit, keeps the certificates, restarts nothing, and leaves the firewall as it is. If somebody disabled a unit, deleted a certificate, or changed a key back to the old value of the deployer by hand, the next apply puts it back and reports it.
 
@@ -477,7 +477,7 @@ The deployer does not uninstall libvirt, because this would kill the VMs that ru
 
 A node that is decommissioned gets the same removal before the deployer deletes `/var/lib/norca-deployer`, because the record is there.
 
-If domains run on the node, the deployer keeps the files and only disables the TLS unit. It prints what to do and in which order: `libvirt: domains are running on <host> (or virsh did not answer); after they are stopped or migrated, stop <units>, restart <daemons>, then remove these files: <files>`.
+The deployer always puts its lines in the configuration files back, by the same rules as above. If domains run on the node, it keeps the TLS files and only disables the TLS unit. It prints what to do and in which order: `libvirt: domains are running on <host> (or virsh did not answer); after they are stopped or migrated, stop <units>, restart <daemons>, then remove these files: <files>`.
 
 If no domains run, it stops the listener, deletes the files and restarts the daemons that run.
 

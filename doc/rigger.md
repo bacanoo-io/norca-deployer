@@ -153,7 +153,7 @@ Rigger itself decides what is unchanged. It compares the digest of each release 
 
 If ACLs are enabled and there is no management token, the deployer skips the stack with a warning.
 
-If the first server runs on Windows, the deployer refuses the stack, because the stack goes through the CLI of the first server, as the stacks of GitOps bindings do.
+If the first server runs on Windows, the deployer cannot apply the stack, because the stack goes through the CLI of the first server, as the stacks of GitOps bindings do. `apply` then stops with an error in the post-cluster stage, after the nodes are done. `validate` does not find this fault. Put a Linux server first in `inventory.masters`.
 
 ### Taking over releases and objects
 
@@ -257,7 +257,7 @@ The stack must have a directory of its own. All files of this directory go to th
 
 The modules of the stack can be in its directory (`source = "./modules/api"`) or beside it (`source = "../modules/api"`). The deployer packs the stack from the root of the Git checkout that holds the plan. If the plan is in no checkout, the root is the directory of the plan. A module source can lead anywhere inside that root, but never out of it. The package gets only the files of the stack and the modules and parts that the stack uses, and not the rest of the root.
 
-If there is a link on the way to `stack_dir` (a symbolic link, or a junction on Windows), the deployer follows it, and the root is taken where the link leads. Inside the root, no link leads a read out of the root. If `stack_dir` is outside the root, the deployer packs the stack from its own directory only.
+If there is a link on the way to `stack_dir` (a symbolic link, or a junction on Windows), the deployer follows it. The root stays the one of the plan. If the link leads out of this root, also into another Git checkout, the deployer packs the stack from its own directory only, and a source such as `../modules/api` is an error. The same is true for a `stack_dir` outside the root without a link. Inside the root, no link leads a read out of the root.
 
 ## Notes
 
@@ -265,7 +265,7 @@ If there is a link on the way to `stack_dir` (a symbolic link, or a junction on 
 - The modules are fetched on the machine of the operator, so this machine must reach the sources of the stack (Git, OCI, the registries that the stack names). The servers fetch nothing for the stack. The deployer keeps the modules in `.norca-deployer/cache/rigger/`. If you delete this directory, the next apply fetches them again.
 - A stack in a directory (`stack_dir`) uses its own `rigger.lock.hcl`. Run `rigger stack sync` (or `norca rigger stack sync`) in the directory and commit the lock file before `apply`. A module that is not in the lock file stops the apply.
 - `vars` are texts, and the deployer reads them as `norca rigger` reads a `--var`. For a variable of the type `string`, `number` or `bool`, the value is the text itself, and the servers convert it. For another type (`list(string)`, `map(number)`, an object), the text is an HCL expression (`'["a", "b"]'`).
-- The deployer takes the values of a sensitive variable out of the outputs that it shows.
+- The deployer takes the value of a sensitive variable out of the outputs that it shows, but only if the value is a text of at least 4 characters. A list, an object, or a number from a file of `values` stays in the output. So mark an output that can hold a secret as sensitive in the stack. Such an output is not shown at all.
 - `RIGGER_VAR_<name>` of the machine of the operator does not reach the stack. The values of the stack are those of `values`, `pass_nodes` and `vars`. The deployer takes only the credentials of the sources from the environment, as "The sources and their credentials" on this page describes.
 - `rigger.run_on`, `rigger.mode` and `rigger.binary` are not keys of the plan, because the servers evaluate every stack. The deployer refuses a plan that has one of them, and the error names the key.
 - The deployer does not run `stack destroy`. If you remove the `rigger` section, the releases stay in place.

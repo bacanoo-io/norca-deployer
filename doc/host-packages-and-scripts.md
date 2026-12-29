@@ -105,7 +105,7 @@ For a flat repository, write `suite: "./"` without `components`.
 
 Write credentials only in `auth`. The password can be an `!enc:` secret. The deployer refuses credentials in the URI, because every user of the node can read the source files. Credentials need an `https` repository: `validate` refuses `auth` with an `http` URI, because basic auth travels in clear text there.
 
-If the plan does not give a repository to a node any more, the deployer deletes the files of this repository from the node: the `norca-*` sources, keyrings, pins and credentials. It does so also when the node gets nothing else from `host_packages`.
+If the plan does not give a repository to a node anymore, the deployer deletes the files of this repository from the node: the `norca-*` sources, keyrings, pins and credentials. It does so also when the node gets nothing else from `host_packages`.
 
 ## Packages
 
@@ -128,7 +128,7 @@ The deployer installs with `apt-get install -y --no-install-recommends --allow-c
 
 A package with a `version` (or a local `.deb`) ends at that version, also when the node has a newer one. A node can have a newer version because of an upgrade by hand or by unattended-upgrades, or because the plan has a lower version than before. The install then adds `--allow-downgrades`. As with apk, the version of the plan wins.
 
-`hold: true` holds the package. If the plan does not ask for the hold any more, the deployer releases it. A held package without a `version` is installed once and then stays at its version, as with apk. To change the version with the plan, give the package a `version`.
+`hold: true` holds the package. If the plan does not ask for the hold anymore, the deployer releases it. A held package without a `version` is installed once and then stays at its version, as with apk. To change the version with the plan, give the package a `version`.
 
 `update_cache` (default `true`) runs `apt-get update` first. With `update_cache: false`, it runs only when the files of a repository changed, so that a new repository is indexed. It runs again on the next apply until an update has read these files, so a failed update is tried again. The deployer keeps a digest for this in `/var/lib/norca-deployer/apt-index/`.
 
@@ -178,7 +178,7 @@ Write credentials only in `auth`. The password can be an `!enc:` secret, and it 
 
 If the key or the file of a repository changed, `dnf makecache --repo=norca-<name>` reads its metadata, so a wrong URL or key fails at that step. The command runs again on the next apply until it has read the metadata, so a failed read is tried again. The deployer keeps a digest for this in `/var/lib/norca-deployer/dnf-index/`.
 
-If the plan does not give a repository to a node any more, the deployer deletes its files from the node (`norca-*.repo` and the key), so a dropped repository does not stay enabled. It does so also when the node gets nothing else from `host_packages`.
+If the plan does not give a repository to a node anymore, the deployer deletes its files from the node (`norca-*.repo` and the key), so a dropped repository does not stay enabled. It does so also when the node gets nothing else from `host_packages`.
 
 ## dnf packages
 
@@ -204,7 +204,7 @@ A package with a `version` (or a local `.rpm`) ends at that version, also when t
 
 A package without a version is installed once. The deployer names it to `dnf install` only when it is missing, because dnf 4 upgrades an installed package that an install names. `apt-get install` does the same, but dnf5 does not. So such a package stays at the version that it was installed with. To change the version with the plan, pin a `version`.
 
-`hold: true` adds a versionlock entry for the installed version. If the plan does not ask for the hold any more, the deployer removes the entry. If a held package gets another version in the plan, the deployer releases it for the install and holds it again afterwards. If a package is held, a step before the holds installs the versionlock command. On dnf 4 (RHEL 9 and 10) this is the plugin `python3-dnf-plugin-versionlock`. dnf5 has its own versionlock, so the step normally installs nothing there. If the command is missing, the step installs `dnf5-command(versionlock)`.
+`hold: true` adds a versionlock entry for the installed version. If the plan does not ask for the hold anymore, the deployer removes the entry. If a held package gets another version in the plan, the deployer releases it for the install and holds it again afterwards. If a package is held, a step before the holds installs the versionlock command. On dnf 4 (RHEL 9 and 10) this is the plugin `python3-dnf-plugin-versionlock`. dnf5 has its own versionlock, so the step normally installs nothing there. If the command is missing, the step installs `dnf5-command(versionlock)`.
 
 Before every dnf call, the deployer waits until no other `dnf`, `yum` or `rpm` process runs, but at most as long as `lock_timeout` says (default 300 s). If one still runs after that time, the node fails. The deployer does this wait itself, because dnf 4 waits for its own lock without an end, and dnf and rpm stop at once on the lock of the rpm database.
 
@@ -268,7 +268,7 @@ If a key or the repositories file changed, `apk update` reads the indexes, so a 
 
 ### Repositories that the plan dropped
 
-The deployer writes the repositories file whole, so a dropped repository is not in it any more. For the keys, the deployer keeps a record of those that it installed (`/var/lib/norca-deployer/apk-keys`). If the plan does not give a repository to a node any more, the deployer deletes its key, unless a package owns the key. So the keys of Alpine stay. This happens also when the node gets nothing else from `host_packages`.
+The deployer writes the repositories file whole, so a dropped repository is not in it anymore. For the keys, the deployer keeps a record of those that it installed (`/var/lib/norca-deployer/apk-keys`). If the plan does not give a repository to a node anymore, the deployer deletes its key, unless a package owns the key. So the keys of Alpine stay. This happens also when the node gets nothing else from `host_packages`.
 
 A package of a tagged repository that the plan dropped stays in `/etc/apk/world` as `name@norca-<name>`. apk refuses every change while a tag of this file has no repository, so the node stops with a message that names the tag. Keep the repository, or remove its packages (`apk del`) first.
 
@@ -358,11 +358,11 @@ The deployer copies a program to a node only when its digest there differs. It c
 
 The deployer does not start a program, but a `post_packages` script can set up a service with it. Name the program in `programs` of the script. Without that, the script does not run for a new version, and the service goes on with the old one. This works in every phase, for example to stop a service in `pre_install`.
 
-If a node does not get the program any more, the scripts that name it run once more there. So they must expect that the file is missing.
+If a node does not get the program anymore, the scripts that name it run once more there. So they must expect that the file is missing.
 
 ### Removal of programs
 
-The deployer keeps a record of its programs on each node: `/var/lib/norca-deployer/programs.json`, or on Windows `C:\ProgramData\norca-deployer\programs.json`. It deletes a program that the node does not get any more, also after a change of `programs_dir`. When the node is decommissioned, it deletes all of them. If the deployer made the directory and it is empty, the directory goes with the last program.
+The deployer keeps a record of its programs on each node: `/var/lib/norca-deployer/programs.json`, or on Windows `C:\ProgramData\norca-deployer\programs.json`. It deletes a program that the node does not get anymore, also after a change of `programs_dir`. When the node is decommissioned, it deletes all of them. If the deployer made the directory and it is empty, the directory goes with the last program.
 
 If somebody other than root can change the directory by then, nothing is deleted and the node stops. The error names the directory. Another `programs_dir` does not help until the rights of the directory are right again.
 
@@ -419,7 +419,7 @@ The deployer writes the environment variables to a private file, which the scrip
 
 After a successful run, the deployer stores a SHA-256 of the script, its environment and the digests of its `programs`. The file is `/var/lib/norca-deployer/scripts/<name>.sha256`, or on Windows `C:\ProgramData\norca-deployer\scripts\<name>.sha256`. The script runs again only when one of these changed, or with `always: true`. Write your scripts so that a second run is harmless anyway.
 
-`programs` names [programs](#programs) of the plan that the script works with. The script then runs again when one of them has a new version on the node, or is not there any more.
+`programs` names [programs](#programs) of the plan that the script works with. The script then runs again when one of them has a new version on the node, or is not there anymore.
 
 ## Validation
 

@@ -25,7 +25,8 @@ The deployer supports Windows nodes as clients, typically for native `.exe` work
 | Host packages | There is no package manager, so none of the blocks of `host_packages` applies. The deployer skips a selection for the node with a warning |
 | Programs | `<name>.exe` in `C:\norca-programs`, which gets an access list of its own. See [Programs](#programs) |
 | Scripts | They run in Windows PowerShell 5.1 (`interpreter: powershell`, the default on Windows nodes). `bash` and `sh` scripts are skipped without a warning. See [Scripts](#scripts) |
-| [GitOps](gitops.md) bindings on `apply` | They do not run when the first server runs Windows: `apply` fails. `gitops run` works |
+| [Rigger](rigger.md) stack on `apply` | It is not applied when the first server runs Windows: `apply` fails. Put a Linux server first |
+| [Workbook](workbook.md) on `apply` | It is not applied when the first server runs Windows: `apply` fails. `workbook apply` works |
 | CNI plugins | They are not installed |
 | `release.source: host-package` | Not possible. `validate` refuses it |
 
@@ -111,7 +112,7 @@ If you give the service another account, run `apply` before you restart the serv
 Before the directories get their rights, the deployer tests who owns them and who can change them:
 
 - Every directory above the directories of Norca must belong to an administrator, SYSTEM or TrustedInstaller. If anybody else has the right to rename or delete what is in it, the test fails.
-- The directories of Norca in the table, and all files in them, must belong to an administrator or SYSTEM. In `data_dir` and `log_dir`, they can belong to the account of the service too. If anybody else has the right to change a file, the test fails.
+- The directories of Norca in the table must belong to an administrator or SYSTEM, and so must all files in them. In `data_dir`, the deployer tests only the files in `server`, `client` and `plugins`. In `data_dir` and `log_dir`, they can belong to the account of the service too. If anybody else has the right to change a file, the test fails.
 - A file whose rights the deployer cannot read does not pass the test.
 
 If a test fails, the node stops, and the error names the file. See [the owner of the files](#the-owner-of-the-files).
@@ -154,7 +155,7 @@ We recommend that you give a volume a directory of its own elsewhere. If the dep
 
 `validate` refuses a Windows node in these cases:
 
-- `config_dir`, `tls_dir`, `data_dir` or `log_dir` is the root of a drive, a directory of the system (`C:\ProgramData`, `C:\Program Files`, `C:\Users`) or anywhere in `C:\Windows`.
+- `config_dir`, `tls_dir`, `data_dir` or `log_dir` is the root of a drive, a directory of the system (`C:\ProgramData`, `C:\Program Files`, `C:\Program Files (x86)`, `C:\Users`) or anywhere in `C:\Windows`.
 - `apps_dir`, `programs_dir`, `cni_bin_dir` or `cni_config_dir` is in `config_dir`, `tls_dir` or `log_dir`.
 - `config_dir`, `tls_dir` or `log_dir` is in `data_dir\alloc`.
 
@@ -230,7 +231,7 @@ scripts:
 
 The deployer uploads the script to `C:\ProgramData\norca-deployer\scripts\<name>.ps1`, and its environment to `<name>.env.ps1` in the same directory. It keeps the digest of the last successful run in `<name>.sha256`.
 
-Before the upload, the deployer checks the directory. The directory must belong to an administrator or SYSTEM, and so must every file in it. A directory that an earlier version of the deployer made is taken as it is. If the check fails, the node stops, and the error names the directory or the file: see [the owner of the files](#the-owner-of-the-files).
+Before the upload, the deployer checks the directory. The directory must belong to an administrator or SYSTEM, and so must every file in it. If an earlier version of the deployer made the directory, users can have rights in it. This does not fail the check, because the deployer replaces these rights in the next step. If the check fails, the node stops, and the error names the directory or the file: see [the owner of the files](#the-owner-of-the-files).
 
 Then the directory gets an access list of its own: full control for the Administrators and SYSTEM. It inherits nothing from `C:\ProgramData`, where every user may read. The uninstall of the node removes `C:\ProgramData\norca-deployer`.
 

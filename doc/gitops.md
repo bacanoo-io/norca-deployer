@@ -1,6 +1,6 @@
 # GitOps
 
-`norca-deployer` applies [Rigger](rigger.md) stacks directly from Git repositories. It does this once with `gitops run`, on every `apply`, and on every push with `gitops daemon`, which listens for webhooks. The deployer reads the repositories into memory and never stores them on disk.
+`norca-deployer` applies [Rigger](rigger.md) stacks directly from Git repositories. It does this once with `gitops run`, on every `apply`, and on every push with `gitops daemon`, which listens for webhooks. The deployer reads the repositories of the bindings into memory and never stores them on disk. Only the sources of modules that a stack takes from elsewhere stay in a cache on the disk (see [The package and its sources](#the-package-and-its-sources)).
 
 ## How a stack reaches the cluster
 
@@ -59,7 +59,7 @@ More details of the check:
 
 - A workbook run asks once for all its stacks, and a stack binding asks once for its stack. A check holds at most 1000 stacks, so a larger run sends several checks.
 - If the last apply of a stack kept a release because `prune` was off, the stack is sent on every run until an apply with `prune` removes the release. Without `prune` the stack stays in sync, and its outcome gives the reason why it was sent.
-- If the token may not plan a stack, the servers answer that the stack must be sent, and they give no reason. Its plan then fails with the error of the servers.
+- If the token may not apply a stack, the servers answer that the stack must be sent, and they give no reason. This is so for the token of a binding that only plans, which has only `read`. With such a token, each run sends and plans every stack. If the token has no `read` either, the plan fails with the error of the servers.
 - A release whose resources drifted is no change for the check. The [drift](#status-retries-and-pause) check and the heal see it, and a heal asks nothing.
 - A published stack is always sent, because the servers fetch it themselves.
 - If the servers do not have the check (HTTP 404), every stack is sent, and each run gives one warning: `the servers cannot check stacks; every stack is sent`. If a check fails in another way, the stacks are sent too, with a warning that names the failure.
@@ -67,7 +67,7 @@ More details of the check:
 
 ### Limits, namespace and region
 
-A stack directory can have at most 4096 files and 64 MiB, and at most 16 MiB compressed.
+A stack directory can have at most 4096 files and 64 MiB, and at most 16 MiB compressed. The directories of its modules outside the `subpath` count too. If such a module needs further directories, the run follows them at most 8 deep. A fetch takes at most 3 minutes, and a clone over HTTP reads at most 512 MiB. A binding with a `verify` block always clones, and in the daemon it clones the whole history. So keep its repository below this size.
 
 The `rigger` block of the stack names the namespace and the region of the stack. The `namespace` and the `region` of the binding say where the request is sent. They must be the same as in the stack, because the servers refuse a stack of another namespace or region. A stack without a region belongs to the region of the servers to which it is sent, so one stack serves every region (see [One repository for several regions](#one-repository-for-several-regions)).
 
@@ -77,7 +77,9 @@ The servers compare the stack with the releases of the cluster. So "in sync" doe
 
 The ACL token of a run needs these rights:
 
-- Object `write` on `rigger.norca.io/Release` in the namespace, and object `read` on `rigger.norca.io/Operation` to follow the operation. For a stack with modules of a registry, it also needs object `read` on `rigger.norca.io/Registry`.
+- Object `write` on `rigger.norca.io/Release` in the namespace, and object `read` on `rigger.norca.io/Operation` to follow the operation.
+- The right to write every resource of the releases, because the servers write each of them with this token. Examples are `submit-job` for jobs, `write` on the paths of Variables, and `read-secret` and `write-secret` for the secrets and generated values of the stack (see the [permissions of Rigger](https://bacanoo-io.github.io/norca-doc/docs/rigger/permissions/#what-each-operation-needs)). Without such a right, the apply fails.
+- For `sync_registries`, object `write` on `rigger.norca.io/Registry`. For a [published stack](#a-published-stack), object `read` on it. If a registry has an `authSecret`, both also need `read` on the Variable of this secret. A stack from a repository needs no right on the registries for its modules, because the deployer sends the modules in the package.
 - If the binding only plans (`mode = "plan-only"`), object `read` on `rigger.norca.io/Release` instead of `write`, and the right to read what the plan compares. This is `read-job` for jobs, `read` on the paths of Variables, and `read-secret` for the secrets and generated values of the stack (see the [permissions of Rigger](https://bacanoo-io.github.io/norca-doc/docs/rigger/permissions/#what-each-operation-needs)). Such a token cannot apply.
 - If the binding has no `verify` block, and it applies or a webhook or the poll runs it, the run also asks `GET /v1/rigger/info`. This needs object `read` on `rigger.norca.io/Release` in the namespace.
 
@@ -197,7 +199,7 @@ The repository block has these keys:
 
 The deployer decrypts `!enc:` values with the master key. A value that it cannot decrypt is an error.
 
-`!file:` reads a file relative to the plan, for `ca_cert_pem`, `ssh_private_key`, `known_hosts`, `auth_secret` and `secret_key`. The line break at the end of an `auth_secret` or `secret_key` file is not part of the secret.
+`!file:` reads a file relative to the plan, for `ca_cert_pem`, `ssh_private_key`, `known_hosts`, `auth_secret`, `secret_key`, `verify.public_keys` and the `url` of a notification. The line break at the end of an `auth_secret` or `secret_key` file is not part of the secret.
 
 The generated forms (`!generate:`, `!nkey-seed:`, `!nkey-public:`) are refused in these secrets and in `verify.public_keys`, because `apply` makes them for `values` only.
 
@@ -244,9 +246,11 @@ The status holds the phase, the last commit that was seen, applied and good, the
 
 ### The poll
 
-Beside the webhook, the daemon asks the Git host for the head of the branch or tag of the binding every `poll_interval`, with a jitter. It asks as `git ls-remote` does, with the credentials of the binding. If the head is not the good commit, the poll starts a run, as a push does. In this way the daemon catches up with a webhook that was lost.
+Beside the webhook, the daemon asks the Git host for the head of the branch or tag of the binding every `poll_interval`, with a jitter. It asks as `git ls-remote` does, with the credentials of the binding. If the head is not the good commit, the poll starts a run, as a push does. In this way the daemon catches up with a webhook that was lost. This is so only for the tag or branch that the poll follows. If the webhook of a new tag, or of another branch that a filter lets in, is lost, the poll does not find it. Deliver the webhook again from the Git host.
 
 The `filter_tags` or `filter_branches` of a binding can deploy another tag or branch than the one that the binding names. The poll then follows the deployed tag or branch, which the status keeps as `lastGoodRef`. So the poll never puts the head of the branch of the binding in place of a tag that the webhook deployed. A push to the branch of the binding, or `gitops sync`, makes this branch the polled one again.
+
+The filters do not replace the `branch` of the binding. A binding that has only `filter_tags` still follows its `branch` (by default `main`). Before the webhook deployed the first tag, the poll applies the head of this branch, and every push to it is applied. If only released versions may reach the cluster, set `branch` to a branch that has only released commits, or name the version with `ref`.
 
 `--no-poll` turns the polls off for the whole daemon.
 
@@ -290,7 +294,7 @@ If a stack must not go ahead of an approval, put it into a later commit, and pus
 
 ### The change window
 
-With `policy.window`, a binding applies only inside the window. A run outside the window only plans, and the status says when the window opens (`Window:` in `gitops status`). When the window opens, a run applies the head of the branch.
+With `policy.window`, the daemon applies a binding only inside the window. `apply` and `gitops run` do not look at the window (see [On apply](#on-apply)). A run outside the window only plans, and the status says when the window opens (`Window:` in `gitops status`). When the window opens, a run applies the head of the branch.
 
 `gitops sync` applies outside the window too, because a person asked for it. Drift is not healed outside the window. The first drift check inside the window heals it.
 
@@ -398,7 +402,7 @@ An image updater opens a pull request when a newer image appears. It is a separa
 
 ### Destroy a binding
 
-`gitops destroy <binding>` uninstalls every release that the stack of the binding owns. For a workbook binding, it does this for each stack, in reverse order. The command lists the releases and asks you, unless you give `--yes`. Then it uninstalls the releases through the stack destroy of the servers and pauses the binding, so that the next push or poll does not install the stack again.
+`gitops destroy <binding>` uninstalls every release that the stack of the binding owns. For a workbook binding, it does this for each stack, in reverse order. The command lists the releases and asks you, unless you give `--yes`. Then it uninstalls the releases through the stack destroy of the servers and pauses the binding, so that the next push or poll does not install the stack again. The pause comes after the last release. If the destroy fails, or if a push comes while it runs, the binding is not paused, and the daemon can install the stack again. To prevent this, run `gitops pause` before `gitops destroy`.
 
 `gitops resume` lets the binding run. The next poll then installs the head again, because no commit counts as good after a destroy. A push, a poll or a drift never starts a destroy.
 
@@ -446,6 +450,8 @@ binding "platform" {
 ## On apply
 
 `apply` runs every binding after the stack of the plan. It fetches the stack of the binding, and the servers plan it. If the stack is not in sync, it is applied, or with `plan-only` its plan is shown. `apply` does this through the CLI of the first server, which must run Linux.
+
+`apply` and `gitops run` do not read the status of a binding. So they also apply a binding that is paused, rolled back or destroyed, and they apply outside the change window. They take the head of the `branch` of the binding, also if the webhook deployed a tag. Only a [freeze file](#the-freeze-file) or `mode = "plan-only"` stops them. Commit a freeze file before you run `apply` during an incident.
 
 ## gitops run
 
@@ -501,7 +507,7 @@ Point the webhook of the provider at `POST /v1/gitops/webhook`. If several bindi
 
 ### The signature of a webhook
 
-Each binding has its own `secret_key`, and the provider of the signature must fit the binding. Forgejo and Gitea signatures fit a binding of either of these two, because Forgejo sends both headers. The secrets do not leave the memory of the daemon.
+Each binding has its own `secret_key`, and the provider of the signature must fit the binding. GitLab sends no signature. It sends the `secret_key` itself, in the header `X-Gitlab-Token`. So use HTTPS for the webhook of a GitLab binding, or everyone who can read the traffic can start runs. Forgejo and Gitea signatures fit a binding of either of these two, because Forgejo sends both headers. The secrets do not leave the memory of the daemon.
 
 ### The events that run a binding
 
@@ -541,7 +547,7 @@ The sources of a stack on the Git host of the binding take the same hop. A sourc
 If the plan has `security.region_links`, the daemon looks after the link CA of the region when it starts and then every hour. It does this whatever the bindings do and whatever their mode is:
 
 - It renews the intermediate of the region if less than a third of the lifetime of the intermediate is left, or if a request is pending (`norca mtls link-ca request`). It never creates the link root ([Region links](multi-region.md#region-links)).
-- It rotates an `AUTO_GENERATE` link root on its own. It prepares the next root in `ca_dir`, makes the region trust it, switches the region after the activation delay, and lets the previous root go a day later ([Rotating the link root](multi-region.md#rotating-the-link-root)). If a pass says that it changed `ca_dir`, commit `ca_dir` after it.
+- It rotates an `AUTO_GENERATE` link root on its own. It prepares the next root in `ca_dir`, makes the region trust it, switches the region after the activation delay, and lets the previous root go after 24 hours and `previous_root_grace` (default `1h`) ([Rotating the link root](multi-region.md#rotating-the-link-root)). If a pass says that it changed `ca_dir`, commit `ca_dir` after it.
 
 A pass is logged with the phase `MAINTAIN` if it changed something, or if its warnings differ from those of the pass before. Such a warning is about a root key in the clear, or about the end of a root that the daemon does not rotate. A failed pass is logged with `FAILED`. These entries name no binding, so `gitops logs` without a binding shows them.
 
@@ -549,7 +555,7 @@ For this, the daemon needs the token and the master key that `gitops run` needs 
 
 ### The API of the daemon
 
-`GET /v1/gitops/logs`, `/v1/gitops/status` (with the status of each binding) and `POST /v1/gitops/sync/<binding>` need `Authorization: Bearer <token>` with the token of `NORCA_GITOPS_API_TOKEN` (`--api-token-env`). If the daemon has no such token, they answer on the loopback interface only. If the daemon is behind a reverse proxy on the same machine, set a token, because every client then looks local.
+`GET /v1/gitops/logs`, `/v1/gitops/status` (with the status of each binding) and `POST /v1/gitops/sync/<binding>` need `Authorization: Bearer <token>` with the token of `NORCA_GITOPS_API_TOKEN` (`--api-token-env`). If the daemon has no such token, they answer on the loopback interface only. The request must then name `localhost` or a loopback address as its host, and the daemon refuses requests that a web page sends. If the daemon is behind a reverse proxy on the same machine, set a token, because every client then looks local.
 
 ### The log of the daemon
 

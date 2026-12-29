@@ -284,7 +284,7 @@ The install script needs nothing more for this, no TPM tools and no package. The
 | The key of the node CA of the region | The bootstrap Variable `nodescaler/bootstrap/<region>` (item `node_ca_key`), encrypted at rest in Raft like every Variable | The job of the node scaling operator. Give the namespace of the Variable to the node scaling operator only. This is `node_scaling.namespace`, by default `norca-system`, the namespace of the operator modules that `apply` creates |
 | The key of the cluster root CA | Only with the deployer (`certs/` next to the plan), encrypted with the master key if there is one | Whoever runs the deployer with the master key |
 
-The node CA can sign only client certificates of its region, so a stolen key of the node CA cannot make a server.
+The node CA can sign only client certificates of its region, so a stolen key of the node CA cannot make a server. This protects the servers only while `security.verify_server_hostname` is on, which is the default.
 
 There is no revocation, so the validity of a node certificate (and of the node CA) limits what a stolen key is worth. A certificate of join mode lives 7 days by default, and it is renewed on the node.
 

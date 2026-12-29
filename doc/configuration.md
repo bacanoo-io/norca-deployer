@@ -1,6 +1,6 @@
 # Configuration Reference
 
-This page is the reference for the keys of the plan, which is the file that describes a cluster. A plan describes one region. It is a YAML (`.yaml`, `.yml`) or HCL (`.hcl`) file, and both formats use the same keys. The deployer resolves relative paths in the plan (keys, `.deb` files, scripts, CA files, token files) against the directory of the plan.
+This page is the reference for the keys of the plan, which is the file that describes a cluster. A plan describes one region. It is a YAML (`.yaml`, `.yml`), HCL (`.hcl`) or JSON (`.json`) file, and all three formats use the same keys. The deployer resolves relative paths in the plan (keys, `.deb` files, scripts, CA files, token files) against the directory of the plan.
 
 Complete examples: [single-node.yaml](../examples/nodes/single-node.yaml), [cluster.yaml](../examples/nodes/cluster.yaml) and their [HCL versions](../examples).
 
@@ -81,7 +81,7 @@ For such a block, the whole plan must have HCL2 syntax. HCL v1 accepts a few thi
 | `admission` | | Admission webhooks, which the servers call before they accept a job or a Variable |
 | `autoscaler` | | The built-in autoscaler of the servers and its node scaling |
 | `native_service_discovery` | | The default overflow fraction of topology-aware routing on the servers |
-| `consul` | | A Consul agent on every node. Without this section, the agents do not use Consul |
+| `consul` | | The connection of the agents to the Consul agent of their node, which the deployer does not install. Without this section, the agents do not use Consul |
 | `host_packages` | | Packages of the Linux nodes, with one block for each package manager (`apt`, `dnf`, `apk`) |
 | `libvirt` | | libvirt, QEMU and KVM on the VM hosts, and live migration between them over TLS |
 | `hosts` | | Names in `/etc/hosts` of the Linux nodes: the servers, and other machines of your own |
@@ -176,7 +176,7 @@ If the plan does not have the variable that a reference names, this is an error,
 
 The deployer replaces the variables in the whole plan, whichever node [`--limit`](how-apply-works.md#change-only-some-nodes) selects. So a wrong reference at a node that you did not select is an error too, and a value of `--limit` can be a name that comes from a variable.
 
-In all places together, the variables can bring at most 300,000 items of lists and 16 MiB of text into a plan and the files of its inventory. This is 29 items for each node of a region with 10,000 nodes. A plan above that does not load.
+In all places together, the variables can bring at most 300,000 items of lists and 16 MiB of text into a plan and the files of its inventory. This is enough for a list of 29 items at each node of a region with 10,000 nodes, because the list in `variables` counts too. A plan above that does not load.
 
 ### Where references work
 
@@ -269,8 +269,8 @@ If a rule refuses another ordinary value, such as a CIDR with a mistake, the err
 | --- | --- | --- |
 | `apply_sysctl` | `false` | Set up the kernel modules and the sysctl parameters (Linux nodes) |
 | `apply_firewall_rules` | `false` | Open the ports of the agent on the Linux nodes. The deployer does not manage the firewall of Windows nodes |
-| `open_ephemeral_ports` | `false` | Also open the ports 20000-32000 on the nodes that run a client |
-| `firewall.cluster_cidrs` | any | Sources that can reach RPC and Serf (the network of the nodes) |
+| `open_ephemeral_ports` | `false` | Also open the ports of the allocations on the nodes that run a client. This is the range of `network.dynamic_ports`, by default 20000-32000 |
+| `firewall.cluster_cidrs` | any | Sources that can reach RPC, Serf and the system bus (the network of the nodes). It is also the default for the `cidrs` of `firewall.extra_ports[]` |
 | `firewall.api_cidrs` | any | Sources that can reach the HTTP API and the UI |
 | `firewall.leafnode_cidrs` | `api_cidrs` | Sources of the leaf nodes of the system bus. The key is for a plan with `bus.leafnodes` |
 | `firewall.ephemeral_cidrs` | `cluster_cidrs` | Sources that can reach the allocation ports |
@@ -282,30 +282,30 @@ If a rule refuses another ordinary value, such as a CIDR with a mistake, the err
 | `file_descriptor_limit` | `65536` | `LimitNOFILE` of the systemd unit |
 | `cni_mtu_mode` | `auto` | Reserved. The deployer does not apply it yet |
 
-[Networking and tuning](networking-and-tuning.md#firewall) describes the firewall rules.
+The sources limit who can connect only where the firewall of the node denies other incoming traffic. This is so with `firewall.default_deny`, with a running firewalld, and with an active ufw that denies incoming traffic. On other nodes, the rules of the deployer limit nothing. On a node with nftables or iptables, `apply` warns about that. [Networking and tuning](networking-and-tuning.md#firewall) describes the firewall rules.
 
 ## network
 
 | Key | Default | Description |
 | --- | --- | --- |
 | `bind_address` | | Listen address of the agent: an IP address or a go-sockaddr template (`{{ GetPrivateIP }}`). If it is empty, the agent listens on the address of its node in the cluster. HTTP also listens on `127.0.0.1`, unless the address is a wildcard or `127.0.0.1` |
-| `dynamic_ports.min` / `dynamic_ports.max` | 20000 / 32000 | Port range of the allocations. The firewall opens the same range. The range must not have a port of the agent (`network.ports`) in it |
+| `dynamic_ports.min` / `dynamic_ports.max` | 20000 / 32000 | Port range of the allocations. With `tuning.open_ephemeral_ports`, the firewall opens the same range. The range must not have a port of the agent (`network.ports`) in it |
 | `ports.http` / `ports.rpc` / `ports.serf` | `4646` / `4647` / `4648` | Ports of the agent for HTTP, RPC and Serf |
 | `ports.bus` / `ports.bus_cluster` | `4649` / `4650` | Ports of the system bus of the servers, which is a NATS server that is embedded in Norca. The first port is for the consumers, the second one for the routes between the servers |
 | `ports.bus_leafnode` | `4652` | Port of the leaf nodes of the system bus. If `bus.leafnodes` is on, the deployer writes the port and opens it |
 | `ports.alloc_migrate` | `4651` | Port of the direct migration of allocation data between the clients of a datacenter (`client.alloc_migrate.port`). If the port is not 4651, the deployer writes it. It opens the port only between the clients of one datacenter, see [Networking and tuning](networking-and-tuning.md#firewall) |
 | `interface_prefix` | | Beginning of the name of a network card. The address of each node in the cluster is on the first card whose name starts with this text. The key is for the nodes without `cluster_address` and `cluster_interface`, see [The address of a node](networking-and-tuning.md#the-address-of-a-node) |
-| `interface_suffix` | | End of the name of a network card. The address of each node in the cluster is on the first card whose name ends with this text. The key is for the same nodes as `interface_prefix` |
+| `interface_suffix` | | End of the name of a network card. The address of each node in the cluster is on the first card whose name ends with this text. The key is for the same nodes as `interface_prefix`. If both are set, only the prefix counts |
 | `vpn.enabled` | `false` | Use the names in the `vpn` keys below in the same way as `interface_prefix` and `interface_suffix`. If one of these two is set, it counts instead |
-| `vpn.interface_name` | | Exact name of the network card, for example `wg0` |
-| `vpn.interface_prefix` / `vpn.interface_suffix` | | Beginning or end of the name of the network card |
+| `vpn.interface_name` | | Exact name of the network card, for example `wg0`. It counts only without `vpn.interface_prefix` and `vpn.interface_suffix` |
+| `vpn.interface_prefix` / `vpn.interface_suffix` | | Beginning or end of the name of the network card. If both are set, only the beginning counts |
 | `advertise_mode`, `vpn.cidr_filter`, `vpn.fallback_to_default` | | Reserved. The deployer does not apply them yet |
 
 ## security
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `tls_enabled` | `false` | Use mTLS for HTTP and RPC |
+| `tls_enabled` | `false` | Use TLS for HTTP and RPC. RPC uses mutual TLS. The HTTP API asks for a client certificate only with `verify_https_client` |
 | `verify_server_hostname` | `true` | Check the role names in the RPC certificates (`server.<region>.norca`, `client.<region>.norca`). With `false`, any certificate of the cluster CA is accepted as the certificate of a server |
 | `verify_https_client` | `false` | Require client certificates on the HTTP API. The deployer then issues `certs/cli.pem` |
 | `gossip_encryption_key` | | Key of the gossip encryption: `AUTO_GENERATE`, a base64 key (16, 24 or 32 bytes), an `!enc:` secret, or empty |
@@ -314,7 +314,7 @@ If a rule refuses another ordinary value, such as a CIDR with a mistake, the err
 | `pki.server_additional_dns_sans` | | Extra DNS names in the certificates of the servers |
 | `pki.server_additional_ip_sans` | | Extra IP addresses in the certificates of the servers |
 | `pki.spiffe.enabled` | `false` | Put SPIFFE IDs (URI SANs) into all certificates |
-| `pki.spiffe.trust_domain` | `<metadata.name>.norca` | SPIFFE trust domain of the certificates |
+| `pki.spiffe.trust_domain` | `<metadata.name>.norca` | SPIFFE trust domain of the certificates: lower case letters, digits, `.`, `-` and `_`. The default has the name of the cluster in lower case |
 | `pki.distrusted_ca_files` | | PEM files of CA certificates that the servers do not trust anymore, such as a node CA whose key was lost. See [security](security.md#shutting-out-a-node-ca) |
 | `acl.enabled` | `false` | Turn the ACLs on |
 | `acl.auto_bootstrap` | `false` | Bootstrap the ACLs once and store the token |
@@ -323,7 +323,7 @@ If a rule refuses another ordinary value, such as a CIDR with a mistake, the err
 | `auto_generate_certificates` | | Reserved. If TLS is on, the deployer always generates the certificates |
 | `region_links.ca` | | The link CA of region links. With `AUTO_GENERATE`, `apply` creates the link root once in `ca_dir`. With `"<certificate>,<key>"`, you name the files of an existing link root. These paths are relative to the plan, and the key can be encrypted with the master key |
 | `region_links.ca_dir` | | With `AUTO_GENERATE`: the directory of the link root, relative to the plan. It has `link-root.pem` and `link-root.key`, and during a rotation also `link-root-next.pem`, `link-root-next.key` and `link-rotation.json`. The plans of every region name the same directory |
-| `region_links.rotate_root_percent_left` | a third | With `AUTO_GENERATE`: the limit at which `apply` or `gitops daemon` prepares the next root. It is the percent of the lifetime of the link root that is left (1 to 99). See [Rotating the link root](multi-region.md#rotating-the-link-root) |
+| `region_links.rotate_root_percent_left` | a third | With `AUTO_GENERATE`: the limit at which `apply`, `gitops run` or `gitops daemon` prepares the next root. It is the percent of the lifetime of the link root that is left (1 to 99). See [Rotating the link root](multi-region.md#rotating-the-link-root) |
 | `region_links.activation_delay` | `720h` | With `AUTO_GENERATE`: how long after its preparation the next link root becomes the root, as a Go duration. Every region must be applied, or run its daemon, within this time |
 | `region_links.previous_root_grace` | `1h` | With `AUTO_GENERATE`: how much longer than 24 hours the previous root stays in the link bundles after the switch, as a Go duration. The 24 hours are the longest time that a link certificate lasts |
 
@@ -334,13 +334,13 @@ See [Security](security.md), and for `region_links` also [Region links](multi-re
 This section sets the standby part of the autopilot configuration of the region. The deployer writes it to two places:
 
 - The `autopilot` block of `norca.hcl` on the servers. A new cluster bootstraps with it.
-- The autopilot configuration of the running cluster, after the cluster is up. The deployer writes the keys that differ, and the other fields keep their values.
+- The autopilot configuration of the running cluster, after the cluster is up. The deployer writes the keys that differ, and the other fields keep their values. A key that you remove from the plan also keeps its last value in the cluster. To stop the promotion of standbys, run `norca operator autopilot set-config -target-voters=0`.
 
 See [Server roles](server-roles.md).
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `target_voters` | | The number of voters that autopilot keeps: `1`, `3`, `5` or `7`. To keep it, autopilot promotes a standby. The number cannot be more than the number of masters with the role `voter` or `standby`. Without this key, a standby is never promoted |
+| `target_voters` | | The number of voters that autopilot keeps: `1`, `3`, `5` or `7`. To keep it, autopilot promotes a standby. The number cannot be more than the number of masters with the role `voter` or `standby`. If the cluster has no target, a standby is never promoted |
 | `standby_failover_after` | `1m` (Norca) | How long a voter is unhealthy before a standby takes its vote |
 | `standby_cooldown` | `5m` (Norca) | The shortest time between two changes of the vote of a standby |
 
@@ -353,12 +353,12 @@ This section sets the built-in snapshots of the state of the servers. The deploy
 | Key | Description |
 | --- | --- |
 | `enabled` | Turn the backups on |
-| `schedule` | The times of the backups, as a cron expression in UTC. The deployer checks it as Norca parses it |
+| `schedule` | The times of the backups, as a cron expression in UTC. The deployer checks it as Norca parses it. Without this key, Norca takes a backup every hour |
 | `prefer_observer` | The leader asks an observer server (`server_settings.role: observer`) to take the backups. If no observer can, the leader takes them. A `directory` destination must then be shared storage on every server |
 | `destination.name` | Name of the destination. It is required |
 | `destination.type` | Kind of the destination: `s3` (default) or `directory` |
 | `destination.endpoint`, `bucket`, `prefix`, `force_path_style` | The S3 destination. `bucket` is required for `s3` |
-| `destination.path` | Absolute path of a directory on the servers, for `directory`. The deployer refuses the key for `s3` |
+| `destination.path` | Absolute path of a directory on the servers, for `directory`. If the region has more than one server, the path must be the same shared storage on every server, because the leader takes the backups and the leader can change. The deployer refuses the key for `s3` |
 | `encryption.recipients` | The age recipients of the backups. At least one is required, because Norca encrypts every backup |
 | `signing.key_file` | Local PEM file (relative to the plan) of the private key that signs every backup. The file can be encrypted with the master key (`!enc:`). See [Signed backups](#signed-backups) |
 | `signing.trusted_keys` | Local PEM files (relative to the plan) with public keys. If the servers have no record of a backup, they restore it only when one of these keys signed it |
@@ -406,7 +406,7 @@ The deployer writes the same `metrics_store` block into the server block of `nor
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `retention` | `30d` | How long the servers keep the history: `1h` to `30d` (`720h`), as a duration (`168h`) or in days (`7d`) |
+| `retention` | `30d` | How long the servers keep the history: `1h` to `30d` (`720h`), as a duration (`168h`), in days (`7d`) or as both (`1d12h`) |
 | `max_disk_size` | `4GiB` | Disk cap of the store on each server, as a size (`512MiB`, `4GiB`). Above it, the oldest points go first, before their retention ends |
 | `host_retention` | `7d` | How long the servers keep the host metrics, in the range and form of `retention`: `1h` to `30d`, as a duration or in days |
 | `host_max_disk_size` | `1GiB` | Disk cap of the store of the host metrics on each server, as a size |
@@ -432,7 +432,7 @@ This section sets the system bus of the servers, which is an embedded NATS. The 
 | `consul_kv_max_bytes` | `256MiB` | Size limit of the bucket on the bus that has the Consul KV of the Consul-compatible API (`512MiB`, `1GiB`). A write beyond the limit fails, and no key is dropped |
 | `leafnodes` | `false` | Turn on the leaf node listener of the servers (`ports.bus_leafnode`, 4652). NATS servers outside of the cluster can then attach with an ACL token whose `cdc` rule has `leaf = true`, and they read the changes of the region, one way (see [change data capture](https://bacanoo-io.github.io/norca-doc/docs/features/change-data-capture/#through-a-leaf-node)). With `apply_firewall_rules`, the servers open the port to `firewall.leafnode_cidrs` (default `api_cidrs`) |
 
-The deployer checks that the value of `consul_kv_max_bytes` is a size. At its start, Norca checks whether this size fits into the storage of the bus (4 GiB by default) together with the events and the usage reports. The message of Norca names what each of them takes.
+The deployer checks that the value of `consul_kv_max_bytes` is a size. At its start, Norca checks whether this size fits into the storage of the bus (4 GiB by default) together with the events, the usage reports, and the logs and the bundles of Rigger. With the defaults of Norca, at most 2560 MiB are left for the Consul KV. With a larger value, the server does not start, and its message names what each part takes. The deployer does not find this fault before the restart.
 
 Do not set a `bus` block in `server_settings.extra` as well, because the server block then has two.
 
@@ -468,7 +468,7 @@ The deployer writes the same `rebalancer` block into the server block of `norca.
 | `cancel_on_blocked_evals` | `true` | Cancel a rebalance drain at the next pass, if the replacement of an allocation that it moved finds no place |
 | `after_drain` | `eligible` | The eligibility of a node after its drain is done: `eligible` or `ineligible`. With `trigger: blocked`, it must be `eligible` |
 | `scope` | `datacenter` | Where work can move: `datacenter` or `region` |
-| `trigger` | `fragmentation` | What a drain is started for: `fragmentation` or `blocked`. With `fragmentation`, a drain gathers free capacity in a fragmented pool. With `blocked`, a drain only makes room for work of service and batch jobs that waits because the scheduler found no place for it. Work is never moved for blocked work of a lower priority, and nothing is reserved for the blocked work. Every other limit of the table holds with both values |
+| `trigger` | `fragmentation` | What a drain is started for: `fragmentation` or `blocked`. With `fragmentation`, a drain gathers free capacity in a fragmented pool. With `blocked`, a drain only makes room for work of service and batch jobs that waits because the scheduler found no place for it. Work is never moved for blocked work of a lower priority, and nothing is reserved for the blocked work. `fragmentation_threshold` and `min_improvement` are only for `fragmentation`. Every other limit of the table holds with both values |
 
 The deployer checks the keys as the Norca server does, with the same messages, so a bad value fails at plan time. If the value of a duration key is not a duration, this fault is reported alone. All other faults are listed together, in the order of the table.
 
@@ -516,10 +516,10 @@ The deployer checks the section as Norca checks the block. These are errors:
 The plan and Norca have three trust domains, and none of them sets another:
 
 - `mtls.trust_domain` is for the workload certificates of the region (`<region>.norca`).
-- `security.pki.spiffe.trust_domain` is for the URI SANs of the agent certificates that the deployer issues (`<metadata.name>.norca`).
+- `security.pki.spiffe.trust_domain` is for the URI SANs of the agent certificates that the deployer issues (`<metadata.name>.norca`, in lower case).
 - `<region>.link` is for the link certificates of [region links](multi-region.md#region-links). Norca fixes it.
 
-Do not set an `mtls` block in `server_settings.extra` as well. The same holds for every section below.
+Do not set an `mtls` block in `server_settings.extra` as well, because the server block then has two. The same holds for `keyring`, `admission`, `autoscaler`, `native_service_discovery`, and for the blocks `rigger` and `secrets`, which the deployer writes from `rigger.server` and `secrets.server`.
 
 If you change a value, the configuration changes and `apply` restarts the servers one by one (see [How apply works](how-apply-works.md)). The [`mtls` block](https://bacanoo-io.github.io/norca-doc/docs/configuration/mtls) of Norca describes the values.
 
@@ -559,7 +559,7 @@ keyring:
 
 ## admission
 
-This section sets admission webhooks. The servers send a job to each webhook that matches it, before they accept the job. With `resources: [variable]`, they do the same with the write of a Variable.
+This section sets admission webhooks. The servers send a job to each webhook that matches it, before they accept the job. With `resources: [variable]`, they send the write of a Variable in place of a job, before they accept it. For both, set `resources: [job, variable]`.
 
 The deployer writes the same `admission` block into the server block of `norca.hcl` on every server, with one `webhook "<name>"` block for each entry. If this section is missing or has no webhook, the deployer writes no block.
 
@@ -571,7 +571,7 @@ The deployer writes the same `admission` block into the server block of `norca.h
 | `webhooks[].timeout` | `5s` (Norca) | Timeout of one call: a Go duration that is not negative |
 | `webhooks[].failure_policy` | `fail` (Norca) | What happens when the servers cannot reach the webhook: `fail` refuses the request, and `ignore` accepts it |
 | `webhooks[].namespaces`, `exclude_namespaces` | all, none | Namespaces whose requests are sent, and namespaces whose requests are never sent. Both are lists of glob patterns |
-| `webhooks[].resources` | `[job]` (Norca) | What is sent: `job`, `variable`. A `mutate` webhook cannot have `variable` |
+| `webhooks[].resources` | `[job]` (Norca) | What is sent: `job`, `variable`. The list takes the place of the default, so with `[variable]` alone no job is sent. A `mutate` webhook cannot have `variable` |
 | `webhooks[].variable_paths` | all | Patterns of the paths of the Variables that are sent. The key needs `variable` in `webhooks[].resources` |
 | `webhooks[].include_variable_items` | `false` | Send the decrypted items of a Variable. The key needs `variable` in `webhooks[].resources` and an `https` URL (or `http` to a loopback address) |
 | `webhooks[].ca_file` | | Local PEM file (relative to the plan) of the CA certificates against which the servers check the certificate of the webhook |
@@ -668,7 +668,7 @@ The servers are always joined through the plan, and never through Consul (`serve
 | --- | --- | --- |
 | `address` | `127.0.0.1:8500` | Address of the HTTP API of the local Consul agent |
 | `auto_advertise` | `true` | Register the agents as Consul services |
-| `token_file` | | Local file (relative to the plan) with the Consul ACL token of the agents. It is for a Consul whose ACLs deny by default |
+| `token_file` | | Local file (relative to the plan) with the Consul ACL token of the agents. It can be encrypted with the master key (`!enc:`). It is for a Consul whose ACLs deny by default |
 | `dns_forwarding` | | The Linux nodes resolve the Consul domain through the local Consul agent, see below |
 
 ### consul.dns_forwarding
@@ -707,7 +707,7 @@ See [DNS of the hosts: the consul domain](networking-and-tuning.md#dns-of-the-ho
 | `apt.install[]` | | Packages: `name`, `version` (Debian version), `hold`, `file` (`.deb`), `sha256`, `roles`, `hosts` |
 | `dnf.repositories[]` | | dnf repositories: `name`, `baseurl` or `metalink`, `key` or `key_file` (ASCII-armored), `priority` (1-99), `include`, `exclude`, `auth.username`, `auth.password`, `roles`. `auth` works only with an `https` location |
 | `dnf.install[]` | | Packages: `name`, `version` (`[epoch:]version-release`), `hold` (versionlock), `file` (`.rpm`), `sha256`, `roles`, `hosts` |
-| `apk.repositories[]` | | apk repositories: `name`, `url`, `key_file`, or `key` with `key_name`, `tagged`, `roles`. The key is an RSA public key. `key_name` is the name under which the deployer installs `key`. A repository that is signed by a key that apk has needs none. There are no credentials, so `auth` is refused |
+| `apk.repositories[]` | | apk repositories: `name`, `url`, `key_file`, or `key` with `key_name`, `tagged`, `roles`. The key is an RSA public key. `key_name` is the name under which the deployer installs `key`, and a `key_file` keeps the name of its file. apk finds the key by this name, so it must be the name of the key that signs the index, for example `packager-6165ee59.rsa.pub`. A repository that is signed by a key that apk has needs none. There are no credentials, so `auth` is refused |
 | `apk.install[]` | | Packages: `name`, `version` (`version-rN`), `hold` (the version in `/etc/apk/world`), `repository` (a tagged repository), `file` (`.apk`), `sha256`, `roles`, `hosts` |
 
 A node takes only the block of its package manager: `apt` on Debian and Ubuntu, `dnf` on RHEL, Rocky Linux and AlmaLinux, `apk` on Alpine.
@@ -760,7 +760,7 @@ If this section is in the plan, the nodes that it selects become VM hosts. See [
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `roles` | `[client]` | Roles of the nodes that the section selects: `master` or `client` |
+| `roles` | `[client]` | Roles of the nodes that the section selects: `master` or `client`. `client` also selects a server that runs a client (it has `client_settings`) |
 | `hosts` | all nodes of the roles | The nodes that the section selects: `host` or `hostname` entries of the inventory |
 | `daemon` | `true` | Install the libvirt daemon, QEMU and the UEFI firmware |
 | `rbd` | `false` | Install the RBD storage backend of libvirt and the RBD block driver of QEMU. The key needs `daemon` |
@@ -931,7 +931,7 @@ A binding and its `policy` take no other key. See [GitOps](gitops.md).
 
 ## workbook
 
-This section names a workbook of `norca-deployer workbook` (see [Platform workbook](workbook.md)). `apply` applies it as its last stage, after the `rigger` section and the GitOps bindings. It does this through the first server, with the management token.
+This section names a workbook of `norca-deployer workbook` (see [Platform workbook](workbook.md)). `apply` applies it as its last stage, after the `rigger` section and the GitOps bindings. It does this through the first server, with the management token. If the first server runs on Windows, this stage fails. Then put a Linux server first in `inventory.masters`, or apply the workbook with `norca-deployer workbook apply`.
 
 | Key | Default | Description |
 | --- | --- | --- |
@@ -977,7 +977,7 @@ A Variable is written again only when its items changed since the last `apply`.
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `install` | `image` | When the install script runs: `image` or `boot`. With `image`, it runs when the image of the provider is built. With `boot`, `apply` writes the script into the bootstrap Variable (item `install_script`), and the bootstrap of the operator runs it at the first boot. `boot` needs a release and CNI plugins that the machine can download (not `local-path`), and the plan cannot have an APT repository with `auth` |
+| `install` | `image` | When the install script runs: `image` or `boot`. With `image`, it runs when the image of the provider is built. With `boot`, `apply` writes the script into the bootstrap Variable (item `install_script`), and the bootstrap of the operator runs it at the first boot. `boot` needs a release and CNI plugins that the machine can download (not `local-path`). The clients cannot get an APT or dnf repository with `auth`, because its password would be in the user data of every machine. A repository with `roles: [master]` is no problem |
 | `arch` | `amd64` | Architecture of the machines: `amd64`, `arm64`, `arm` or `386`. The script of the bootstrap Variable is for this one. `install-script --arch` overrides it |
 | `join_binary` | `/usr/local/bin/norca-join` | Where `norca-join` is on the machines. The deployer writes it into the bootstrap Variable (item `join_binary`) only when the key is set |
 | `join_download` | | From where the script downloads `norca-join`. Without this key, the script only checks that the binary is there |
@@ -1114,16 +1114,16 @@ This list has the nodes that `apply` takes out of the cluster and uninstalls. Se
 | `bastion` | | Name of the [bastion](#bastions) through which the deployer reaches the node. `""` is a direct connection, also when the defaults of an [inventory directory](inventory.md) have a bastion |
 | `forward_port` | | Port of the bastion that leads to the SSH server of the node. The deployer connects to this port and does not log in to the bastion |
 | `ssh_key_path` | | File of the private key (`~` is expanded). It is relative to the plan, or to the file of the [inventory directory](inventory.md#paths-and-secrets) in which it is written. With `ssh_agent`, it can be the file of a public key, which selects this key of the agent |
-| `ssh_private_key` | | The private key itself. It can be an `!enc:` secret |
+| `ssh_private_key` | | The private key itself. It can be an `!enc:` secret. It counts before a private key in `ssh_key_path`, which is then not used |
 | `ssh_key_passphrase` | | Passphrase of the key. It can be an `!enc:` secret |
 | `ssh_agent` | `false` | Sign with the keys of the [SSH agent](#ssh-agent-and-certificates) on the machine of the operator |
 | `ssh_certificate_path` | | File of a [user certificate](#ssh-agent-and-certificates) (`~` is expanded), relative in the same way as `ssh_key_path`. Its key comes from `ssh_key_path`, `ssh_private_key` or the SSH agent |
 | `ssh_password` | | SSH password. It can be an `!enc:` secret |
 | `become` | `false` | Run the commands as root with `sudo` or `doas`. The key is for Linux only, and you do not need it if `ssh_user` is root |
-| `become_method` | detected | The program for `become`: `sudo` or `doas`. Without this key, the deployer uses `sudo` if the node has it, and `doas` if not |
+| `become_method` | detected | The program for `become`: `sudo` or `doas`. The key needs `become: true`. Without this key, the deployer uses `sudo` if the node has it, and `doas` if not |
 | `become_password` | | Password for sudo. It can be an `!enc:` secret. The deployer gives it to sudo on stdin, and never to the command itself. You cannot set it with `doas`, which does not read a password |
 | `host_key_checking` | `tofu` | How the deployer checks the host key: `tofu`, `strict` or `off` |
-| `known_hosts_file` | | Known hosts file for `strict` (`~` is expanded), relative in the same way as `ssh_key_path`. A `@cert-authority` line trusts the host certificates that its authority signed, and the connection then asks for the certificate. With `tofu`, a host certificate of an authority that is not in the file is trusted by its key, which is recorded as a plain key |
+| `known_hosts_file` | | Known hosts file (`~` is expanded), relative in the same way as `ssh_key_path`. With `strict`, the key of the node must be in this file or in `.norca-deployer/known_hosts`, where `tofu` records the keys. So if you change from `tofu` to `strict`, the recorded keys stay trusted until you delete their lines. `tofu` reads this file too. A `@cert-authority` line trusts the host certificates that its authority signed, and the connection then asks for the certificate. With `tofu`, a host certificate of an authority that is not in the file is trusted by its key, which is recorded as a plain key |
 
 #### SSH agent and certificates
 
@@ -1149,7 +1149,7 @@ The deployer uses the agent that the variable `SSH_AUTH_SOCK` names. On Windows,
 
 ##### The keys that are tried
 
-If `ssh_key_path` names the file of a public key, the deployer tries only this key of the agent. Without it, the deployer tries all keys of the agent in their order. If the agent does not sign with a key, the deployer goes on with the next one.
+If `ssh_key_path` names the file of a public key, the deployer tries only this key of the agent, and the certificates for this key that the agent has. Without it, the deployer tries all keys of the agent in their order. If the agent does not sign with a key, the deployer goes on with the next one.
 
 An SSH server ends the connection after some wrong keys, by default after six. So select the key if the agent has many. The error of a refused login says how many keys were tried.
 
@@ -1248,7 +1248,7 @@ inventory {
 | `name` | | Name that `connection.bastion` of a node uses. It is required and must be unique |
 | `host` | | Address of the bastion. It is required |
 | `ssh_port` | `22` | SSH port of the bastion |
-| `ssh_user`, `ssh_key_path`, `ssh_private_key`, `ssh_key_passphrase`, `ssh_agent`, `ssh_certificate_path`, `ssh_password` | | The login to the bastion, as in [`connection`](#connection) |
+| `ssh_user`, `ssh_key_path`, `ssh_private_key`, `ssh_key_passphrase`, `ssh_agent`, `ssh_certificate_path`, `ssh_password` | | The login to the bastion, as in [`connection`](#connection). In an [inventory directory](inventory.md#bastions), a bastion without a login of its own takes the key, the agent and the certificate of the nodes from their defaults, but never their user or their password |
 | `host_key_checking`, `known_hosts_file` | `tofu` | The check of the host key of the bastion, as in [`connection`](#connection) |
 
 #### How a node uses a bastion
@@ -1291,7 +1291,7 @@ The deployer checks the [host keys](security.md#host-keys-behind-a-bastion) in b
 | `raft_multiplier` | `1` | Multiplier of the Raft timing: `1` to `10` |
 | `log_level` | `INFO` | Log level of the agent: `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` or `OFF`, in capital or small letters |
 | `worker_shutdown_timeout` | `30s` (the agent default) | How long the server waits for its scheduling workers when it shuts down, so that the evaluations that they hold go back to the broker at once: a duration such as `45s`, or `0` for no wait. The deployer refuses a negative value. It writes the key as `worker_shutdown_timeout` of the server block |
-| `extra` | | HCL that the deployer adds inside the server block (an `extra { ... }` block in HCL), after the blocks that the plan writes. If the plan has a section for a block (`backup`, `metrics_store`, `bus`, `mtls`, `keyring`, `admission`, `autoscaler`, `native_service_discovery`, `rigger.server`, `secrets.server`), the block belongs in that section. The same block in `extra` too is a second block, which the agent refuses or reads in place of the first |
+| `extra` | | HCL that the deployer adds inside the server block (an `extra { ... }` block in HCL), after the blocks that the plan writes. If the plan has a section for a block (`backup`, `metrics_store`, `bus`, `rebalancer`, `mtls`, `keyring`, `admission`, `autoscaler`, `native_service_discovery`, `rigger.server`, `secrets.server`), the block belongs in that section. The same block in `extra` too is a second block, which the agent refuses or reads in place of the first |
 
 ### client_settings
 
@@ -1328,7 +1328,7 @@ The deployer checks the [host keys](security.md#host-keys-behind-a-bastion) in b
 
 `native_service_discovery`, `usage`, `bus` and `dns` become blocks of the same names in the client block of `norca.hcl`. The deployer writes them on every node that runs a client, and on the machines of the node scaling operator (`node_scaling.client`).
 
-If a node sets one of these blocks, it takes the whole block in place of the one of `client_defaults`. For a block without a key, the deployer writes nothing, and the defaults of Norca apply.
+If a node sets one of these blocks, it takes the whole block in place of the one of `client_defaults`. In an [inventory directory](inventory.md#which-value-counts), the blocks are joined key by key instead. For a block without a key, the deployer writes nothing, and the defaults of Norca apply.
 
 The deployer checks the `dns` keys as Norca checks them:
 

@@ -2,7 +2,7 @@
 
 This page explains what `apply` does to a cluster, stage by stage, and how `plan` shows the changes before you run it.
 
-`apply` brings every node to the state that the plan describes. It is idempotent: if you run it again on an unchanged plan, it changes nothing and restarts nothing. Before you run it, [`norca-deployer plan`](#see-the-changes-first-with-plan) shows what it will change.
+`apply` brings every node to the state that the plan describes. It is idempotent: if you run it again on an unchanged plan, it changes nothing and restarts nothing. The exceptions are the scripts with `always: true`, which run each time, and the GitOps bindings, which apply what changed in their repositories. Before you run it, [`norca-deployer plan`](#see-the-changes-first-with-plan) shows what it will change.
 
 ## Stages
 
@@ -22,13 +22,14 @@ On the machine of the operator, the deployer does the following:
 
 - It loads the list of installed nodes and compares it with the plan. The run stops before anything changes if a node was installed but is neither in the inventory nor under `decommission`, or if a node changed its role (see [Adding and removing nodes](adding-and-removing-nodes.md)).
 - It loads the CA, or creates it (see [Security](security.md)).
-- It loads the gossip key, or generates it.
 - It checks each login with an [SSH agent or a certificate](configuration.md#ssh-agent-and-certificates). If, for example, the agent does not answer or a certificate ended, the run stops before the deployer connects to a machine.
-- It connects to every node and finds out what the node is: the family of its operating system, its package manager, its init system, and how commands get root (`sudo` or `doas`). For each node it prints a `Host:` line.
-- It checks the plan against the nodes: the block of `host_packages` for the package manager of each node, the package of `release.source: host-package`, and the interpreter of the scripts. If a node cannot be reached, if the deployer cannot work with it, or if the plan does not fit it, the run stops before anything changes. The exception is a client that cannot be reached. The deployer reports it and skips it.
+- It connects to every node and finds out what the node is: the family of its operating system, its package manager, its init system, and how commands get root (`sudo` or `doas`). For each node it prints a `Host:` line. If a server cannot be reached, or if the deployer cannot work with it, the run stops before anything changes. If it is a client, the deployer reports it and goes on without it, and the run ends with an error.
 - If the plan names a network card for the address of a node in the cluster, it reads the address from this card. The run stops here if the card of `cluster_interface` is not there or has no IPv4 address. It also stops here if two nodes have the same address (see [The address of a node](networking-and-tuning.md#the-address-of-a-node)).
+- It checks the plan against the nodes: the block of `host_packages` for the package manager of each node, the package of `release.source: host-package`, and the interpreter of the scripts. If the plan does not fit a node, the run stops before anything changes.
 - It compares the CA of the nodes with its own (see "Lost state" under [Local state](#local-state)).
-- It gets the artifacts for the platforms of the nodes, that is, for their operating system, architecture and C library. It downloads the Norca binary and the CNI archive once, compares them with their SHA-256 and keeps them in `.norca-deployer/cache/`. It does the same with the files of [`programs`](host-packages-and-scripts.md#programs). If `release.version` is wrong, if a checksum does not match or if there is no network, the run stops before anything changes on a node.
+- It looks whether the servers of an installed cluster all stopped. If so, the run stops here (see [A cluster whose servers all stopped](#a-cluster-whose-servers-all-stopped)).
+- It gets the artifacts for the platforms of the nodes, that is, for their operating system, architecture and C library. It downloads the Norca binary and the CNI archive once, compares them with their SHA-256 and keeps them in `.norca-deployer/cache/`. It does the same with the files of [`programs`](host-packages-and-scripts.md#programs). If `release.version` is wrong, if a checksum does not match or if a file that is not in the cache cannot be downloaded, the run stops before anything changes on a node.
+- It loads the gossip key, or generates it.
 
 ### 2. Server preparation (in parallel, no restarts)
 
@@ -38,28 +39,30 @@ The deployer prepares all servers in parallel. On every server, it does these st
 2. It runs the `pre_install` scripts.
 3. It sets up the repositories and the packages of the package manager of the node (`host_packages.apt`, `dnf` or `apk`).
 4. On OpenRC (Alpine), it reads the dependencies of the services again and mounts the cgroups, so that a `post_packages` script can start a service of the packages (see [Host packages and scripts](host-packages-and-scripts.md)).
-5. It copies the programs (`programs`), but only those whose SHA-256 differs, and it removes the programs that the node no longer gets.
-6. It runs the `post_packages` scripts.
-7. It applies the kernel tuning (sysctl and modules, with `tuning.apply_sysctl`) or the Windows tuning (with `tuning.windows_long_paths`).
-8. On Linux, it sets up the DNS of the node for the Consul domain (`consul.dns_forwarding`).
-9. It makes the directories for the binary, the configuration, the data, the logs and the TLS files. On a node that runs a client, it also makes those for CNI and for the app volumes. Then it makes the directories of `custom_host_volumes`.
-10. It copies the Norca binary, but only if its SHA-256 differs.
-11. It installs the CNI plugins on a node that runs a client.
-12. It writes the TLS certificates. It keeps a certificate that is still valid for the node.
-13. It writes `norca.hcl`.
-14. On Linux, it sets the firewall rules (`tuning.apply_firewall_rules`).
-15. It installs the service unit for systemd or OpenRC, or the Windows service.
-16. On RHEL with SELinux, it restores the labels of what was written.
+5. On a VM host, it sets up libvirt (see [libvirt on the hosts](libvirt.md#what-apply-does)).
+6. It copies the programs (`programs`), but only those whose SHA-256 differs, and it removes the programs that the node no longer gets.
+7. It runs the `post_packages` scripts.
+8. It applies the kernel tuning (sysctl and modules, with `tuning.apply_sysctl`) or the Windows tuning (with `tuning.windows_long_paths`).
+9. On Linux, it sets up the DNS of the node for the Consul domain (`consul.dns_forwarding`).
+10. It makes the directories for the binary, the configuration, the data, the logs and the TLS files. On a node that runs a client, it also makes those for CNI and for the app volumes. Then it makes the directories of `custom_host_volumes`.
+11. It copies the Norca binary, but only if its SHA-256 differs.
+12. It installs the CNI plugins on a Linux node that runs a client.
+13. It writes the TLS certificates. It keeps a certificate that is still valid for the node.
+14. On a server, it writes the files of the admission webhooks and the key that signs the backups. On a node that runs a client, it writes the credentials of the docker driver.
+15. It writes `norca.hcl`.
+16. On Linux, it sets the firewall rules (`tuning.apply_firewall_rules`).
+17. It installs the service unit for systemd or OpenRC, or the Windows service.
+18. On RHEL with SELinux, it restores the labels of what was written.
 
 If any server fails in this stage, the run stops before any agent is restarted.
 
-A second `apply` changes nothing, because each item of the list is a step with a check. The deployer writes the files of a step only when their content differs, and it runs the change of a step only when the check finds something to do.
+A second `apply` changes nothing, because nearly every item of the list is a step with a check. These have no check and run at each `apply`: the loading of the kernel modules and the sysctl settings, the rights of the directories on Windows, the SELinux labels, and the scripts with `always: true`. The deployer writes the files of a step only when their content differs, and it runs the change of a step only when the check finds something to do.
 
 The commands run in `sh` on the node (dash on Debian and Ubuntu). Each command starts with a comment that names its step (`# apply: apt packages`). The install script of a scaled machine is made of the same steps (see [Node scaling machines](node-scaling-machines.md)).
 
 #### The restart marker
 
-The deployer records for each node whether the binary, a certificate, `norca.hcl` or the service unit changed. Before the first step that can change one of them, it writes a restart marker on the node (`/var/lib/norca-deployer/restart-pending`, on Windows `C:\ProgramData\norca-deployer\restart-pending`). It removes the marker after the agent was restarted and is healthy, or at once if nothing changed.
+The deployer records for each node whether something changed that needs a restart (see [What triggers a restart](#what-triggers-a-restart)). Before the first step that can cause this, it writes a restart marker on the node (`/var/lib/norca-deployer/restart-pending`, on Windows `C:\ProgramData\norca-deployer\restart-pending`). It removes the marker after the agent was restarted and is healthy, or at once if nothing changed.
 
 If a node still has the marker at the next `apply`, the deployer restarts its agent, although the files of the node are unchanged by then. A node has the marker if its restart failed, if another node failed first, or if the `apply` was interrupted.
 
@@ -105,42 +108,49 @@ The deployer prepares the clients in parallel, as it does the servers. Then it r
     [10.0.0.22] unchanged, not restarted
 ```
 
-Allocations keep running while the agent of a client restarts. If a batch fails, the rollout stops. The `post_install` scripts of a client run after the client is healthy.
+Allocations keep running while the agent of a client restarts. The `post_install` scripts of a client run after the client is healthy.
+
+If the restart or a `post_install` script of a client fails, or if the client does not become healthy, the other clients of its batch finish. After them, `apply` restarts no more clients. If a client was not reached or failed in its preparation, `apply` leaves it out and goes on with the others.
+
+In both cases, `apply` without `--limit` still does the last stage, also the decommissions, the Rigger stack and the GitOps bindings. The run then ends with the errors of the clients and the exit code `1`.
 
 ### 5. Post-cluster tasks (through the first server)
 
 The last stage does the tasks for the running cluster. For them, `apply` uses the `norca` CLI on the first server (`norca operator api`), so the API does not have to be reachable from the machine of the operator.
+
+With ACLs, these tasks need the management token. There is none in two cases: `auto_bootstrap` is off and no token is stored, or the ACLs were bootstrapped before and the file of the token is gone. `apply` then skips each of these tasks that the plan has, with a `[WARN]` line, and still ends with success. Only a decommission stops the run. To have the tasks done, put the management token into the file `security.acl.management_token_output` and run `apply` again.
 
 - If `security.acl.auto_bootstrap` is set, `apply` bootstraps the ACLs once and stores the token locally.
 - It decommissions the nodes under `inventory.decommission`. A client is drained, uninstalled and purged. A server leaves Raft while it still runs, and then it is uninstalled (see [Adding and removing nodes](adding-and-removing-nodes.md)).
 - It compares the keys of the `autopilot` section with the autopilot configuration of the region, and writes those that differ into this configuration (see [Server roles](server-roles.md)).
 - With `security.region_links`, it looks after the link CA (see "The link CA" at the end of this part).
 - It writes the ACL policies of `security.acl.policies`, which can be bound to jobs, and the node pools of `node_pools` (description and meta).
-- It creates each namespace that is missing: `norca-system`, which is the namespace of the operator modules, and those of `namespaces`. It deletes no namespace (see [Namespaces](secrets-and-policies.md#namespaces)).
+- It creates each namespace that is missing: `norca-system`, which is the namespace of the operator modules, and those of `namespaces`. If a namespace of `namespaces` exists already, it gets the description and the meta of the plan and keeps its other settings. `apply` deletes no namespace (see [Namespaces](secrets-and-policies.md#namespaces)).
 - It writes the secrets and Variables of `secrets.bootstrap` (see [Bootstrap secrets and ACL policies](secrets-and-policies.md)). With `node_scaling.enabled`, it also writes the Variables of the node scaling operator.
 - It packs the stack of the `rigger` section. Once the servers answer, it sends the package to them through the CLI of the first server. The servers evaluate and apply the stack (see [Rigger stacks](rigger.md)).
 - It fetches the stack of each enabled GitOps binding into memory, and the servers plan the stack. If a stack is not in sync, it is applied. With `plan-only`, its plan is shown instead (see [GitOps](gitops.md)).
+- It applies the workbook that the `workbook` block of the plan names (see [Platform workbook](workbook.md)).
 
 With `apply --adopt`, the Rigger stack and the workbook of the plan take over what belongs to another owner or to no release. This holds only for that `apply`.
 
 #### The link CA
 
-This part is about a plan with `security.region_links`. `apply` creates the link root once in `ca_dir`. It reads and checks the root key on every run.
+This part is about a plan with `security.region_links`. With `ca: AUTO_GENERATE`, `apply` creates the link root once in `ca_dir`. With files of your own in `ca`, it uses these. It reads and checks the root key on every run.
 
 `apply` also gives the region its link intermediate. The region gets a new one when less than a third of the lifetime of its own is left, or when a request is pending (`norca mtls link-ca request`).
 
-If steps of a rotation of the link root are due, `apply` does them. It prepares the next root and makes the region trust it. After the activation delay, it switches the region to this root. A day later, the previous root leaves. See [Region links](multi-region.md#region-links) and [Rotating the link root](multi-region.md#rotating-the-link-root).
+With `ca: AUTO_GENERATE`, `apply` also does the steps of a rotation of the link root that are due. It prepares the next root and makes the region trust it. After the activation delay, it switches the region to this root. After 24 hours and `previous_root_grace` (default `1h`), the previous root leaves. See [Region links](multi-region.md#region-links) and [Rotating the link root](multi-region.md#rotating-the-link-root).
 
 ## What triggers a restart
 
 | Change | Restart |
 | --- | --- |
 | Norca binary (new `release.version` or a different local file) | Yes |
-| A certificate re-issued (new SANs, SPIFFE ID change, CA change, expiry within 30 days) | Yes |
+| A certificate that is issued again, for example because of new SANs, another SPIFFE ID or a missing key, or because it ends within 30 days ([When a node certificate is issued again](security.md#when-a-node-certificate-is-issued-again)) | Yes |
 | `norca.hcl` content (any setting that ends up in the agent config) | Yes |
 | The address on the network card of a node, if the plan names the card ([The address of a node](networking-and-tuning.md#the-address-of-a-node)) | Yes |
 | systemd unit or Windows service definition | Yes |
-| The files of the admission webhooks, or the key that signs the backups | Yes (servers) |
+| The files of the admission webhooks, the key that signs the backups, or the files of `security.pki.distrusted_ca_files` | Yes (servers) |
 | Host packages, scripts, CNI plugins, firewall, sysctl | No |
 | The Rigger stack, its values and `vars` | No (Rigger upgrades the releases that changed) |
 | `apply --force-restart` | Every agent, rolling. With `--limit` only those of the selected nodes |
@@ -236,7 +246,7 @@ Cluster:
 
 With `--full` the files and directories follow below the line, and `-o json` always has them. With `purge_data: true` the line says that the data, the logs and the applications go too. The firewall rules always stay (see [Uninstall](adding-and-removing-nodes.md#removing-a-node)).
 
-If `plan` cannot reach such a node, the line has the sign `!` and the exit code is `3`. An `apply` stops at this node too. By then, the nodes of the plan are done, and so are the decommissions before it. The `apply` changes nothing for this node, and it does not get to the rest of the changes in the cluster. Clients leave before servers.
+If `plan` cannot reach such a node, the line has the sign `!`, and with `--detailed-exitcode` the exit code is `3`. An `apply` stops at this node too. By then, the nodes of the plan are done, and so are the decommissions before it. The `apply` changes nothing for this node, and it does not get to the rest of the changes in the cluster. Clients leave before servers.
 
 If the machine is gone for good, set `unreachable: true` on its entry. `plan` then does not connect to it, and the `apply` only takes it out of the cluster.
 
@@ -416,7 +426,7 @@ A limited `apply` never starts a cluster. It stops before it changes anything in
 - No server of the plan runs.
 - The run has to start a voter, and no other voter of the plan runs. A standby or an observer that runs does not count, because it does not vote (see [Server roles](server-roles.md)).
 - A server of the plan is not installed yet. The exception is a server that you select while another one runs. It joins the running servers.
-- The release for a selected client is newer than the release that one of the servers runs.
+- The release for a selected client is newer than the release of a server that runs and that you did not select.
 
 Servers are upgraded before clients, and Norca does not enforce this order. So try a new release in two steps:
 
@@ -425,7 +435,7 @@ norca-deployer apply -c cluster-deploy.yaml --limit role=master
 norca-deployer apply -c cluster-deploy.yaml --limit norca-worker-02
 ```
 
-With `release.source: local-path` or `host-package` there is no version to compare. The run then stops too, and it goes on only with the flag `--yes`. Use the flag when you know that the servers have this release already. The run also stops in this way when a server does not say its version, or when the stored management token is missing in a cluster with ACLs.
+With `release.source: local-path` or `host-package` there is no version to compare. If you select a client and leave out a server that runs, the run then stops too, and it goes on only with the flag `--yes`. Use the flag when you know that the servers have this release already. The run also stops in this way when a server does not say its version, or when the stored management token is missing in a cluster with ACLs.
 
 A server whose agent does not run cannot be asked for its release. If the list of installed nodes has an older one for it, the run warns and goes on. Upgrade this server before it starts again.
 
@@ -501,10 +511,11 @@ If a first installation stopped, the next `apply` goes on with it. Its standbys 
 | `.norca-deployer/known_hosts` | The host keys that were trusted on first use |
 | `.norca-deployer/rigger-stack/` | The stack of `rigger.stack` (the `stack.hcl` written in the plan) and its lock file |
 | `.norca-deployer/generated/`, `nkeys/` | The generated values and the NATS NKey seeds. If a master key exists, they are encrypted |
-| `.norca-deployer/secrets/`, `acl-policies/`, `namespaces/` | The digests of the written secrets and policies and of the namespace entries |
+| `.norca-deployer/secrets/`, `acl-policies/`, `node-pools/`, `namespaces/`, `nodescaler/` | The digests of the written secrets, policies, node pools and node scaling Variables, and of the namespace entries |
+| `certs/libvirt-ca-<region>.pem`, `certs/libvirt-ca-<region>-key.pem` | The CA of the VM hosts and its key, with `libvirt.migration` (see [The libvirt CA](libvirt.md#the-libvirt-ca)) |
 | `.norca-deployer/cache/` | The downloaded Norca and CNI artifacts, and the programs of `programs` |
 
-On the nodes, the deployer uses `/var/lib/norca-deployer/` for the markers of the scripts, the restart marker, the record of the programs, copied `.deb` files and temporary files of the CLI.
+On the nodes, the deployer uses `/var/lib/norca-deployer/` for the markers of the scripts, the restart marker, the records of the programs and of libvirt, copied `.deb` files and temporary files of the CLI. On a Windows node, this directory is `C:\ProgramData\norca-deployer`, and the temporary files of the CLI are in the directory `deployer` of `data_dir`.
 
 ### Lost state
 
@@ -512,7 +523,7 @@ If `certs/` is missing, an `apply` makes a new CA, and with `AUTO_GENERATE` also
 
 So `apply` compares the `ca.pem` in the TLS directory of each node with its own CA. It does this after it connected to the nodes and before it changes anything. If a node was set up with another CA, the run stops. The error names the nodes and the SHA-256 fingerprints of both CAs. Nothing is changed on a node, and the new CA and gossip key are not kept. Then do one of these:
 
-- Restore `certs/` and `.norca-deployer/` from a backup of the directory that set up the cluster.
+- Restore `certs/` and `.norca-deployer/` from a backup of the directory that set up the cluster. If their files are encrypted, the deployer also needs the same [master key](security.md#the-master-key), which is in neither of these directories.
 - Set `security.pki.ca_cert_path` and `ca_key_path` to the CA of the cluster, and `security.gossip_encryption_key` to its gossip key.
 - To set up a new cluster, decommission the nodes, or remove Norca from them.
 
@@ -526,7 +537,7 @@ The digests in `.norca-deployer/` (`acl-policies/`, `secrets/`, `node-pools/`, `
 
 #### The stored management token
 
-`apply` never sets the stored management token aside and never replaces it. Every `apply` asks the cluster whether it accepts the token. Only the answer that the token is not found counts as a refusal. If the cluster cannot answer yet, because it has no leader or an agent does not answer, `apply` asks again for up to `upgrade.health_timeout` seconds, and then it stops.
+`apply` never sets the stored management token aside and never replaces it. Every `apply` asks the cluster whether it accepts the token. Only the answer that the token is not found or expired counts as a refusal. If the cluster cannot answer yet, because it has no leader or an agent does not answer, `apply` asks again for up to `upgrade.health_timeout` seconds, and then it stops.
 
 If the cluster refuses the token, `apply` bootstraps the cluster with this token as the bootstrap secret. It does this only with `auto_bootstrap: true`. Without it, the `apply` stops. What the bootstrap does depends on the cluster:
 
@@ -535,7 +546,7 @@ If the cluster refuses the token, `apply` bootstraps the cluster with this token
 
 ## Failure handling
 
-If a node has an error, `apply` reports the error with the address of the node. If the node is a server, the run stops before the restarts. If it is a client, the other clients of the batch finish, and then the rollout stops.
+If a node has an error, `apply` reports the error with the address of the node. If a server fails in its preparation, the run stops before any agent is restarted. If a server fails at its restart, the run stops there, and the other servers and the clients are not restarted. If a client fails, the run goes on to the last stage and ends with an error (see [Clients](#4-clients)).
 
 Fix the cause and run `apply` again. It skips what was already done. If the failed run changed the files of a node but did not restart its agent, the next `apply` restarts the agent, because the node still has the restart marker.
 
@@ -550,3 +561,5 @@ If you press Ctrl-C once, or send SIGTERM, `apply` finishes the step in progress
 The exit code is `130`. To continue, run `apply` again. It skips what was done, and restarts the nodes that were changed but not restarted.
 
 If you press Ctrl-C a second time, `apply` cuts what is in progress at once. It closes the SSH sessions and local commands, and it ends downloads and the wait for a node to become healthy. A command that already started on a node may run to its end there.
+
+If the terminal closes, for example because your connection to the machine of the operator breaks, `apply` ends at once and does not finish the step in progress. Run `apply` again then. On such a connection, start `apply` in a program that keeps the terminal, for example `tmux`.
