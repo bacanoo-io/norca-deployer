@@ -4,6 +4,7 @@
 package plan
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -69,20 +70,8 @@ func Parse(data []byte, format Format, baseDir string) (*DeploymentPlan, error) 
 // line ("" when it is no file).
 func parse(data []byte, format Format, baseDir, filename string) (*DeploymentPlan, error) {
 	plan := &DeploymentPlan{}
-	switch format {
-	case FormatHCL:
-		if err := decodeHCL(data, filename, plan); err != nil {
-			return nil, fmt.Errorf("invalid HCL syntax: %w", err)
-		}
-	case FormatYAML, FormatJSON, "":
-		if format == FormatJSON {
-			data = jsonEscapesForYAML(data)
-		}
-		if err := decodePlanYAML(data, plan); err != nil {
-			return nil, fmt.Errorf("invalid %s syntax: %w", strings.ToUpper(string(orYAML(format))), err)
-		}
-	default:
-		return nil, fmt.Errorf("unknown plan format %q (yaml, hcl or json)", format)
+	if err := decodePlan(data, format, filename, plan); err != nil {
+		return nil, err
 	}
 
 	plan.baseDir = baseDir
@@ -98,6 +87,29 @@ func parse(data []byte, format Format, baseDir, filename string) (*DeploymentPla
 		return nil, fmt.Errorf("configuration validation error: %w", err)
 	}
 	return plan, nil
+}
+
+// decodePlan reads the values of a plan of any format, without its defaults.
+func decodePlan(data []byte, format Format, filename string, plan *DeploymentPlan) (err error) {
+	defer recoverParser(cmp.Or(filename, "plan")+": ", &err)
+
+	switch format {
+	case FormatHCL:
+		if err := decodeHCL(data, filename, plan); err != nil {
+			return fmt.Errorf("invalid HCL syntax: %w", err)
+		}
+	case FormatYAML, FormatJSON, "":
+		if format == FormatJSON {
+			data = jsonEscapesForYAML(data)
+		}
+		if err := decodePlanYAML(data, plan); err != nil {
+			return fmt.Errorf("invalid %s syntax: %w", strings.ToUpper(string(orYAML(format))), err)
+		}
+	default:
+		return fmt.Errorf("unknown plan format %q (yaml, hcl or json)", format)
+	}
+
+	return nil
 }
 
 func orYAML(f Format) Format {

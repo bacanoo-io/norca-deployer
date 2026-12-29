@@ -173,6 +173,61 @@ func TestParseJSONEscapes(t *testing.T) {
 	}
 }
 
+// The libraries panic at some texts, HCL with the text in the message. Such a
+// file is an error that names it and shows nothing of it.
+func TestLoadFromFile_ParserPanics(t *testing.T) {
+	const (
+		master = "inventory:\n  masters: [{host: 10.0.0.1}]\n"
+		listed = "<<: {}\n[]: hunter2\n"
+	)
+	check := func(t *testing.T, err error, place string) {
+		t.Helper()
+		switch {
+		case err == nil:
+			t.Error("no error")
+		case !strings.Contains(err.Error(), place) || !strings.Contains(err.Error(), "the parser fails"):
+			t.Errorf("the error %q does not have the place %q and the reason", err, place)
+		case strings.Contains(err.Error(), "hunter2"):
+			t.Errorf("the error shows the text: %v", err)
+		}
+	}
+
+	for _, tt := range []struct{ name, file, src, place string }{
+		{"list as a key beside a merge", "p.yaml", master + listed, "p.yaml: "},
+		{"mapping as a key beside a merge", "p.yaml", master + "<<: {}\n{a: hunter2}: 1\n", "p.yaml: "},
+		{"list as a key in json", "p.json", `{"inventory": {"masters": [{"host": "10.0.0.1"}]}, <<: {}, []: "hunter2"}`, "p.json: "},
+		{"escape in a value", "p.hcl", planHeadHCL + "metadata {\n  name = \"hunter2\\400\"\n}\n", "p.hcl: "},
+		{"escape in a key", "p.hcl", planHeadHCL + "metadata {\n  \"hunter2\\400\" = 1\n}\n", "p.hcl: "},
+		{"escape in the settings of a client", "p.yaml", "inventory:\n  masters: [{host: 10.0.0.1, client_settings: {extra: '\"hunter2\\400\" = 1'}}]\n", "10.0.0.1: extra: "},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := LoadFromFile(planFile(t, tt.file, tt.src))
+			check(t, err, tt.place)
+		})
+	}
+
+	for name, src := range map[string]string{
+		"us-east/a.yaml": "masters: [{host: 10.0.0.1, client_settings: {meta: {<<: {}, []: hunter2}}}]\n",
+		"us-east/a.hcl":  "masters {\n  host = \"hunter2\\400\"\n}\n",
+		"defaults.hcl":   "node {\n  connection {\n    ssh_password = \"hunter2\\400\"\n  }\n}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := loadDir(t, map[string]string{"inventory/us-east/m.yaml": "masters: [{host: 10.0.0.9}]\n", "inventory/" + name: src})
+			check(t, err, "inventory/"+name+": ")
+		})
+	}
+
+	// A plan in memory has no file, and the callers of DecodeInto name theirs.
+	_, err := Parse([]byte(master+listed), FormatYAML, "")
+	check(t, err, "plan: ")
+	for format, src := range map[Format]string{
+		FormatHCL:  "name = \"hunter2\\400\"\n",
+		FormatYAML: "binding: {values: {<<: {}, []: hunter2}}\n",
+	} {
+		check(t, DecodeInto([]byte(src), format, &decodeTarget{}), "the parser")
+	}
+}
+
 // credentials_file was taken and used nowhere: a plan that sets it is
 // refused, not left to think its credentials are read (doc/errors.md 3.9).
 func TestCredentialsFileIsNoKey(t *testing.T) {

@@ -22,9 +22,10 @@ import (
 // The aliases and merge keys (<<) are resolved, so every key is where it
 // counts. An empty file is no error and has no document (nil). The values of
 // vars, the variables of the plan, are in place of their references.
-func readDocument(data []byte, format Format, filename string, t reflect.Type, vars *variables) (*yaml.Node, error) {
-	doc, err := parseDocument(data, format, filename, t, vars)
-	if err != nil {
+func readDocument(data []byte, format Format, filename string, t reflect.Type, vars *variables) (doc *yaml.Node, err error) {
+	defer recoverParser(filename+": ", &err)
+
+	if doc, err = parseDocument(data, format, filename, t, vars); err != nil {
 		return nil, inFile(filename, t, err)
 	}
 

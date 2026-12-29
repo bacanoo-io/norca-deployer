@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"runtime"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -33,17 +34,33 @@ var labelledBlock = reflect.TypeFor[LabelledBlock]()
 // as YAML. Unlike in a plan, an attribute given twice in one block of HCL is
 // no error: the last value counts, and lists are joined. Such a file has no
 // variables, and "${var.name}" in it stays as it is.
-func DecodeInto(data []byte, format Format, target any) error {
+func DecodeInto(data []byte, format Format, target any) (err error) {
+	defer recoverParser("", &err)
+
 	if t := reflect.TypeOf(target); t == nil || t.Kind() != reflect.Pointer || t.Elem().Kind() != reflect.Struct {
 		return fmt.Errorf("decoding into %T: the target is no pointer to a struct", target)
 	}
 
-	data, err := toYAML(data, format, "file", reflect.TypeOf(target).Elem(), nil, nil)
-	if err != nil {
+	if data, err = toYAML(data, format, "file", reflect.TypeOf(target).Elem(), nil, nil); err != nil {
 		return err
 	}
 
 	return decodeYAML(data, target)
+}
+
+// recoverParser makes an error of a panic of the libraries that read a file. It
+// has to be deferred, and the error begins with place. YAML panics at a list as
+// a key beside a merge (<<), and HCL at an escape that it let through before.
+// The message of HCL has the whole text, which can be a secret, so only the
+// words of the Go runtime are shown.
+func recoverParser(place string, err *error) {
+	switch v := recover().(type) {
+	case nil:
+	case runtime.Error:
+		*err = fmt.Errorf("%sthe parser fails and does not say where: the reason can be a key that is a list or a block (%w)", place, v)
+	default:
+		*err = fmt.Errorf("%sthe parser fails and does not say where: the reason can be an escape in a text that HCL does not know, such as \"\\400\"", place)
+	}
 }
 
 // toYAML makes a file of any format one that the YAML decoder reads: HCL is

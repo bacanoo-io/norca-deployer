@@ -284,9 +284,11 @@ func extraSetsAttribute(extra, name string) bool {
 // deployer writes one with the drivers, and the agent does not start with
 // two. The extra is read as the agent reads it, as HCL 1: the quoted keys of
 // an options block are no HCL 2.
-func checkExtraOptions(what string, cs *ClientSettings) error {
-	file, err := hclparser.Parse([]byte(cs.Extra))
-	if err != nil {
+func checkExtraOptions(what string, cs *ClientSettings) (err error) {
+	defer recoverParser(what+": extra: ", &err)
+
+	file, syntaxErr := hclparser.Parse([]byte(cs.Extra))
+	if syntaxErr != nil {
 		return nil //nolint:nilerr // the agent names the syntax error
 	}
 	list, ok := file.Node.(*ast.ObjectList)
