@@ -184,7 +184,7 @@ func TestPreviewCluster_ServersErrorForAGivenToken(t *testing.T) {
 	const (
 		stack = "Rigger stack platform: "
 		says  = "the servers refuse the Job web of the release platform/cache: Permission denied"
-		other = "; an apply asks with the management token, and the given one can lack a right"
+		other = "; the given token can lack a right, and an apply does not ask with it"
 	)
 	for name, tt := range map[string]struct {
 		token   string

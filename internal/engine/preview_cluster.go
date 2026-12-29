@@ -142,8 +142,8 @@ type clusterRead struct {
 	ctx     context.Context
 	client  gitops.APIClient
 	changes []ClusterChange
-	// given: the token is one that the user gave, and not the management token, with
-	// which an apply asks. A right that it lacks says nothing about an apply.
+	// given: the token is one that the user gave, and not the management token that an
+	// apply stored. An apply does not ask with it, so a right that it lacks stops none.
 	given bool
 	// stopped is the name of what an apply stops at, "" when it goes to the end.
 	stopped string
@@ -729,7 +729,7 @@ func (c *clusterRead) doubts() []string {
 		res = append(res, "an apply writes this before it, which can repair that: "+strings.Join(before, ", "))
 	}
 	if c.given {
-		res = append(res, "an apply asks with the management token, and the given one can lack a right")
+		res = append(res, "the given token can lack a right, and an apply does not ask with it")
 	}
 	return res
 }
