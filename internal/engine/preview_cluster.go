@@ -498,9 +498,11 @@ func (c *clusterRead) stack() error {
 	ctx, cancel := context.WithTimeout(c.ctx, stackSourcesLimit)
 	defer cancel()
 	stack, err := c.loadRiggerStack(ctx)
-	local, isLocal := errors.AsType[*localError](err)
+	_, isLocal := errors.AsType[*localError](err)
+	_, ofFiles := errors.AsType[*gitops.FilesError](err)
+	isLocal = isLocal || ofFiles
 	if isLocal {
-		c.refused("Rigger stack", local)
+		c.refused("Rigger stack", err)
 	}
 	for _, name := range c.plan.Rigger.SyncRegistries {
 		c.add(connector.ChangeRun, "registry "+name, notCompared+"it is synced at every apply")

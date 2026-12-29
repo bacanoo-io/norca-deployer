@@ -195,7 +195,7 @@ func (p *Packer) pack(ctx context.Context, root fs.FS, dir string) (pk packed, w
 
 	var diags hcl.Diagnostics
 
-	err = p.withEngine(ctx, func(ctx context.Context, eng *rigger.Engine) {
+	asked, err := p.withEngine(ctx, func(ctx context.Context, eng *rigger.Engine) {
 		pkg, diags = eng.Package(ctx, root, dir)
 	})
 	if err != nil {
@@ -208,7 +208,7 @@ func (p *Packer) pack(ctx context.Context, root fs.FS, dir string) (pk packed, w
 	}
 
 	if diags.HasErrors() {
-		return packed{}, nil, fmt.Errorf("the stack was not packed: %w", diagsError(diags))
+		return packed{}, nil, fmt.Errorf("the stack was not packed: %w", stackError(asked, diags))
 	}
 
 	for _, d := range diags {
@@ -229,7 +229,7 @@ func (p *Packer) SyncLock(ctx context.Context, root fs.FS, dir string) ([]byte, 
 
 	var diags hcl.Diagnostics
 
-	err := p.withEngine(ctx, func(ctx context.Context, eng *rigger.Engine) {
+	asked, err := p.withEngine(ctx, func(ctx context.Context, eng *rigger.Engine) {
 		_, lock, diags = eng.SyncStack(ctx, root, dir, false)
 	})
 	if err != nil {
@@ -241,7 +241,7 @@ func (p *Packer) SyncLock(ctx context.Context, root fs.FS, dir string) ([]byte, 
 	}
 
 	if diags.HasErrors() {
-		return nil, fmt.Errorf("the stack was not synced: %w", diagsError(diags))
+		return nil, fmt.Errorf("the stack was not synced: %w", stackError(asked, diags))
 	}
 
 	return lock, nil
@@ -273,7 +273,7 @@ func (p *Packer) Validate(ctx context.Context, files map[string][]byte, over map
 
 	var diags hcl.Diagnostics
 
-	err := p.withEngine(ctx, func(ctx context.Context, eng *rigger.Engine) {
+	_, err := p.withEngine(ctx, func(ctx context.Context, eng *rigger.Engine) {
 		s, loadDiags := eng.LoadStack(ctx, mapFS(files), ".")
 		if diags = loadDiags; diags.HasErrors() {
 			return
@@ -364,16 +364,16 @@ func LoadPackage(ctx context.Context, archive []byte) (*rigger.Stack, error) {
 
 // withEngine runs use with an engine of the Rigger library, with opts,
 // that fetches with the fetcher of the run and logs nothing: the
-// diagnostics say what went wrong. Its context carries the route of the
+// diagnostics say what went wrong. asked: it asked a source. Its context carries the route of the
 // binding's git host (sourceRoute). p.mu is held.
-func (p *Packer) withEngine(ctx context.Context, use func(context.Context, *rigger.Engine), opts ...rigger.Option) error {
+func (p *Packer) withEngine(ctx context.Context, use func(context.Context, *rigger.Engine), opts ...rigger.Option) (asked bool, err error) {
 	installSourceTransport()
 
 	fetcher := p.fetcher
 	if fetcher == nil {
 		f, done, err := p.newFetcher()
 		if err != nil {
-			return err
+			return false, err
 		}
 		defer done()
 
@@ -389,13 +389,13 @@ func (p *Packer) withEngine(ctx context.Context, use func(context.Context, *rigg
 
 	eng, err := rigger.New(opts...)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = eng.Close() }()
 
 	use(withSourceRoute(ctx, p.route), eng)
 
-	return nil
+	return guarded.asked.Load(), nil
 }
 
 // newFetcher returns the fetcher of the run: one of the cache of the
@@ -528,6 +528,23 @@ func diagsError(diags hcl.Diagnostics) error {
 	}
 
 	return errors.Join(errs...)
+}
+
+// FilesError is an error in the files of a stack: the next run has it too. What a
+// source answers can be another thing then, so an error after a source was asked is
+// none.
+type FilesError struct{ Err error }
+
+func (e *FilesError) Error() string { return e.Err.Error() }
+func (e *FilesError) Unwrap() error { return e.Err }
+
+// stackError is the error of diags, a FilesError when no source was asked before.
+func stackError(asked bool, diags hcl.Diagnostics) error {
+	err := diagsError(diags)
+	if asked {
+		return err
+	}
+	return &FilesError{err}
 }
 
 // diagText is a diagnostic as one line: its place in the stack, its summary

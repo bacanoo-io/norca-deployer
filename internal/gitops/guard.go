@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/bacanoo-io/norca/rigger/fetch"
 	"github.com/bacanoo-io/norca/rigger/source"
@@ -28,6 +29,8 @@ type guardedFetcher struct {
 	cache string
 	// route is that of the binding's git host; nil for none.
 	route *sourceRoute
+	// asked: a source was asked, so what follows can come from its answer.
+	asked atomic.Bool
 }
 
 func (g *guardedFetcher) Versions(ctx context.Context, req source.Request) ([]source.Available, error) {
@@ -41,6 +44,7 @@ func (g *guardedFetcher) Versions(ctx context.Context, req source.Request) ([]so
 	}
 	defer unlock()
 
+	g.asked.Store(true)
 	return g.inner.Versions(ctx, req)
 }
 
@@ -55,6 +59,7 @@ func (g *guardedFetcher) Fetch(ctx context.Context, req source.Request) (source.
 	}
 	defer unlock()
 
+	g.asked.Store(true)
 	return g.inner.Fetch(ctx, req)
 }
 

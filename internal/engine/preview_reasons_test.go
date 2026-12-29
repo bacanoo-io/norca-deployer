@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"net"
 	"strings"
 	"testing"
 )
@@ -51,6 +52,58 @@ func TestPreviewCluster_ChangeThatTheServersRefuse(t *testing.T) {
 			r := c.planStacks()
 			r.Adopt = tt.adopt
 			sameLines(t, clusterOf(t, c, r, ""), tt.want)
+		})
+	}
+}
+
+// What is wrong in the files of a stack stops each apply. What a source answers can be
+// another thing the next time.
+func TestPreviewCluster_StackThatIsNotPacked(t *testing.T) {
+	const (
+		broken = testStackHCL + "\nreleas \"a\" {\n}\n"
+		module = "module \"api\" {\n  source  = \"acme/api\"\n  version = \"1.0.0\"\n}\n"
+		stops  = "refused Rigger stack: an apply stops here: rigger: "
+	)
+	inline := func(t *testing.T, c *readCluster, text string) {
+		t.Helper()
+		changePlan(t, c, "stack_dir: stack\n  vars: {password: \""+planSecretMark+"-var\"}", "stack: |\n    "+strings.ReplaceAll(strings.TrimSpace(text), "\n", "\n    "))
+	}
+	for name, tt := range map[string]struct {
+		set  func(*testing.T, *readCluster)
+		want string
+		says string
+	}{
+		"a wrong block": {func(t *testing.T, c *readCluster) {
+			t.Helper()
+			writeFiles(t, c.plan.BaseDir(), map[string]string{"stack/stack.hcl": broken})
+		}, stops, "Unsupported block type"},
+		"a wrong block in the plan": {func(t *testing.T, c *readCluster) {
+			t.Helper()
+			inline(t, c, broken)
+		}, stops, "Unsupported block type"},
+		"a module without its lock": {func(t *testing.T, c *readCluster) {
+			t.Helper()
+			writeFiles(t, c.plan.BaseDir(), map[string]string{"stack/stack.hcl": testStackHCL + module})
+		}, stops, "rigger.lock.hcl"},
+		"a source that is gone": {func(t *testing.T, c *readCluster) {
+			t.Helper()
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			addr := ln.Addr().String()
+			_ = ln.Close()
+			inline(t, c, strings.Replace(testStackHCL, "}\n", "\n  registry \"acme\" {\n    source = \"http://"+addr+"/acme.git\"\n  }\n}\n", 1)+module)
+		}, "unknown Rigger stack: not compared: rigger: ", "the stack was not synced"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _ := appliedClusterRead(t, clusterPlan)
+			tt.set(t, c)
+			got := clusterOf(t, c, c.runner(), "")
+			samePrefixes(t, got, []string{tt.want})
+			if !strings.Contains(strings.Join(got, ""), tt.says) {
+				t.Errorf("got %q, want the reason %q", got, tt.says)
+			}
 		})
 	}
 }
