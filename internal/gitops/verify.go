@@ -64,10 +64,11 @@ func verifyAny(v verifier, keys []string) (*openpgp.Entity, error) {
 	return nil, last
 }
 
-// verifySignature accepts a signed annotated tag that points at the commit, or
-// a signed commit. It returns who signed, and what: "commit" or "tag <name>".
-func verifySignature(repo *git.Repository, commit *object.Commit, tagName string, keys []string) (signer, signed string, err error) {
-	if tagName != "" {
+// verifySignature accepts a signed annotated tag of tagNames that points at
+// the commit, or a signed commit. It returns who signed, and what: "commit" or
+// "tag <name>".
+func verifySignature(repo *git.Repository, commit *object.Commit, tagNames, keys []string) (signer, signed string, err error) {
+	for _, tagName := range tagNames {
 		if ref, err := repo.Tag(tagName); err == nil {
 			if tag, err := repo.TagObject(ref.Hash()); err == nil && tag.Target == commit.Hash && tag.Signature != "" {
 				if e, err := verifyAny(tag, keys); err == nil {

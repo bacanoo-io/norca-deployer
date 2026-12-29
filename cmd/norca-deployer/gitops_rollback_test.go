@@ -4,6 +4,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -16,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ProtonMail/go-crypto/openpgp"
+	"github.com/ProtonMail/go-crypto/openpgp/armor"
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/object"
@@ -228,5 +232,111 @@ func TestGitOpsRollback_HoldsTheTagTheBindingFollows(t *testing.T) {
 	}
 	if st, _ = daemon.Status(t.Context(), "platform"); st.Paused || st.LastGoodCommit != v3 {
 		t.Fatalf("after the new tag: %+v", st)
+	}
+}
+
+// pgpKey is a new PGP key that signs commits and tags.
+type pgpKey struct{ entity *openpgp.Entity }
+
+func newPGPKey(t *testing.T, name string) pgpKey {
+	t.Helper()
+	e, err := openpgp.NewEntity(name, "", name+"@example.com", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pgpKey{e}
+}
+
+func (k pgpKey) Sign(_ context.Context, message io.Reader) ([]byte, error) {
+	var buf bytes.Buffer
+	err := openpgp.ArmoredDetachSign(&buf, k.entity, message, nil)
+	return buf.Bytes(), err
+}
+
+// public is the armored public key.
+func (k pgpKey) public(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w, err := armor.Encode(&buf, openpgp.PublicKeyType, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := k.entity.Serialize(w); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// A project that signs its tags and not its commits rolls back to a release
+// that ran before: the tag that filter_tags let in vouches for its commit.
+// No other tag does.
+func TestGitOpsRollback_TheTagSignsTheCommit(t *testing.T) {
+	_, server := newBindingCluster(t)
+	release, stranger := newPGPKey(t, "release"), newPGPKey(t, "stranger")
+	url, first := gitStackRepo(t)
+	repo, err := git.PlainOpen(filepath.FromSlash(strings.TrimPrefix(url, "file://")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := repo.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	who := &object.Signature{Name: "t", Email: "t@example.com", When: time.Now()}
+	commit := func(message string) string {
+		h, err := w.Commit(message, &git.CommitOptions{AllowEmptyCommits: true, Author: who})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h.String()
+	}
+	tag := func(name, commit string, signer git.Signer) {
+		if _, err := repo.CreateTag(name, plumbing.NewHash(commit), &git.CreateTagOptions{Tagger: who, Message: name, Signer: signer}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tag("v1", first, release)
+	byStranger, otherName, noTag := commit("a"), commit("b"), commit("c")
+	tag("v2", byStranger, stranger)
+	tag("nightly", otherName, release)
+	tag("v3", commit("d"), release)
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "release.asc"), release.public(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plan := filepath.Join(dir, "plan.yaml")
+	content := "inventory:\n  masters:\n    - host: 10.0.0.1\nrigger:\n  gitops:\n    enabled: true\n    bindings:\n" +
+		"      - name: platform\n        namespace: production\n        forgejo:\n          url: " + url + "\n" +
+		"        webhook:\n          secret_key: not-a-secret-of-anybody\n          filter_tags: ['v*']\n" +
+		"        verify:\n          public_keys: ['!file:" + filepath.ToSlash(filepath.Join(dir, "release.asc")) + "']\n"
+	if err := os.WriteFile(plan, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name, commit string
+		ok           bool
+	}{
+		{"a tag of filter_tags", first, true},
+		{"a tag of another key", byStranger, false},
+		{"a tag that filter_tags does not let in", otherName, false},
+		{"no tag", noTag, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, stdout, stderr := execute(t, "gitops", "rollback", "platform", "-c", plan, "--server", server, "--commit", tc.commit)
+			if tc.ok {
+				if code != exitOK || !strings.Contains(stdout, "tag v1 signed by release") || !strings.Contains(stdout, "rolled back to "+tc.commit) {
+					t.Fatalf("code %d\nstdout %s\nstderr %s", code, stdout, stderr)
+				}
+				return
+			}
+			if code == exitOK || !strings.Contains(stderr, "signature verification failed") {
+				t.Fatalf("code %d\nstdout %s\nstderr %s", code, stdout, stderr)
+			}
+		})
 	}
 }

@@ -9,12 +9,17 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing/object"
 
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -614,6 +619,58 @@ func TestRunner_HealTree(t *testing.T) {
 	if _, err := (&Runner{Client: &fakeNorca{}, Tree: healer}).HealTree(t.Context(), b, noCommit, drifted); err == nil ||
 		!strings.Contains(err.Error(), "names no commit") {
 		t.Fatalf("no commit: %v", err)
+	}
+}
+
+// The heal of a workbook applies the last good commit again. When only the tag
+// that filter_tags let in is signed, that tag vouches for the commit, as it
+// did when it was pushed; a tag that the filter does not let in does not.
+func TestReconciler_HealTreeOfASignedTag(t *testing.T) {
+	release, key := newKey(t, "release")
+	dir := t.TempDir()
+	repo, err := git.PlainInit(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := repo.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "workbook.hcl"), []byte("workbook {}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Add("workbook.hcl"); err != nil {
+		t.Fatal(err)
+	}
+	who := &object.Signature{Name: "t", Email: "t@example.com", When: time.Now()}
+	good, err := w.Commit("unsigned", &git.CommitOptions{Author: who})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.CreateTag("v1", good, &git.CreateTagOptions{Tagger: who, Message: "v1", Signer: pgpSigner{release}}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name, filter string
+		ok           bool
+	}{{"a tag of filter_tags", "v*", true}, {"another tag", "release-*", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			healer := &fakeHealer{}
+			b := treeBinding("file://"+filepath.ToSlash(dir), branchOf(t, dir), key, "")
+			b.Webhook = &config.WebhookConfig{FilterTags: []string{tc.filter}}
+			r := NewReconciler(nil, &fakeNorca{}, time.Millisecond)
+			t.Cleanup(r.Close)
+			r.SetTreeApplier(healer)
+			_, err := r.healTree(t.Context(), r.prepare(t.Context(), b), &b, good.String(),
+				[]DriftedRelease{{Stack: "demo", Namespace: "production", Release: "vol"}}, func(string, string, error) {})
+			if tc.ok && (err != nil || len(healer.calls()) != 1 || healer.calls()[0].commit != good.String()) {
+				t.Fatalf("error %v, heals %+v", err, healer.calls())
+			}
+			if !tc.ok && (err == nil || !strings.Contains(err.Error(), "signature verification failed") || len(healer.calls()) != 0) {
+				t.Fatalf("error %v, heals %+v", err, healer.calls())
+			}
+		})
 	}
 }
 

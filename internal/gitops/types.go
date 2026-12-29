@@ -51,6 +51,11 @@ type FetchOptions struct {
 	// it is always cloned.
 	VerifyKeys []string
 
+	// SigningTags are the patterns of the tags that may vouch for the commit
+	// CommitSHA beside a tag that the options name, as webhook.filter_tags
+	// writes them (PinnedOptions).
+	SigningTags []string
+
 	// RootFile is the file the subpath must have at its root: stack.hcl
 	// when empty, workbook.hcl for a tree binding.
 	RootFile string

@@ -1387,7 +1387,7 @@ is refused.`,
 			if commit == "" {
 				return errors.New("the status names no good commit to go back to: give --commit")
 			}
-			opts := gitops.FetchOptionsFor(b)
+			opts := gitops.PinnedOptions(b, commit)
 			var head string
 			if b.IsSource() {
 				v, err := gitops.ResolveSource(cmd.Context(), client, b, "")
@@ -1398,7 +1398,6 @@ is refused.`,
 			} else if head, err = gitops.RollbackHead(cmd.Context(), b, st); err != nil {
 				return err
 			}
-			opts.CommitSHA = commit
 
 			applier, err := treeApplier(treeConfig)
 			if err != nil {

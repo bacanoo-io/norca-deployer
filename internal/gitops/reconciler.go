@@ -190,7 +190,11 @@ func (r *Reconciler) sourcesOf() Sources {
 
 // fetchOptions are the fetch options of a binding over the Git path.
 func (r *Reconciler) fetchOptions(b *config.GitOpsBinding) *FetchOptions {
-	opts := FetchOptionsFor(b)
+	return r.overGitPath(FetchOptionsFor(b))
+}
+
+// overGitPath has the options reach the Git host over the Git path.
+func (r *Reconciler) overGitPath(opts *FetchOptions) *FetchOptions {
 	r.mu.Lock()
 	opts.Path = r.gitPath
 	r.mu.Unlock()
@@ -1096,8 +1100,7 @@ func (r *Reconciler) healTree(ctx context.Context, env *runEnv, b *config.GitOps
 		return nil, errors.New("the binding has no good commit to apply again")
 	}
 
-	opts := r.fetchOptions(b)
-	opts.CommitSHA = commit
+	opts := r.overGitPath(PinnedOptions(b, commit))
 	runner := Runner{Client: env.client, Tree: env.tree, Unattended: true, Sources: r.sourcesOf(), Report: func(e Event) { log(e.Phase, e.Details, nil) }}
 	return runner.HealTree(ctx, b, opts, drifted)
 }

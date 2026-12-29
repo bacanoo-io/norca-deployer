@@ -462,6 +462,9 @@ GitHub release.
 
 ### Fixed
 
+- `gitops rollback` and the heal of a workbook binding accept a commit that only its tag signs, when `filter_tags` lets
+  the tag in, as the webhook and the poll do. They refused it with `commit ... has no signature`, so a project that signs
+  its tags and not its commits could not roll back.
 - GitOps: a binding with `filter_tags` or `filter_branches` keeps to the tag or branch of the last push that they let in.
   The status names it in the new field `followedRef`, whatever became of its run, and the poll, the retry of a failed
   run, the run at the opening of the change window and `gitops rollback` all look at it. Only the poll did, and only

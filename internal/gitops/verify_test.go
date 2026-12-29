@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -141,6 +142,11 @@ func TestVerify(t *testing.T) {
 		"full ref to a signed tag, commit pinned": {FetchOptions{Ref: "refs/tags/annotated-signed", CommitSHA: r.unsigned}, "tag annotated-signed signed by release"},
 		// A tag signs only the commit it points at.
 		"ref to a signed tag, other commit pinned": {FetchOptions{Ref: "annotated-signed", CommitSHA: r.other}, ""},
+		// The tags of a pattern: one of another key beside it takes nothing
+		// away, and each signs only its commit.
+		"tags of a pattern":                 {FetchOptions{Branch: branch, CommitSHA: r.unsigned, SigningTags: []string{"annotated-*"}}, "tag annotated-signed signed by release"},
+		"tags of a pattern, another commit": {FetchOptions{Branch: branch, CommitSHA: r.other, SigningTags: []string{"annotated-*"}}, ""},
+		"tags of another pattern":           {FetchOptions{Branch: branch, CommitSHA: r.unsigned, SigningTags: []string{"unsigned-*", "*-stranger"}}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			opts := tc.opts
@@ -227,6 +233,27 @@ func TestVerify_FetchOptionsOfABinding(t *testing.T) {
 	b.Verify = nil
 	if got := FetchOptionsFor(b).VerifyKeys; got != nil {
 		t.Fatalf("got %v", got)
+	}
+}
+
+// The tags of filter_tags vouch for a commit that ran before. A binding with a
+// ref takes no other tag, so its filters do not count.
+func TestVerify_PinnedOptionsOfABinding(t *testing.T) {
+	filters := &config.WebhookConfig{FilterTags: []string{"v*"}, FilterBranches: []string{"release-*"}}
+	for name, tc := range map[string]struct {
+		b    config.GitOpsBinding
+		want []string
+	}{
+		"filters":           {config.GitOpsBinding{Forgejo: &config.RepoConfig{Branch: "main"}, Webhook: filters}, []string{"v*"}},
+		"filters and a ref": {config.GitOpsBinding{Forgejo: &config.RepoConfig{Ref: "v1"}, Webhook: filters}, nil},
+		"no filters":        {config.GitOpsBinding{Forgejo: &config.RepoConfig{Branch: "main"}}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := PinnedOptions(&tc.b, sha)
+			if opts.CommitSHA != sha || !slices.Equal(opts.SigningTags, tc.want) {
+				t.Fatalf("commit %s, tags %q, want %q", opts.CommitSHA, opts.SigningTags, tc.want)
+			}
+		})
 	}
 }
 
