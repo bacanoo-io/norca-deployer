@@ -5,6 +5,7 @@ package engine
 
 import (
 	"encoding/base64"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -138,5 +139,52 @@ func TestPlanSecrets_BootstrapItems(t *testing.T) {
 	slices.Sort(got)
 	if want := []string{"app:opal@db", "beryl", "true"}; !slices.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// Each URL of a line is looked at by itself, whatever is between two of them.
+func TestRedactor_SeveralURLs(t *testing.T) {
+	const no = notShown
+	out := newRedactor(nil)
+	for _, sep := range []string{",", `"`, `","`, "'", ";", "|", "", " ", "/", "\t"} {
+		for _, tt := range [][2]string{
+			{"https://a.example/x" + sep + "https://u:hunter2@b.example/y", "https://a.example/x" + sep + "https://" + no + "@b.example/y"},
+			{"https://a.example" + sep + "https://u:hunter2@b.example", "https://a.example" + sep + "https://" + no + "@b.example"},
+			{"https://a.example/x" + sep + "http://b.example/y" + sep + "https://u:hunter2@c.example/z", "https://a.example/x" + sep + "http://b.example/y" + sep + "https://" + no + "@c.example/z"},
+			{"https://u:hunter1@a.example/x" + sep + "http://b.example/y" + sep + "https://u:hunter2@c.example/z", "https://" + no + "@a.example/x" + sep + "http://b.example/y" + sep + "https://" + no + "@c.example/z"},
+			{"https://u:hunter1@a.example/x" + sep + "http://token@b.example/y" + sep + "https://u:hunt:er2@c.example", "https://" + no + "@a.example/x" + sep + "http://" + no + "@b.example/y" + sep + "https://" + no + "@c.example"},
+		} {
+			for name, got := range map[string]string{"line": out.line(tt[0]), "text": out.text(tt[0])} {
+				if got != tt[1] {
+					t.Errorf("%s of %q\n got %q\nwant %q", name, tt[0], got, tt[1])
+				}
+			}
+		}
+	}
+	for text, want := range map[string]string{
+		`["https://a.example/x","https://u:hunter2@b.example/y",`:             `["https://a.example/x","https://` + no + `@b.example/y",`,
+		`{"mirrors":["https://a.example/x","https://u:hunter2@b.example/y"]}`: `{"mirrors":["https://a.example/x","https://` + no + `@b.example/y"]}`,
+		"https://u:hunter2@b.example/y?sig=hunter3":                           "https://" + no + "@b.example/y?" + no,
+		"https://a.example/x,https://u:hunter2@b.example/y?sig=hunter3":       "https://a.example/x,https://" + no + "@b.example/y?" + no,
+		"https://a.example/x?sig=hunter3|https://b.example/y@v1.0.0/x":        "https://a.example/x?" + no,
+		"http://10.0.0.1:4646,http://10.0.0.2:4646":                           "http://10.0.0.1:4646,http://10.0.0.2:4646",
+		"https://a.example/x?a=<not shown>&sig=hunter3 b":                     "https://a.example/x?" + no + " b",
+		"https://a:8080/m@v1/x;https://b:8080/n@v1/x":                         "https://a:8080/m@v1/x;https://b:8080/n@v1/x",
+		// Nobody can say where this password ends, so more is hidden than has to be.
+		"https://a:8080,https://u:hunter2@b.example": "https://" + no + "@b.example",
+		"https://u:a/b,https://c@d/x":                "https://" + no + "@d/x",
+	} {
+		if got := out.text(text); got != want {
+			t.Errorf("%q\n got %q\nwant %q", text, got, want)
+		}
+	}
+}
+
+// The whole way: the second URL of a list in the norca.hcl of a node.
+func TestPlanChange_LoginOfTheSecondURL(t *testing.T) {
+	const line = "server {\n  server_join {\n    retry_join = [\"https://a.example/x\",\"%s\"]\n  }\n}\n"
+	got := changeOf(t, norcaHCL, strings.ReplaceAll(line, "%s", "https://u:hunter2@b.example/y"), strings.ReplaceAll(line, "%s", "https://c.example/y"))
+	if text := fmt.Sprint(got); strings.Contains(text, "hunter2") || !strings.Contains(text, "https://"+notShown+"@b.example/y") || !got.Secret {
+		t.Errorf("got %+v", got)
 	}
 }

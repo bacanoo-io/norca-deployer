@@ -157,7 +157,7 @@ func replaceWord(text, word string) string {
 // secretForms are secrets that nobody has to know to find them. $1 and $2 stay.
 var secretForms = []*regexp.Regexp{
 	// The query of a URL. hideLogins has its login.
-	regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>?]*\?)[^\s"'<>]+()`),
+	regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://(?:` + notShown + `|[^\s"'<>?])*\?)(?:` + notShown + `|[^\s"'<>])+()`),
 	regexp.MustCompile(`()AGE-SECRET-KEY-[0-9A-Za-z]+()`),
 }
 

@@ -65,35 +65,47 @@ func hideNamedValues(s string) string {
 }
 
 var (
-	urlRe  = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://((?:` + notShown + `|\S)*)`)
-	portRe = regexp.MustCompile(`^(?:\[[^\]]*\]|[^:]*)(?::[0-9]{0,5})?$`)
+	// urlEndRe is a text up to the next space.
+	urlEndRe = regexp.MustCompile(`^(?:` + notShown + `|\S)*`)
+	portRe   = regexp.MustCompile(`^(?:\[[^\]]*\]|[^:]*)(?::[0-9]{0,5})?$`)
 )
 
 // hideLogins hides the login of each URL. A password can have an @ and, against the
-// rules, a / in it; an @ in the path of a URL is no login.
+// rules, a / in it; an @ in the path of a URL is no login. Several URLs can come
+// without a space between them, so each "://" is looked at by itself. When nobody can
+// say where a login ends, it is the last @ before the next space, although more than
+// the login goes with that.
+//
+// A password like "1234/5" cannot be told from a port with a path, and stays.
 func hideLogins(s string) string {
-	if !strings.Contains(s, "://") {
-		return s
-	}
 	var b strings.Builder
-	from := 0
-	for _, m := range urlRe.FindAllStringSubmatchIndex(s, -1) {
-		start, rest := m[2], s[m[2]:m[3]]
-		host := rest
-		if i := strings.IndexAny(rest, `/?#"'`); i >= 0 {
-			host = rest[:i]
+	from := 0         // what is not written yet
+	end, last := 0, 0 // the next space, and the last @ before it
+	for at := 0; ; {
+		i := strings.Index(s[at:], "://")
+		if i < 0 {
+			return b.String() + s[from:]
 		}
-		at := strings.LastIndexByte(host, '@')
-		if at < 0 && !portRe.MatchString(host) {
-			at = strings.LastIndexByte(rest, '@')
+		start := at + i + len("://")
+		at = start
+		if start >= end {
+			end = start + len(urlEndRe.FindString(s[start:]))
+			last = start + strings.LastIndexByte(s[start:end], '@')
 		}
-		if at < 0 {
+		host := s[start:end]
+		if i := strings.IndexAny(host, `/?#"'`); i >= 0 {
+			host = host[:i]
+		}
+		login := start + strings.LastIndexByte(host, '@')
+		if login < start && !portRe.MatchString(host) {
+			login = last
+		}
+		if login < start {
 			continue
 		}
 		b.WriteString(s[from:start] + notShown)
-		from = start + at
+		from, at = login, login
 	}
-	return b.String() + s[from:]
 }
 
 // maxEscaped is the length of the longest secret that is looked for in any mix of
