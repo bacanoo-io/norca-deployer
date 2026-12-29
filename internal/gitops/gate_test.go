@@ -900,3 +900,43 @@ func TestReconciler_TheStackIsInTheStatusDuringTheFirstApply(t *testing.T) {
 		t.Fatalf("the status named the stack %q during the apply", during)
 	}
 }
+
+// The writes of the reconciler that another writer came before are made again, and
+// what the check says and sends follows the status of the write that counts.
+func TestReconciler_ApprovalsAfterAnotherWriter(t *testing.T) {
+	const reads = "GET /v1/rigger/releases/cache"
+	t.Run("the other writer brought the deployments", func(t *testing.T) {
+		g := newGateFixture(t)
+		g.run(t, triggerPoll)
+		waits := g.status(t)
+		if _, err := g.store.Change(t.Context(), &g.b, func(st *BindingStatus) { st.ApprovalCommit = "older" }); err != nil {
+			t.Fatal(err)
+		}
+		g.r.SetStore(&racingStore{MemoryStore: g.store, other: func(st *BindingStatus) { st.ApprovalCommit = sha }})
+		g.f.setRelease("cache", deployed)
+		g.r.checkApproval(t.Context(), g.r.prepare(t.Context(), g.b), waits, triggerApproval)
+		if got := g.events(t); len(got) != 2 || !strings.HasPrefix(got[1], "applied: ") || g.status(t).Phase != PhaseInSync {
+			t.Fatalf("notifications %q, status %+v", got, g.status(t))
+		}
+	})
+	t.Run("the other writer decided before the poll", func(t *testing.T) {
+		g := newGateFixture(t)
+		g.run(t, triggerPoll)
+		g.r.SetStore(&racingStore{MemoryStore: g.store, other: (*BindingStatus).Approved})
+		before := g.f.count(reads)
+		g.r.PollOnce(t.Context(), g.b.Name)
+		if n := g.f.count(reads) - before; n != 0 || g.status(t).Phase != PhaseInSync {
+			t.Fatalf("%d reads of a release that waits no more, status %+v", n, g.status(t))
+		}
+	})
+	t.Run("the other writer started a run before the drift check", func(t *testing.T) {
+		r, api, store, b, rc := driftGateFixture(t, cacheListed("Unknown", reasonAwaitingApproval))
+		api.setRelease("cache", awaiting)
+		r.SetStore(&racingStore{MemoryStore: store, other: func(st *BindingStatus) { st.Phase = PhaseApplying }})
+		r.CheckDrift(t.Context(), b.Name)
+		r.notifier.Wait(t.Context())
+		if got := rc.received(); len(got) != 0 {
+			t.Fatalf("notifications %q", got)
+		}
+	})
+}

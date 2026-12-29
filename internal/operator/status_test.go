@@ -496,3 +496,22 @@ func TestObjectStatusStore_AStatusThatIsNotReadable(t *testing.T) {
 		t.Fatalf("error %v, %d writes", err, backend.Calls("UpdateObjectStatus"))
 	}
 }
+
+// A change sees the name of the binding also when its Binding has no status yet, and
+// when the Binding is gone.
+func TestObjectStatusStore_ChangeOfNoStatus(t *testing.T) {
+	t.Parallel()
+
+	_, store, b := statusFixture(t)
+	for _, name := range []string{b.Name, "gone"} {
+		var seen string
+
+		st, err := store.Change(t.Context(), &config.GitOpsBinding{Name: name}, func(st *gitops.BindingStatus) {
+			seen = st.Binding
+			st.Pause("incident")
+		})
+		if err != nil || seen != name || st == nil || st.Binding != name || !st.Paused {
+			t.Errorf("%s: seen %q, %+v, %v", name, seen, st, err)
+		}
+	}
+}

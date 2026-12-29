@@ -63,7 +63,7 @@ type signedRepo struct {
 
 // newSignedRepo has a commit signed by release (tags signed-tag, plain-tag and
 // tag-of-signed), an unsigned one (tags unsigned-tag and annotated-signed, whose
-// tag object v9 names too), and a commit signed by another key at the head of the
+// tag object a9 and v9 name too), and a commit signed by another key at the head of the
 // branch.
 func newSignedRepo(t *testing.T, release, stranger *openpgp.Entity) *signedRepo {
 	t.Helper()
@@ -114,8 +114,10 @@ func newSignedRepo(t *testing.T, release, stranger *openpgp.Entity) *signedRepo 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.Storer.SetReference(plumbing.NewHashReference("refs/tags/v9", ref.Hash())); err != nil {
-		t.Fatal(err)
+	for _, name := range []plumbing.ReferenceName{"refs/tags/v9", "refs/tags/a9"} {
+		if err := repo.Storer.SetReference(plumbing.NewHashReference(name, ref.Hash())); err != nil {
+			t.Fatal(err)
+		}
 	}
 	other := commit("3.0.0", stranger)
 	return &signedRepo{dir: dir, signed: signed.String(), unsigned: unsigned.String(), other: other.String()}
@@ -143,7 +145,7 @@ func TestVerify(t *testing.T) {
 		"signed tag, another name":               {FetchOptions{Tag: "v9"}, ""},
 		"signed tag, another name, by a ref":     {FetchOptions{Ref: "refs/tags/v9", CommitSHA: r.unsigned}, ""},
 		"signed tag, another name, of a pattern": {FetchOptions{Branch: branch, CommitSHA: r.unsigned, SigningTags: []string{"v*"}}, ""},
-		"signed tag, both names, of a pattern":   {FetchOptions{Branch: branch, CommitSHA: r.unsigned, SigningTags: []string{"*"}}, "tag annotated-signed signed by release"},
+		"signed tag, both names, of a pattern":   {FetchOptions{Branch: branch, CommitSHA: r.unsigned, SigningTags: []string{"a9", "annotated-signed"}}, "tag annotated-signed signed by release"},
 		"light tag, signed commit":               {FetchOptions{Tag: "plain-tag"}, "commit signed by release"},
 		"light tag, unsigned":                    {FetchOptions{Tag: "unsigned-tag"}, ""},
 		"ref to a signed tag":                    {FetchOptions{Ref: "annotated-signed"}, "tag annotated-signed signed by release"},
