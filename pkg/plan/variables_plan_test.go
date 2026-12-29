@@ -926,3 +926,19 @@ func TestDecodeInto_NoVariables(t *testing.T) {
 		})
 	}
 }
+
+// One mapping can be at two places, where only one of them takes variables. The
+// value for the one is not in the other, also behind an alias in the mapping.
+func TestParse_VariablesOfSharedAlias(t *testing.T) {
+	p, err := parseUnchecked("variables: {x: one}\n"+keysPlanHead+"metadata: {name: &t \"a-${var.x}\"}\n"+
+		"client_defaults: &m {extra: *t}\nscripts: [{name: a, phase: post_install, inline: b, env: *m}]\n", FormatYAML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Metadata.Name != "a-one" || p.Scripts[0].Env["extra"] != "a-one" {
+		t.Errorf("name %q, env %q", p.Metadata.Name, p.Scripts[0].Env)
+	}
+	if p.ClientDefaults.Extra != "a-${var.x}" {
+		t.Errorf("a block of text has the value of a variable: %q", p.ClientDefaults.Extra)
+	}
+}

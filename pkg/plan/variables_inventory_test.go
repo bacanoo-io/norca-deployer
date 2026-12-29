@@ -394,14 +394,22 @@ func TestParse_VariablesFormInLongerText(t *testing.T) {
 						t.Errorf("%s, %s, %s: the error %q does not have %q", form, place.name, format, err, want)
 					}
 				}
-				if got := strings.Contains(err.Error(), "encrypt the whole text"); got != strings.Contains(form, "!enc:") {
-					t.Errorf("%s, %s, %s: the advice in %q", form, place.name, format, err)
+				// A script can write a file that keeps the encrypted value.
+				for _, advice := range []string{"encrypt the whole text", "write the encrypted value itself here"} {
+					if got := strings.Contains(err.Error(), advice); got != strings.Contains(form, "!enc:") {
+						t.Errorf("%s, %s, %s: the advice in %q", form, place.name, format, err)
+					}
 				}
 				if strings.Contains(err.Error(), "hunter2") {
 					t.Errorf("%s, %s, %s: the error shows the value: %v", form, place.name, format, err)
 				}
 			}
 		}
+	}
+
+	const written = "variables: {pw: \"!enc:abc\"}\n" + keysPlanHead + "scripts: [{name: a, phase: post_install, inline: \"echo token=!enc:abc > f\"}]\n"
+	if got := mustParse(t, FormatYAML, written).Scripts[0].Inline; got != "echo token=!enc:abc > f" {
+		t.Errorf("the advice for a script gives %q", got)
 	}
 
 	// A form that the text itself has at its beginning is right, and so is any

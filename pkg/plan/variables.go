@@ -463,7 +463,8 @@ func formInText(name, value, path string) error {
 
 	orElse := ""
 	if form == encryptedForm {
-		orElse = ", or encrypt the whole text"
+		orElse = ", or encrypt the whole text. In a text that has to keep the encrypted value, such as a script that writes a file, " +
+			"write the encrypted value itself here"
 	}
 
 	return fmt.Errorf("%s: the variable %q begins with %q, which is read only at the beginning of a value, not in a longer text: give \"${var.%s}\" alone as the value of a key%s",
