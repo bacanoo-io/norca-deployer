@@ -153,7 +153,7 @@ type clusterState struct {
 	clientsByName map[string]*clientStub
 	// entries is how many entries of the node list a name has.
 	entries map[entryKey]int
-	// clientsByAddress has the clients of clientsByName.
+	// clientsByAddress are those of clients too, chosen in the same way.
 	clientsByAddress map[netip.Addr]*clientStub
 	clientsErr       error
 	others           []*clientStub
@@ -396,32 +396,28 @@ func (s *statusRun) askClients() {
 		return
 	}
 	c.clientsByName, c.entries = map[string]*clientStub{}, map[entryKey]int{}
+	c.clientsByAddress = make(map[netip.Addr]*clientStub, len(c.clients))
 	for i := range c.clients {
 		n := &c.clients[i]
 		c.entries[entryKey{n.Name, n.Status == "down"}]++
 		if old := c.clientsByName[n.Name]; old == nil || newer(n, old) {
 			c.clientsByName[n.Name] = n
 		}
-	}
-	c.clientsByAddress = make(map[netip.Addr]*clientStub, len(c.clientsByName))
-	for _, n := range c.clientsByName {
 		addr := ipOf(n.Address)
 		if old := c.clientsByAddress[addr]; old == nil || newer(n, old) {
 			c.clientsByAddress[addr] = n
 		}
 	}
-	ours := map[*clientStub]bool{}
-	names := map[string]bool{}
+	ours := map[string]bool{} // the names of the entries that the nodes of the plan have
 	for _, n := range s.clientNodes() {
-		names[n.agentName()] = true
 		if stub := s.client(n); stub != nil {
-			ours[stub] = true
+			ours[stub.Name] = true
 		}
 	}
 	for i := range c.clients {
 		n := &c.clients[i]
 		// A machine that was installed again leaves its old entry behind for a day.
-		if !ours[n] && !names[n.Name] && c.clientsByName[n.Name] == n {
+		if !ours[n.Name] && c.clientsByName[n.Name] == n {
 			c.others = append(c.others, n)
 		}
 	}
@@ -511,14 +507,15 @@ func (s *statusRun) canBeFound(n *nodeState) bool {
 	return n.agentName() != "" || s.address(n).IsValid()
 }
 
-// client is the entry of a node of the plan in the node list, nil without one.
+// client is the entry of a node of the plan in the node list, nil without one. The agent has the
+// address of the plan, and machines of one image often have one name. So the name that a machine
+// says counts only when the plan has neither a hostname nor an address.
 func (s *statusRun) client(n *nodeState) *clientStub {
 	c := &s.cluster
-	stub := c.clientsByName[n.agentName()]
-	if addr := s.address(n); stub == nil && n.node.Hostname == "" && addr.IsValid() {
-		stub = c.clientsByAddress[addr]
+	if addr := s.address(n); n.node.Hostname == "" && addr.IsValid() {
+		return c.clientsByAddress[addr]
 	}
-	return stub
+	return c.clientsByName[n.agentName()]
 }
 
 // isServer says whether a server of the plan is the one that the servers call name, which

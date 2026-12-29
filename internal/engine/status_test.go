@@ -635,6 +635,60 @@ func TestStatus_NoHostname(t *testing.T) {
 	sameLines(t, linesOf(c.status(t, c.runner()).Clients), []string{"error 10.0.1.1: the servers do not know it"})
 }
 
+// Machines of one image have one name. The address of the plan tells which entry is which, and
+// one that is down does not hide behind another one that lives.
+func TestStatus_OneNameTwoAddresses(t *testing.T) {
+	c, f := newStatusCluster(t, threeServers+"    - {host: 10.0.1.2, hostname: c2}\n")
+	entry := func(id, address, status, version string) fakeClient {
+		n := client("localhost")
+		n.ID, n.Address, n.Status, n.Attributes = id, address, status, map[string]string{"norca.version": version}
+		return n
+	}
+	for i := range c.plan.Inventory.Clients {
+		n := &c.plan.Inventory.Clients[i]
+		n.Hostname, f.names[n.Host] = "", "localhost"
+	}
+	for _, tt := range []struct {
+		name            string
+		entries         []fakeClient
+		clients, agents []string
+		ids             string
+		others          []string
+	}{
+		{"one is down", []fakeClient{entry("a", "10.0.1.1", "ready", "0.2.0"), entry("b", "10.0.1.2", "down", "0.2.0")},
+			[]string{"ok 10.0.1.1: ready, eligible, and 1 more entry of this name, down", "error 10.0.1.2: down, eligible; 1 more entry of this name, not down"},
+			[]string{"0.2.0", "0.2.0"}, "a b", nil},
+		{"both live, with another version", []fakeClient{entry("a", "10.0.1.1", "ready", "0.2.0"), entry("b", "10.0.1.2", "ready", "0.1.0")},
+			[]string{"warn 10.0.1.1: 1 more entry of this name, not down; ready, eligible", "warn 10.0.1.2: 1 more entry of this name, not down; ready, eligible"},
+			[]string{"0.2.0", "0.1.0"}, "a b", nil},
+		{"one was installed again", []fakeClient{entry("a", "10.0.1.1", "ready", "0.2.0"), entry("b", "10.0.1.2", "ready", "0.2.0"), entry("c", "10.0.1.2", "down", "0.1.0")},
+			[]string{"warn 10.0.1.1: 1 more entry of this name, not down; ready, eligible, and 1 more entry of this name, down",
+				"warn 10.0.1.2: 1 more entry of this name, not down; ready, eligible, and 1 more entry of this name, down"},
+			[]string{"0.2.0", "0.2.0"}, "a b", nil},
+		// The entry of a machine that the plan does not have is no proof for one that it has.
+		{"one is not there", []fakeClient{entry("a", "10.0.1.1", "ready", "0.2.0")},
+			[]string{"ok 10.0.1.1: ready, eligible", "error 10.0.1.2: the servers do not know it"}, []string{"0.2.0", ""}, "a ", nil},
+		{"none is there, but a third one", []fakeClient{entry("x", "10.0.1.9", "ready", "0.2.0")},
+			[]string{"error 10.0.1.1: the servers do not know it", "error 10.0.1.2: the servers do not know it"}, []string{"", ""}, " ",
+			[]string{"ok localhost: joined by hand, ready, eligible"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f.clients = tt.entries
+			res := c.status(t, c.runner())
+			sameLines(t, linesOf(res.Clients), tt.clients)
+			sameLines(t, linesOf(res.OtherNodes), tt.others)
+			if got := res.Clients[0].ID + " " + res.Clients[1].ID; got != tt.ids {
+				t.Errorf("IDs %q, want %q", got, tt.ids)
+			}
+			for i, want := range tt.agents {
+				if got := res.Nodes[3+i].VersionAgent; got != withV(want) {
+					t.Errorf("client %d: version of the agent %q, want %q", i+1, got, withV(want))
+				}
+			}
+		})
+	}
+}
+
 // dnsServers is a plan that says nothing of the names and the addresses in the cluster: its
 // hosts are names of the DNS, and an interface has the address.
 const dnsServers = `
