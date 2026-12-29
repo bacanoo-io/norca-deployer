@@ -190,7 +190,7 @@ func (t *limitTerm) fits(plan *config.DeploymentPlan, n planNode) bool {
 // place of making them, so none is possible. A node that stops to answer holds up nobody for
 // longer than the limit of a run that only reads.
 func (r *Runner) connectLeftOut(node *config.NodeConfig) (connector.Connector, error) {
-	conn, err := connector.Limited(r.abortCtx(), readLimit, func() (connector.Connector, error) { return r.connect(node) })
+	conn, err := connector.Limited(r.abortCtx(), connector.NewCountdown(readLimit), func() (connector.Connector, error) { return r.connect(node) })
 	if err != nil {
 		return nil, err
 	}

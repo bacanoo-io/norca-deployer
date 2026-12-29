@@ -14,7 +14,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -57,10 +56,9 @@ type SSHOptions struct {
 	Agent           bool
 	CertificatePath string
 	Timeout         time.Duration
-	// Deadline ends the handshake before Timeout is over, for a caller that gives up then: the
-	// error of the handshake knows what it waited for. The zero time is none, and so is one that
-	// was over before the handshake.
-	Deadline time.Time
+	// Outer is the limit of a caller that gives up at its end (see Limited), or nil. It stands
+	// still while the login waits for the SSH agent, as that says nothing about the node.
+	Outer *Countdown
 
 	// Become runs commands and privileged file writes through sudo or doas
 	// (BecomeMethod, default sudo; SetEscalation changes it) when the SSH
@@ -177,11 +175,9 @@ func newSSHConnector(opts SSHOptions) (*SSHConnector, error) {
 		way = newWayConn(conn)
 		conn = way
 	}
-	limit := opts.Timeout
-	if left := time.Until(opts.Deadline); left > 0 {
-		limit = min(limit, left)
-	}
-	client, err := handshake(opts.Context, conn, addr, config, login.attempt(), limit)
+	attempt := login.attempt()
+	attempt.outer = opts.Outer
+	client, err := handshake(opts.Context, conn, addr, config, attempt, opts.Timeout)
 	if err != nil {
 		return nil, fmt.Errorf("failed to dial SSH target (%s): %w", addr, err)
 	}
@@ -237,14 +233,25 @@ func dialSSH(opts SSHOptions, addr string) (net.Conn, error) {
 }
 
 // handshake makes an SSH client of a connection, which it closes when it
-// fails. It ends after the timeout, and when ctx does, and with it a question
-// to the SSH agent. login is nil when no login is tried.
+// fails. It ends when ctx does, and with it a question to the SSH agent. It
+// also ends when the machine took longer than the timeout, or the agent gave
+// no answer for that time: each has its own limit. login is nil when no login
+// is tried.
 func handshake(ctx context.Context, conn net.Conn, addr string, config *ssh.ClientConfig, login *attempt, timeout time.Duration) (*ssh.Client, error) {
-	limited, limit := limitLogin(ctx, timeout)
-	defer limit.end()
+	limited, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+
+	late := func() { stop(context.DeadlineExceeded) }
+	limit := NewCountdown(timeout)
+	limit.start(late)
+	defer limit.stop()
 
 	if login != nil {
-		login.line = &agentLine{ctx: limited, limit: limit}
+		login.line = &agentLine{ctx: limited, limits: []*Countdown{limit, login.outer}, patience: timeout, giveUp: late}
+		if login.outer != nil {
+			login.line.patience = min(timeout, login.outer.total)
+		}
+
 		with := *config
 		with.Auth, with.AuthCallback = login.methods(), login.afterRefusal
 		config = &with
@@ -265,68 +272,14 @@ func handshake(ctx context.Context, conn net.Conn, addr string, config *ssh.Clie
 		return nil, fmt.Errorf("the SSH handshake was aborted: %w", err)
 	case limited.Err() != nil:
 		err = context.Cause(limited)
-		if login != nil {
-			err = login.waited(err)
+		if login != nil && login.line.waitsFor() != nil {
+			return nil, fmt.Errorf("the SSH handshake did not finish: %w", login.line.silent(err))
 		}
-		return nil, fmt.Errorf("the SSH handshake did not finish within %s: %w", timeout.Round(100*time.Millisecond), err)
+		return nil, fmt.Errorf("the SSH handshake did not finish within %s: %w", timeout, err)
 	case login != nil:
 		return nil, login.explain(err)
 	}
 	return nil, err
-}
-
-// loginLimit is the time limit of a handshake. It can stand still, which that of
-// context.WithTimeout cannot.
-type loginLimit struct {
-	ctx  context.Context
-	stop context.CancelCauseFunc
-
-	mu    sync.Mutex
-	timer *time.Timer
-	left  time.Duration
-	since time.Time // when the timer started
-}
-
-// limitLogin returns a context that ends after d with context.DeadlineExceeded as its cause.
-func limitLogin(ctx context.Context, d time.Duration) (context.Context, *loginLimit) {
-	l := &loginLimit{left: d, since: time.Now()}
-	l.ctx, l.stop = context.WithCancelCause(ctx)
-	l.timer = time.AfterFunc(d, func() { l.stop(context.DeadlineExceeded) })
-
-	return l.ctx, l
-}
-
-// pause makes the limit stand still until resume. One that is over stays over.
-func (l *loginLimit) pause() {
-	if l == nil {
-		return
-	}
-
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	l.timer.Stop()
-	l.left -= time.Since(l.since)
-}
-
-func (l *loginLimit) resume() {
-	if l == nil {
-		return
-	}
-
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	if l.ctx.Err() == nil {
-		l.since = time.Now()
-		l.timer.Reset(l.left)
-	}
-}
-
-// end ends the context, when the handshake is over.
-func (l *loginLimit) end() {
-	l.stop(nil)
-	l.timer.Stop()
 }
 
 // openOn runs open, which waits for the other side of conn, and ends with

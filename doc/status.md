@@ -86,7 +86,7 @@ This section has one line for each node of the plan. It says whether the service
 - `error`: the node was not reached or could not be read, or the service does not run.
 - `warn`: the installed version is not the one of the plan, the running agent has another version than the installed program, an `apply` left a restart open, the clock of the node differs from the one of this machine by more than 5 minutes, or no `apply` installed Norca there yet.
 
-If a login with an [SSH agent or a certificate](configuration.md#ssh-agent-and-certificates) cannot work, for example because the certificate ended, `status` does not connect the node. The line says `not reached` and gives the reason. If this is the login to a bastion, each node behind the bastion gets the reason. The other nodes are read as usual. If a token waits for a touch and nobody touches it, the line says that the SSH agent did not answer.
+If a login with an [SSH agent or a certificate](configuration.md#ssh-agent-and-certificates) cannot work, for example because the certificate ended, `status` does not connect the node. The line says `not reached` and gives the reason. If this is the login to a bastion, each node behind the bastion gets the reason. The other nodes are read as usual. If a token waits for a touch and nobody touches it, the line says that the SSH agent did not answer, or that it still had the questions of other logins.
 
 A node that an earlier `apply` installed and that is no longer in the plan is a `warn` too. A node under `inventory.decommission` is not read and is `unknown`. If its login with an agent or a certificate cannot work, it is an `error`, because the next `apply` cannot decommission it. If the deployer does not download the release (`release.source` is neither `official` nor `custom-url`), `status` does not compare the version with the plan, because a local file or a package can have any version.
 
@@ -233,7 +233,7 @@ For example, this is the line of a certificate that ends soon:
 
 `status` waits at most 10 seconds for the login to a node and 10 seconds for each answer, and it asks 20 nodes at a time. When an answer does not come, `status` does not ask that node again. If the node was a server, `status` asks another one. If a server answers with an error of its own, `status` also asks another one, and the line of the first server gives the error.
 
-The whole run has no time limit. At the end, `status` waits at most 8 seconds for connections that hang. A node that does not answer costs 10 seconds, so 100 of them take about 50 seconds. A node that is slow but answers each question can take longer. Give a check that runs by itself a limit of its own, as in the next example.
+The whole run has no time limit. At the end, `status` waits at most 8 seconds for connections that hang. A node that does not answer costs 10 seconds, so 100 of them take about 50 seconds. The 10 seconds of a login do not run while it waits for an SSH agent. If the agent itself gives no answer for 10 seconds, all logins that wait for it end, so 100 nodes with such an agent take about 50 seconds too. A node that is slow but answers each question can take longer. Give a check that runs by itself a limit of its own, as in the next example.
 
 ## A check for a monitoring system
 

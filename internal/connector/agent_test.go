@@ -108,14 +108,14 @@ func queue(t *testing.T, places int, errno syscall.Errno) (most, failed func() i
 // The logins of a run ask the agent over few connections, as its queue is short and other
 // programs use it too.
 func TestLogin_FewConnectionsToTheAgent(t *testing.T) {
-	keys := newKeys(t, 100)
+	keys := newKeys(t, 40)
 	a := sshtest.StartSocketAgent(t, keys...)
-	a.Delay(150 * time.Millisecond) // so that the logins come together, also on a slow machine
+	a.Delay(50 * time.Millisecond) // so that the logins come together, also on a slow machine
 	t.Setenv("SSH_AUTH_SOCK", a.Addr)
 	most, _ := queue(t, len(keys)*2, errnoFull)
 	loginAtOnce(t, time.Minute, keys)
-	if n := most(); n > 32 {
-		t.Errorf("%d connections to the agent at the same time", n)
+	if n := most(); n < 2 || n > 4 {
+		t.Errorf("%d connections to the agent at the same time, want some, and at most 4", n)
 	}
 }
 
@@ -128,12 +128,124 @@ func TestLogin_QueueIsFull(t *testing.T) {
 			a := sshtest.StartSocketAgent(t, keys...)
 			a.Delay(5 * time.Millisecond)
 			t.Setenv("SSH_AUTH_SOCK", a.Addr)
-			_, failed := queue(t, 4, errno)
+			_, failed := queue(t, 2, errno)
 			loginAtOnce(t, time.Minute, keys)
 			if failed() == 0 {
 				t.Error("the queue was never full")
 			}
 		})
+	}
+}
+
+// A card needs some time for a signature, and an agent makes one after the other. No login loses
+// its time while the agent works for the others, also when that takes longer than a login may.
+func TestLogin_SlowCard(t *testing.T) {
+	keys := newKeys(t, 15)
+	useAgent(t, keys...).OneByOne(300 * time.Millisecond)
+	loginAtOnce(t, time.Second, keys)
+}
+
+// A question was alone at the agent when that had no other one for the whole time, whether the
+// one before it had an answer or not. Each answer ends the silence of the agent.
+func TestQuestions_Alone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const limit = 10 * time.Second
+		q := questions{turns: make(chan struct{}, 2)}
+		first, second := &agentLine{ctx: t.Context()}, &agentLine{ctx: t.Context()}
+		check := func(when string, l *agentLine, want bool) {
+			t.Helper()
+			if got := q.alone(l, limit); got != want {
+				t.Errorf("%s: alone %t, want %t", when, got, want)
+			}
+		}
+		start := time.Now()
+		check("before its turn", first, false)
+		q.takeTurn(first)
+		q.takeTurn(second)
+		time.Sleep(limit)
+		check("the agent takes no connection", first, true)
+		q.asks(first)
+		q.asks(second)
+		check("the question has come to the agent", first, false)
+		time.Sleep(limit)
+		check("the first question", first, true)
+		check("behind the first question", second, false)
+		q.ended(first, false)
+		check("the first one is gone", second, false)
+		if got := q.silence(start); got != 2*limit {
+			t.Errorf("silent for %s without an answer", got)
+		}
+		time.Sleep(limit)
+		check("the second one alone", second, true)
+		q.ended(second, true)
+		time.Sleep(time.Second)
+		if got := q.silence(start); got != time.Second {
+			t.Errorf("silent for %s after an answer", got)
+		}
+		if got := q.silence(time.Now()); got != 0 {
+			t.Errorf("silent for %s for a question that came later", got)
+		}
+	})
+}
+
+// A login that gives up is no answer of the agent, and gives the others no more time.
+func TestLogin_GivingUpIsNoAnswer(t *testing.T) {
+	const limit = 2 * time.Second
+	key := sshtest.NewPrivateKey(t)
+	a := useAgent(t, key)
+	a.OneByOne(0)
+	a.WaitForTouch(t)
+	srv := sshtest.Start(t, sshtest.Options{Key: sshtest.PublicKeyOf(t, key)})
+	opts := nodeOptions(srv, Login{User: "deploy", Agent: true})
+	opts.Timeout = limit
+	first := make(chan error, 1)
+	go func() { _, err := NewSSHConnector(opts); first <- err }()
+	time.Sleep(limit / 2)
+	start := time.Now()
+	err := within(t, 10*time.Second, func() error { _, err := NewSSHConnector(opts); return err })
+	if took := time.Since(start); err == nil || took > limit*5/4 {
+		t.Errorf("the second login ended after %s with %v", took, err)
+	}
+	if err := <-first; err == nil {
+		t.Error("the first login worked")
+	}
+}
+
+// When nobody touches a token, the login that the agent works for says so. Those behind it wait
+// for another question, and none of them waits longer than for one answer.
+func TestLogin_OneTouchIsMissing(t *testing.T) {
+	const logins, limit = 12, time.Second
+	key := sshtest.NewPrivateKey(t)
+	a := useAgent(t, key)
+	a.OneByOne(0)
+	a.WaitForTouch(t)
+	srv := sshtest.Start(t, sshtest.Options{Key: sshtest.PublicKeyOf(t, key)})
+	opts := nodeOptions(srv, Login{User: "deploy", Agent: true})
+	opts.Timeout = limit
+	faults := make(chan error, logins)
+	start := time.Now()
+	for range logins {
+		go func() { _, err := NewSSHConnector(opts); faults <- err }()
+	}
+	var touch, others int
+	for range logins {
+		err := within(t, 20*time.Second, func() error { return <-faults })
+		switch {
+		case !errors.Is(err, context.DeadlineExceeded):
+			t.Errorf("got %v", err)
+		case strings.Contains(err.Error(), "the SSH agent did not answer within 1s (a key on a token waits for a touch)"):
+			touch++
+		case strings.Contains(err.Error(), "the SSH agent still had the questions of other logins, and gave no answer within 1s"):
+			others++
+		default:
+			t.Errorf("got %v", err)
+		}
+	}
+	if touch != 1 || others != logins-1 {
+		t.Errorf("%d logins say that a touch is missing, and %d that others were before them", touch, others)
+	}
+	if took := time.Since(start); took > 5*limit {
+		t.Errorf("%d logins with an agent that stands still took %s", logins, took)
 	}
 }
 
@@ -153,45 +265,56 @@ func (c *closingConn) Close() error {
 func takeTurns(t *testing.T) (release func()) {
 	t.Helper()
 	for range agentQuestions {
-		agentTurns <- struct{}{}
+		agentQueue.turns <- struct{}{}
 	}
 	release = sync.OnceFunc(func() {
 		for range agentQuestions {
-			<-agentTurns
+			<-agentQueue.turns
 		}
 	})
 	t.Cleanup(release)
 	return release
 }
 
-// The time that a login waits for the logins before it is not its own, and an abort ends the
-// wait.
+// A login that waits for its turn ends when the agent gives nobody an answer, and an abort ends
+// the wait.
 func TestLogin_WaitsForItsTurn(t *testing.T) {
 	noGoroutinesLeft(t)
 	key := sshtest.NewPrivateKey(t)
 	a := useAgent(t, key)
 	srv := sshtest.Start(t, sshtest.Options{Key: sshtest.PublicKeyOf(t, key)})
 	opts := nodeOptions(srv, Login{User: "deploy", Agent: true})
-	opts.Timeout = 500 * time.Millisecond
+	opts.Timeout = time.Second
+
+	fails := func(when, want string) {
+		t.Helper()
+		err := within(t, 10*time.Second, func() error { _, err := NewSSHConnector(opts); return err })
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", when, err)
+		}
+	}
+	const touch, behind = "the SSH agent did not answer within 1s (a key on a token waits for a touch)", "the SSH agent still had the questions of other logins, and gave no answer within 1s"
 
 	release := takeTurns(t)
-	time.AfterFunc(3*opts.Timeout, release)
+	time.AfterFunc(opts.Timeout/2, release)
 	if conn, err := NewSSHConnector(opts); err != nil {
-		t.Errorf("the turn came after three times the limit: %v", err)
+		t.Errorf("the turn came in time: %v", err)
 	} else {
 		_ = conn.Close()
 	}
 
-	// The limit goes on after the wait.
 	release = takeTurns(t)
 	a.WaitForTouch(t)
-	time.AfterFunc(opts.Timeout, release)
-	err := within(t, 10*time.Second, func() error { _, err := NewSSHConnector(opts); return err })
-	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "waits for a touch") {
-		t.Errorf("nobody touches the token after the wait: %v", err)
-	}
+	time.AfterFunc(opts.Timeout/2, release)
+	fails("the turn and the list came, and then no touch", touch)
+
+	release = takeTurns(t)
+	t.Setenv("SSH_AUTH_SOCK", sshtest.StartSilentAgent(t).Addr)
+	time.AfterFunc(opts.Timeout/2, release)
+	fails("the agent had the question for half of the time", behind)
 
 	takeTurns(t)
+	fails("no turn came", behind)
 	for name, login := range map[string]func(context.Context) error{
 		"node": func(ctx context.Context) error {
 			opts.Context = ctx
@@ -209,30 +332,6 @@ func TestLogin_WaitsForItsTurn(t *testing.T) {
 			t.Errorf("%s: an abort: %v", name, err)
 		}
 	}
-}
-
-// The limit of a login has the time after a wait that it had before.
-func TestLimitLogin_StandsStill(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ctx, limit := limitLogin(t.Context(), 10*time.Second)
-		defer limit.end()
-		for range 2 {
-			time.Sleep(4 * time.Second)
-			limit.pause()
-			time.Sleep(time.Minute)
-			limit.resume()
-		}
-		time.Sleep(2*time.Second - time.Millisecond)
-		synctest.Wait()
-		if err := ctx.Err(); err != nil {
-			t.Errorf("it ended early: %v", err)
-		}
-		time.Sleep(time.Millisecond)
-		synctest.Wait()
-		if err := context.Cause(ctx); !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("after ten seconds of its own: %v", err)
-		}
-	})
 }
 
 // An agent whose queue is full is there: its error is not that of an agent that is away.

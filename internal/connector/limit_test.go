@@ -436,7 +436,7 @@ func TestLimit_SetEscalation(t *testing.T) {
 func TestLimited_LateConnectionIsClosed(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		inner := newDeafConn()
-		_, err := Limited(t.Context(), time.Second, func() (Connector, error) {
+		_, err := Limited(t.Context(), NewCountdown(time.Second), func() (Connector, error) {
 			time.Sleep(time.Minute)
 			return inner, nil
 		})

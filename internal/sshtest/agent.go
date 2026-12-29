@@ -43,6 +43,11 @@ type Agent struct {
 	hangsUp func()
 	// delay is how long the agent takes for an answer.
 	delay time.Duration
+	// oneByOne says that a question waits until the one before it has its answer, which holds
+	// working. A signature takes the time signing then.
+	oneByOne bool
+	signing  time.Duration
+	working  sync.Mutex
 }
 
 // StartAgent starts an agent with a random address, which ends with the test. It has the
@@ -132,6 +137,21 @@ func (a *Agent) AddUnknown() { a.unknown = true }
 // Delay makes the agent take some time for each answer. Call it before the first question.
 func (a *Agent) Delay(d time.Duration) { a.delay = d }
 
+// OneByOne makes the agent answer one question after the other, as ssh-agent does, and take some
+// time for each signature, as a card does. Call it before the first question.
+func (a *Agent) OneByOne(signature time.Duration) { a.oneByOne, a.signing = true, signature }
+
+// work waits until the agent has answered the questions before, if it is OneByOne.
+func (a *Agent) work() (done func()) {
+	if !a.oneByOne {
+		return func() {}
+	}
+
+	a.working.Lock()
+
+	return a.working.Unlock
+}
+
 // HangUp makes the agent close each connection without an answer, and run before ahead of that.
 // Call it before the first question.
 func (a *Agent) HangUp(before func()) { a.hangsUp = before }
@@ -144,6 +164,8 @@ type testAgent struct {
 }
 
 func (w testAgent) List() ([]*agent.Key, error) {
+	defer w.of.work()()
+
 	time.Sleep(w.of.delay)
 
 	keys, err := w.ExtendedAgent.List()
@@ -158,7 +180,9 @@ func (w testAgent) List() ([]*agent.Key, error) {
 }
 
 func (w testAgent) SignWithFlags(key ssh.PublicKey, data []byte, flags agent.SignatureFlags) (*ssh.Signature, error) {
-	time.Sleep(w.of.delay)
+	defer w.of.work()()
+
+	time.Sleep(w.of.delay + w.of.signing)
 
 	if touch := w.of.touch.Load(); touch != nil {
 		<-*touch

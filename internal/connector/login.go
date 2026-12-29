@@ -250,8 +250,9 @@ func isTokenKey(data []byte) bool {
 type attempt struct {
 	*credentials
 
-	// line asks the agent, and ends with the login.
-	line *agentLine
+	// line asks the agent, and ends with the login. outer is SSHOptions.Outer.
+	line  *agentLine
+	outer *Countdown
 
 	// The library asks for the signers in a goroutine that can be behind when the login ends.
 	mu           sync.Mutex
@@ -395,20 +396,6 @@ func joinFaults(faults []error) error {
 	}
 
 	return out
-}
-
-// waited adds to the error of a login that took too long what it waited for at the agent.
-func (a *attempt) waited(err error) error {
-	wait := a.line.waitsFor()
-
-	switch {
-	case wait == nil:
-		return err
-	case errors.Is(wait, errAgentWaits):
-		return fmt.Errorf("%w (a key on a token waits for a touch): %w", wait, err)
-	default:
-		return fmt.Errorf("%w: %w", wait, err)
-	}
 }
 
 // explain adds to the error of a login what on this side can be its cause.

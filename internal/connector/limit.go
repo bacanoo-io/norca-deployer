@@ -53,10 +53,13 @@ func AsOne(conn Connector) Connector {
 	return conn
 }
 
-// Limited runs open, which makes a connection, as Limit does its operations. A
-// connection that comes too late is closed.
-func Limited(ctx context.Context, d time.Duration, open func() (Connector, error)) (Connector, error) {
-	return await(ctx, d, open, func(late <-chan outcome[Connector]) {
+// Limited runs open, which makes a connection, as Limit does its operations. limit starts now,
+// and open can let it stand still (SSHOptions.Outer). A connection that comes too late is closed.
+func Limited(ctx context.Context, limit *Countdown, open func() (Connector, error)) (Connector, error) {
+	over := make(chan struct{})
+	limit.start(func() { close(over) })
+	defer limit.stop()
+	return awaitOver(ctx, over, limit.total, open, func(late <-chan outcome[Connector]) {
 		go func() {
 			if res := <-late; res.err == nil && res.value != nil {
 				_ = res.value.Close()
@@ -170,6 +173,13 @@ type outcome[T any] struct {
 // await runs f until ctx is done or d is over. leave gets the channel of an outcome that comes
 // after that; nil when nobody needs it.
 func await[T any](ctx context.Context, d time.Duration, f func() (T, error), leave func(<-chan outcome[T])) (T, error) {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	return awaitOver(ctx, timer.C, d, f, leave)
+}
+
+// awaitOver is await with a limit d that is over when over says so.
+func awaitOver[T, E any](ctx context.Context, over <-chan E, d time.Duration, f func() (T, error), leave func(<-chan outcome[T])) (T, error) {
 	var none T
 	if err := ctx.Err(); err != nil {
 		return none, err
@@ -188,15 +198,13 @@ func await[T any](ctx context.Context, d time.Duration, f func() (T, error), lea
 		v, err := f()
 		res = outcome[T]{v, err}
 	}()
-	timer := time.NewTimer(d)
-	defer timer.Stop()
 	var err error
 	select {
 	case res := <-done:
 		return res.value, res.err
 	case <-ctx.Done():
 		err = ctx.Err()
-	case <-timer.C:
+	case <-over:
 		err = fmt.Errorf("%w within %s", errNoAnswer, d)
 	}
 	if leave != nil {

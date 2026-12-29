@@ -584,10 +584,96 @@ func TestStatus_NobodyTouchesTheToken(t *testing.T) {
 		t.Errorf("the status took %s", took)
 	}
 	for _, l := range report.Nodes {
-		touch := strings.HasPrefix(l.Detail, "not reached: connection error: ") && strings.Contains(l.Detail, "the SSH agent did not answer (a key on a token waits for a touch)")
+		touch := strings.HasPrefix(l.Detail, "not reached: connection error: ") && strings.Contains(l.Detail, "the SSH agent did not answer within 2s (a key on a token waits for a touch)")
 		if touch != (l.Name == "c1") || l.Name == "c2" && (*l.Reached || strings.Contains(l.Detail, "agent")) {
 			t.Errorf("%+v", l)
 		}
+	}
+}
+
+// agentCluster is a status of a cluster with more clients, which all log in to one real SSH
+// server with the key of the agent. What a status asks a client then has the answers of
+// newStatusCluster.
+func agentCluster(t *testing.T, key string, clients int) *Runner {
+	t.Helper()
+	node := sshtest.Start(t, sshtest.Options{Key: sshtest.PublicKeyOf(t, key)})
+	c, _ := newStatusCluster(t, twoClientsPlan)
+	for i := len(c.plan.Inventory.Clients); i < clients; i++ {
+		c.addClient(fmt.Sprintf("10.0.1.%d", i), fmt.Sprintf("x%d", i))
+	}
+	for i := range c.plan.Inventory.Clients {
+		c.plan.Inventory.Clients[i].Connection = config.ConnectionConfig{Mode: "ssh", SSHUser: "root", SSHPort: node.Port, SSHAgent: true, HostKeyChecking: config.HostKeyOff}
+	}
+	r := c.runner()
+	inner := r.connect
+	r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
+		if n.Connection.SSHAgent {
+			real := *n
+			real.Host = node.Host
+			conn, err := r.createConnector(&real)
+			if err != nil {
+				return nil, err
+			}
+			_ = conn.Close()
+		}
+		return inner(n)
+	}
+	return r
+}
+
+// The time that a status gives a node is not used up while the agent signs for other nodes.
+func TestStatus_SlowCard(t *testing.T) {
+	key := sshtest.NewPrivateKey(t)
+	useAgent(t, key).OneByOne(200 * time.Millisecond)
+	r := agentCluster(t, key, 16)
+	setStatusLimit(t, time.Second)
+	report, err := r.Status(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range report.Nodes {
+		if !*l.Reached {
+			t.Errorf("%s: %s", l.Name, l.Detail)
+		}
+	}
+	if len(report.Nodes) != 17 {
+		t.Errorf("%d nodes", len(report.Nodes))
+	}
+}
+
+// When the agent stands still, a status waits for one answer of it for each group of nodes that
+// it reads together, and not for one for each node.
+func TestStatus_AgentStandsStill(t *testing.T) {
+	const limit = 500 * time.Millisecond
+	key := sshtest.NewPrivateKey(t)
+	a := useAgent(t, key)
+	a.OneByOne(0)
+	a.WaitForTouch(t)
+	r := agentCluster(t, key, 3*defaultReadAtOnce)
+	setStatusLimit(t, limit)
+	start := time.Now()
+	report, err := r.Status(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	took := time.Since(start)
+	touch := 0
+	for _, l := range report.Nodes {
+		if l.Name == "s1" {
+			continue
+		}
+		if *l.Reached || !strings.Contains(l.Detail, "the SSH agent did not answer within 500ms") && !strings.Contains(l.Detail, "the SSH agent still had the questions of other logins") {
+			t.Errorf("%+v", l)
+		}
+		if strings.Contains(l.Detail, "touch") {
+			touch++
+		}
+	}
+	if touch == 0 || touch > 6 {
+		t.Errorf("%d nodes say that a touch is missing", touch)
+	}
+	if took > 12*limit {
+		t.Errorf("it took %s for %d nodes", took, len(report.Nodes))
 	}
 }
 

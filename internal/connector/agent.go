@@ -10,6 +10,8 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -19,11 +21,11 @@ import (
 
 const (
 	// agentQuestions is how many questions this process asks the SSH agent at the same time,
-	// each over a connection of its own. An agent answers one after the other, so more would
-	// only fill the queue of its socket, which other programs use too: it takes 128
-	// connections with OpenSSH, and 64 with GnuPG. It is also more than the nodes that a run
-	// which only reads talks to at the same time, so none of them waits for its turn.
-	agentQuestions = 32
+	// each over a connection of its own. An agent answers one after the other, so more are not
+	// faster: a question then only waits at the agent and not here, and takes a place in the
+	// queue of the socket, which other programs use too (128 with OpenSSH, 64 with GnuPG). A few
+	// are open, so that the agent has the next one when it has answered one.
+	agentQuestions = 4
 	// agentRetry is the pause before the next try to connect to an agent that takes no
 	// connection.
 	agentRetry = 20 * time.Millisecond
@@ -33,13 +35,105 @@ const (
 	agentRefusal = 2 * time.Second
 )
 
-// agentTurns has an item for each question that is open.
-var agentTurns = make(chan struct{}, agentQuestions)
+// agentQueue has the questions of this process to the SSH agent.
+var agentQueue = questions{turns: make(chan struct{}, agentQuestions)}
+
+type questions struct {
+	// turns has an item for each question that is open.
+	turns chan struct{}
+
+	mu sync.Mutex
+	// atAgent are the open questions that have a connection, in the order in which the agent
+	// answers them, as far as this process can know. working is since when it works on the first.
+	atAgent []*agentLine
+	working time.Time
+	// answered is when the agent gave its last answer.
+	answered time.Time
+}
+
+func (q *questions) asks(l *agentLine) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	q.atAgent = append(q.atAgent, l)
+	if len(q.atAgent) == 1 {
+		q.working = time.Now()
+	}
+}
+
+// ended takes a question away that has its answer, or that nobody waits for any more.
+func (q *questions) ended(l *agentLine, answered bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	i := slices.Index(q.atAgent, l)
+	q.atAgent = slices.Delete(q.atAgent, i, i+1)
+
+	if i == 0 {
+		q.working = time.Now()
+	}
+
+	if answered {
+		q.answered = time.Now()
+	}
+}
+
+// silence is how long the agent has given no answer to this process, counted from since.
+func (q *questions) silence(since time.Time) time.Duration {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if q.answered.After(since) {
+		since = q.answered
+	}
+
+	return time.Since(since)
+}
+
+// takeTurn waits until fewer than agentQuestions questions are open, and says whether it is the
+// turn of l now. The turn ends with giveTurn.
+func (q *questions) takeTurn(l *agentLine) bool {
+	select {
+	case q.turns <- struct{}{}:
+	case <-l.ctx.Done():
+		return false
+	}
+
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	l.turn = time.Now()
+
+	return true
+}
+
+func (q *questions) giveTurn() { <-q.turns }
+
+// alone says whether the last d was for the question of l and for no other one: the agent worked
+// on it, or did not take its connection. A tenth of d may have been for others.
+func (q *questions) alone(l *agentLine, d time.Duration) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	since := l.turn
+
+	switch slices.Index(q.atAgent, l) {
+	case -1: // it has no connection
+	case 0:
+		since = q.working
+	default:
+		return false
+	}
+
+	return !since.IsZero() && time.Since(since) >= d-d/10
+}
 
 var (
 	errNoAgentKey = errors.New("the SSH agent has no key, or it is locked")
-	// errAgentWaits is the error of an agent that owes an answer.
+	// errAgentWaits is the error of an agent that owes an answer, and errAgentBusy that of one
+	// that did not come to the question.
 	errAgentWaits = errors.New("the SSH agent did not answer")
+	errAgentBusy  = errors.New("the SSH agent still had the questions of other logins")
 	// errAgentFull is the error of an agent that is there and takes no connection, and
 	// errAgentRefuses that of a socket that is there without a sign of its agent.
 	errAgentFull    = errors.New("the SSH agent takes no connection at the moment, as too many programs ask it")
@@ -52,15 +146,28 @@ var (
 type agentLine struct {
 	// ctx ends each question.
 	ctx context.Context
-	// limit stands still while a question waits for its turn; nil when ctx has no such limit.
-	limit *loginLimit
-	// open says what an open question waits for, and is nil when there is none.
-	open atomic.Pointer[error]
+	// limits stand still while a question is open or waits for its turn. The agent has a limit of
+	// its own then: when this process gets no answer of it for patience, giveUp ends the login.
+	// The answers to the other logins count, as the agent comes to this one after them. Without
+	// patience only ctx is the limit.
+	limits   []*Countdown
+	patience time.Duration
+	giveUp   func()
+	// open says what an open question waits for, and is nil when there is none. behind says that
+	// the login ended while the agent had questions of others.
+	open   atomic.Pointer[error]
+	behind atomic.Bool
+	// turn is when the question had its turn; agentQueue guards it.
+	turn time.Time
 }
 
-// waitsFor is one of the three errors above while a question is open, and nil otherwise. It keeps
-// its value when ctx ended a question.
+// waitsFor is one of the errors above while a question is open, and nil otherwise. It keeps its
+// value when ctx ended a question.
 func (l *agentLine) waitsFor() error {
+	if l.behind.Load() {
+		return errAgentBusy
+	}
+
 	if err := l.open.Load(); err != nil {
 		return *err
 	}
@@ -68,26 +175,58 @@ func (l *agentLine) waitsFor() error {
 	return nil
 }
 
+// silent is the error of a login that waited for the agent until its patience was over, with the
+// cause. Only a login whose question was the one that the agent had can lack a touch.
+func (l *agentLine) silent(cause error) error {
+	wait := l.waitsFor()
+
+	switch {
+	case errors.Is(wait, errAgentWaits):
+		return fmt.Errorf("%w within %s (a key on a token waits for a touch): %w", wait, l.patience, cause)
+	case errors.Is(wait, errAgentBusy):
+		return fmt.Errorf("%w, and gave no answer within %s: %w", wait, l.patience, cause)
+	default:
+		return fmt.Errorf("%w: %w", wait, cause)
+	}
+}
+
 // ask connects to the agent and asks one question.
 func (l *agentLine) ask(question func(agent.ExtendedAgent) error) error {
-	if err := l.takeTurn(); err != nil {
-		return err
+	for _, limit := range l.limits {
+		limit.pause()
+		defer limit.resume()
 	}
-	defer func() { <-agentTurns }()
 
-	l.open.Store(&errAgentWaits)
+	if l.patience > 0 {
+		done := make(chan struct{})
+		defer close(done)
+
+		go l.watch(done)
+	}
+
+	l.open.Store(&errAgentBusy)
+
+	if !agentQueue.takeTurn(l) {
+		return l.late()
+	}
+	defer agentQueue.giveTurn()
+
+	// Windows itself waits for a pipe that is busy.
+	l.open.Store(&errAgentFull)
 
 	conn, err := l.dial()
 	if err == nil {
 		defer conn.Close()
 		defer context.AfterFunc(l.ctx, func() { _ = conn.Close() })()
 
+		agentQueue.asks(l)
 		// The client gets no Close: it would start a goroutine for more questions.
 		err = question(agent.NewClient(struct{ io.ReadWriter }{conn}))
+		agentQueue.ended(l, l.ctx.Err() == nil)
 	}
 
-	if err != nil && l.ctx.Err() != nil {
-		return fmt.Errorf("%w: %w", l.waitsFor(), context.Cause(l.ctx))
+	if l.ctx.Err() != nil {
+		return l.late()
 	}
 
 	l.open.Store(nil)
@@ -95,23 +234,36 @@ func (l *agentLine) ask(question func(agent.ExtendedAgent) error) error {
 	return err
 }
 
-// takeTurn waits until fewer than agentQuestions questions are open. The time limit of a login
-// does not count that, as the others are the logins of this process.
-func (l *agentLine) takeTurn() error {
-	select {
-	case agentTurns <- struct{}{}:
-		return nil
-	default:
-	}
+func (l *agentLine) late() error {
+	return fmt.Errorf("%w: %w", l.waitsFor(), context.Cause(l.ctx))
+}
 
-	l.limit.pause()
-	defer l.limit.resume()
+// watch gives up when the agent is silent for too long, until done.
+func (l *agentLine) watch(done <-chan struct{}) {
+	start := time.Now()
 
-	select {
-	case agentTurns <- struct{}{}:
-		return nil
-	case <-l.ctx.Done():
-		return fmt.Errorf("the SSH agent still had the questions of other logins: %w", context.Cause(l.ctx))
+	timer := time.NewTimer(l.patience)
+	defer timer.Stop()
+
+	for {
+		select {
+		case <-done:
+			return
+		case <-l.ctx.Done():
+			return
+		case <-timer.C:
+		}
+
+		if left := l.patience - agentQueue.silence(start); left > 0 {
+			timer.Reset(left)
+
+			continue
+		}
+
+		l.behind.Store(!agentQueue.alone(l, l.patience))
+		l.giveUp()
+
+		return
 	}
 }
 

@@ -4,6 +4,7 @@
 package connector
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -126,6 +127,24 @@ func TestDialAgent_PipeCannotImpersonate(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", name)
 	if err := identity(name, dial); !errors.Is(err, errCannotOpenAnonymous) {
 		t.Errorf("a pipe in SSH_AUTH_SOCK: %v", err)
+	}
+}
+
+// Windows holds up who connects to a pipe that takes no connection. That is an agent which is
+// there, and no missing touch.
+func TestLogin_BusyPipe(t *testing.T) {
+	name := sshtest.NewPipeName()
+	ln, err := winio.ListenPipe(name, nil) // nobody accepts
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	t.Setenv("SSH_AUTH_SOCK", name)
+	opts := nodeOptions(sshtest.Start(t, sshtest.Options{Key: sshtest.NewKey(t).PublicKey()}), Login{User: "deploy", Agent: true})
+	opts.Timeout = 300 * time.Millisecond
+	err = within(t, 10*time.Second, func() error { _, err := NewSSHConnector(opts); return err })
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "the SSH agent takes no connection at the moment") || strings.Contains(err.Error(), "touch") {
+		t.Errorf("got %v", err)
 	}
 }
 

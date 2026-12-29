@@ -163,6 +163,8 @@ type reading struct {
 	// secrets are what the run decrypted or read (keepSecret).
 	secrets []string
 	conns   []connector.Connector
+	// connecting are the limits of the connections, by the key of the node.
+	connecting map[string]*connector.Countdown
 }
 
 // openReadOnly makes the run one that only reads, until closeReadOnly. A runner
@@ -466,7 +468,7 @@ func (r *Runner) openConn(node *config.NodeConfig) (connector.Connector, error) 
 	if err := r.loginFault(node); err != nil {
 		return nil, err
 	}
-	conn, err := connector.Limited(rd.ctx, rd.limit, func() (connector.Connector, error) { return r.connect(node) })
+	conn, err := connector.Limited(rd.ctx, rd.countdown(node), func() (connector.Connector, error) { return r.connect(node) })
 	if err != nil {
 		return nil, err
 	}
@@ -476,6 +478,25 @@ func (r *Runner) openConn(node *config.NodeConfig) (connector.Connector, error) 
 	rd.conns = append(rd.conns, conn)
 	rd.reached[node] = true
 	return connector.Preview(conn), nil
+}
+
+// countdown makes the limit for the connection of a node, and countdownOf returns it to the login,
+// which lets it stand still while it waits for the SSH agent.
+func (rd *reading) countdown(node *config.NodeConfig) *connector.Countdown {
+	limit := connector.NewCountdown(rd.limit)
+	rd.mu.Lock()
+	defer rd.mu.Unlock()
+	if rd.connecting == nil {
+		rd.connecting = map[string]*connector.Countdown{}
+	}
+	rd.connecting[config.NodeKey(node)] = limit
+	return limit
+}
+
+func (rd *reading) countdownOf(node *config.NodeConfig) *connector.Countdown {
+	rd.mu.Lock()
+	defer rd.mu.Unlock()
+	return rd.connecting[config.NodeKey(node)]
 }
 
 // hostKeys is the host key check of a connection. A run that only reads keeps
