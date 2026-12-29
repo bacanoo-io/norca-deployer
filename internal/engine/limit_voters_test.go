@@ -4,7 +4,10 @@
 package engine
 
 import (
+	"errors"
+	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -26,6 +29,16 @@ func TestApply_NoVoterRuns(t *testing.T) {
 
 		beside = "A voter with an empty disk makes a new cluster beside the server that still has the state"
 	)
+	const (
+		raftDir  = "/var/lib/norca/server/raft"
+		none     = "it knows no cluster"
+		leads    = "it knows only a leader"
+		noLeader = "its cluster has no leader"
+		silent   = "its API does not answer"
+		broken   = "its API answers with an error"
+		empty    = "no voter of the plan runs, %s, and %s has no /var/lib/norca/server/raft (nothing was changed).\n"
+	)
+	twoVoters := strings.Replace(threeServersPlan, "hostname: s2}", "hostname: s2, server_settings: {role: observer}}", 1)
 	never := func(nodes map[string]*state.InstalledNode) {
 		for _, key := range []string{"s1", "s2", "s3"} {
 			delete(nodes, key)
@@ -39,7 +52,10 @@ func TestApply_NoVoterRuns(t *testing.T) {
 		list    func(nodes map[string]*state.InstalledNode)
 		leaving []config.DecommissionNode
 		flag    bool
-		want    []string // of the refusal, none if the run goes on
+		state   []string          // the hosts whose disk has the state of a server
+		says    map[string]string // what a running server says of its cluster, if not its servers
+		badDisk bool              // the one of the voter cannot be read
+		want    []string          // of the refusal, none if the run goes on
 		starts  []string
 	}{
 		{name: "the voter is selected", limit: []string{"s1"}, stopped: []string{voter},
@@ -59,8 +75,33 @@ func TestApply_NoVoterRuns(t *testing.T) {
 		{name: "a full run, and no apply installed the voter", stopped: []string{voter},
 			list: func(nodes map[string]*state.InstalledNode) { nodes["s1"].State = state.StateInstalling },
 			want: []string{"an earlier apply installed s2, s3 (nothing was changed)", beside}},
-		{name: "a full run with the word of the operator", stopped: []string{voter, standby}, flag: true, starts: []string{voter, standby}},
-		{name: "a full run, and no apply installed a server", stopped: []string{voter}, list: never, starts: []string{voter}},
+		{name: "a full run with the word of the operator", stopped: []string{voter, standby}, flag: true,
+			state: []string{voter}, starts: []string{voter, standby}},
+		{name: "a full run with the word of the operator, and the disk is empty", stopped: []string{voter, standby}, flag: true,
+			want: []string{fmt.Sprintf(empty, "s2 already belongs to a cluster", "s1"), beside, "start its agent by hand and apply again", "stop the agent on s2, remove its data directory"}},
+
+		{name: "a new list, and the disk of the voter is empty", stopped: []string{voter}, list: never,
+			want: []string{fmt.Sprintf(empty, "s2, s3 already belong to a cluster", "s1"), beside, "stop the agents on s2, s3, remove their data directories"}},
+		{name: "a new list, and only one of the others belongs to a cluster", stopped: []string{voter}, list: never,
+			says: map[string]string{observer: none}, want: []string{fmt.Sprintf(empty, "s3 already belongs to a cluster", "s1")}},
+		{name: "a new list, and one of the others knows only a leader", stopped: []string{voter}, list: never,
+			says: map[string]string{observer: leads, standby: none}, want: []string{fmt.Sprintf(empty, "s2 already belongs to a cluster", "s1")}},
+		{name: "a new list, and the voter has its state", stopped: []string{voter}, list: never, state: []string{voter}, starts: []string{voter}},
+		{name: "a first installation goes on", stopped: []string{voter}, list: never,
+			says: map[string]string{observer: none, standby: none}, starts: []string{voter}},
+		{name: "a new list, and the cluster of the others has no leader", stopped: []string{voter}, list: never,
+			says: map[string]string{observer: noLeader, standby: noLeader}, want: []string{fmt.Sprintf(empty, "s2, s3 already belong to a cluster", "s1")}},
+		{name: "a new list, and a server answers with an error", stopped: []string{voter}, list: never, says: map[string]string{standby: broken},
+			want: []string{"cannot tell whether s3 belongs to a cluster (nothing was changed): ", "HTTP 500: out of order"}},
+		{name: "a new list, and a server does not say it", stopped: []string{voter}, list: never, says: map[string]string{observer: silent},
+			want: []string{"cannot tell whether s2 belongs to a cluster (nothing was changed): ", "connection refused", "stop its agent and apply again"}},
+		{name: "a new list, and the disk cannot be read", stopped: []string{voter}, list: never, badDisk: true,
+			want: []string{"cannot tell whether s1 has the state of a cluster (nothing was changed): ", "permission denied"}},
+		{name: "one of two voters has its state", plan: twoVoters, stopped: []string{voter, standby}, list: never, state: []string{voter},
+			want: []string{fmt.Sprintf(empty, "s2 already belongs to a cluster", "s3")}},
+		{name: "both voters have their state", plan: twoVoters, stopped: []string{voter, standby}, list: never, state: []string{voter, standby},
+			starts: []string{voter, standby}},
+		{name: "a new list, and one of two voters runs", plan: twoVoters, stopped: []string{standby}, list: never, starts: []string{standby}},
 		{name: "a full run that starts an observer", stopped: []string{observer}, starts: []string{observer}},
 		{name: "a full run, and another voter runs", plan: threeServersPlan, stopped: []string{voter, observer}, starts: []string{voter, observer}},
 		{name: "a full run that replaces the voter", stopped: []string{voter}, flag: true,
@@ -79,6 +120,30 @@ func TestApply_NoVoterRuns(t *testing.T) {
 			}
 			for _, host := range tt.stopped {
 				stopAgent(c.hosts[host])
+			}
+			for _, host := range tt.state {
+				c.hosts[host].dirs[raftDir] = true
+			}
+			if tt.badDisk {
+				c.hosts[voter].unreadable = raftDir
+			}
+			for host, says := range tt.says {
+				answerFirst(c.hosts[host], func(cmd string) (string, error, bool) {
+					leader := strings.Contains(cmd, "/v1/status/leader?stale")
+					switch {
+					case !leader && (says == noLeader || !strings.Contains(cmd, "/v1/status/peers?stale")):
+						return "", nil, false
+					case says == broken:
+						return "< HTTP/1.1 500 Internal Server Error\nout of order", nil, true
+					case says == silent:
+						return "connection refused", errors.New("exit status 1"), true
+					case !leader:
+						return answer200 + "[]", nil, true
+					case says == leads:
+						return answer200 + `"10.0.0.1:4647"`, nil, true
+					}
+					return answer200 + `""`, nil, true
+				})
 			}
 
 			var notes Notes
@@ -116,7 +181,10 @@ func TestApply_NoVoterRuns(t *testing.T) {
 				t.Errorf("the plan refuses %q, and the apply says %v", notes.Refusals, run.err)
 			}
 			for host, l := range run.logs {
-				if got := l.changes(); len(got) > 0 {
+				got := slices.DeleteFunc(l.changes(), func(line string) bool { // the private file of a question to the API
+					return line == "> /var/lib/norca-deployer/ 0700" || strings.HasPrefix(line, "$ rm -f '/var/lib/norca-deployer/X.env' #")
+				})
+				if len(got) > 0 {
 					t.Errorf("%s was changed: %q", host, got)
 				}
 			}
@@ -181,6 +249,29 @@ func TestApply_NoVoterRunsAnyMore(t *testing.T) {
 		err := r.restartMasters(t.Context(), masters)
 		if err == nil || !strings.Contains(err.Error(), "no voter of the plan runs") || !strings.Contains(err.Error(), "(no agent was started)") || len(cluster.events) > 0 {
 			t.Errorf("limited %t: err %v, events %q", limited, err, cluster.events)
+		}
+	}
+}
+
+// The same for a voter with an empty disk, which no list of installed nodes stops.
+func TestApply_EmptyVoterBeforeStart(t *testing.T) {
+	for _, full := range []bool{false, true} {
+		r, masters, _, cluster := testRunner(t, 2, 0)
+		r.installed = &state.Installed{Nodes: map[string]*state.InstalledNode{}}
+		masters[1].node.ServerSettings = &config.ServerSettings{Role: config.ServerRoleObserver}
+		masters[1].wasRunning = true
+		if full {
+			if err := masters[0].conn.MkdirAll("/var/lib/norca/server/raft", 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		err := r.restartMasters(t.Context(), masters)
+		if full {
+			if err != nil || !slices.Contains(cluster.events, "restart 10.0.0.1") {
+				t.Errorf("with its state: err %v, events %q", err, cluster.events)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "10.0.0.1 has no /var/lib/norca/server/raft (no agent was started)") || len(cluster.events) > 0 {
+			t.Errorf("err %v, events %q", err, cluster.events)
 		}
 	}
 }

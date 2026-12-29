@@ -1084,7 +1084,11 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 	bootstrap := running == 0
 
 	if bootstrap || startsVoterAlone(masters) {
-		if err := r.refuseNewCluster(masters, "no agent was started"); err != nil {
+		const until = "no agent was started"
+		if err := r.refuseNewCluster(masters, until); err != nil {
+			return err
+		}
+		if err := r.checkEmptyVoters(masters, until); err != nil {
 			return err
 		}
 	}

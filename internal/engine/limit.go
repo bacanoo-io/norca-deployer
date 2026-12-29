@@ -592,7 +592,8 @@ func (r *Runner) checkFullStart(all []*target) error {
 		return nil // checkLimited does it, and a plan has said the errors of the servers
 	}
 	const until = "nothing was changed"
-	if r.refuseNewCluster(servers, until) == nil {
+	onlyVoters := !slices.ContainsFunc(servers, func(t *target) bool { return !isVoter(t.node) })
+	if onlyVoters && r.refuseNewCluster(servers, until) == nil {
 		return nil // whether they run or not
 	}
 	if err := r.askRunning(servers); err != nil {
@@ -601,7 +602,86 @@ func (r *Runner) checkFullStart(all []*target) error {
 	if !startsVoterAlone(servers) {
 		return nil
 	}
-	return r.refuseNewCluster(servers, until)
+	if err := r.refuseNewCluster(servers, until); err != nil {
+		return err
+	}
+	return r.checkEmptyVoters(servers, until)
+}
+
+// checkEmptyVoters stops a full apply that found no voter running when it would start one without
+// the state of a server beside a standby or an observer that already belongs to a cluster: the
+// voter would make a second one. A first installation that was interrupted goes on, as its
+// servers know no cluster before a voter has made one. until is what the run did not do until now.
+func (r *Runner) checkEmptyVoters(masters []*target, until string) error {
+	running := slices.DeleteFunc(slices.Clone(masters), func(t *target) bool { return !t.wasRunning })
+	if len(running) == 0 {
+		return nil
+	}
+	var empty []string
+	for _, t := range masters {
+		if !isVoter(t.node) {
+			continue
+		}
+		// A server makes the directory at its first start.
+		dir := joinPath(t.paths, joinPath(t.paths, t.paths.DataDir, "server"), "raft")
+		there, err := t.conn.FileExists(dir)
+		if err != nil {
+			return fmt.Errorf("cannot tell whether %s has the state of a cluster (%s): %w", config.NodeKey(t.node), until, err)
+		}
+		if !there {
+			empty = append(empty, config.NodeKey(t.node)+" has no "+dir)
+		}
+	}
+	if len(empty) == 0 {
+		return nil
+	}
+
+	belong, errs := make([]bool, len(running)), make([]error, len(running))
+	r.eachNode(running, func(t *target) {
+		i := slices.Index(running, t)
+		belong[i], errs[i] = r.belongsToCluster(t)
+	})
+	var names []string
+	for i, t := range running {
+		if errs[i] != nil {
+			return fmt.Errorf("cannot tell whether %s belongs to a cluster (%s): %w\n"+
+				"  If it belongs to none that you keep, stop its agent and apply again", config.NodeKey(t.node), until, errs[i])
+		}
+		if belong[i] {
+			names = append(names, config.NodeKey(t.node))
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	those := strings.Join(names, ", ")
+	belongs, stop := " already belongs to a cluster", "stop the agent on "+those+", remove its data directory"
+	if len(names) > 1 {
+		belongs, stop = " already belong to a cluster", "stop the agents on "+those+", remove their data directories"
+	}
+	return errors.New(noVoterRuns + ", " + those + belongs + ", and " + strings.Join(empty, ", ") + " (" + until + ").\n" + noVoteText +
+		"  If a voter of that cluster still has its state, start its agent by hand and apply again: the other servers join it.\n" +
+		"  If only a backup has the state of a voter, put the directory back and apply again.\n" +
+		"  If that cluster is given up, " + stop + " and apply again")
+}
+
+// belongsToCluster asks a server that runs whether its Raft configuration has servers or it knows
+// a leader. The server answers from what it has itself (stale), as the cluster can have no leader.
+func (r *Runner) belongsToCluster(t *target) (bool, error) {
+	ask := func(path string, res any) error {
+		status, out, err := t.cli(r, "").api(reads, http.MethodGet, path+"?stale", nil)
+		if err != nil || status != http.StatusOK {
+			return apiError("GET "+path, status, out, err)
+		}
+		return json.Unmarshal([]byte(out), res)
+	}
+	var peers []string
+	if err := ask(peersPath, &peers); err != nil || len(peers) > 0 {
+		return len(peers) > 0, err
+	}
+	var leader string
+	err := ask(leaderPath, &leader)
+	return leader != "", err
 }
 
 // refuseNewCluster says why no voter may start, for servers of which no voter runs. nil is for a

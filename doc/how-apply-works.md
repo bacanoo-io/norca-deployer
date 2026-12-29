@@ -379,6 +379,14 @@ If the machines were set up anew and the state of the cluster is lost, move the 
 
 A voter with an empty disk makes a new cluster beside the server that still has the state. Use the flag only if the voters still have their state on their disks. If they lost it, do not move the list away: the server that runs has the last copy of the state.
 
+`apply` looks at the disks too. If a standby or an observer that runs already belongs to a cluster, `apply` starts no voter without the directory `server/raft` in its `data_dir`. This is also true with the flag, and if no list names the servers. `plan` shows it. The message names the servers, and what you do depends on where the state is:
+
+- If another voter still has its state, start its agent by hand and run `apply` again. The other servers join it.
+- If only a backup has the state of a voter, put the directory back and run `apply` again.
+- If you give the cluster up, stop Norca on the servers that run and remove their data directories. If the list of installed nodes names the servers, move it away. Then run `apply` again, which sets up a new cluster.
+
+If a first installation stopped, the next `apply` goes on with it. Its standbys and observers do not belong to a cluster before the voters have made one.
+
 ## Local state
 
 `apply` keeps its state next to the plan file:

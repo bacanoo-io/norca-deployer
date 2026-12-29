@@ -295,7 +295,8 @@ GitHub release.
 - `apply` stops before its first change when the list of installed nodes names servers of the plan and none of them
   runs. Until now it took them for a new cluster. It also stops when only standbys and observers run, because a voter
   with an empty disk makes a new cluster beside them. `apply --start-stopped-cluster` starts the servers of a cluster that
-  was only stopped, and keeps the records of what was written to it. See
+  was only stopped, and keeps the records of what was written to it. No `apply` starts a voter without the state of a
+  server while a standby or an observer that runs already belongs to a cluster and no voter runs. See
   [A cluster whose servers all stopped](doc/how-apply-works.md#a-cluster-whose-servers-all-stopped).
 - `apply` works without the key of the cluster CA (`certs/norca-ca-key.pem` or `security.pki.ca_key_path`) while no
   certificate is due, and prints a warning. When a node or a client certificate next to the plan needs a new one, `apply`

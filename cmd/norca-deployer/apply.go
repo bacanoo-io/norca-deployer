@@ -66,7 +66,8 @@ client a newer release than one of the servers runs. When the versions cannot be
 as with release.source local-path or host-package, it needs --yes.
 
 An apply stops when an earlier one installed servers of the plan and no voter of the plan runs.
-With --start-stopped-cluster it starts them.`,
+With --start-stopped-cluster it starts them. No apply starts a voter that has lost its state
+while no voter runs and a standby or an observer still belongs to the cluster.`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			flags.limit = *limit
