@@ -36,7 +36,7 @@ func newValidateCmd() *cobra.Command {
 				return writeJSON(out, validateResult{
 					Valid: true, Cluster: plan.Metadata.Name, Region: plan.Metadata.Region,
 					Masters: len(plan.Inventory.Masters), Clients: len(plan.Inventory.Clients),
-					Warnings: warnings,
+					Warnings: warnings, Addresses: cardNodes(plan),
 				})
 			}
 			for _, w := range warnings {

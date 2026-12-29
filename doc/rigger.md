@@ -190,7 +190,7 @@ module "app" {
 
 | Attribute | Value |
 | --- | --- |
-| `address` | The address the other nodes reach it on: `cluster_address`, else `host` |
+| `address` | The [address in the cluster](networking-and-tuning.md#the-address-of-a-node), on which the other nodes reach it |
 | `host` | The address the deployer reaches it on (SSH) |
 | `hostname` | The `hostname` of the plan; `""` when it has none |
 | `datacenter` | Its datacenter: its own `datacenter`, else `metadata.datacenter` |
@@ -207,7 +207,7 @@ The masters come first, then the clients; the nodes of `decommission` are not in
 - **`pass_nodes` needs `stack_dir`.** Rigger refuses a value of a variable the stack does not declare, and a stack declares its variables in `variables.hcl`; a stack written in the plan (`stack`) has only its `stack.hcl`.
 - **The variable is the deployer's**: `deployer_nodes` in `vars` is refused, and every node needs a name of its own (two nodes of one hostname are refused, case does not matter).
 - The value changes when the inventory does, and Rigger upgrades the releases whose values changed with it at the next `apply`.
-- `address` is what the plan says: a node of `network.interface_prefix` or `bind_address` without `cluster_address` has its `host` there, which may be a name or the address of SSH. Give such a node `cluster_address`.
+- `address` is the one that the deployer read, if the address of the node is on a network card. For a client that does not answer it is the address of the last `apply`. If nobody knows it, `address` is the `host` of the node, which can be a name or the address of SSH, and the `apply` warns and names the node. `cluster_address` avoids that.
 - The stacks of GitOps bindings do not get the variable: they are applied by the daemon, from their repositories.
 
 ## The directory of the stack

@@ -60,7 +60,7 @@ norca-deployer status -c cluster-deploy.yaml --limit norca-worker-01 --limit nor
 
 The output begins with the selected nodes and says that the lines of the others are left out. All other sections are about the whole cluster, and so are the certificates of the CAs, of clients beside the plan file and of machines that joined by themselves. These lines count for the exit code too.
 
-`status` then connects only to the selected nodes and to the servers. The state of the other clients comes from the servers. If the plan has neither a `hostname` nor an IP address for such a client, only the machine knows its name, and its line under `Clients` is `unknown`.
+`status` then connects only to the selected nodes and to the servers. The state of the other clients comes from the servers. If the plan has neither a `hostname` nor an IP address for such a client, and no `apply` read one on its network card, only the machine knows its name, and its line under `Clients` is `unknown`.
 
 ## The levels
 
@@ -90,6 +90,8 @@ If a login with an [SSH agent or a certificate](configuration.md#ssh-agent-and-c
 
 A node that an earlier `apply` installed and that is no longer in the plan is a `warn` too. A node under `inventory.decommission` is not read and is `unknown`. If its login with an agent or a certificate cannot work, it is an `error`, because the next `apply` cannot decommission it. If the deployer does not download the release (`release.source` is neither `official` nor `custom-url`), `status` does not compare the version with the plan, because a local file or a package can have any version.
 
+If the address of a node is on a network card, `status` reads it there. A card that is not there or has no IPv4 address is a `warn`, and so are two nodes with the same address, at which an `apply` stops (see [The address of a node](networking-and-tuning.md#the-address-of-a-node)).
+
 ### Servers
 
 The line `leader` names the server that leads the cluster. The line `peers` compares the number of servers in the cluster with the plan. The line `autopilot` gives the opinion of the servers about their own health. Then one line for each server says whether it is the leader, whether it votes, and whether it is sealed. A sealed server cannot decrypt its secrets until somebody unseals it (see [operator seal-status](https://bacanoo-io.github.io/norca-doc/docs/commands/operator/seal-status/)).
@@ -101,7 +103,7 @@ The line `leader` names the server that leads the cluster. The line `peers` comp
 
 `Clients` has the clients of the plan with their state in the cluster. A client that is down, or that the servers do not know, is an `error`. A client that takes no new work, because it is draining or not eligible, is a `warn`.
 
-`status` finds a client by its `hostname` in the plan. If the plan has no `hostname` for it, the address in the plan counts. If the plan has no IP address for it either, for example because `host` is a DNS name, the name that the machine gives itself counts.
+`status` finds a client by its `hostname` in the plan. If the plan has no `hostname` for it, its address in the cluster counts, also when that is on a network card. If nobody knows an IP address for it either, for example because `host` is a DNS name, the name that the machine gives itself counts.
 
 `Other nodes` has the clients that the plan does not have: the machines of the [node scaling operator](node-scaling-machines.md) and the machines that joined in another way. Here a machine that is down is only a `warn`, because nobody promised that it stays. A machine of the node scaling operator that starts or drains is `ok`.
 
@@ -209,7 +211,7 @@ If `status` does not know a value, its key is missing. `kind` says what the line
 
 | Section | Values of `kind` |
 | --- | --- |
-| `nodes` | `node`, and `installed_nodes` for a problem with the list of installed nodes |
+| `nodes` | `node`, `addresses` for an address that two nodes have, and `installed_nodes` for a problem with the list of installed nodes |
 | `servers` | `acl_token`, `leader`, `peers`, `autopilot`, `server` |
 | `clients` | `client` |
 | `other_nodes` | `scaled_node`, `joined_node`, and `other_node` for a machine that can be either of them |

@@ -500,10 +500,10 @@ func (s *statusRun) clientIDs(filter string) (map[string]bool, error) {
 // the plan it is the name of the machine.
 func (n *nodeState) agentName() string { return cmp.Or(n.node.Hostname, n.name) }
 
-// address is the IP address of a node in the cluster, invalid when the plan does not tell it:
-// it can have a name of the DNS, or let an interface tell the address.
+// address is the IP address of a node in the cluster, invalid when nobody knows it: the plan
+// can have a name of the DNS, or a network card of a node that was never read.
 func (s *statusRun) address(n *nodeState) netip.Addr {
-	if _, ok := s.plan.AddressCard(n.node); ok {
+	if _, ok := s.plan.AddressCard(n.node); ok && n.node.FoundAddress == "" {
 		return netip.Addr{}
 	}
 	return ipOf(n.node.Address())

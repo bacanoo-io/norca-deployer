@@ -936,3 +936,113 @@ func TestLoadAddresses(t *testing.T) {
 		}
 	}
 }
+
+// A plan has the address of each node with a card, where it is from, and the one of the last
+// apply if that is another one.
+func TestPreview_Addresses(t *testing.T) {
+	noVMs := func(text string) string {
+		return strings.Replace(text, "libvirt: {migration: {enabled: true}}\n", "", 1)
+	}
+	byPrefix := strings.NewReplacer(", cluster_interface: wg0", "", "hosts: {servers: true}", "hosts: {servers: true}\nnetwork: {interface_prefix: wg}").Replace(cardPlanYAML)
+	type seen struct{ address, from, before string }
+	for _, tt := range []struct {
+		name, plan string
+		change     func(c *readCluster)
+		want       map[string]seen
+	}{
+		{name: "as at the last apply", plan: cardPlanYAML, want: map[string]seen{
+			"s1": {"10.8.0.1", "wg0", ""}, "s2": {"10.8.0.2", "wg0", ""}, "c1": {"10.8.0.4", "wg0", ""}, "c2": {"10.8.0.5", "wg0", ""}}},
+		{name: "a node without a card", plan: strings.Replace(cardPlanYAML, "hostname: c2, cluster_interface: wg0", "hostname: c2", 1),
+			want: map[string]seen{"s1": {"10.8.0.1", "wg0", ""}, "s2": {"10.8.0.2", "wg0", ""}, "c1": {"10.8.0.4", "wg0", ""}, "c2": {}}},
+		{name: "other addresses", plan: cardPlanYAML, change: func(c *readCluster) {
+			hasCards(c.hosts["10.0.0.2"], "10.8.0.22 wg0")
+			hasCards(c.hosts["10.0.0.4"], "10.8.0.24 wg0")
+		}, want: map[string]seen{
+			"s1": {"10.8.0.1", "wg0", ""}, "s2": {"10.8.0.22", "wg0", "10.8.0.2"}, "c1": {"10.8.0.24", "wg0", "10.8.0.4"}, "c2": {"10.8.0.5", "wg0", ""}}},
+		{name: "nodes that do not answer", plan: cardPlanYAML, change: func(c *readCluster) {
+			delete(c.hosts, "10.0.0.4")
+			delete(c.hosts, "10.0.0.5")
+			c.changeList(t, func(nodes map[string]*state.InstalledNode) { nodes["c2"].ClusterAddress = "" })
+		}, want: map[string]seen{
+			"s1": {"10.8.0.1", "wg0", ""}, "s2": {"10.8.0.2", "wg0", ""}, "c1": {"10.8.0.4", "wg0 at its last apply, as it was not read now", ""},
+			"c2": {"", "wg0, but it was not read", ""}}},
+		{name: "a card that is not there", plan: cardPlanYAML, change: func(c *readCluster) { hasCards(c.hosts["10.0.0.4"], "10.0.0.4 eth0") },
+			want: map[string]seen{"s1": {"10.8.0.1", "wg0", ""}, "s2": {"10.8.0.2", "wg0", ""}, "c1": {"", "wg0, but it has no address there", ""}, "c2": {"10.8.0.5", "wg0", ""}}},
+		{name: "a card of network that is not there", plan: byPrefix, change: func(c *readCluster) { hasCards(c.hosts["10.0.0.4"], "10.0.0.4 eth0") },
+			want: map[string]seen{"s1": {"10.8.0.1", "wg*", ""}, "s2": {"10.8.0.2", "wg*", ""}, "c1": {"10.0.0.4", "host, as it has no address on wg*", "10.8.0.4"}, "c2": {"10.8.0.5", "wg*", ""}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := appliedCardCluster(t, noVMs(tt.plan))
+			if tt.change != nil {
+				tt.change(c)
+			}
+			got := map[string]seen{}
+			nodes, err := c.previewWith(t, c.runner())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, n := range nodes {
+				got[n.Key] = seen{n.Address, n.AddressFrom, n.AddressBefore}
+			}
+			if !maps.Equal(got, tt.want) {
+				t.Errorf("got\n%+v\nwant\n%+v", got, tt.want)
+			}
+		})
+	}
+}
+
+// Status reads the cards, and finds the nodes in the answers of the servers by the addresses. It
+// says why a node has none.
+func TestStatus_Cards(t *testing.T) {
+	c, f := newStatusCluster(t, dnsServers)
+	f.dnsAnswers() // m1, m2 and m3 with 10.0.0.1 to 10.0.0.3, and w1
+	f.clients[0].Address = "10.8.0.9"
+	for i, name := range []string{"srv1", "srv2", "srv3", "work1"} {
+		n := planNodes(c.plan)[i]
+		n.ClusterInterface = "wg0"
+		hasCards(c.hosts[name+".example.com"], "127.0.0.1 lo", []string{"10.0.0.1", "10.0.0.2", "10.0.0.3", "10.8.0.9"}[i]+" wg0")
+	}
+	res := c.status(t, c.runner())
+	sameLines(t, linesOf(res.Servers), []string{"ok leader: m1", "ok peers: 3, as in the plan", "ok autopilot: healthy, 1 server can fail",
+		"ok srv1.example.com: leader, voter, not sealed", "ok srv2.example.com: voter, not sealed", "ok srv3.example.com: voter, not sealed"})
+	sameLines(t, linesOf(res.Clients), []string{"ok work1.example.com: ready, eligible"})
+	if res.Level != LevelOK || len(res.OtherNodes) != 0 {
+		t.Errorf("level %s, %+v, %+v", res.Level, res.Nodes, res.OtherNodes)
+	}
+
+	// The servers know a node that does not answer by the address of its last apply.
+	c.changeList(t, func(nodes map[string]*state.InstalledNode) { nodes["srv3.example.com"].ClusterAddress = "10.0.0.3" })
+	r := c.runner()
+	c.countConnections(r, "srv3.example.com")
+	sameLines(t, linesOf(c.status(t, r).Servers)[5:], []string{"unknown srv3.example.com: the node was not reached; voter, not sealed"})
+	// So they do when the card is gone.
+	hasCards(c.hosts["srv3.example.com"], "10.1.0.3 eth0")
+	sameLines(t, linesOf(c.status(t, c.runner()).Servers)[5:], []string{"ok srv3.example.com: voter, not sealed"})
+
+	hasCards(c.hosts["srv2.example.com"], "10.1.0.2 eth0")
+	hasCards(c.hosts["srv3.example.com"], "10.8.0.9 wg0")
+	answerFirst(c.hosts["work1.example.com"], func(cmd string) (string, error, bool) { return "", errors.New("exit status 1"), cmd == linuxCards })
+	res = c.status(t, c.runner())
+	const agent = "version of the running agent: "
+	sameLines(t, linesOf(res.Nodes)[1:], []string{
+		"warn srv2.example.com: it has no network card wg0 with an IPv4 address. It has eth0 (10.1.0.2); " + agent + errNoName.Error() + "; running, v0.2.0",
+		"warn srv3.example.com: " + agent + "the servers do not know the node; running, v0.2.0",
+		"warn work1.example.com: the addresses of its network cards cannot be read: exit status 1; " + agent + errNoName.Error() + "; running, v0.2.0"})
+}
+
+// An address that two nodes have stops an apply, so status warns of it.
+func TestStatus_SameAddress(t *testing.T) {
+	c := cardCluster(t, "yaml", strings.Replace(cardPlanYAML, "wg0", "docker0", 2)) // of the servers
+	var res *StatusReport
+	captureStdout(t, func() {
+		var err error
+		if res, err = c.runner().Status(t.Context(), ""); err != nil {
+			t.Fatal(err)
+		}
+	})
+	const want = "warn addresses: an apply stops: s1 (docker0) and s2 (docker0) have the same address 172.17.0.1. " +
+		"Set cluster_interface to the card of the cluster, or cluster_address"
+	if got := linesOf(res.Nodes); !slices.Contains(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}

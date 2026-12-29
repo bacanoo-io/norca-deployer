@@ -30,12 +30,7 @@ func newInitCmd() *cobra.Command {
 					Version: "v0.1.0",
 				},
 				Network: config.NetworkConfig{
-					BindAddress:     "0.0.0.0",
-					InterfacePrefix: "wg",
-					VPN: &config.VPNConfig{
-						Enabled:         true,
-						InterfacePrefix: "wg",
-					},
+					BindAddress: "0.0.0.0",
 				},
 				Security: config.SecurityConfig{
 					TLSEnabled:               true,
@@ -53,10 +48,11 @@ func newInitCmd() *cobra.Command {
 				Inventory: config.InventoryConfig{
 					Masters: []config.NodeConfig{
 						{
-							Host:     "127.0.0.1",
-							Hostname: "norca-master-01",
-							Platform: "linux",
-							Arch:     "amd64",
+							Host:             "127.0.0.1",
+							ClusterInterface: "wg0",
+							Hostname:         "norca-master-01",
+							Platform:         "linux",
+							Arch:             "amd64",
 							Connection: config.ConnectionConfig{
 								Mode: "local",
 							},

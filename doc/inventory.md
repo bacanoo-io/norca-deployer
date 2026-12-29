@@ -89,7 +89,8 @@ A file with the name `defaults` has what several nodes share. It has three block
 ```hcl
 # inventory/us-east/defaults.hcl
 node {
-  datacenter = "us-east-a"
+  datacenter        = "us-east-a"
+  cluster_interface = "wg0"
   connection {
     ssh_user     = "deploy"
     ssh_key_path = "~/.ssh/norca-deploy"
@@ -103,6 +104,8 @@ clients {
   }
 }
 ```
+
+`cluster_interface` is the network card with the address that the other nodes use. So the entry of a machine needs only its `host`, and the deployer reads the other address on the machine (see [The address of a node](networking-and-tuning.md#the-address-of-a-node)). A machine whose card has another name sets its own `cluster_interface`, and one with a special address sets `cluster_address`, which counts more.
 
 ### Which value counts
 

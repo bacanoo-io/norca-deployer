@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -307,6 +308,9 @@ func buildReadResult(plan *config.DeploymentPlan, report []engine.NodeStatus, r 
 			}
 		case p != nil:
 			n.Error, n.Restart, n.Starts, n.Reason = p.Error, p.Restart, p.Restart && p.Starts, p.Reason
+			if p.AddressFrom != "" {
+				n.Address, n.AddressFrom, n.AddressBefore = p.Address, p.AddressFrom, p.AddressBefore
+			}
 			for i := range p.Changes {
 				n.Changes = append(n.Changes, changeOf(&p.Changes[i]))
 			}
@@ -354,6 +358,7 @@ type planText struct {
 func (p planText) printf(format string, args ...any) { fmt.Fprintf(p.w, format, args...) }
 
 func (p planText) write(r *planReading) {
+	p.addresses(r.Nodes)
 	p.nodes(r.Nodes)
 	p.cluster(r)
 	if refused := r.notes.Refusals; len(refused) > 0 {
@@ -371,6 +376,52 @@ func (p planText) write(r *planReading) {
 		p.printf("\nMade by the first apply: %s\n", strings.Join(names, ", "))
 	}
 	p.printf("\n%s\n", summaryText(r))
+}
+
+// addresses shows the address of each node whose plan names a network card: all that changed,
+// and without --full only the first ones of the others.
+func (p planText) addresses(nodes []engine.NodePlan) {
+	var shown []*engine.NodePlan
+	left := manyLines
+	for i := range nodes {
+		if nodes[i].AddressBefore != "" {
+			left--
+		}
+	}
+	more := 0
+	var names []string
+	for i := range nodes {
+		n := &nodes[i]
+		if n.AddressFrom == "" {
+			continue
+		}
+		if n.AddressBefore == "" && !p.full {
+			if left <= 0 {
+				more++
+				continue
+			}
+			left--
+		}
+		shown, names = append(shown, n), append(names, n.Key)
+	}
+	if len(shown) == 0 {
+		return
+	}
+	width := nameWidth(names)
+	p.printf("\nAddresses in the cluster:\n")
+	for _, n := range shown {
+		line := cmp.Or(n.Address, "not known") + " (" + n.AddressFrom + ")"
+		if n.AddressBefore != "" {
+			line += ", and " + n.AddressBefore + " at its last apply"
+			if n.Role == config.RoleMaster {
+				line += ": the server lists of all nodes change"
+			}
+		}
+		p.printf("  %s   %s\n", padded(n.Key, width), line)
+	}
+	if more > 0 {
+		p.printf("  ... and %d more (--full shows them)\n", more)
+	}
 }
 
 // serverStops says once what an error at a server means for an apply.

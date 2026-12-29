@@ -361,6 +361,9 @@ func addressBefore(e *state.InstalledNode) string {
 // moved says whether a node has another address than at its last apply, and which one that was.
 func (r *Runner) moved(n *config.NodeConfig) (before string, moved bool) {
 	key := config.NodeKey(n)
+	if r.installed == nil {
+		return "", false
+	}
 	e := r.installed.Nodes[key]
 	if e == nil || !e.Installed() || r.addrs.unknown[key] {
 		return "", false
@@ -369,12 +372,34 @@ func (r *Runner) moved(n *config.NodeConfig) (before string, moved bool) {
 	return before, before != n.Address()
 }
 
+// addressTold is what a plan tells of the address of a node (NodePlan): empty for one whose plan
+// names no network card.
+func (r *Runner) addressTold(n *config.NodeConfig) (addr, from, before string) {
+	card, ok := r.plan.AddressCard(n)
+	if !ok {
+		return "", "", ""
+	}
+	key := config.NodeKey(n)
+	if stops, absent := r.addrs.absent[key]; stops {
+		return "", card.String() + ", but it has no address there", ""
+	} else if absent {
+		addr, from = n.Host, "host, as it has no address on "+card.String()
+	} else if r.addrs.found[key] != "" {
+		addr, from = n.FoundAddress, card.String()
+	} else if n.FoundAddress != "" {
+		return n.FoundAddress, card.String() + " at its last apply, as it was not read now", ""
+	} else {
+		return "", card.String() + ", but it was not read", ""
+	}
+	if old, moved := r.moved(n); moved {
+		before = old
+	}
+	return addr, from, before
+}
+
 // warnMovedServers names the servers whose card has another address than at their last apply. The
 // card has it already, so the run does not stop: an apply is what brings it to the other nodes.
 func (r *Runner) warnMovedServers() {
-	if r.installed == nil {
-		return
-	}
 	for i := range r.plan.Inventory.Masters {
 		n := &r.plan.Inventory.Masters[i]
 		card, ok := r.plan.AddressCard(n)

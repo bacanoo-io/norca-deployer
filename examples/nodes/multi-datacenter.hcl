@@ -57,7 +57,7 @@ tuning {
 }
 
 network {
-  interface_prefix = "wg"              # Agents listen on and advertise the VPN address (wg0).
+  interface_prefix = "wg"              # Nodes without cluster_address: their address is on the VPN card (wg0).
   # Without bind_address the agent listens on the VPN address only (HTTP also on 127.0.0.1).
 }
 

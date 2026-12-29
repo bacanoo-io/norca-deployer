@@ -17,6 +17,7 @@ Windows nodes are supported as clients (typically for native `.exe` workloads wi
 | File transfer | SFTP paths in the form `/C:/...` |
 | Binary update | The running `norca.exe` cannot be overwritten: the new binary is staged as `norca.exe.new` and swapped in while the service is stopped; a staged binary restarts the agent in the same `apply` |
 | Service | `norca` service created with `New-Service`, quoted `ImagePath` (paths with spaces), automatic start, restart on failure |
+| `cluster_interface` | The alias of the network adapter, as `Get-NetAdapter` shows it. It can have spaces: `Ethernet 2` |
 | Firewall | Not configured: open the ports in Windows Firewall yourself (see [Networking and tuning](networking-and-tuning.md#firewall) for the ports) |
 | Tuning | `tuning.windows_long_paths: true` sets `LongPathsEnabled = 1` and the execution policy `RemoteSigned` |
 | Paths | Separate defaults under `C:\Program Files\norca` and `C:\ProgramData\norca` (see [Networking and tuning](networking-and-tuning.md)) |

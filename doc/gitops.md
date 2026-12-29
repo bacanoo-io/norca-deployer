@@ -716,6 +716,9 @@ are. The daemon does not notice a change of a program, a module or a script duri
 The daemon keeps these results in memory only. After a restart it sends an event again for a node that still
 differs. It does not send one when the difference went away in the meantime, so close such an alert by hand.
 
+If the address of a node is on a [network card](networking-and-tuning.md#the-address-of-a-node), each check reads it
+again. For a node that does not answer, the address of an earlier check or of its last `apply` counts.
+
 A check looks at 5 nodes at a time. A node that does not answer takes 15 to 30 seconds, and one that hangs takes
 about 3 minutes. The connections stay open until the check ends. Each of them takes an open file and about 0.2 MB
 of memory, so by calculation 1000 nodes need 0.2 GB and 10000 nodes 1.7 GB. If somebody lowered the limit of open
@@ -823,7 +826,8 @@ The last five metrics are there only with the [check of the nodes](#check-the-no
 the first check that ended well. They count the nodes that differ from the plan, that were not reached, and that
 were reached but not compared to the end. A check that fails leaves the gauges as they are, so also make an alert
 on `increase(norca_deployer_node_checks_total{result="error"}[1d]) > 0`. One node that is away can leave many
-others not compared, because the firewall rules of a node can need an address that only another node knows.
+others not compared, because the firewall rules of a node can need an address that only another node knows. This
+happens only when neither an earlier check nor an `apply` kept that address.
 
 `norca_deployer_certificate_expiry_timestamp_seconds` is the end of a certificate in Unix seconds. Its label is
 `cluster_ca`, `node_ca`, `libvirt_ca`, `link_root`, `local/<file>` for a client certificate beside the plan, or

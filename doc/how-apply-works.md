@@ -19,6 +19,7 @@
 - Loads or generates the gossip key.
 - Checks each login with an [SSH agent or a certificate](configuration.md#ssh-agent-and-certificates). If the agent does not answer or a certificate ended, for example, the run stops **before it connects a machine**.
 - Connects to every node and finds out what it is: the family of its operating system, its package manager, its init system and how commands get root (`sudo` or `doas`). Each node prints a `Host:` line. Then the plan is checked against the nodes: the block of `host_packages` of each node's package manager, the package of `release.source: host-package`, the interpreter of the scripts. A node that cannot be reached or driven, or a plan that does not fit a node, stops the run **before anything changes** (a client that cannot be reached is reported and skipped, as before).
+- Reads the address of each node in the cluster, if the plan names a network card for it. The run stops here if the card of `cluster_interface` is not there or has no IPv4 address, and if two nodes have the same address (see [The address of a node](networking-and-tuning.md#the-address-of-a-node)).
 - Compares the CA of the nodes with its own (see **Lost state** under [Local state](#local-state)).
 - Resolves the artifacts for the platforms of the nodes (operating system, architecture, C library): the Norca binary and the CNI archive are downloaded once, verified with SHA-256 and cached in `.norca-deployer/cache/`. So are the files of [`programs`](host-packages-and-scripts.md#programs). A wrong `release.version`, a checksum that does not match or no network stops the run **before anything changes** on a node.
 
@@ -149,6 +150,16 @@ A sign stands before each change:
 
 In the lines of a file, `-` is the line that the node has now, and `+` is the line that an `apply` writes. A file shows at most 40 such lines, and `--full` shows all of them.
 
+If the address of a node is on a network card, the part `Addresses in the cluster` before the nodes shows what `plan` read there. A node that has another address than at its last `apply` has both in its line:
+
+```text
+Addresses in the cluster:
+  norca-server-01   10.8.0.13 (wg0), and 10.8.0.10 at its last apply: the server lists of all nodes change
+  norca-worker-01   10.8.0.21 (wg0)
+```
+
+If more than 20 nodes have such a line, the rest is left out, but never one whose address changed. `--full` shows all.
+
 The line of a node says whether its agent restarts. If the agent does not run now, the line says that it starts. A restart can also come without another change, and the line then gives the reason, for example `an earlier apply left a restart open` (see [What triggers a restart](#what-triggers-a-restart)). If more than 20 nodes have no change, one line gives their number, and `-o json` names each of them.
 
 The part `Cluster` has what the [last stage](#5-post-cluster-tasks-through-the-first-server) of an `apply` will change. For the Rigger stack it gives the plan that the servers make, and they store nothing for it. A node that a [decommission](adding-and-removing-nodes.md) removes has the sign `-` there (see [Nodes that leave](#nodes-that-leave)). The client certificates beside the plan file (`certs/client-pool.pem` and `certs/cli.pem`) are in this part too.
@@ -244,6 +255,7 @@ The document has these keys, beside those of the plan file:
 | Key | Content |
 | --- | --- |
 | `nodes[]` | One entry for each node: `key`, `host`, `role`, `status`, `restart` and `starts` with the `reason`, `changes[]`, and an `error` for a node that was not reached or not compared |
+| `nodes[].address`, `address_from`, `address_before` | Only for a node whose address is on a network card: the address, the card or the reason for another address, and the address at its last `apply` if that was another one. `plan --offline` has only `address_from`, for example `wg0, read at apply` |
 | `nodes[].changes[]` | `kind` (`create`, `update`, `delete`, `mode`, `run` or `unknown`), `what`, `detail` and `diff[]`. `every_time` marks what each `apply` does again, and `secret` marks a difference that is not shown. For a node that leaves, the first change is the node itself (`delete`, or `refused` if an `apply` stops there), and the others are what goes from its machine |
 | `cluster_changes[]` | `kind`, `name` and `detail` of each object. The kind `refused` marks an object at which an `apply` stops |
 | `refusals[]` | The reasons for which an `apply` stops |
@@ -300,7 +312,7 @@ You can repeat the flag, and the nodes of all values count. The first line of th
 
 The whole plan file is loaded and checked. Then the selected nodes are prepared and restarted by the same rules as always: servers one at a time while the others are healthy, and clients in batches. `--force-restart` restarts the selected nodes only.
 
-`apply` also connects to the servers that you did not select, but it only reads them. For these servers it has the limits of `plan`: 3 minutes and 64 MiB for each answer. See [When a server does not answer](#when-a-server-does-not-answer) for what happens if one of them is down. The run does not connect to a client that you did not select, except to read an address that a firewall rule of a selected node needs and that the list of installed nodes does not have yet. If it cannot read this address, for example because the login to the client does not work, it warns and goes on.
+`apply` also connects to the servers that you did not select, but it only reads them. For these servers it has the limits of `plan`: 3 minutes and 64 MiB for each answer. See [When a server does not answer](#when-a-server-does-not-answer) for what happens if one of them is down. The run does not connect to a client that you did not select, except to read an address that a firewall rule or the libvirt migration of a selected node needs and that the list of installed nodes does not have yet. If it cannot read this address, for example because the login to the client does not work, it warns and goes on.
 
 The last stage does not run. So a limited `apply` changes nothing in the cluster: no ACLs, namespaces, secrets, Rigger stack or GitOps bindings. It also decommissions no node. The flag `--adopt` is about that stage and does not go with `--limit`.
 
@@ -351,6 +363,7 @@ If a server does not answer, the run stops in these cases:
 - You select a server. A server that also runs a client counts as a server.
 - Half or more of the servers in the plan do not answer. In a plan with one or two servers, one is enough.
 - No server that answers knows a leader.
+- The address of the server is on a network card, and no `apply` recorded it yet. Set `cluster_address` then.
 
 A server that answers with an error always stops the run, for example if its host key changed or if it refuses the login. Another machine can have its address then. A login that fails on your machine also stops the run, for example when a [certificate](configuration.md#ssh-agent-and-certificates) ended or nobody touched a token. Then nobody knows whether the server answers.
 
