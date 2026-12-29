@@ -174,8 +174,9 @@ type nodeState struct {
 	api       *remoteCLI
 	leader    string
 	leaderErr error
-	// stopped is why a server that answered at first is not asked any more.
-	stopped error
+	// stopped is why a server that answered at first is not asked any more, and failed its first
+	// answer that tells of a fault of its own.
+	stopped, failed error
 }
 
 // statusRun is a run of Status.

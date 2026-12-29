@@ -347,6 +347,77 @@ func TestStatus_AnotherServer(t *testing.T) {
 	})
 }
 
+// An HTTP status of 500 or more tells of the server that sent it, and not of the cluster: another
+// one is asked, and the line of the first one says it. When all of them send one, all lines do.
+func TestStatus_ServerHasErrors(t *testing.T) {
+	const noLeader, broken = "< HTTP/1.1 500 Internal Server Error\nNo cluster leader", "< HTTP/1.1 503 Service Unavailable\nbroken"
+	const said = "its agent answers with an error: HTTP 500: No cluster leader"
+	well := []string{"ok leader: s1", "ok peers: 3, as in the plan", "ok autopilot: healthy, 1 server can fail"}
+	t.Run("one", func(t *testing.T) {
+		c, f := newStatusCluster(t, threeServers)
+		for _, path := range []string{peersPath, membersPath, healthPath, nodesPath, sealPath} {
+			f.answers["10.0.0.1 "+path] = noLeader
+		}
+		res := c.status(t, c.runner())
+		sameLines(t, linesOf(res.Servers), append(slices.Clone(well), "error s1: "+said+"; leader, voter, not sealed", "ok s2: voter, not sealed", "ok s3: voter, not sealed"))
+		sameLines(t, linesOf(res.Clients), []string{"ok c1: ready, eligible"})
+		if res.Level != LevelError {
+			t.Errorf("level %s", res.Level)
+		}
+		// It is asked last from then on.
+		if count(f.calls, "10.0.0.1 ") != 2 || count(f.calls, "10.0.0.2 ") != 6 || count(f.calls, "10.0.0.3 ") != 1 {
+			t.Errorf("calls %q", f.calls)
+		}
+	})
+	t.Run("two, with an answer each", func(t *testing.T) {
+		c, f := newStatusCluster(t, threeServers)
+		f.answers["10.0.0.1 "+membersPath], f.answers["10.0.0.2 "+nodesPath] = noLeader, broken
+		res := c.status(t, c.runner())
+		sameLines(t, linesOf(res.Servers), append(slices.Clone(well), "error s1: "+said+"; leader, voter, not sealed",
+			"error s2: its agent answers with an error: HTTP 503: broken; voter, not sealed", "ok s3: voter, not sealed"))
+		sameLines(t, linesOf(res.Clients), []string{"ok c1: ready, eligible"})
+	})
+	t.Run("all, for one request", func(t *testing.T) {
+		c, f := newStatusCluster(t, threeServers)
+		f.answers[nodesPath] = noLeader
+		res := c.status(t, c.runner())
+		sameLines(t, linesOf(res.Servers), append(slices.Clone(well), "error s1: "+said+"; leader, voter, not sealed", "error s2: "+said+"; voter, not sealed", "error s3: "+said+"; voter, not sealed"))
+		sameLines(t, linesOf(res.Clients), []string{"error : HTTP 500: No cluster leader"})
+		if n := count(f.calls, nodesPath); n != 3 {
+			t.Errorf("the node list was asked for %d times", n)
+		}
+	})
+	t.Run("all, for the health and the seal", func(t *testing.T) {
+		c, f := newStatusCluster(t, threeServers)
+		f.answers[healthPath], f.answers[sealPath] = noLeader, noLeader
+		sameLines(t, linesOf(c.status(t, c.runner()).Servers), []string{well[0], well[1], "error autopilot: HTTP 500: No cluster leader",
+			"error s1: " + said + "; sees the leader", "error s2: " + said + "; sees the leader", "error s3: " + said + "; sees the leader"})
+		f.answers[sealPath] = broken
+		sameLines(t, linesOf(c.status(t, c.runner()).Servers)[3:4], []string{"error s1: " + said + "; seal: HTTP 503: broken; sees the leader"})
+	})
+	t.Run("one, and the next one stops to answer", func(t *testing.T) {
+		setStatusLimit(t, 400*time.Millisecond)
+		c, f := newStatusCluster(t, threeServers)
+		f.answers["10.0.0.1 "+membersPath], f.answers["10.0.0.3 "+membersPath] = noLeader, broken
+		end := make(chan struct{})
+		t.Cleanup(func() { close(end) })
+		answerFirst(c.hosts["10.0.0.2"], func(cmd string) (string, error, bool) {
+			if strings.Contains(cmd, membersPath) {
+				<-end
+			}
+			return "", nil, false
+		})
+		res, err := c.runner().Status(t.Context(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sameLines(t, linesOf(res.Servers)[2:], []string{well[2], "error s1: " + said + "; leader, voter, not sealed",
+			"error s2: its agent stopped to answer: the node gave no answer within 400ms; voter, not sealed", "error s3: its agent answers with an error: HTTP 503: broken; voter, not sealed"})
+		sameLines(t, linesOf(res.Nodes)[:1], []string{"warn s1: version of the running agent: HTTP 500: No cluster leader; running, v0.2.0"})
+		sameLines(t, linesOf(res.Clients), []string{"ok c1: ready, eligible"})
+	})
+}
+
 // What is unknown because nobody gave the means to look is LevelUnknown, and what is because
 // something fails is not.
 func TestStatus_LevelOf(t *testing.T) {
@@ -446,14 +517,15 @@ func TestStatus_ExpiredToken(t *testing.T) {
 	sameLines(t, linesOf(run("the-token").Servers)[:1], []string{"ok leader: s1"})
 
 	// One that has some time left, and the token of a workload, which is no ACL token: the
-	// requests tell what it may do.
-	for _, self := range []string{`{"Type":"client","ExpirationTime":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `"}`, `{"Type":"client","ExpirationTime":null}`,
-		"< HTTP/1.1 404 Not Found\nACL token not found", "< HTTP/1.1 500 Internal Server Error\nbroken"} {
+	// requests tell what it may do. So they do when the servers cannot answer: that is their fault.
+	for self, level := range map[string]string{`{"Type":"client","ExpirationTime":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `"}`: LevelOK,
+		`{"Type":"client","ExpirationTime":null}`: LevelOK, "< HTTP/1.1 404 Not Found\nACL token not found": LevelOK, "< HTTP/1.1 500 Internal Server Error\nbroken": LevelError} {
 		f.answers = map[string]string{selfPath: self}
 		res = run("the-token")
-		if res.Level != LevelOK {
-			t.Errorf("%s: level %s, %q", self, res.Level, linesOf(res.Servers))
+		if got := linesOf(res.Servers); res.Level != level || got[0] != "ok leader: s1" {
+			t.Errorf("%s: level %s, %q", self, res.Level, got)
 		}
+		sameLines(t, linesOf(res.Clients), []string{"ok c1: ready, eligible"})
 	}
 	// One that the servers do not have any more: 404 as for a workload, but no request goes
 	// through.
@@ -495,7 +567,7 @@ func TestStatus_LongText(t *testing.T) {
 		}
 	}
 	// The rest of a line is still there.
-	if got := linesOf(res.Servers)[3]; !strings.HasPrefix(got, "error s1: health: HTTP 500: őő") || !strings.HasSuffix(got, "ő... (99700 more characters); sees the leader, not sealed") {
+	if got := linesOf(res.Servers)[3]; !strings.HasPrefix(got, "error s1: its agent answers with an error: HTTP 500: őő") || !strings.HasSuffix(got, "ő... (99700 more characters); sees the leader, not sealed") {
 		t.Errorf("got %.100s ... %s", got, got[max(0, len(got)-100):])
 	}
 }

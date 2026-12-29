@@ -429,7 +429,7 @@ func TestStatus_ServersFail(t *testing.T) {
 			"  ok        leader      s1", "  error     s1          its agent stopped to answer: ...", "  ok        s2          voter, not sealed", "  ok        c1   ready, eligible"}},
 		{"HTTP 500", 3, nil, true, []string{
 			"  ok        leader      s1", "  error     peers       HTTP 500: No cluster leader", "  error     autopilot   HTTP 500: No cluster leader", "  error     HTTP 500: No cluster leader",
-			"  error     last backup   HTTP 500: No cluster leader", "  error     s2          health and seal: HTTP 500: No cluster leader; sees the leader", "  warn      c1   version of the running agent: HTTP 500: No cluster leader; running, v0.3.0"}},
+			"  error     last backup   HTTP 500: No cluster leader", "  error     s2          its agent answers with an error: HTTP 500: No cluster leader; sees the leader", "  warn      c1   version of the running agent: HTTP 500: No cluster leader; running, v0.3.0"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := newStatusServers(t, tt.servers, 1)

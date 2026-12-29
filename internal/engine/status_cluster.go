@@ -339,7 +339,11 @@ func (s *statusRun) ask(n *nodeState, path, right string, v any) error {
 	case status == http.StatusTooManyRequests && strings.HasPrefix(path, healthPath):
 		// A server is not healthy. The answer has them all.
 	case status != http.StatusOK:
-		return &answerError{fmt.Errorf("HTTP %d: %s", status, s.foreign(strings.TrimSpace(out)))}
+		err := fmt.Errorf("HTTP %d: %s", status, s.foreign(strings.TrimSpace(out)))
+		if status >= http.StatusInternalServerError {
+			return &serverError{err}
+		}
+		return &answerError{err}
 	}
 	if err := json.Unmarshal([]byte(out), v); err != nil {
 		return &answerError{fmt.Errorf("an answer that cannot be read: %w", err)}
@@ -353,8 +357,16 @@ type answerError struct{ err error }
 func (e *answerError) Error() string { return e.err.Error() }
 func (e *answerError) Unwrap() error { return e.err }
 
-// get asks the first server, and the next one when that does not answer any more. query has
-// no question mark. right is what the request needs a token for.
+// serverError is an answer that tells of a fault of the server that sent it, and nothing of the
+// cluster: another server may know more.
+type serverError struct{ err error }
+
+func (e *serverError) Error() string { return e.err.Error() }
+func (e *serverError) Unwrap() error { return e.err }
+
+// get asks the first server, and the next one when that does not answer any more, or has a fault.
+// One with a fault is asked last from then on: its next answer may be right. query has no question
+// mark. right is what the request needs a token for.
 func (s *statusRun) get(path, query, right string, v any) error {
 	c := &s.cluster
 	if c.noServer != nil {
@@ -370,22 +382,30 @@ func (s *statusRun) get(path, query, right string, v any) error {
 	if query != "" {
 		path += "?" + query
 	}
-	for {
-		err := s.ask(c.api[0], path, right, v)
+	var fault error // the first one
+	for range len(c.api) {
+		n := c.api[0]
+		err := s.ask(n, path, right, v)
 		if err == nil {
 			return nil
+		}
+		if _, ok := errors.AsType[*serverError](err); ok {
+			fault, n.failed = cmp.Or(fault, err), cmp.Or(n.failed, err)
+			c.api = append(slices.Clone(c.api[1:]), n)
+			continue
 		}
 		_, isAnswer := errors.AsType[*answerError](err)
 		_, isRight := errors.AsType[*rightError](err)
 		if isAnswer || isRight || s.ctx.Err() != nil || (strings.HasPrefix(path, sealPath) && connector.OfReading(err)) {
 			return err
 		}
-		c.api[0].stopped = err
+		n.stopped = err
 		if c.api = c.api[1:]; len(c.api) == 0 {
 			c.noServer = fmt.Errorf("no server answers any more: %w", err)
 			return c.noServer
 		}
 	}
+	return fault
 }
 
 // askClients reads the node list, and which of the clients that the plan does not have come
@@ -746,6 +766,9 @@ func (s *statusRun) serverLine(n *nodeState) StatusLine {
 	case c.healthErr != nil:
 		d.say(LevelOK, "sees the leader")
 	}
+	if n.failed != nil {
+		d.say(LevelError, "its agent answers with an error: %v", n.failed)
+	}
 	if (c.healthErr == nil || c.sealErr == nil) && !s.canBeFound(n) {
 		if no == nil {
 			d.say(LevelUnknown, "health and seal: %v", errNoName)
@@ -768,19 +791,23 @@ func (s *statusRun) serverLine(n *nodeState) StatusLine {
 	if no != nil || (n.stopped != nil && c.noServer != nil) {
 		return d.line()
 	}
-	healthErr := c.healthErr
-	if c.leader == "" && c.noToken == nil {
+	said := func(err error) bool { return err != nil && n.failed != nil && err.Error() == n.failed.Error() }
+	healthErr, sealErr := c.healthErr, c.sealErr
+	if (c.leader == "" && c.noToken == nil) || said(healthErr) {
 		healthErr = nil
 	}
+	if said(sealErr) {
+		sealErr = nil
+	}
 	switch {
-	case healthErr != nil && c.sealErr != nil && healthErr.Error() == c.sealErr.Error():
-		d.say(levelOf(healthErr), "health and seal: %v", c.sealErr)
+	case healthErr != nil && sealErr != nil && healthErr.Error() == sealErr.Error():
+		d.say(levelOf(healthErr), "health and seal: %v", sealErr)
 	default:
 		if healthErr != nil {
 			d.say(levelOf(healthErr), "health: %v", healthErr)
 		}
-		if c.sealErr != nil {
-			d.say(levelOf(c.sealErr), "seal: %v", c.sealErr)
+		if sealErr != nil {
+			d.say(levelOf(sealErr), "seal: %v", sealErr)
 		}
 	}
 	return d.line()
