@@ -52,9 +52,10 @@ func (r *Runner) readLeaving(t *target) error {
 }
 
 // leavingChanges are the lines of these nodes. c.leaving gets what goes from each machine.
-func (c *clusterRead) leavingChanges() {
+// answer is the one of connect.
+func (c *clusterRead) leavingChanges(answer error) {
 	c.leaving = c.draftPlans(c.reading.leaving)
-	noToken, certain := c.leavingToken()
+	noToken, certain := c.leavingToken(answer)
 	var done []string
 	for i, t := range c.reading.leaving {
 		c.leaving[i].Key = leavingKey(c.installed, t.leaves)
@@ -91,16 +92,19 @@ func (c *clusterRead) leavingStop(stops error, done []string) error {
 
 // leavingToken is nil when the deployer has the management token that a decommission needs,
 // which is never the one that the user gave. certain says that the apply gets none: only
-// the servers know whether it can still make one.
-func (c *clusterRead) leavingToken() (missing error, certain bool) {
+// the servers know whether it can still make one. If they refused a token, it is the stored
+// one unless the user gave another.
+func (c *clusterRead) leavingToken(answer error) (missing error, certain bool) {
 	acl := c.plan.Security.ACL
 	if len(c.reading.leaving) == 0 || acl == nil || !acl.Enabled {
 		return nil, false
 	}
-	switch _, ok, err := c.store.ReadSecret(c.plan.ResolveLocalPath(acl.ManagementTokenOutput)); {
+	switch token, ok, err := c.store.ReadSecret(c.plan.ResolveLocalPath(acl.ManagementTokenOutput)); {
 	case err != nil:
 		return fmt.Errorf("the management token: %w", err), false
-	case ok:
+	case ok && token != "" && errors.Is(answer, errTokenRefused) && !c.given:
+		return answer, false
+	case ok && token != "":
 		return nil, false
 	case acl.AutoBootstrap:
 		return fmt.Errorf("%w, and an apply makes one only if nobody bootstrapped the ACLs of the cluster before", needsToken(acl)), false

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/crypto"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -276,6 +277,53 @@ func TestPreview_NodeThatLeavesWithoutToken(t *testing.T) {
 			captureStdout(t, func() { err = c.runner().Apply(t.Context()) })
 			if !tt.bootstrap && (err == nil || !strings.Contains(err.Error(), why)) {
 				t.Errorf("the apply: %v", err)
+			}
+		})
+	}
+}
+
+// A token that is of no use promises no decommission, and a cluster without ACLs needs none.
+func TestPreview_NodeThatLeavesAndTheStoredToken(t *testing.T) {
+	const (
+		missing = "decommission needs the ACL management token (.norca-deployer/management-token-eu)"
+		goes    = "delete node c2: the apply decommissions it and removes Norca"
+	)
+	write := func(text string) func(*testing.T, *readCluster, *clusterAPI) {
+		return func(t *testing.T, c *readCluster, _ *clusterAPI) {
+			writeFiles(t, c.plan.BaseDir(), map[string]string{config.StateDirName + "/management-token-eu": text})
+		}
+	}
+	refuse := func(_ *testing.T, _ *readCluster, f *clusterAPI) {
+		f.answers["GET /v1/acl/token/self"] = "< HTTP/1.1 403 Forbidden\nPermission denied"
+	}
+	noACL := func(t *testing.T, c *readCluster, f *clusterAPI) {
+		write("")(t, c, f)
+		c.plan.Security.ACL.Enabled = false
+	}
+	for _, tt := range []struct {
+		name  string
+		set   func(*testing.T, *readCluster, *clusterAPI)
+		token string
+		want  string
+	}{
+		{"good", func(*testing.T, *readCluster, *clusterAPI) {}, "", goes},
+		{"refused", refuse, "", "unknown node c2: not compared: the cluster does not accept the ACL token"},
+		{"empty", write(""), "", "refused node c2: an apply stops here: " + missing},
+		{"cannot be read", write(crypto.EncryptedPrefix + "abc"), "", "unknown node c2: not compared: the management token: "},
+		{"cannot be read, and one of the user", write(crypto.EncryptedPrefix + "abc"), "given", "unknown node c2: not compared: the management token: "},
+		{"the one of the user is refused", refuse, "given", goes},
+		{"no ACLs", noACL, "", goes},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, f := leavingCluster(t, leavingC2, "{hostname: c2}")
+			c.plan.Security.ACL.AutoBootstrap = false
+			tt.set(t, c, f)
+			res, err := c.runner().Preview(t.Context(), tt.token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := res.Cluster[0]; got.Leaves == nil || !strings.HasPrefix(got.Kind+" "+got.Name+": "+got.Detail, tt.want) {
+				t.Errorf("got %s %s: %s", got.Kind, got.Name, got.Detail)
 			}
 		})
 	}

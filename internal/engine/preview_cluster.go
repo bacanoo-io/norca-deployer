@@ -246,8 +246,8 @@ func (r *Runner) PreviewCluster(ctx context.Context, first *target, token string
 	defer context.AfterFunc(r.reading.ctx, cancel)()
 	c := &clusterRead{Runner: r, ctx: ctx}
 
-	c.leavingChanges() // the first ones of c.changes
 	why := c.connect(first, token)
+	c.leavingChanges(why) // the first ones of c.changes
 	for _, part := range r.clusterParts() {
 		if !part.has {
 			continue
@@ -418,6 +418,8 @@ func (c *clusterRead) localCertDue(cert localClientCert) (why string, err error)
 	return c.certDue(os.ReadFile, cert.certPath, cert.keyPath, id)
 }
 
+var errTokenRefused = errors.New("the cluster does not accept the ACL token")
+
 const noUsableAnswer = "no usable answer from the servers: %w"
 
 // connect finds out whether the cluster answers, and to the token. It does not
@@ -465,7 +467,7 @@ func (c *clusterRead) connect(first *target, token string) error {
 	case err != nil:
 		return fmt.Errorf("the servers do not answer: %w", err)
 	case status == http.StatusForbidden || status == http.StatusNotFound:
-		return errors.New("the cluster does not accept the ACL token")
+		return errTokenRefused
 	case status != http.StatusOK:
 		return fmt.Errorf(noUsableAnswer, gitops.StatusError(status, out))
 	}
