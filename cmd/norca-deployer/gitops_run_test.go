@@ -634,3 +634,27 @@ func TestGitOpsStatus_WhatTheBindingFollows(t *testing.T) {
 		})
 	}
 }
+
+// gitops resume starts no run, so it says what runs the binding next: the plan may
+// turn the polls off.
+func TestGitOpsResume_SaysWhenTheNextRunComes(t *testing.T) {
+	repo := newBoundRepo(t)
+	const (
+		off     = "        policy:\n          poll_interval: 'off'\n"
+		webhook = "        webhook:\n          secret_key: s\n"
+	)
+	for name, tc := range map[string]struct{ policy, want string }{
+		"polls":                 {webhook, "its next poll runs it"},
+		"no polls":              {webhook + off, "its next push runs it, because its polls are off"},
+		"neither poll nor push": {off, "nothing runs it by itself, because its polls are off and it has no webhook"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, server := newBindingCluster(t)
+			c.has(t, func(st *gitops.BindingStatus) { st.Pause("incident") })
+			code, stdout, stderr := execute(t, "gitops", "resume", "platform", "-c", repo.plan(t, "", tc.policy), "--server", server)
+			if want := "binding platform resumed: " + tc.want + " (gitops sync runs its branch or ref now)\n"; code != exitOK || stdout != want {
+				t.Fatalf("code %d\nstdout %s\nstderr %s\nwant %s", code, stdout, stderr, want)
+			}
+		})
+	}
+}

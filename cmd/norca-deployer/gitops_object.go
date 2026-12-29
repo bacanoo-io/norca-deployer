@@ -177,6 +177,18 @@ func (o *bindingObject) binding(ref objectRef) *config.GitOpsBinding {
 	return b
 }
 
+// objectBinding is the binding of a spec as far as nextRun needs it.
+func objectBinding(spec map[string]any) *config.GitOpsBinding {
+	b := &config.GitOpsBinding{Policy: &config.GitOpsPolicy{}}
+	if policy, ok := spec["policy"].(map[string]any); ok {
+		b.Policy.PollInterval, _ = policy["poll_interval"].(string)
+	}
+	if spec["webhook"] != nil {
+		b.Webhook = &config.WebhookConfig{}
+	}
+	return b
+}
+
 // statusFields are the fields of a binding's status under their JSON names.
 func statusFields(st *gitops.BindingStatus) (map[string]any, error) {
 	raw, err := json.Marshal(st)
@@ -365,7 +377,9 @@ func (f *objectFlag) pause(cmd *cobra.Command, newClient clusterClient, pause bo
 	if err != nil {
 		return err
 	}
+	next := ""
 	err = api.update(cmd.Context(), ref, func(spec map[string]any) {
+		next = nextRun(objectBinding(spec))
 		if pause {
 			spec["paused"] = true
 			if why != "" {
@@ -386,7 +400,7 @@ func (f *objectFlag) pause(cmd *cobra.Command, newClient clusterClient, pause bo
 	if pause {
 		fmt.Fprintf(out, "Binding object %s paused\n", ref)
 	} else {
-		fmt.Fprintf(out, "Binding object %s resumed: the operator runs it on its next poll or push\n", ref)
+		fmt.Fprintf(out, "Binding object %s resumed: %s\n", ref, next)
 	}
 	return nil
 }

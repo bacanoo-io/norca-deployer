@@ -436,6 +436,8 @@ func newTreePauseCmd(pause bool) *cobra.Command {
 				path = "/v1/workbook/pause?" + url.Values{"reason": {why}}.Encode()
 			}
 			var st gitops.BindingStatus
+			// A running watcher does not say whether it polls.
+			next := "its next poll runs it, or its next push if its polls are off"
 			if f.addr != "" {
 				body, err := f.call(cmd, http.MethodPost, path, http.StatusOK)
 				if err != nil {
@@ -444,13 +446,17 @@ func newTreePauseCmd(pause bool) *cobra.Command {
 				if err := json.Unmarshal(body, &st); err != nil {
 					return fmt.Errorf("the answer of the watcher: %w", err)
 				}
-			} else if err := pauseInCluster(cmd, &conn, pause, why, &st); err != nil {
-				return err
+			} else {
+				b, err := pauseInCluster(cmd, &conn, pause, why, &st)
+				if err != nil {
+					return err
+				}
+				next = nextRun(b)
 			}
 			if pause {
 				fmt.Fprintf(cmd.OutOrStdout(), "workbook watch %s paused: it keeps watching and reporting\n", st.Binding)
 			} else {
-				fmt.Fprintf(cmd.OutOrStdout(), "workbook watch %s resumed: its next poll or push runs it (workbook sync runs its branch or ref now)\n", st.Binding)
+				fmt.Fprintf(cmd.OutOrStdout(), "workbook watch %s resumed: %s (workbook sync runs its branch or ref now)\n", st.Binding, next)
 			}
 			return nil
 		},
@@ -468,22 +474,22 @@ func newTreePauseCmd(pause bool) *cobra.Command {
 // pauseInCluster pauses or resumes the binding of the watch block in its
 // status in the cluster, reached through the region of the binding (the
 // endpoint flags of tf winning).
-func pauseInCluster(cmd *cobra.Command, tf *treeFlags, pause bool, why string, st *gitops.BindingStatus) error {
+func pauseInCluster(cmd *cobra.Command, tf *treeFlags, pause bool, why string, st *gitops.BindingStatus) (*config.GitOpsBinding, error) {
 	cfg, _, err := tree.LoadConfig(tf.config, "")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if cfg.Watch == nil {
-		return usageError{errors.New("give --addr of the running watcher, or a startup configuration with a watch block")}
+		return nil, usageError{errors.New("give --addr of the running watcher, or a startup configuration with a watch block")}
 	}
 	b := cfg.Watch.Binding()
 	region, err := cfg.Region(b.Region)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	client, err := tf.client(&treeSetup{cfg: cfg, region: region}, region.TokenSource())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	cur, err := gitops.UpdateStatus(cmd.Context(), &gitops.VariableStore{Client: client}, &b, func(st *gitops.BindingStatus) {
 		if pause {
@@ -493,10 +499,10 @@ func pauseInCluster(cmd *cobra.Command, tf *treeFlags, pause bool, why string, s
 		}
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	*st = *cur
-	return nil
+	return &b, nil
 }
 
 // watchStatus shows the state of a running tree watch.

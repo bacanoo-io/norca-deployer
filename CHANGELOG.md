@@ -485,6 +485,8 @@ GitHub release.
 
 ### Fixed
 
+- `gitops resume` and `workbook resume` say when the next run comes: at the next poll, or at the next push if the plan
+  turns the polls off. Until now they named both, and without polls nothing ran.
 - `gitops status` names the tag or branch that a push chose for a GitOps binding, and what the binding waits for when its
   filters no longer let the tag in. `workbook status` of a running watch does too, and it shows the error of the last
   poll.

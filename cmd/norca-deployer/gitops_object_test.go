@@ -577,3 +577,22 @@ func TestStatus_TheFollowedTag(t *testing.T) {
 		}
 	}
 }
+
+// The resume of a Binding says what runs it next, as gitops resume does.
+func TestGitOpsResume_ObjectSaysWhenTheNextRunComes(t *testing.T) {
+	for name, tc := range map[string]struct {
+		spec map[string]any
+		want string
+	}{
+		"polls":    {map[string]any{"webhook": map[string]any{"secret": "x"}}, "its next poll runs it"},
+		"no polls": {map[string]any{"webhook": map[string]any{"secret": "x"}, "policy": map[string]any{"poll_interval": "off"}}, "its next push runs it, because its polls are off"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, server := newObjectCluster(t, tc.spec, nil)
+			code, stdout, stderr := execute(t, "gitops", "resume", "--object", "apps/shop", "--server", server)
+			if want := "Binding object apps/shop resumed: " + tc.want + "\n"; code != exitOK || stdout != want {
+				t.Fatalf("code %d\nstdout %s\nstderr %s\nwant %s", code, stdout, stderr, want)
+			}
+		})
+	}
+}

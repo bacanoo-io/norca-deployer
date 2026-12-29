@@ -1247,7 +1247,7 @@ func newGitOpsPauseCmd(pause bool) *cobra.Command {
 			if pause {
 				fmt.Fprintf(cmd.OutOrStdout(), "binding %s paused\n", binding.Name)
 			} else {
-				fmt.Fprintf(cmd.OutOrStdout(), "binding %s resumed: its next poll or push runs it (gitops sync runs its branch or ref now)\n", binding.Name)
+				fmt.Fprintf(cmd.OutOrStdout(), "binding %s resumed: %s (gitops sync runs its branch or ref now)\n", binding.Name, nextRun(binding))
 			}
 			return nil
 		},
@@ -1258,6 +1258,17 @@ func newGitOpsPauseCmd(pause bool) *cobra.Command {
 		cmd.Flags().StringVar(&why, "reason", "", "Why the binding is paused, for the status")
 	}
 	return cmd
+}
+
+// nextRun says what runs a binding by itself after a resume, which starts no run.
+func nextRun(b *config.GitOpsBinding) string {
+	switch {
+	case b.PollInterval() > 0:
+		return "its next poll runs it"
+	case b.Webhook != nil:
+		return "its next push runs it, because its polls are off"
+	}
+	return "nothing runs it by itself, because its polls are off and it has no webhook"
 }
 
 // newGitOpsSyncCmd is gitops sync: a run of a binding now, by the daemon.
