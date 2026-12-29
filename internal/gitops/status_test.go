@@ -430,6 +430,9 @@ func TestReconciler_AWebhookRunsTheCurrentHead(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newPollFixture(t, 2)
 			f.head.Store(head)
+			b, _ := f.r.binding("b")
+			b.Webhook = &config.WebhookConfig{SecretKey: "s", FilterTags: []string{"v*"}}
+			f.r.RegisterBinding(b)
 			f.r.Schedule("b", event)
 			waitFor(t, func() bool { return f.norca.count(planCall) == 1 })
 			if got := f.norca.asked()[0].Origin["commit"]; got != head {

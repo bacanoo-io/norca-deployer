@@ -477,3 +477,26 @@ func TestServe_ShutsDown(t *testing.T) {
 		t.Error("the listener still accepts")
 	}
 }
+
+// The Git host gets its answer after the status has the tag of its push: a leader
+// that ends before the run does not take the push with it.
+func TestWebhook_TheTagIsWrittenBeforeTheAnswer(t *testing.T) {
+	t.Parallel()
+
+	f := newWebhookFixture(t)
+	putBinding(t, f.backend, "team-a", "web", stackDoc(f.repo, `"webhook": {"secret": "`+testWebhookSecret+`", "filter_tags": ["v*"]}`))
+	waitFor(t, "the filters", func() bool {
+		spec, _, ok := f.c.spec("team-a.web")
+		return ok && spec.Webhook != nil && len(spec.Webhook.FilterTags) == 1
+	})
+	f.settled("team-a.web")
+
+	body := bytes.Replace(pushBody(f.repo.url(), "v1", f.head), []byte("refs/heads/"), []byte("refs/tags/"), 1)
+	if status, out := post(t, f.hook("team-a.web"), body, testWebhookKey); status != http.StatusAccepted {
+		t.Fatalf("status %d (%s), want 202", status, out)
+	}
+
+	if st, _ := statusOf(t, f.backend, "team-a", "web"); st.FollowedRef != "refs/tags/v1" {
+		t.Fatalf("status %+v", st)
+	}
+}

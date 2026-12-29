@@ -7,8 +7,10 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"strings"
+	"sync"
 	"time"
 
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -269,13 +271,154 @@ func (r *Reconciler) recorded(name string, c choice) {
 	}
 }
 
-// recordTimeout bounds the writes of recordChosen together: a daemon that
-// stops does not wait long for servers that do not answer.
+// recordTimeout bounds one write of a choice, and the writes of recordChosen
+// together: a daemon that stops does not wait long for servers that do not answer.
 const recordTimeout = 10 * time.Second
 
+// choiceRecorder writes what the pushes of a binding chose into its status.
+type choiceRecorder struct {
+	ctx      context.Context
+	cancel   context.CancelCauseFunc
+	wg       sync.WaitGroup
+	retrying bool // a write failed, and one goroutine tries again
+}
+
+// startRecord writes the choice of a push at once, before the debounce time: a
+// Git host does not send a push again, so a process that is killed must not be
+// the only one that knows of it. The channel is closed after the first try. r.mu
+// is held, and the reconciler is not closed.
+func (r *Reconciler) startRecord(name string) <-chan struct{} {
+	rec, ok := r.recorders[name]
+	if !ok {
+		rec = &choiceRecorder{}
+		rec.ctx, rec.cancel = context.WithCancelCause(r.ctx)
+		r.recorders[name] = rec
+	}
+	tried := make(chan struct{})
+	rec.wg.Add(1)
+	r.wg.Go(func() {
+		defer rec.wg.Done()
+		err := r.record(rec.ctx, name)
+		close(tried)
+		if err != nil {
+			r.recordAgain(rec, name, err)
+		}
+	})
+	return tried
+}
+
+// record writes the choice that the status of a binding does not have yet, if
+// there is one.
+func (r *Reconciler) record(ctx context.Context, name string) error {
+	b, ok := r.binding(name)
+	if _, chosen := r.chosenFor(name); !ok || !chosen {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, recordTimeout)
+	defer cancel()
+	// The read drops a choice that the status has already.
+	if _, err := r.updateStatus(ctx, &b, nil); err != nil {
+		return err
+	}
+	if _, chosen := r.chosenFor(name); !chosen {
+		return nil
+	}
+	_, err := r.updateStatus(ctx, &b, func(*BindingStatus) {})
+	return err
+}
+
+// recordAgain tries until a write went through, also when the binding is not
+// polled. It warns once. Until then the choice counts in this process only.
+func (r *Reconciler) recordAgain(rec *choiceRecorder, name string, err error) {
+	r.mu.Lock()
+	was := rec.retrying
+	rec.retrying = true
+	r.mu.Unlock()
+	if was || rec.ctx.Err() != nil {
+		return
+	}
+
+	r.logger.Log(LogEntry{BindingName: name, Trigger: triggerWebhook, Phase: "WARN", Error: err.Error(),
+		Details: "The tag or branch of the push was not written into the status. It is tried again. Until then only this process knows of it"})
+	for {
+		select {
+		case <-rec.ctx.Done():
+			return
+		case <-time.After(r.recordEvery):
+		}
+		if r.record(rec.ctx, name) != nil {
+			continue
+		}
+		r.mu.Lock()
+		_, left := r.chosen[name]
+		rec.retrying = left
+		r.mu.Unlock()
+		if !left {
+			r.logger.Log(LogEntry{BindingName: name, Trigger: triggerWebhook, Phase: "TRIGGER", Details: "The tag or branch of the push is written into the status now"})
+			return
+		}
+	}
+}
+
+// AwaitRecords waits until each push that Schedule accepted had its first try to
+// be written into its status, but not longer than a Git host waits for the answer
+// of its webhook.
+func (r *Reconciler) AwaitRecords(ctx context.Context, tried ...<-chan struct{}) {
+	ctx, cancel := context.WithTimeout(ctx, r.recordWait)
+	defer cancel()
+	for _, t := range tried {
+		select {
+		case <-t:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// stillPushed tells whether the event of a push still runs its binding when its
+// turn comes: the plan and its filters may have changed since, and another process
+// may have recorded a newer choice. chose says that the push chose what the
+// binding follows when it was accepted.
+func (r *Reconciler) stillPushed(ctx context.Context, name string, event *WebhookEvent, chose bool) bool {
+	b, ok := r.binding(name)
+	if !ok || b.IsSource() || (event.Tag == "" && event.Branch == "") {
+		return true
+	}
+	skip := func(why string) bool {
+		r.logger.Log(LogEntry{BindingName: name, Provider: b.EffectiveProvider(), Trigger: triggerWebhook, Phase: "SKIPPED", Details: why, CommitSHA: event.CommitSHA})
+		metrics, _ := r.observers()
+		metrics.ran(name, "skipped", 0)
+		return false
+	}
+
+	ref, chooses := chosenRef(&b, event)
+	switch {
+	case !chooses:
+		pinned := b.EffectiveRepo().Ref
+		if event.Tag != "" && event.Tag != strings.TrimPrefix(pinned, "refs/tags/") {
+			return skip("The plan no longer lets in the tag of the push")
+		}
+		if want := cmp.Or(strings.TrimPrefix(pinned, "refs/heads/"), b.EffectiveRepo().Branch, defaultBranch); event.Tag == "" && event.Branch != want {
+			return skip("The plan no longer lets in the branch of the push")
+		}
+		return true
+	case !letsIn(&b, ref):
+		return skip("The webhook filters no longer let in the tag or branch of the push")
+	case !chose:
+		r.chooseForRun(&b, ref)
+		return true
+	}
+
+	st, err := r.updateStatus(ctx, &b, nil)
+	if err == nil && ref != followedRef(&b, st) {
+		return skip("The binding follows another tag or branch since the push")
+	}
+	return true // the run reads the status itself, and says so when it cannot
+}
+
 // recordChosen writes the choices that no status has yet, at the end of the
-// reconciler: Git hosts do not send a push again, so the next process would
-// never know of it.
+// reconciler. The log ends with the process, so the warning goes to its error
+// output too.
 func (r *Reconciler) recordChosen() {
 	ctx, cancel := context.WithTimeout(context.Background(), recordTimeout)
 	defer cancel()
@@ -289,8 +432,9 @@ func (r *Reconciler) recordChosen() {
 			continue
 		}
 		if _, err := r.updateStatus(ctx, &b, func(*BindingStatus) {}); err != nil {
-			r.logger.Log(LogEntry{BindingName: name, Provider: b.EffectiveProvider(), Trigger: "shutdown", Phase: "WARN",
-				Details: "The tag or branch of the last push was not written into the status: the next start does not run it unless its webhook is sent again", Error: err.Error()})
+			const lost = "The tag or branch of the last push was not written into the status: the next start does not run it unless its webhook is sent again"
+			r.logger.Log(LogEntry{BindingName: name, Provider: b.EffectiveProvider(), Trigger: "shutdown", Phase: "WARN", Details: lost, Error: err.Error()})
+			fmt.Fprintf(r.errOut, "[WARN] gitops binding %s: %s: %s\n", name, lost, safeError(err))
 		}
 	}
 }

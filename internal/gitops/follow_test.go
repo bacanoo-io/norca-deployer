@@ -96,6 +96,7 @@ func (r *releaseRepo) name(commit string) string {
 type faultyStore struct {
 	MemoryStore
 	failLoad, failSave atomic.Bool
+	tries              atomic.Int64 // of Change
 }
 
 var errNoStore = errors.New("the store does not answer")
@@ -108,6 +109,7 @@ func (s *faultyStore) Load(ctx context.Context, b *config.GitOpsBinding) (*Bindi
 }
 
 func (s *faultyStore) Change(ctx context.Context, b *config.GitOpsBinding, change func(*BindingStatus)) (*BindingStatus, error) {
+	s.tries.Add(1)
 	if s.failLoad.Load() || s.failSave.Load() {
 		return nil, errNoStore
 	}
@@ -1048,9 +1050,9 @@ func (f *follower) within(t *testing.T, events ...func()) {
 		event()
 	}
 	f.debounce = was
-	f.mu.Lock()
+	f.Reconciler.mu.Lock()
 	d := f.debouncers["b"]
-	f.mu.Unlock()
+	f.Reconciler.mu.Unlock()
 	f.fire("b", d)
 	f.settle(t)
 }
@@ -1154,5 +1156,258 @@ func TestFollow_ASyncRequestAndAChangedSpec(t *testing.T) {
 	f.wantApplied(t, "the sync", "v1", "the head of the branch")
 	if st := f.status(t); st.SyncRequestServed != "s1" || st.FollowedRef != "" {
 		t.Fatalf("status %+v", st)
+	}
+}
+
+// kill ends the process of the reconciler as a crash does: it writes nothing more.
+func (f *follower) kill() {
+	f.store.failSave.Store(true)
+	f.Close()
+	f.store.failSave.Store(false)
+}
+
+func waitTried(t *testing.T, done <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(time.Minute):
+		t.Fatal("still waiting after a minute")
+	}
+}
+
+// What a push chose is in the status before its run starts, so the next process
+// runs it when this one is killed within the debounce time.
+func TestFollow_APushIsWrittenAtOnce(t *testing.T) {
+	f := newFollower(t)
+	f.push(t, "v1")
+	f.debounce = time.Hour
+	waitTried(t, f.Schedule("b", &WebhookEvent{Event: "push", Tag: "v2"}))
+	if st := f.status(t); st.FollowedRef != "refs/tags/v2" || st.LastAppliedCommit != f.repo.v1 {
+		t.Fatalf("status %+v", st)
+	}
+	// A push to the branch of the plan is a choice too.
+	waitTried(t, f.Schedule("b", &WebhookEvent{Event: "push", Branch: f.repo.branch}))
+	if st := f.status(t); st.FollowedRef != "" || st.FollowedRepo != "" {
+		t.Fatalf("status %+v", st)
+	}
+	waitTried(t, f.Schedule("b", &WebhookEvent{Event: "push", Tag: "v2"}))
+	f.wantApplied(t, "within the debounce time", "v1")
+	f.kill()
+
+	f.start(t)
+	f.poll(t)
+	f.wantApplied(t, "the next process", "v1", "v2")
+}
+
+// Servers that do not answer get the choice when they answer again, also without a
+// poll and without a run. The log says so once.
+func TestFollow_AChoiceThatIsWrittenLater(t *testing.T) {
+	f := newFollower(t)
+	f.push(t, "v1")
+	f.debounce, f.recordEvery = time.Hour, time.Millisecond
+	f.store.failSave.Store(true)
+	for _, tag := range []string{"v2", "v1", "v2"} {
+		waitTried(t, f.Schedule("b", &WebhookEvent{Event: "push", Tag: tag}))
+	}
+	// Some more tries that fail.
+	tries := f.store.tries.Load()
+	eventually(t, "more tries", func() bool { return f.store.tries.Load() > tries+5 })
+	warnings := func() (n int) {
+		for _, e := range f.logger.Tail(200, "b") {
+			if e.Phase == "WARN" && strings.HasPrefix(e.Details, "The tag or branch of the push was not written") {
+				n++
+			}
+		}
+		return n
+	}
+	if n := warnings(); n != 1 {
+		t.Fatalf("%d warnings", n)
+	}
+	f.store.failSave.Store(false)
+	eventually(t, "the choice in the status", func() bool { return f.status(t).FollowedRef == "refs/tags/v2" })
+	eventually(t, "the end of the tries", func() bool {
+		f.Reconciler.mu.Lock()
+		defer f.Reconciler.mu.Unlock()
+		return !f.recorders["b"].retrying
+	})
+
+	// The next time is told again.
+	f.store.failSave.Store(true)
+	waitTried(t, f.Schedule("b", &WebhookEvent{Event: "push", Tag: "v1"}))
+	eventually(t, "the second warning", func() bool { return warnings() == 2 })
+	f.store.failSave.Store(false)
+	eventually(t, "the second choice in the status", func() bool { return f.status(t).FollowedRef == "refs/tags/v1" })
+}
+
+// A binding that is taken away gets no status from a try that is under way.
+func TestFollow_NoChoiceOfABindingThatIsGone(t *testing.T) {
+	f := newFollower(t)
+	f.debounce, f.recordEvery = time.Hour, time.Millisecond
+	f.store.failSave.Store(true)
+	waitTried(t, f.Schedule("b", &WebhookEvent{Event: "push", Tag: "v2"}))
+	waitTried(t, f.UnregisterBinding("b"))
+	f.store.failSave.Store(false)
+	tries := f.store.tries.Load()
+	f.Close()
+	if st := f.status(t); f.store.tries.Load() != tries || st.FollowedRef != "" {
+		t.Fatalf("written after the end: %+v", st)
+	}
+}
+
+// A process that stops, or whose run comes late, does not put an older choice over
+// the newer one of another process.
+func TestFollow_AnOlderChoiceOfAnotherProcess(t *testing.T) {
+	for _, late := range []string{"the stop", "the run"} {
+		t.Run(late, func(t *testing.T) {
+			f := newFollower(t)
+			f.debounce = time.Hour
+			waitTried(t, f.Schedule("b", &WebhookEvent{Event: "push", Tag: "v1"}))
+
+			other := &follower{repo: f.repo, b: f.b, norca: f.norca, store: f.store, clock: f.now()}
+			other.start(t)
+			other.push(t, "v2")
+			if late == "the run" {
+				f.Reconciler.mu.Lock()
+				d := f.debouncers["b"]
+				f.Reconciler.mu.Unlock()
+				f.fire("b", d)
+				f.settle(t)
+			}
+			f.Close()
+			other.poll(t)
+			other.wantApplied(t, late, "v2")
+			if st := f.status(t); st.FollowedRef != "refs/tags/v2" {
+				t.Fatalf("status %+v", st)
+			}
+		})
+	}
+}
+
+// A push that waits runs only when the plan still lets it in at its turn.
+func TestFollow_APushAndAChangeOfThePlan(t *testing.T) {
+	for name, tc := range map[string]struct {
+		before, after func(*config.GitOpsBinding)
+		event         WebhookEvent
+		want          []string
+	}{
+		"other filters": {after: func(b *config.GitOpsBinding) { b.Webhook.FilterTags = []string{"rel-*"} },
+			event: WebhookEvent{Event: "push", Tag: "v2"}},
+		"no filters": {after: func(b *config.GitOpsBinding) { b.Webhook.FilterTags = nil },
+			event: WebhookEvent{Event: "push", Tag: "v2"}},
+		"another branch": {before: func(b *config.GitOpsBinding) { b.Webhook.FilterTags = nil },
+			after: func(b *config.GitOpsBinding) { b.Webhook.FilterTags, b.Forgejo.Branch = nil, "other" },
+			event: WebhookEvent{Event: "push", Branch: "BRANCH"}},
+		"another pin": {after: func(b *config.GitOpsBinding) { b.Forgejo.Ref = "v1" },
+			event: WebhookEvent{Event: "push", Tag: "v2"}},
+		"the same pin": {after: func(b *config.GitOpsBinding) { b.Forgejo.Ref = "refs/tags/v2" },
+			event: WebhookEvent{Event: "push", Tag: "v2"}, want: []string{"v2"}},
+		"filters that let it in": {before: func(b *config.GitOpsBinding) { b.Webhook.FilterTags = nil },
+			event: WebhookEvent{Event: "push", Tag: "v2"}, want: []string{"v2"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFollower(t)
+			f.repo.branchAt(t, "other", f.repo.v1)
+			if tc.event.Branch == "BRANCH" {
+				tc.event.Branch = f.repo.branch
+			}
+			plan := func(change func(*config.GitOpsBinding)) {
+				repo, webhook := *f.b.Forgejo, *f.b.Webhook
+				b := f.b
+				b.Forgejo, b.Webhook = &repo, &webhook
+				if change != nil {
+					change(&b)
+				}
+				f.RegisterBinding(b)
+			}
+			plan(tc.before)
+			f.within(t, func() { waitTried(t, f.Schedule("b", &tc.event)) }, func() { plan(tc.after) })
+			f.wantApplied(t, name, tc.want...)
+			if name == "filters that let it in" && f.status(t).FollowedRef != "refs/tags/v2" {
+				t.Fatalf("status %+v", f.status(t))
+			}
+		})
+	}
+}
+
+// The log ends with the process: a choice that is lost at the stop is on its error
+// output too.
+func TestFollow_AChoiceLostAtTheStop(t *testing.T) {
+	f := newFollower(t)
+	var out strings.Builder
+	f.errOut, f.debounce = &out, time.Hour
+	f.store.failSave.Store(true)
+	waitTried(t, f.Schedule("b", &WebhookEvent{Event: "push", Tag: "v2"}))
+	f.Close()
+	const want = "[WARN] gitops binding b: The tag or branch of the last push was not written into the status: the next start does not run it unless its webhook is sent again: the store does not answer\n"
+	if out.String() != want {
+		t.Fatalf("printed %q", out.String())
+	}
+}
+
+// The answer of a webhook waits for the first try to write what the push chose, but
+// not for servers that do not answer.
+func TestReconciler_AwaitRecords(t *testing.T) {
+	r := NewReconciler(nil, nil, time.Hour)
+	t.Cleanup(r.Close)
+	never, done := make(chan struct{}), make(chan struct{})
+	close(done)
+	r.recordWait = time.Hour
+	r.AwaitRecords(t.Context(), done, done)
+	r.recordWait = time.Millisecond
+	r.AwaitRecords(t.Context(), done, never)
+}
+
+// The status of an earlier version names no repository of the push: it is the one
+// of now, and is written down before it changes. The same tag in another repository
+// is another version.
+func TestFollow_TheSameTagInAnotherRepository(t *testing.T) {
+	f := newFollower(t)
+	f.push(t, "v1")
+	first := f.status(t).FollowedRepo
+	if _, err := f.store.Change(t.Context(), &f.b, func(st *BindingStatus) { st.FollowedRepo = "" }); err != nil {
+		t.Fatal(err)
+	}
+	f.poll(t)
+	if st := f.status(t); first == "" || st.FollowedRepo != first || st.FollowedRef != "refs/tags/v1" {
+		t.Fatalf("status %+v, want the repository %q", st, first)
+	}
+
+	f.replan(t, func(b *config.GitOpsBinding) { b.Forgejo.URL = f.repo.copy(t) })
+	f.poll(t)
+	if st := f.status(t); !strings.HasPrefix(st.LastPollError, waitsPrefix) || st.FollowedRepo != first {
+		t.Fatalf("status %+v", st)
+	}
+	f.push(t, "v1")
+	f.poll(t)
+	f.wantApplied(t, "a push of the same tag", "v1", "v1")
+	if st := f.status(t); st.FollowedRepo != SanitizeURL(f.b.Forgejo.URL) || st.LastPollError != "" {
+		t.Fatalf("status %+v", st)
+	}
+}
+
+// slowStore answers a write late.
+type slowStore struct {
+	*MemoryStore
+	written atomic.Bool
+}
+
+func (s *slowStore) Change(ctx context.Context, b *config.GitOpsBinding, change func(*BindingStatus)) (*BindingStatus, error) {
+	time.Sleep(100 * time.Millisecond)
+	defer s.written.Store(true)
+	return s.MemoryStore.Change(ctx, b, change)
+}
+
+// The Git host gets its answer after the status has the tag of its push.
+func TestDaemon_AWebhookIsAnsweredWhenItsTagIsWritten(t *testing.T) {
+	f := newDaemonFixture(t, DaemonConfig{Debounce: time.Hour}, config.GitOpsBinding{Name: "b", Namespace: "production", Policy: planOnly(),
+		Forgejo: &config.RepoConfig{URL: "/o/r.git", Branch: "main"},
+		Webhook: &config.WebhookConfig{SecretKey: "secret", Events: []string{"push"}, FilterTags: []string{"v*"}}})
+	store := &slowStore{MemoryStore: &MemoryStore{}}
+	f.daemon.reconciler.SetStore(store)
+	if n := f.matched(t, "push", "secret", strings.Replace(push(sha), "refs/heads/main", "refs/tags/v1", 1)); n != 1 || !store.written.Load() {
+		t.Fatalf("%d bindings, written %v", n, store.written.Load())
+	}
+	if st, err := f.daemon.reconciler.Status(t.Context(), "b"); err != nil || st.FollowedRef != "refs/tags/v1" {
+		t.Fatalf("status %+v, %v", st, err)
 	}
 }

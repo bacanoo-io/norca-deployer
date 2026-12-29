@@ -264,11 +264,19 @@ func (r *Reconciler) UnregisterBinding(name string) <-chan struct{} {
 		loops.cancel(errUnregistered)
 		delete(r.loops, name)
 	}
+	rec, records := r.recorders[name]
+	if records {
+		rec.cancel(errUnregistered)
+		delete(r.recorders, name)
+	}
 	r.mu.Unlock()
 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		if records {
+			rec.wg.Wait()
+		}
 		if hadLoops {
 			loops.wg.Wait()
 		}

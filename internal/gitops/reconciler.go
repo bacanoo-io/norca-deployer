@@ -7,7 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -43,6 +45,12 @@ type Reconciler struct {
 	// chosen are the tags and branches that pushes and gitops sync chose for
 	// the bindings and that the status does not have yet (choose).
 	chosen map[string]choice
+	// recorders write the choices of pushes; recordEvery is the time between
+	// two tries, and recordWait how long a webhook waits for the first one.
+	recorders               map[string]*choiceRecorder
+	recordEvery, recordWait time.Duration
+	// errOut takes what a stopping process has to say.
+	errOut io.Writer
 	// tree runs the tree bindings.
 	tree TreeApplier
 	// noPoll turns the polls off; the drift checks go on.
@@ -111,6 +119,10 @@ func NewReconciler(logger *RingLogger, client APIClient, debounce time.Duration)
 		now:          time.Now,
 		head:         HeadCommit,
 		chosen:       make(map[string]choice),
+		recorders:    make(map[string]*choiceRecorder),
+		recordEvery:  30 * time.Second,
+		recordWait:   3 * time.Second,
+		errOut:       os.Stderr,
 		windowTimers: make(map[string]*time.Timer),
 		afterFunc:    time.AfterFunc,
 		loops:        make(map[string]*loopSet),
@@ -422,9 +434,11 @@ func (r *Reconciler) cancelOnShutdown() {
 }
 
 // Schedule runs a binding for an event after the debounce window: rapid
-// sequential events become one run against the latest of them.
-func (r *Reconciler) Schedule(name string, event *WebhookEvent) {
-	r.ScheduleTrigger(name, triggerWebhook, event)
+// sequential events become one run against the latest of them. What the push
+// chose is written into the status at once: the channel is closed after the
+// first try (AwaitRecords).
+func (r *Reconciler) Schedule(name string, event *WebhookEvent) <-chan struct{} {
+	return r.schedule(name, triggerWebhook, event)
 }
 
 // The triggers of a run (gitops-rigger-design.md 5.3).
@@ -537,10 +551,17 @@ func (r *Reconciler) ScheduleRequest(ctx context.Context, name string, req RunRe
 
 // ScheduleTrigger is Schedule with the name of what the event came from.
 func (r *Reconciler) ScheduleTrigger(name, trigger string, event *WebhookEvent) {
+	r.schedule(name, trigger, event)
+}
+
+func (r *Reconciler) schedule(name, trigger string, event *WebhookEvent) <-chan struct{} {
+	nothing := make(chan struct{})
+	close(nothing)
+	var recorded <-chan struct{} = nothing
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
-		return
+		return recorded
 	}
 	d, ok := r.debouncers[name]
 	if !ok {
@@ -554,6 +575,7 @@ func (r *Reconciler) ScheduleTrigger(name, trigger string, event *WebhookEvent) 
 	if ref, ok := chosenRef(&b, event); ok && trigger == triggerWebhook {
 		r.choose(name, chosenAt(&b, ref))
 		d.pushed = true
+		recorded = r.startRecord(name)
 	}
 	if d.pending != nil && triggerRank(trigger, event) < triggerRank(d.trigger, d.pending) {
 		// The run that waits does what this event asks for too: it takes the
@@ -564,7 +586,7 @@ func (r *Reconciler) ScheduleTrigger(name, trigger string, event *WebhookEvent) 
 				d.next = event
 			}
 		}
-		return
+		return recorded
 	}
 	d.next = nil
 	d.pending, d.trigger = event, trigger
@@ -574,6 +596,7 @@ func (r *Reconciler) ScheduleTrigger(name, trigger string, event *WebhookEvent) 
 	}
 	d.waiting = true
 	d.timer = time.AfterFunc(r.debounce, func() { r.fire(name, d) })
+	return recorded
 }
 
 func (r *Reconciler) fire(name string, d *debouncer) {
@@ -583,7 +606,7 @@ func (r *Reconciler) fire(name string, d *debouncer) {
 		r.mu.Unlock()
 		return
 	}
-	event, trigger, recheck := d.pending, d.trigger, d.recheck
+	event, trigger, recheck, chose := d.pending, d.trigger, d.recheck, d.pushed
 	d.pending, d.trigger, d.recheck, d.next = d.next, triggerWebhook, false, nil
 	d.pushed = d.pending != nil // only a push that chose something waits there
 	d.running, d.healing = true, trigger == triggerHeal
@@ -599,7 +622,7 @@ func (r *Reconciler) fire(name string, d *debouncer) {
 		defer close(done)
 		defer cancel(nil)
 		// The outcome is in the log and the status.
-		if !recheck || r.stillNeeded(runCtx, name, event) {
+		if (!recheck || r.stillNeeded(runCtx, name, event)) && (trigger != triggerWebhook || r.stillPushed(runCtx, name, event, chose)) {
 			_ = r.ReconcileBinding(runCtx, name, trigger, event)
 		}
 
@@ -681,12 +704,6 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, t
 			log("WARN", "The head was not read; the run fetches the tip of the branch or tag", err)
 		}
 		entry.CommitSHA = event.CommitSHA
-	}
-
-	// The tag or branch of a push is what the binding follows from now on,
-	// whatever becomes of this run: a pause may skip it, and it may fail.
-	if ref, ok := chosenRef(&binding, event); ok && trigger == triggerWebhook {
-		r.chooseForRun(&binding, ref)
 	}
 
 	// The status decides whether this run may start: a paused binding, a

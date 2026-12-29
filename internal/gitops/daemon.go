@@ -433,13 +433,15 @@ func (d *Daemon) handleWebhook(w http.ResponseWriter, r *http.Request) {
 			Details:  fmt.Sprintf("A %s event that names no repository was ignored", event.Event),
 		})
 	}
+	var recorded []<-chan struct{}
 	for i := range signed {
 		b := &signed[i]
 		if WebhookRunsBinding(event, b) {
 			matched++
-			d.reconciler.Schedule(b.Name, event)
+			recorded = append(recorded, d.reconciler.Schedule(b.Name, event))
 		}
 	}
+	d.reconciler.AwaitRecords(r.Context(), recorded...)
 
 	if matched > 0 {
 		d.metrics.Webhook(provider, "accepted")

@@ -485,6 +485,12 @@ GitHub release.
 
 ### Fixed
 
+- The tag or branch that a push chose for a GitOps binding is written into the status when its webhook is accepted, before
+  the debounce time, and the answer of the webhook waits up to three seconds for it. Until now a daemon that was killed
+  before the run lost the push. When the servers do not answer, the daemon keeps the choice, tries again every
+  30 seconds, also for a binding without polls, and warns once. A daemon that stops while the servers do not answer also
+  prints the warning to its error output. A push whose turn comes after a change of the plan runs only if the plan still
+  lets it in, and not when another daemon recorded a newer choice.
 - When events of a GitOps binding come within the debounce time, a `gitops sync` comes first, then a push, then a changed
   Binding, then the change window or a poll. Until now a changed Binding could take the place of the sync that a person
   asked for, and an event after it could take the place of a push. A push to another tag or branch after the sync runs
