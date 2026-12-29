@@ -127,7 +127,7 @@ You can write a plan in YAML or HCL. Both formats use the same keys, and the YAM
 | `certs/` | The cluster CA, the client pool and operator certificates |
 | `.norca-deployer/gossip.key` | The gossip encryption key |
 | `.norca-deployer/management-token-<region>` | The ACL management token of the region, encrypted if a master key exists |
-| `.norca-deployer/nodes-<region>.json` | The installed nodes (role, node definition, release, state) |
+| `.norca-deployer/nodes-<region>.json` | The installed nodes (role, node definition, release, state), and the removed nodes |
 | `.norca-deployer/generated/`, `nkeys/` | Generated passwords and NATS NKeys |
 | `.norca-deployer/known_hosts` | Trusted SSH host keys |
 | `.norca-deployer/cache/` | Downloaded Norca and CNI artifacts |

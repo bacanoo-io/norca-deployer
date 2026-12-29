@@ -13,7 +13,7 @@ To add nodes to a cluster or to remove them, change the inventory of the plan, w
 - The address with which its agent last started, if that is on a network card.
 - The time of the installation and of the last update.
 
-The file has mode 0600, and it is encrypted when a master key exists. Each region has its own file, so plans of several regions can share the state directory.
+The file also has the nodes that `apply` removed (see [An entry that stays in the plan](#an-entry-that-stays-in-the-plan)). The file has mode 0600, and it is encrypted when a master key exists. Each region has its own file, so plans of several regions can share the state directory.
 
 The list knows a node by its name, and not by the file in which the node is written. If you move a node from the plan into an [inventory directory](inventory.md), or from one file there to another, it stays the same node.
 
@@ -37,7 +37,7 @@ The list complements the comparison with the nodes themselves. The deployer can 
 | Node in the plan and in the list | `apply` checks and updates it, and restarts it only when something changed |
 | Node in the list, missing from the plan and from `decommission` | `apply` stops. Put the node back into the plan, or decommission it |
 | Node in the list with another role than in the plan | `apply` stops, because a node cannot switch between server and client in place |
-| Node under `decommission` | `apply` removes it from the cluster and uninstalls Norca from it. Then it removes the node from the list |
+| Node under `decommission` | `apply` removes it from the cluster and uninstalls Norca from it. Then it moves the node to the removed nodes in the list |
 
 `norca-deployer plan` shows the result of this comparison under `Node Status`, also with `--offline`:
 
@@ -133,12 +133,30 @@ The deployer connects to the leaving node before it changes anything for it. `no
 
 If a node cannot be reached, or if its uninstall fails, the `apply` fails. The node stays in the list of installed nodes, and the next `apply` tries again. A node that cannot be reached is not changed. If the uninstall fails, a client is not purged, but a server left Raft already.
 
-After the removal, an entry without a login of its own can stay in the plan. A later `apply` reports it as decommissioned earlier and does nothing.
+### An entry that stays in the plan
 
-If an entry has a login of its own, remove it from the plan before the next `apply`. An entry has one if its `connection` sets `mode: local`, `ssh_user`, an SSH key, `ssh_agent`, a password or `ssh_certificate_path`. This is also so for an entry that you moved from `masters` or `clients` with its `connection`. If such an entry stays in the plan, this happens:
+After the removal, the entry can stay in the plan. The deployer remembers each node that it decommissioned, in the list of installed nodes (`.norca-deployer/nodes-<region>.json`, key `removed`). A later `apply` says that the node was decommissioned earlier. It does not connect to the machine and changes nothing. This is also so for an entry with a login of its own or with `purge_data: true`.
 
-- Without `role`, the next `apply` stops before it changes anything. The node is removed already, so remove the entry, and do not set `role`.
-- With `role`, each `apply` connects to the machine again and uninstalls Norca from it. With `purge_data`, it also deletes the data, log and application directories again. The deployer does not look to which cluster the machine belongs, so it also does this if the machine is a node of another cluster by now. If the machine is gone, the `apply` fails.
+The name of the node decides. If the entry has only a `host`, the deployer compares the host.
+
+If you add `purge_data: true` after the removal, nothing is deleted. A warning names the directories that are still on the machine, so delete them by hand.
+
+The deployer forgets a removed node in two cases:
+
+- You install a node with the same name again.
+- You take the entry out of the plan and run `apply` without `--limit`.
+
+To decommission the same machine once more, take the entry out, run `apply`, add the entry again, and run `apply`.
+
+### A machine that has another owner now
+
+Before the deployer changes anything for a leaving node, it makes sure that the machine is still this node. It compares the CA on the machine with the CA of the plan, and the `region` and the `name` in the `norca.hcl` of the machine with the entry. If one of them differs, `apply` stops at this node. Nothing changes on the machine, and the node stays in the cluster. `plan` shows the same stop.
+
+If the old node is gone for good, set `unreachable: true` in the entry. The next `apply` then takes the node out of the cluster and does not connect to the machine.
+
+If the machine has no CA and its `norca.hcl` does not have both values, the deployer cannot tell which cluster the machine belongs to. It prints a warning and uninstalls Norca.
+
+If there is no Norca on the machine, the deployer takes the node out of the cluster and uninstalls nothing. In this case `purge_data: true` deletes nothing, and a warning names the directories that are there.
 
 ### Removing a client
 
@@ -188,6 +206,8 @@ The uninstall removes these things from a node:
 - On Linux, the service, `norca.hcl`, the TLS files, the binary, what the deployer added for [libvirt](libvirt.md), and `/var/lib/norca-deployer`.
 - On Windows, the service, the binary, the configuration, the TLS files and `C:\ProgramData\norca-deployer`.
 
+The uninstall removes `norca.hcl` last. So if an uninstall breaks off, the next `apply` finds this file and goes on.
+
 With `purge_data`, the uninstall also deletes the data directory, the log directory and the application directory. On Linux, it unmounts the allocation mounts before it deletes the data directory.
 
 On Linux, the uninstall also kills what the agent leaves running when it stops, because the service keeps the task executors and log plugins over a restart of the agent. With cgroup v2, it also kills what still runs in the cgroups of the tasks of the agent.
@@ -209,7 +229,9 @@ inventory:
       unreachable: true     # the machine is gone; nothing to uninstall
 ```
 
-`apply` then takes the machine out of the cluster without a connection to it, and forgets it. Nothing is uninstalled.
+`apply` then takes the machine out of the cluster without a connection to it, and remembers it as removed. Nothing is uninstalled.
+
+This also works for a node that is not in the list of installed nodes. The first `apply` with the entry looks for the `hostname` in the cluster. If the cluster does not know this name, the output says so.
 
 - A client is drained and purged.
 - A server marked `unreachable` is removed from Raft and Serf. The removal from Raft goes through the leader, which needs the quorum of the remaining servers.

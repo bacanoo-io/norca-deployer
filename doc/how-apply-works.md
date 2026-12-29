@@ -248,6 +248,8 @@ With `--full` the files and directories follow below the line, and `-o json` alw
 
 If `plan` cannot reach such a node, the line has the sign `!`, and with `--detailed-exitcode` the exit code is `3`. An `apply` stops at this node too. By then, the nodes of the plan are done, and so are the decommissions before it. The `apply` changes nothing for this node, and it does not get to the rest of the changes in the cluster. Clients leave before servers.
 
+If the machine is a node of another cluster, or another node of this one, the line has the sign `!` too (see [A machine that has another owner now](adding-and-removing-nodes.md#a-machine-that-has-another-owner-now)).
+
 If the machine is gone for good, set `unreachable: true` on its entry. `plan` then does not connect to it, and the `apply` only takes it out of the cluster.
 
 With ACLs, a decommission also needs the management token of the cluster in the file `security.acl.management_token_output`. If the file is not there and `auto_bootstrap` is off, the `apply` stops at the first of these nodes, so its line has the sign `!`. With `auto_bootstrap` the line has the sign `?`, because the `apply` makes a token only if nobody bootstrapped the ACLs before.
@@ -508,7 +510,7 @@ If a first installation stopped, the next `apply` goes on with it. Its standbys 
 | `certs/cli.pem` | The certificate of the operator (`security.verify_https_client`) |
 | `.norca-deployer/gossip.key` | The gossip key (`AUTO_GENERATE`) |
 | `.norca-deployer/management-token-<region>` | The ACL management token of the region. The file `management-token-<region>.pending` has the secret that was chosen for the bootstrap, until the token is stored |
-| `.norca-deployer/nodes-<region>.json` | The installed nodes with role, node definition, release and state. If a master key exists, the file is encrypted |
+| `.norca-deployer/nodes-<region>.json` | The installed nodes with role, node definition, release and state, and the nodes that were removed. If a master key exists, the file is encrypted |
 | `.norca-deployer/known_hosts` | The host keys that were trusted on first use |
 | `.norca-deployer/rigger-stack/` | The stack of `rigger.stack` (the `stack.hcl` written in the plan) and its lock file |
 | `.norca-deployer/generated/`, `nkeys/` | The generated values and the NATS NKey seeds. If a master key exists, they are encrypted |

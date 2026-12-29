@@ -1102,7 +1102,7 @@ This list has the nodes that `apply` takes out of the cluster and uninstalls. Se
 | `connection` and other node keys | from the installed list | The keys of the node. They are required for a node that is not in the list. Each key that the entry sets under `connection` counts, and the others are those of the installed node. The node keys that the entry does not set (`platform`, `arch`, paths) are also those of the installed node. For a node that is not in the list, they are the defaults of a node. For `bastion` and `forward_port` see [Adding and removing nodes](adding-and-removing-nodes.md#a-node-behind-a-bastion) |
 | `drain_deadline` | `600` | How many seconds the allocations of a client have to move |
 | `purge_data` | `false` | Also delete `data_dir`, `log_dir` and `apps_dir`. The [programs](#programs) are deleted in both cases |
-| `unreachable` | `false` | Take a machine that is gone for good out of the cluster without a connection to it. The deployer uninstalls nothing and forgets the machine. Without this key, a node that cannot be reached fails the `apply`. You cannot set it together with `purge_data` |
+| `unreachable` | `false` | Take a machine that is gone for good out of the cluster without a connection to it. The deployer uninstalls nothing and remembers the machine as removed. Without this key, a node that cannot be reached fails the `apply`. You cannot set it together with `purge_data` |
 
 ### connection
 
