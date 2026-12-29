@@ -323,7 +323,7 @@ func planSecrets(v any) []string {
 				walk(it.Value(), "")
 			}
 		case reflect.Struct:
-			if b, ok := v.Interface().(config.BootstrapSecret); ok && b.Type == config.SecretTypeVariable {
+			if b, ok := reflect.TypeAssert[config.BootstrapSecret](v); ok && b.Type == config.SecretTypeVariable {
 				for _, item := range b.Items {
 					if !harmlessItem(item) && !clear()[item] {
 						add(item)
