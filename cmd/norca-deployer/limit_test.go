@@ -221,16 +221,20 @@ Plan: 1 node to change.
 	}
 }
 
-// A node that leaves is none of a limited run.
+// A node that leaves is none of a limited run, which does not connect it.
 func TestLimit_PlanWithDecommission(t *testing.T) {
-	c := appliedPlan(t, 2)
-	c.changePlan("  clients:\n", "  decommission:\n    - {hostname: c9}\n  clients:\n")
-	c.changePlan("hostname: c2", "hostname: c3")
-	c.changePlan("{hostname: c9}", "{hostname: c2}")
+	c := leavingPlan(t, "{hostname: c2}")
+	before := c.nodes["c2"].Accepted.Load()
 	code, stdout, _ := c.readPlan("--limit", "s1", "-o", "json")
 	res := readDocument(t, stdout)
 	if code != exitOK || len(res.Nodes) != 1 || res.Summary.NodesToRemove != 0 || len(res.ClusterChanges) != 0 {
 		t.Errorf("exit code %d\n%s", code, stdout)
+	}
+	if code, _, stderr, said := c.applyWith("--limit", "s1"); code != exitOK || !strings.Contains(said, "    Still to do: the decommission of c2\n") {
+		t.Errorf("apply: exit code %d, stderr %q\n%s", code, stderr, said)
+	}
+	if now := c.nodes["c2"].Accepted.Load(); now != before {
+		t.Errorf("%d connections to the node that a limited apply does not decommission", now-before)
 	}
 }
 
