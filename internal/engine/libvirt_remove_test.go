@@ -455,7 +455,7 @@ func TestDecommissionRemovesLibvirtBeforeStateDir(t *testing.T) {
 		t.Fatal("no fragment")
 	}
 	script := linuxUninstallScript(paths, false, frag)
-	i, j := strings.Index(script, frag), strings.Index(script, "rm -rf /var/lib/norca-deployer")
+	i, j := strings.Index(script, frag), strings.Index(script, deployerDirCleanup)
 	if i < 0 || j < 0 || i > j {
 		t.Fatalf("fragment at %d, state dir removal at %d:\n%s", i, j, script)
 	}

@@ -81,8 +81,8 @@ func leavingLines(t *testing.T, c *readCluster, r *Runner) (lines []string, left
 func TestPreview_NodeThatLeaves(t *testing.T) {
 	const goes = "delete node c2: the apply decommissions it and removes Norca from the machine (files and directories: 3); "
 	for entry, want := range map[string]string{
-		"{hostname: c2}":                    goes + "its data, logs and applications stay",
-		"{hostname: c2, purge_data: true}":  goes + "its data, logs and applications go too",
+		"{hostname: c2}":                    goes + "its data, logs and applications stay, and so do its firewall rules and their record",
+		"{hostname: c2, purge_data: true}":  goes + "its data, logs and applications go too, and its firewall rules and their record stay",
 		"{hostname: c2, unreachable: true}": "delete node c2: the apply takes it out of the cluster, and leaves the machine as it is (unreachable: true)",
 	} {
 		t.Run(entry, func(t *testing.T) {
@@ -105,6 +105,18 @@ func TestPreview_NodeThatLeaves(t *testing.T) {
 				t.Errorf("got %+v", n)
 			}
 		})
+	}
+}
+
+// The deployer sets no firewall on Windows.
+func TestLeavingText_Windows(t *testing.T) {
+	n := &nodeDraft{changes: []changeDraft{{change: connector.NodeChange{Kind: connector.ChangeDelete}}}}
+	for purge, end := range map[bool]string{false: "applications stay", true: "applications go too"} {
+		d := &config.DecommissionNode{PurgeData: purge}
+		d.Platform = "windows"
+		if got := leavingText(d, n); !strings.HasSuffix(got, "(files and directories: 1); its data, logs and "+end) {
+			t.Errorf("got %q", got)
+		}
 	}
 }
 

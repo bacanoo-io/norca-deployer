@@ -289,6 +289,10 @@ GitHub release.
   certificate is due, and prints a warning. When a node or a client certificate next to the plan needs a new one, `apply`
   stops before it changes a node and names what needs it and why. A missing key always stopped it before. A key file
   that is there and cannot be read or decrypted still does.
+- `apply` takes the items of an entry of `secrets.bootstrap` in the order of their names, and changes the owner of the
+  directory of a host volume only when it differs. It looks for something to remove before it removes it, and the check
+  of the directories on a Windows node leaves out a file that vanishes during the check. The result is the same as
+  before.
 - On a Windows node, `config_dir`, `tls_dir`, `data_dir` and `log_dir` get access lists of their own before the first
   file is written: only the Administrators, SYSTEM and the account of the service can open the configuration, the
   keys, the state, the plugins and the logs of Norca. The next `apply` sets them on the nodes that are there, without
@@ -446,12 +450,15 @@ GitHub release.
   cleaned up yet. `apply` waited the whole `lock_timeout` for it and then failed.
 - `firewall.default_deny` with nftables works on a node without `/etc/protocols` (the package `netbase`, which a minimal
   Debian or Ubuntu does not have). `apply` failed there with `Could not resolve protocol name`.
-- With firewalld, a changed range of ports that is open for any source (the allocation ports, a range of `extra_ports`)
-  ends with the range of the plan open. After a narrower range no port was open until the next `apply`, and a shifted
-  range left the old ports open for good, as firewalld joins ranges that overlap. The old range is removed now before
-  the new one is added. A port that an administrator opened inside or next to such a range stays open, and so does the
-  port of SSH. Ports that an earlier `apply` left open are not in its record: compare `firewall-cmd --permanent
-  --list-ports` with the plan and remove them by hand.
+- With firewalld, a changed range of ports that is open for any source (the allocation ports, a range of
+  `extra_ports`) ends with the range of the plan open. After a narrower range no port was open until the next `apply`,
+  and a shifted range left the old ports open for good, as firewalld joins ranges that overlap. The old range is
+  removed now before the new one is added. An `apply` that loses its connection between the two leaves the files of
+  firewalld without both ranges until the next `apply`, while the running rules stay as they are. A decommission keeps
+  the record of the ports with the rules, so a node that is added again closes the ports that the plan drops later. A
+  port that an administrator opened inside or next to such a range stays open, and so does the port of SSH. Ports that
+  an earlier `apply` left open are not in its record: compare `firewall-cmd --permanent --list-ports` with the plan
+  and remove them by hand.
 - A decommission of a Windows node is not finished while one of the directories that it removes is still there, for
   example the data directory with `purge_data`, in which a file is open. The error names each of them, and the next
   `apply` tries again. Only the last directory counted, so data stayed on the node without a word.

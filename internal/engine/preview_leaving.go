@@ -90,9 +90,14 @@ func leavingText(d *config.DecommissionNode, n *nodeDraft) string {
 	if files == 0 {
 		return does + "; the machine has no file of Norca"
 	}
-	stay := "stay"
-	if d.PurgeData {
-		stay = "go too"
+	text := fmt.Sprintf("%s and removes Norca from the machine (files and directories: %d); its data, logs and applications ", does, files)
+	switch windows := strings.EqualFold(d.Platform, "windows"); {
+	case windows && d.PurgeData:
+		return text + "go too"
+	case windows:
+		return text + "stay"
+	case d.PurgeData:
+		return text + "go too, and its firewall rules and their record stay"
 	}
-	return fmt.Sprintf("%s and removes Norca from the machine (files and directories: %d); its data, logs and applications %s", does, files, stay)
+	return text + "stay, and so do its firewall rules and their record"
 }

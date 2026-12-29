@@ -16,6 +16,7 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/discovery"
 	"github.com/bacanoo-io/norca-deployer/internal/host"
 	"github.com/bacanoo-io/norca-deployer/internal/platform"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/programs"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
@@ -604,8 +605,19 @@ const taskCgroupsCleanup = "if [ -d " + taskCgroups + " ]; then\n" +
 	"  find " + taskCgroups + " -mindepth 1 -depth -type d -exec rmdir {} \\; 2>/dev/null\n" +
 	"fi\n"
 
+// deployerDirCleanup removes the directory of the deployer, but not the record of the
+// ports that it opened in firewalld. These rules stay on the node, and firewalld has no
+// comments: without the record, a deployer that gets the node again takes them for those
+// of somebody else and never closes them. The rules of ufw, iptables and nftables name
+// the deployer themselves.
+const deployerDirCleanup = "if [ -d /var/lib/norca-deployer ]; then\n" +
+	"  find /var/lib/norca-deployer/ -mindepth 1 -maxdepth 1 ! -path " + firewall.FirewalldRecord + " -exec rm -rf {} +\n" +
+	"  rmdir /var/lib/norca-deployer 2>/dev/null\n" +
+	"fi\n"
+
 // linuxUninstallScript removes only the files the deployer wrote; the
-// directories are removed when they are empty afterwards. purge removes the
+// directories are removed when they are empty afterwards. The firewall rules stay, with
+// their record. purge removes the
 // Norca data, log and application directories completely. The service is
 // gone before (the RemoveSteps of the init system). Every part is tried:
 // the script does not stop at a failed one. libvirt is the libvirt removal
@@ -625,7 +637,7 @@ func linuxUninstallScript(p *storage.ResolvedPaths, purge bool, libvirt string) 
 	sb.WriteString("rm -f " + linuxAgentFiles(p))
 	sb.WriteString("\nrmdir " + q(p.TLSDir) + " " + q(p.ConfigDir) + " 2>/dev/null\n")
 	sb.WriteString(libvirt)
-	sb.WriteString("rm -rf /var/lib/norca-deployer\n")
+	sb.WriteString(deployerDirCleanup)
 	if purge {
 		// Allocation directories can hold mounts (secrets, volumes).
 		sb.WriteString("awk -v d=" + q(p.DataDir+"/") + " 'index($2, d) == 1 {print $2}' /proc/mounts | sort -r | xargs -r -n1 umount -l 2>/dev/null\n")
@@ -657,14 +669,18 @@ func linuxAgentFiles(p *storage.ResolvedPaths) string {
 // the directories that the node has, and the containers and tasks of the agent.
 func linuxUninstallPreview(p *storage.ResolvedPaths, purge, libvirt bool) string {
 	q := connector.ShellQuote
-	paths := linuxAgentFiles(p) + " /var/lib/norca-deployer"
+	paths := linuxAgentFiles(p) + " $own"
 	if purge {
 		paths += " " + q(p.DataDir) + " " + q(p.LogDir) + " " + q(p.AppsDir)
 	}
 	res := "set +e\n" +
 		"if command -v docker >/dev/null 2>&1; then " + agentContainers + `; if [ -n "$ids" ]; then log "the containers that the agent started are removed"; fi; fi` + "\n" +
 		"if grep -qs '^populated 1' " + taskCgroups + `/cgroup.events; then log "the tasks of the agent that still run are killed"; fi` + "\n" +
+		// The directory stays with the record in it (deployerDirCleanup).
+		"own=/var/lib/norca-deployer\n" +
+		"if [ -e " + firewall.FirewalldRecord + " ]; then own='/var/lib/norca-deployer/* /var/lib/norca-deployer/.[!.]*'; fi\n" +
 		"for f in " + paths + "; do\n" +
+		"  if [ \"$f\" = " + firewall.FirewalldRecord + " ]; then continue; fi\n" +
 		"  if [ -e \"$f\" ] || [ -L \"$f\" ]; then printf 'removed %s\\n' \"$f\"; fi\n" +
 		"done\n"
 	if libvirt {

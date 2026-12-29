@@ -84,6 +84,54 @@ func TestLinuxUninstallPreview(t *testing.T) {
 	}
 }
 
+// The firewall rules stay on the node, and with them the record of those that firewalld
+// has. All else in the directory of the deployer goes, and without the record the
+// directory too.
+func TestLinuxUninstall_FirewalldRecord(t *testing.T) {
+	const removed = "removed DIR/libvirt\nremoved DIR/scripts\nremoved DIR/.old\n"
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		for _, purge := range []bool{false, true} {
+			for record, want := range map[bool][2]string{true: {removed, ".\n./firewalld\n"}, false: {"removed DIR\n", ""}} {
+				root := t.TempDir()
+				dir := filepath.Join(root, "deployer")
+				if err := os.MkdirAll(filepath.Join(dir, "scripts"), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				files := []string{"scripts/a.sh", "libvirt", ".old"}
+				if record {
+					files = append(files, "firewalld")
+				}
+				for _, f := range files {
+					if err := os.WriteFile(filepath.Join(dir, f), []byte("port 8080/tcp\n"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				posix := shelltest.Path(root)
+				p := &storage.ResolvedPaths{Platform: "linux", BinDir: posix + "/bin", ConfigDir: posix + "/etc", TLSDir: posix + "/etc/tls",
+					DataDir: posix + "/data", LogDir: posix + "/log", AppsDir: posix + "/apps"}
+				bin := shelltest.Commands(t, map[string]string{"docker": "exit 0", "awk": "exit 0"})
+				run := func(script string) string {
+					t.Helper()
+					out, err := shelltest.Run(t, shell, bin, strings.NewReplacer("/var/lib/norca-deployer", posix+"/deployer", "/sys/fs/cgroup", posix+"/cgroup").Replace(script))
+					if err != nil {
+						t.Fatalf("%v\n%s", err, out)
+					}
+					return out
+				}
+				if got := run(linuxUninstallPreview(p, purge, false)); got != strings.ReplaceAll(want[0], "DIR", posix+"/deployer") {
+					t.Errorf("purge %t, record %t: the preview has\n%s", purge, record, got)
+				}
+				if out := run(linuxUninstallScript(p, purge, "")); out != "" {
+					t.Errorf("the script prints %q", out)
+				}
+				if got := run("cd " + posix + "/deployer 2>/dev/null && find . | sort; true"); got != want[1] {
+					t.Errorf("purge %t, record %t: left are\n%s", purge, record, got)
+				}
+			}
+		}
+	})
+}
+
 // The preview of a Windows node looks for each path that the script removes.
 func TestWindowsUninstallPreview(t *testing.T) {
 	p := &storage.ResolvedPaths{Platform: "windows", BinDir: `C:\n\bin`, ConfigDir: `C:\n\config`, TLSDir: `C:\n\config\tls`, DataDir: `C:\n\data`, LogDir: `C:\n\log`, AppsDir: `C:\n\apps`}
