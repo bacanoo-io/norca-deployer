@@ -32,9 +32,9 @@ type Preview struct {
 // ClusterChange is something that an apply would do after the nodes, over the API
 // of the cluster. It has no secret.
 type ClusterChange struct {
-	// Kind is a connector.ChangeKind: create, update, delete; run for what goes to
-	// the servers at each apply, which decide what changes; and unknown for what
-	// could not be compared. Or it is ClusterRefused.
+	// Kind is a connector.ChangeKind: create, update, delete; run for what each apply
+	// looks at anew, which nobody compares before; and unknown for what could not be
+	// compared this time. Or it is ClusterRefused.
 	Kind string
 	// Name is what changes, Detail says more. It starts with "not compared: " for
 	// the kinds run and unknown, and with "an apply stops here: " for ClusterRefused.
@@ -252,8 +252,8 @@ func (r *Runner) PreviewCluster(ctx context.Context, first *target, token string
 	}
 	for _, cert := range r.localClientCerts() {
 		// An apply issues it before all of the above.
-		c.changes = append(c.changes, ClusterChange{string(connector.ChangeUnknown), "local certificate " + filepath.Base(cert.certPath),
-			notCompared + "the apply issues it when it is due"})
+		c.changes = append(c.changes, ClusterChange{string(connector.ChangeRun), "local certificate " + filepath.Base(cert.certPath),
+			notCompared + "each apply issues it when it is due"})
 	}
 
 	out := r.redactor()

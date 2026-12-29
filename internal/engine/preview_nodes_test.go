@@ -485,7 +485,7 @@ func TestPreviewNodes_Restart(t *testing.T) {
 				t.Fatal(err)
 			}
 			n := nodeOf(t, nodes, "10.0.0.2")
-			if n.Key != "c1" || n.Role != config.RoleClient || n.Error != "" || n.Restart != (tt.reason != "") || n.Reason != tt.reason || !slices.Equal(counted(n), tt.want) {
+			if n.Key != "c1" || n.Role != config.RoleClient || n.Error != "" || n.Restart != (tt.reason != "") || n.Starts != (tt.name == "not running") || n.Reason != tt.reason || !slices.Equal(counted(n), tt.want) {
 				t.Errorf("%+v, want %q and %q", n, tt.reason, tt.want)
 			}
 		})
@@ -599,6 +599,9 @@ func TestPreviewNodes_BadNodes(t *testing.T) {
 		n := nodeOf(t, nodes, want.host)
 		if (n.Error == "") != (want.err == "") || !strings.HasPrefix(n.Error, want.err) || !slices.Equal(counted(n), want.changes) || n.Error != "" && n.Restart {
 			t.Errorf("%s: error %q, changes %q, restart %t, want %q and %q", n.Host, n.Error, counted(n), n.Restart, want.err, want.changes)
+		}
+		if n.NotReached != (want.host == "10.0.0.3") {
+			t.Errorf("%s: not reached is %t", n.Host, n.NotReached)
 		}
 	}
 	if len(nodes) != 6 || len(r.Notes().Refusals) != 0 {

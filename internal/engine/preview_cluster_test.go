@@ -568,7 +568,7 @@ func TestPreviewCluster_Local(t *testing.T) {
 	sameLines(t, previewFirst(t, r, first, api, "node "), []string{"delete node old: the apply decommissions it; what it removes on the machine is not compared"})
 	r.reading = nil
 	first.conn = api.conn()
-	sameLines(t, previewFirst(t, r, first, api, "local "), []string{"unknown local certificate client-pool.pem: not compared: the apply issues it when it is due"})
+	sameLines(t, previewFirst(t, r, first, api, "local "), []string{"run local certificate client-pool.pem: not compared: each apply issues it when it is due"})
 }
 
 // A stack written in the plan is packed with the lock file of the last apply,

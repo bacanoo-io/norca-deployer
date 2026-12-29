@@ -30,10 +30,13 @@ type NodePlan struct {
 	// to the end. Changes has what was found until then, and says nothing about
 	// the rest; Restart is not known.
 	Error string
-	// Restart: the agent restarts, or starts, for Reason.
-	Restart bool
-	Reason  string
-	Changes []PlanChange
+	// NotReached: the Error is that no connection was possible.
+	NotReached bool
+	// Restart: the agent restarts for Reason. Starts: it does not run now, so it
+	// starts.
+	Restart, Starts bool
+	Reason          string
+	Changes         []PlanChange
 }
 
 // PlanChange is one change of a node. It has no secret: what of a file cannot be
@@ -91,12 +94,12 @@ func (r *Runner) nodePlan(t *target) nodeDraft {
 		res.Error = "not compared: interrupted"
 		return res
 	case !r.reading.reached[t.node]:
-		res.Error = "not reached: " + t.err.Error()
+		res.Error, res.NotReached = "not reached: "+t.err.Error(), true
 		return res
 	case t.err != nil:
 		res.Error = "not compared: " + t.err.Error()
 	default:
-		res.Restart, res.Reason = r.needsRestart(t), r.restartReason(t)
+		res.Restart, res.Reason, res.Starts = r.needsRestart(t), r.restartReason(t), !t.wasRunning
 	}
 	if p := t.preview(); p != nil && !t.lost {
 		for _, c := range p.Changes() {
