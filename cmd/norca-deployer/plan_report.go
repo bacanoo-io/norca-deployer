@@ -151,8 +151,8 @@ type readResult struct {
 
 	Nodes          []readNode      `json:"nodes"`
 	ClusterChanges []clusterChange `json:"cluster_changes"`
-	// Refusals are the reasons for which an apply stops: before its first change, at the
-	// preparation of a server or in the cluster.
+	// Refusals are the reasons for which an apply stops: one of its checks, or a refusal
+	// in the cluster. An error at a server is only at its node.
 	Refusals    []string  `json:"refusals"`
 	Pending     []string  `json:"pending,omitempty"` // made by the first apply
 	NewHostKeys []hostKey `json:"new_host_keys,omitempty"`
@@ -367,6 +367,9 @@ func (p planText) write(r *planReading) {
 	p.printf("\n%s\n", summaryText(r))
 }
 
+// serverStops says once what an error at a server means for an apply.
+const serverStops = "  An apply stops at a server with an error, before it restarts an agent, unless a step before it repairs the reason."
+
 // inOneLine says that a node has nothing of its own to tell: no change, or the reading
 // ended before it. Many such nodes get one line with their number.
 func inOneLine(n *engine.NodePlan) bool {
@@ -420,6 +423,11 @@ func (p planText) nodes(nodes []engine.NodePlan) {
 	}
 	if len(always) > 0 {
 		p.printf("  At every apply, without a comparison: %s\n", p.list(always))
+	}
+	if slices.ContainsFunc(nodes, func(n engine.NodePlan) bool {
+		return n.Role == config.RoleMaster && n.Error != "" && !n.NotReached && !inOneLine(&n)
+	}) {
+		p.printf("%s\n", serverStops)
 	}
 }
 

@@ -96,18 +96,6 @@ var errNoAnswer = errors.New("the node gave no answer")
 // errPanic says that the operation of a node panicked.
 var errPanic = errors.New("a fault of norca-deployer")
 
-// OfReading says that err comes from a run that only reads, and not from the node: the
-// node did not answer in time, the run ended, a panic, or a command that a preview cannot
-// judge. An apply may well not have it.
-func OfReading(err error) bool {
-	for _, own := range []error{errNoAnswer, errPanic, ErrNotCompared, context.Canceled, context.DeadlineExceeded} {
-		if errors.Is(err, own) {
-			return true
-		}
-	}
-	return false
-}
-
 // await runs f until ctx is done or d is over. late gets a result that comes
 // after that; nil when nobody needs it.
 func await[T any](ctx context.Context, d time.Duration, f func() (T, error), late func(T)) (T, error) {

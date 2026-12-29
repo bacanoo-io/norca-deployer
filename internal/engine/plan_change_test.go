@@ -229,10 +229,6 @@ func TestPreviewNodes_Panic(t *testing.T) {
 			panic("a")
 		}
 	})
-	// The fault is one of this run: it does not say that an apply stops.
-	if r.refuseServers([]*target{tg}); r.reading.refused() {
-		t.Errorf("refusals %q", r.reading.notes.Refusals)
-	}
 	if tg.err == nil || other.err != nil {
 		t.Errorf("errors %v and %v", tg.err, other.err)
 	}

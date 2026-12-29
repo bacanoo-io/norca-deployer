@@ -632,71 +632,40 @@ func TestPreviewNodes_ServerNotReached(t *testing.T) {
 	}
 }
 
-// An apply stops when it cannot prepare a server. An error that only the reading has
-// says nothing about the apply.
+// An error at a server is no refusal: a step of the same apply can cure it, and an apply
+// may not have it at all. Only a check before the first change refuses.
 func TestPreviewNodes_ServerPrepareFails(t *testing.T) {
-	const isActive = "systemctl is-active --quiet norca"
 	const badEnv = "scripts:\n  - {name: s, phase: %s, roles: [master], inline: 'true', env: {A: '!enc:v1:aes-gcm:xx'}}\n"
-	broken := false
 	for _, tt := range []struct {
 		name string
 		text string // of the plan
-		set  func(c *readCluster, server *previewHost, end chan struct{})
+		set  func(c *readCluster, server *previewHost)
 		err  string // of the server
 		want string // the refusal
 	}{
-		{"a question fails", "", func(_ *readCluster, h *previewHost, _ chan struct{}) { h.fail = "# check: norca service enabled" },
-			"not compared: service installation error", "master node provisioning failed (no agent was restarted): \n - node [10.0.0.1]: service installation error"},
-		{"a script before the agent", fmt.Sprintf(badEnv, "pre_install"), nil, "not compared: ", "master node provisioning failed (no agent was restarted): \n - node [10.0.0.1]: "},
-		{"a script after the restart", fmt.Sprintf(badEnv, "post_install"), nil, "not compared: ", "node [10.0.0.1]: "},
-		{"a check that stops the apply before", "", func(c *readCluster, h *previewHost, _ chan struct{}) {
+		{"a question fails", "", func(_ *readCluster, h *previewHost) { h.fail = "# check: norca service enabled" }, "not compared: service installation error", ""},
+		{"a file that cannot be read", "", func(_ *readCluster, h *previewHost) { h.unreadable = "/etc/norca.d/norca.hcl" }, "not compared: ", ""},
+		{"a script before the agent", fmt.Sprintf(badEnv, "pre_install"), nil, "not compared: ", ""},
+		{"a script after the restart", fmt.Sprintf(badEnv, "post_install"), nil, "not compared: ", ""},
+		{"a check refuses", "", func(c *readCluster, h *previewHost) {
 			h.fail = "# check: norca service enabled"
 			c.plan.Inventory.Clients = c.plan.Inventory.Clients[1:]
 		}, "not compared: service installation error", "installed nodes missing from the plan: c1"},
-		{"a client", "", func(c *readCluster, _ *previewHost, _ chan struct{}) {
-			c.hosts["10.0.0.2"].fail = "# check: norca service enabled"
-		}, "", ""},
-		{"no answer in time", "", func(_ *readCluster, h *previewHost, end chan struct{}) {
-			answerFirst(h, func(cmd string) (string, error, bool) {
-				if strings.HasPrefix(cmd, isActive) {
-					<-end
-				}
-				return "", nil, false
-			})
-		}, "not compared: the node gave no answer within 200ms", ""},
-		{"a lost connection", "", func(_ *readCluster, h *previewHost, _ chan struct{}) {
-			broken = false
-			answerFirst(h, func(cmd string) (string, error, bool) {
-				broken = broken || strings.HasPrefix(cmd, "# check: norca service enabled")
-				return "", errors.New("the connection is closed"), broken
-			})
-		}, "not compared: ", ""},
-		{"a panic of a question", "", func(_ *readCluster, h *previewHost, _ chan struct{}) {
-			answerFirst(h, func(cmd string) (string, error, bool) {
-				if strings.HasPrefix(cmd, "# check: norca service enabled") {
-					panic("oh")
-				}
-				return "", nil, false
-			})
-		}, "not compared: service installation error", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			setReadLimit(t, 200*time.Millisecond)
 			c := appliedCluster(t, twoClientsPlan)
 			if tt.text != "" {
 				c.plan.Scripts = loadPlan(t, twoClientsPlan+tt.text).Scripts
 			}
-			end := make(chan struct{})
-			defer close(end)
 			if tt.set != nil {
-				tt.set(c, c.hosts["10.0.0.1"], end)
+				tt.set(c, c.hosts["10.0.0.1"])
 			}
 			r := c.runner()
 			nodes, err := c.previewWith(t, r)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if n := nodeOf(t, nodes, "10.0.0.1"); (n.Error == "") != (tt.err == "") || !strings.HasPrefix(n.Error, tt.err) {
+			if n := nodeOf(t, nodes, "10.0.0.1"); !strings.HasPrefix(n.Error, tt.err) {
 				t.Errorf("the server: error %q, want %q", n.Error, tt.err)
 			}
 			got := r.Notes().Refusals

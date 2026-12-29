@@ -288,11 +288,11 @@ func TestPlan_ExitCodes(t *testing.T) {
 			c.nodes["c1"].edit(t, unitOf, "[Unit]", "[Unit]\n#")
 			c.nodes["s1"].Stop()
 		}, exitBlocked, "\nAn apply stops:\n  ! master node provisioning failed (nothing was changed): \n"},
-		{"a server that an apply cannot prepare", func(_ *testing.T, c *fakeCluster) {
+		{"a server with an error", func(_ *testing.T, c *fakeCluster) {
 			c.nodes["s1"].set(func(cmd string) (string, uint32, bool) {
 				return "broken", 1, strings.HasPrefix(cmd, "# check: norca service")
 			})
-		}, exitBlocked, "\nAn apply stops:\n  ! master node provisioning failed (no agent was restarted): \n"},
+		}, exitChanges, "\n" + serverStops + "\n\nCluster:\n"},
 		{"another CA", func(t *testing.T, c *fakeCluster) {
 			const ca = "/etc/norca.d/tls/ca.pem"
 			c.nodes["c1"].put(ca, appliedPlan(t, 0).nodes["s1"].content(ca))
@@ -311,6 +311,9 @@ func TestPlan_ExitCodes(t *testing.T) {
 			code, stdout, stderr := c.readPlan("--detailed-exitcode")
 			if code != tt.want || !strings.Contains(stdout, tt.text) || strings.Contains(stderr, "[ERROR]") {
 				t.Errorf("exit code %d, want %d, and %q\nstderr %q\n%s", code, tt.want, tt.text, stderr, stdout)
+			}
+			if n, want := strings.Count(stdout, serverStops), strings.Count(tt.text, serverStops); n != want {
+				t.Errorf("%d times %q, want %d:\n%s", n, serverStops, want, stdout)
 			}
 			if tt.want != exitOK && strings.Contains(stdout, "nothing to change") {
 				t.Errorf("it looks like nothing to change:\n%s", stdout)
@@ -709,6 +712,27 @@ func TestPlanText_Notes(t *testing.T) {
 	}
 	if len(res.Nodes) != 1 || len(res.Nodes[0].Changes) != 1 || res.Nodes[0].Error == "" || res.Nodes[0].Changes[0].DependsOn != "package nftables" {
 		t.Errorf("the change before the error: %+v", res.Nodes)
+	}
+}
+
+// The text says once what an error at a server means, and nothing when no apply meets it.
+func TestPlanText_ServerWithAnError(t *testing.T) {
+	const failed, server, client = "not compared: x", config.RoleMaster, config.RoleClient
+	for name, tt := range map[string]struct {
+		nodes []engine.NodePlan
+		want  int
+	}{
+		"two servers":    {[]engine.NodePlan{{Key: "a", Role: server, Error: failed}, {Key: "b", Role: server, Error: failed}}, 1},
+		"a client":       {[]engine.NodePlan{{Key: "a", Role: server}, {Key: "b", Role: client, Error: failed}}, 0},
+		"not reached":    {[]engine.NodePlan{{Key: "a", Role: server, Error: "not reached: x", NotReached: true}}, 0},
+		"an interrupt":   {[]engine.NodePlan{{Key: "a", Role: server, Error: "not compared: interrupted"}}, 0},
+		"no plan of one": {[]engine.NodePlan{{Key: "a", Role: server, Error: "not compared"}}, 0},
+	} {
+		var b strings.Builder
+		planText{w: &b}.write(&planReading{Preview: engine.Preview{Nodes: tt.nodes}})
+		if got := strings.Count(b.String(), serverStops); got != tt.want {
+			t.Errorf("%s: %d times, want %d:\n%s", name, got, tt.want, b.String())
+		}
 	}
 }
 
