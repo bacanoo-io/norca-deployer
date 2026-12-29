@@ -68,9 +68,17 @@ var stackSourcesLimit = 3 * time.Minute
 // stackConflictWait is how long a plan waits for another operation of a stack.
 var stackConflictWait = 30 * time.Second
 
-// Preview is PreviewNodes with the changes of the cluster, which it reads through
-// the first server of the plan. The nodes are there whatever the cluster answers.
-// token is that of the requests; "" is the management token of the deployer.
+// Preview says what an apply would do on each node of the plan and in the cluster, and
+// changes nothing: not on a node, not in the cluster, and not in the directory of the
+// plan. Notes has what it found out beside that, with the reasons for which an apply
+// would refuse. A runner does this once.
+//
+// It reads the cluster through the first server of the plan. token is that of the
+// requests; "" is the management token of the deployer.
+//
+// A node with an error is in its NodePlan, and the nodes are there whatever the cluster
+// answers. The error of Preview is one of the local files, or the end of ctx; what was
+// read until then is returned too.
 func (r *Runner) Preview(ctx context.Context, token string) (Preview, error) {
 	defer r.closeReadOnly()
 	masters, clients, err := r.readNodes(ctx)

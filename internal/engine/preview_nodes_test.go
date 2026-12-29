@@ -459,18 +459,17 @@ func TestPreviewNodes_Restart(t *testing.T) {
 	const conf, marker = "/etc/norca.d/norca.hcl", cliStateDir + "/restart-pending"
 	for _, tt := range []struct {
 		name   string
-		set    func(h *previewHost, r *Runner)
+		set    func(h *previewHost)
 		reason string
 		want   []string
 	}{
-		{"nothing", func(*previewHost, *Runner) {}, "", nil},
-		{"the configuration", func(h *previewHost, _ *Runner) { h.files[conf] = []byte("old") }, "the configuration changes", []string{"update " + conf}},
-		{"the program and the service", func(h *previewHost, _ *Runner) {
+		{"nothing", func(*previewHost) {}, "", nil},
+		{"the configuration", func(h *previewHost) { h.files[conf] = []byte("old") }, "the configuration changes", []string{"update " + conf}},
+		{"the program and the service", func(h *previewHost) {
 			h.files["/usr/local/bin/norca"], h.files["/etc/systemd/system/norca.service"] = []byte("old"), []byte("old")
 		}, "the program changes, the service changes", []string{"update /usr/local/bin/norca", "update /etc/systemd/system/norca.service", "run systemd unit"}},
-		{"an open restart", func(h *previewHost, _ *Runner) { h.files[marker] = []byte("x") }, "an earlier apply left a restart open", nil},
-		{"asked for", func(_ *previewHost, r *Runner) { r.ForceRestart = true }, "every agent restarts (--force-restart)", nil},
-		{"not running", func(h *previewHost, _ *Runner) {
+		{"an open restart", func(h *previewHost) { h.files[marker] = []byte("x") }, "an earlier apply left a restart open", nil},
+		{"not running", func(h *previewHost) {
 			answerFirst(h, func(cmd string) (string, error, bool) {
 				return "", errors.New("exit status 3"), strings.HasPrefix(cmd, "systemctl is-active --quiet norca")
 			})
@@ -479,7 +478,7 @@ func TestPreviewNodes_Restart(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			c := appliedCluster(t, twoClientsPlan)
 			r := c.runner()
-			tt.set(c.hosts["10.0.0.2"], r)
+			tt.set(c.hosts["10.0.0.2"])
 			nodes, err := c.previewWith(t, r)
 			if err != nil {
 				t.Fatal(err)
@@ -717,7 +716,7 @@ func TestPreviewNodes_Abort(t *testing.T) {
 				return "", nil, false
 			})
 			start := time.Now()
-			nodes, err := r.PreviewNodes(run)
+			nodes, err := r.previewNodes(run)
 			if !errors.Is(err, context.Canceled) || time.Since(start) > 5*time.Second || !asked.Load() {
 				t.Fatalf("after %s: %v", time.Since(start), err)
 			}
@@ -766,7 +765,7 @@ func TestPreviewNodes_AtOnce(t *testing.T) {
 	}
 }
 
-// Nothing that PreviewNodes or Notes return has the content of a file. The files
+// Nothing that a preview or Notes return has the content of a file. The files
 // of the node and those of the plan are full of secrets here.
 func TestPreviewNodes_NoContent(t *testing.T) {
 	const secret = "hunter2-DO-NOT-SHOW"

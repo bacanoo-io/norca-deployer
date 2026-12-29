@@ -122,7 +122,7 @@ func TestPreviewNodes_ConnectHangs(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		nodes, err := r.PreviewNodes(t.Context())
+		nodes, err := r.previewNodes(t.Context())
 		done <- result{nodes, err}
 	}()
 	select {

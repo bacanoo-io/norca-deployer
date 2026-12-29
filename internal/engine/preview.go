@@ -4,9 +4,7 @@
 package engine
 
 import (
-	"context"
 	"errors"
-	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -69,26 +67,6 @@ type PlanChange struct {
 	Hidden []string
 }
 
-// PreviewNodes says what an apply would do on each node of the plan, and changes
-// nothing: not on a node, and not in the directory of the plan. Notes has what
-// it found out beside that, with the reasons for which an apply would refuse. A
-// runner does this once.
-//
-// A node with an error is in its NodePlan. The error of PreviewNodes is one of the
-// local files, or the end of ctx; what was read until then is returned too.
-func (r *Runner) PreviewNodes(ctx context.Context) ([]NodePlan, error) {
-	defer r.closeReadOnly()
-	masters, clients, err := r.readNodes(ctx)
-	if r.reading == nil {
-		return nil, err
-	}
-	res := r.nodePlans(slices.Concat(masters, clients))
-	if err == nil && r.reading.ctx.Err() != nil {
-		err = fmt.Errorf("interrupted: %w", r.reading.ctx.Err())
-	}
-	return res, r.redactor().err(err)
-}
-
 // nodePlan is the plan of a node that was read, with its secrets.
 func (r *Runner) nodePlan(t *target) nodeDraft {
 	res := nodeDraft{Key: config.NodeKey(t.node), Host: t.node.Host, Role: roleOf(t.isMaster), CertEnd: t.certEnd}
@@ -122,8 +100,6 @@ func (r *Runner) restartReason(t *target) string {
 		return "the agent does not run"
 	case t.changed:
 		return strings.Join(t.reasons, ", ")
-	case r.ForceRestart:
-		return "every agent restarts (--force-restart)"
 	}
 	return ""
 }

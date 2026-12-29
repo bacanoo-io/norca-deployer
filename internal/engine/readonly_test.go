@@ -7,6 +7,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -186,7 +187,21 @@ func (c *readCluster) applyKeep(t *testing.T) string {
 	return out
 }
 
-// preview is PreviewNodes, which must leave the hosts and the directory of the
+// previewNodes is Preview without the part of the cluster.
+func (r *Runner) previewNodes(ctx context.Context) ([]NodePlan, error) {
+	defer r.closeReadOnly()
+	masters, clients, err := r.readNodes(ctx)
+	if r.reading == nil {
+		return nil, err
+	}
+	res := r.nodePlans(slices.Concat(masters, clients))
+	if err == nil && r.reading.ctx.Err() != nil {
+		err = fmt.Errorf("interrupted: %w", r.reading.ctx.Err())
+	}
+	return res, r.redactor().err(err)
+}
+
+// preview is previewNodes, which must leave the hosts and the directory of the
 // plan alone and print nothing.
 func (c *readCluster) preview(t *testing.T) []NodePlan {
 	t.Helper()
@@ -204,7 +219,7 @@ func (c *readCluster) previewWith(t *testing.T, r *Runner) (res []NodePlan, err 
 	for host, h := range c.hosts {
 		files[host] = maps.Clone(h.files)
 	}
-	if out := captureStdout(t, func() { res, err = r.PreviewNodes(t.Context()) }); out != "" {
+	if out := captureStdout(t, func() { res, err = r.previewNodes(t.Context()) }); out != "" {
 		t.Errorf("printed %q", out)
 	}
 	sameTree(t, before, dirTree(t, c.plan.BaseDir()))
