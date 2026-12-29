@@ -1,0 +1,460 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package connector
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+)
+
+// Query runs a command that only reads the node. It is ExecuteCommand, and
+// over a PreviewConn it runs too.
+func Query(conn Connector, cmd string) (string, error) {
+	if p, ok := conn.(*PreviewConn); ok {
+		return Query(p.conn, cmd)
+	}
+	return conn.ExecuteCommand(cmd)
+}
+
+// QueryStdout is Query with the standard output alone, as ExecuteStdout.
+func QueryStdout(conn Connector, cmd string) (string, error) {
+	if p, ok := conn.(*PreviewConn); ok {
+		return QueryStdout(p.conn, cmd)
+	}
+	return ExecuteStdout(conn, cmd)
+}
+
+// Change runs a command that changes the node. It is ExecuteCommand; a
+// PreviewConn records what the command does, in words for a person, and
+// answers with an empty output.
+func Change(conn Connector, what, cmd string) (string, error) {
+	if p, ok := conn.(*PreviewConn); ok {
+		p.Record(NodeChange{Kind: ChangeRun, What: what})
+		return "", nil
+	}
+	return conn.ExecuteCommand(cmd)
+}
+
+// ChangeKind is what a change does.
+type ChangeKind string
+
+// The kinds of changes.
+const (
+	ChangeCreate ChangeKind = "create"
+	ChangeUpdate ChangeKind = "update"
+	ChangeDelete ChangeKind = "delete"
+	// ChangeMode sets another mode and leaves the content.
+	ChangeMode ChangeKind = "mode"
+	// ChangeRun is a command that runs.
+	ChangeRun ChangeKind = "run"
+	// ChangeUnknown is a command that nobody marked as a query or a change.
+	// It did not run, so nothing is known about what it would do.
+	ChangeUnknown ChangeKind = "unknown"
+)
+
+// NodeChange is one change that apply would make on a node.
+type NodeChange struct {
+	Kind ChangeKind
+	// What is the path of a file or a directory, or the description of a
+	// command.
+	What string
+	// Dir says that What is a directory, which has no content.
+	Dir bool
+	// Before is the content that the node has, nil when it has no such file;
+	// After is the content that it gets, nil when the file goes. A large file
+	// has neither.
+	Before []byte
+	After  []byte
+	// BeforeMode and AfterMode are the permission bits, without the setuid,
+	// setgid and sticky bits, which FileMode does not tell. They are 0 where
+	// there is no file and for a file of a node without POSIX modes (Windows).
+	BeforeMode, AfterMode os.FileMode
+	// Digest is the SHA256 that a large file gets; its content is not kept.
+	Digest string
+	// DependsOn names an earlier change whose effect decides about this one,
+	// so that it cannot be known before.
+	DependsOn string
+}
+
+// ErrNotCompared says that a preview cannot tell what a command does.
+var ErrNotCompared = errors.New("a command that is not marked as a query or a change")
+
+// maxPreviewContent is the largest content that a preview keeps.
+const maxPreviewContent = 1 << 20
+
+// PreviewConn is a connection that reads the node and changes nothing on it:
+// the code of apply runs over it, and Changes tells what apply would do.
+//
+// ReadFile, FileExists, FileMode and the commands of Query go to the node.
+// CopyFile, Chmod, MkdirAll and the commands of Change are recorded, and a
+// later read of a path that was written gives the recorded content. A query
+// sees the node as it is, without the recorded changes.
+//
+// It has every optional interface of a connection. They are found by a type
+// check, so that a missing one would run the commands without sudo in silence.
+type PreviewConn struct {
+	conn Connector
+
+	mu    sync.Mutex
+	paths map[string]*pathChange
+	items []item // in the order of their first change
+}
+
+// item is a change: of a path, or one that is recorded as it is.
+type item struct {
+	path   *pathChange
+	change NodeChange
+}
+
+// pathChange is a file or a directory as the node has it and as it is after
+// the changes so far.
+type pathChange struct {
+	path        string
+	before, now fileState
+}
+
+type fileState struct {
+	exists, dir bool
+	content     []byte
+	// digest is set in place of the content of a large file. That of the node
+	// is not asked for: "" with large.
+	digest string
+	large  bool
+	mode   os.FileMode
+	// noModes: the node has no POSIX modes.
+	noModes bool
+}
+
+var (
+	_ Connector    = (*PreviewConn)(nil)
+	_ StdoutRunner = (*PreviewConn)(nil)
+	_ Chmoder      = (*PreviewConn)(nil)
+	_ Escalator    = (*PreviewConn)(nil)
+	_ Cleaner      = (*PreviewConn)(nil)
+)
+
+// Preview wraps a connection. The caller closes the connection itself.
+func Preview(conn Connector) *PreviewConn {
+	return &PreviewConn{conn: conn, paths: map[string]*pathChange{}}
+}
+
+// Changes returns the changes so far, in the order of apply. A path is there
+// once, with what the node has before and what it gets at the end, and not at
+// all when both are the same.
+func (p *PreviewConn) Changes() []NodeChange {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	var res []NodeChange
+	for _, it := range p.items {
+		if it.path == nil {
+			res = append(res, it.change)
+		} else if c, ok := it.path.change(); ok {
+			res = append(res, c)
+		}
+	}
+	return res
+}
+
+// Record adds a change that the caller found out by itself.
+func (p *PreviewConn) Record(c NodeChange) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.items = append(p.items, item{change: c})
+}
+
+// change is the difference between before and now; false when there is none.
+func (c *pathChange) change() (NodeChange, bool) {
+	b, n := c.before, c.now
+	res := NodeChange{What: c.path, Dir: b.dir || n.dir, Before: b.content, After: n.content,
+		BeforeMode: b.mode, AfterMode: n.mode, Digest: n.digest}
+	sameMode := b.noModes || n.mode == b.mode
+	switch {
+	case !b.exists && !n.exists:
+		return res, false
+	case !b.exists:
+		res.Kind = ChangeCreate
+	case !n.exists:
+		res.Kind = ChangeDelete
+	case b.large || n.large || !bytes.Equal(b.content, n.content):
+		res.Kind = ChangeUpdate
+	case sameMode:
+		return res, false
+	default:
+		res.Kind = ChangeMode
+	}
+	if b.noModes {
+		res.AfterMode = 0
+	}
+	if n.large {
+		res.Before = nil
+	}
+	return res, true
+}
+
+// known returns the state of a path that a change was recorded for.
+func (p *PreviewConn) known(path string) (fileState, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	c, ok := p.paths[path]
+	if !ok {
+		return fileState{}, false
+	}
+	return c.now, true
+}
+
+// set records the new state of a path. before is what the node has, and
+// counts for the first change of the path only.
+func (p *PreviewConn) set(path string, before, now fileState) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	c, ok := p.paths[path]
+	if !ok {
+		c = &pathChange{path: path, before: before}
+		p.paths[path] = c
+		p.items = append(p.items, item{path: c})
+	}
+	c.now = now
+}
+
+// state is what a path is now: as recorded, or as the node has it. The
+// content of the node is read for a file that is not a large one.
+func (p *PreviewConn) state(path string, withContent bool) (fileState, error) {
+	if s, ok := p.known(path); ok {
+		return s, nil
+	}
+	var s fileState
+	if withContent {
+		content, err := p.conn.ReadFile(path)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return s, nil
+		case err != nil:
+			return s, fmt.Errorf("failed to read %s, which is to be compared: %w", path, err)
+		}
+		s.exists, s.content, s.large = true, content, len(content) > maxPreviewContent
+		if s.large {
+			s.content = nil
+		} else if content == nil {
+			s.content = []byte{} // nil says that there is no file
+		}
+	} else {
+		exists, err := p.conn.FileExists(path)
+		if err != nil || !exists {
+			return s, err
+		}
+		s.exists, s.large = true, true
+	}
+	mode, err := p.nodeMode(path)
+	if errors.Is(err, errors.ErrUnsupported) {
+		s.noModes = true
+	} else if err != nil {
+		return s, err
+	}
+	s.mode = mode
+	return s, nil
+}
+
+// nodeMode is the mode that the node has.
+func (p *PreviewConn) nodeMode(path string) (os.FileMode, error) {
+	c, ok := p.conn.(Chmoder)
+	if !ok {
+		return 0, errors.ErrUnsupported
+	}
+	m, err := c.FileMode(path)
+	return m.Perm(), err
+}
+
+// firstLine is what an error or a change shows of a command.
+func firstLine(cmd string) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(cmd), "\n")
+	return line
+}
+
+func (p *PreviewConn) refuse(cmd string) (string, error) {
+	line := firstLine(cmd)
+	p.Record(NodeChange{Kind: ChangeUnknown, What: line})
+	return "", fmt.Errorf("%w: %s", ErrNotCompared, line)
+}
+
+// ExecuteCommand refuses the command with ErrNotCompared: Query and Change say
+// what a command does, and this one may be either.
+func (p *PreviewConn) ExecuteCommand(cmd string) (string, error) { return p.refuse(cmd) }
+
+// ExecuteStdout implements StdoutRunner and refuses, as ExecuteCommand.
+func (p *PreviewConn) ExecuteStdout(cmd string) (string, error) { return p.refuse(cmd) }
+
+// ExecuteAsUser implements Escalator. The command runs: only the probe of the
+// facts comes this way, which reads.
+func (p *PreviewConn) ExecuteAsUser(cmd string) (string, error) { return ExecuteAsUser(p.conn, cmd) }
+
+// SetEscalation implements Escalator, for the queries that follow.
+func (p *PreviewConn) SetEscalation(esc Escalation) error { return SetEscalation(p.conn, esc) }
+
+// Cleanup implements Cleaner. The command runs: it removes private files that
+// a call which reads left on the node, and those are really there.
+func (p *PreviewConn) Cleanup(cmd string) error { return Cleanup(p.conn, cmd) }
+
+// Close leaves the connection open, which belongs to the caller of Preview.
+func (p *PreviewConn) Close() error { return nil }
+
+// ReadFile implements Connector.
+func (p *PreviewConn) ReadFile(path string) ([]byte, error) {
+	s, ok := p.known(path)
+	switch {
+	case !ok:
+		return p.conn.ReadFile(path)
+	case !s.exists:
+		return nil, fmt.Errorf("%s is removed: %w", path, fs.ErrNotExist)
+	case s.dir || s.large:
+		return nil, fmt.Errorf("the content of %s was not kept: %w", path, ErrNotCompared)
+	}
+	return slices.Clone(s.content), nil
+}
+
+// FileExists implements Connector. A directory is there too when a recorded
+// file or directory is in it.
+func (p *PreviewConn) FileExists(path string) (bool, error) {
+	if s, ok := p.known(path); ok {
+		return s.exists, nil
+	}
+	if p.holds(path) {
+		return true, nil
+	}
+	return p.conn.FileExists(path)
+}
+
+// holds says whether a recorded path is below dir.
+func (p *PreviewConn) holds(dir string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for path, c := range p.paths {
+		if rest, ok := strings.CutPrefix(path, dir); ok && c.now.exists && rest != "" && (rest[0] == '/' || rest[0] == '\\') {
+			return true
+		}
+	}
+	return false
+}
+
+// FileMode implements Chmoder.
+func (p *PreviewConn) FileMode(path string) (os.FileMode, error) {
+	s, ok := p.known(path)
+	switch {
+	case !ok:
+		return p.nodeMode(path)
+	case !s.exists:
+		return 0, fmt.Errorf("%s is removed: %w", path, fs.ErrNotExist)
+	case s.noModes:
+		return 0, errors.ErrUnsupported
+	}
+	return s.mode, nil
+}
+
+// Chmod implements Chmoder.
+func (p *PreviewConn) Chmod(path string, mode os.FileMode) error {
+	s, err := p.state(path, true)
+	switch {
+	case err != nil:
+		return err
+	case !s.exists:
+		return fmt.Errorf("failed to set the mode of %s: %w", path, fs.ErrNotExist)
+	case s.noModes:
+		return errors.ErrUnsupported
+	}
+	now := s
+	now.mode = mode.Perm()
+	p.set(path, s, now)
+	return nil
+}
+
+// CopyFile implements Connector.
+func (p *PreviewConn) CopyFile(src io.Reader, dest string, mode os.FileMode) error {
+	content, err := io.ReadAll(io.LimitReader(src, maxPreviewContent+1))
+	if err != nil {
+		return fmt.Errorf("failed to read the new content of %s: %w", dest, err)
+	}
+	if len(content) <= maxPreviewContent {
+		return p.write(dest, fileState{content: content, mode: mode.Perm()})
+	}
+	sum := sha256.New()
+	_, _ = sum.Write(content) // a hash never fails
+	if _, err := io.Copy(sum, src); err != nil {
+		return fmt.Errorf("failed to read the new content of %s: %w", dest, err)
+	}
+	return p.writeDigest(dest, hex.EncodeToString(sum.Sum(nil)), mode)
+}
+
+// writeDigest records a file that is known by its digest.
+func (p *PreviewConn) writeDigest(path, sha string, mode os.FileMode) error {
+	return p.write(path, fileState{digest: sha, large: true, mode: mode.Perm()})
+}
+
+// writtenSHA256 is the digest of a file that a change was recorded for, "" for
+// one that is removed.
+func (p *PreviewConn) writtenSHA256(path string) (string, bool) {
+	s, ok := p.known(path)
+	switch {
+	case !ok:
+		return "", false
+	case !s.exists || s.dir:
+		return "", true
+	case s.large:
+		return s.digest, s.digest != ""
+	}
+	sum := sha256.Sum256(s.content)
+	return hex.EncodeToString(sum[:]), true
+}
+
+func (p *PreviewConn) write(path string, now fileState) error {
+	before, err := p.state(path, !now.large)
+	if err != nil {
+		return err
+	}
+	now.exists, now.noModes = true, before.noModes
+	p.set(path, before, now)
+	return nil
+}
+
+// Remove records that a file goes, when there is one, and says whether there
+// is.
+func (p *PreviewConn) Remove(path string) (bool, error) {
+	exists, err := p.FileExists(path)
+	if err != nil || !exists {
+		return false, err
+	}
+	before, err := p.state(path, true)
+	if err != nil {
+		return false, err
+	}
+	p.set(path, before, fileState{})
+	return true, nil
+}
+
+// MkdirAll implements Connector: a directory that the node has with the mode
+// is no change.
+func (p *PreviewConn) MkdirAll(dir string, mode os.FileMode) error {
+	before, err := p.state(dir, false)
+	if err != nil {
+		return err
+	}
+	before.dir, before.large = before.exists, false
+	now := before
+	now.exists, now.dir = true, true
+	if mode != 0 {
+		now.mode = mode.Perm()
+	}
+	if !before.exists || (!before.noModes && now.mode != before.mode) {
+		p.set(dir, before, now)
+	}
+	return nil
+}

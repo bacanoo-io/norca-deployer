@@ -11,6 +11,7 @@ import (
 // Connector defines a unified interface for local and remote command execution and file transfer.
 type Connector interface {
 	// ExecuteCommand runs a command on the target host and returns its output.
+	// Query and Change say what the command does, which a PreviewConn needs.
 	ExecuteCommand(cmd string) (string, error)
 
 	// CopyFile streams data from a reader to a destination path on the target host.

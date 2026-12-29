@@ -48,7 +48,13 @@ func syncMode(conn Connector, path string, mode os.FileMode) (bool, error) {
 }
 
 // RemoteSHA256 returns the digest of a remote file, or "" if it is missing.
+// Over a PreviewConn a file that was written has the digest it gets.
 func RemoteSHA256(conn Connector, path string, windows bool) string {
+	if p, ok := conn.(*PreviewConn); ok {
+		if sha, ok := p.writtenSHA256(path); ok {
+			return sha
+		}
+	}
 	var cmd string
 	if windows {
 		cmd = "if (Test-Path -LiteralPath " + PSQuote(path) + ") { (Get-FileHash -Algorithm SHA256 -LiteralPath " +
@@ -56,7 +62,7 @@ func RemoteSHA256(conn Connector, path string, windows bool) string {
 	} else {
 		cmd = "sha256sum " + ShellQuote(path) + " 2>/dev/null"
 	}
-	out, err := conn.ExecuteCommand(cmd)
+	out, err := Query(conn, cmd)
 	if err != nil {
 		return ""
 	}
@@ -76,9 +82,15 @@ const PendingSuffix = ".new"
 // running binary keeps working until the restart. On Windows a changed
 // binary is staged as <path>.new and swapped in by the restart; a staged
 // binary of an earlier run is removed when the node already has the wanted
-// one, so that a later restart does not swap it in.
+// one, so that a later restart does not swap it in. A PreviewConn gets one
+// change with the final name.
 func SyncLocalFile(conn Connector, localPath, sha, remotePath string, mode os.FileMode, windows bool) (bool, error) {
+	preview, _ := conn.(*PreviewConn)
 	if RemoteSHA256(conn, remotePath, windows) == sha {
+		if windows && preview != nil {
+			_, err := preview.Remove(remotePath + PendingSuffix)
+			return false, err
+		}
 		if windows {
 			staged := PSQuote(remotePath + PendingSuffix)
 			cmd := "if (Test-Path -LiteralPath " + staged + ") { Remove-Item -Force -LiteralPath " + staged + " }"
@@ -93,6 +105,9 @@ func SyncLocalFile(conn Connector, localPath, sha, remotePath string, mode os.Fi
 		return false, err
 	}
 	defer f.Close()
+	if preview != nil {
+		return true, preview.writeDigest(remotePath, sha, mode)
+	}
 
 	staged := remotePath + PendingSuffix
 	if err := conn.CopyFile(f, staged, mode); err != nil {
