@@ -684,6 +684,10 @@ func windowsUninstallPreview(p *storage.ResolvedPaths, purge bool) string {
 		"Get-Item -Force -ErrorAction SilentlyContinue -Path " + connector.PSQuote(p.TLSDir+`\admission-*.pem`) + " | ForEach-Object { \"removed $($_.FullName)\" }"
 }
 
+// windowsUninstallScript removes what the deployer wrote on a Windows node, with
+// purge also the data, log and application directories. The status of the script
+// is that of its last command, and Remove-Item fails for a path that is not
+// there. So the script asks at the end whether its last directory is gone.
 func windowsUninstallScript(p *storage.ResolvedPaths, purge bool) string {
 	q := connector.PSQuote
 	var sb strings.Builder
@@ -693,11 +697,13 @@ func windowsUninstallScript(p *storage.ResolvedPaths, purge bool) string {
 	sb.WriteString("Remove-Item -Force -ErrorAction SilentlyContinue -Path " + q(p.TLSDir+`\admission-*.pem`) + "; ")
 	// The scripts of the plan and their markers, as /var/lib/norca-deployer
 	// on Linux.
-	sb.WriteString("Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -LiteralPath " + q(scripts.WindowsDeployerDir) + "; ")
+	dirs := []string{scripts.WindowsDeployerDir}
 	if purge {
-		for _, dir := range []string{p.DataDir, p.LogDir, p.AppsDir} {
-			sb.WriteString("Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -LiteralPath " + q(dir) + "; ")
-		}
+		dirs = append(dirs, p.DataDir, p.LogDir, p.AppsDir)
 	}
+	for _, dir := range dirs {
+		sb.WriteString("Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -LiteralPath " + q(dir) + "; ")
+	}
+	sb.WriteString("exit [int][IO.Directory]::Exists(" + q(dirs[len(dirs)-1]) + ")")
 	return sb.String()
 }

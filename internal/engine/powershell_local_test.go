@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/windowsdir"
 )
@@ -87,5 +88,64 @@ func TestLocalCLI(t *testing.T) {
 		if err != nil || len(left) != 2 || left[0].Name() != "cli-fedcba9876543210.token" || left[1].Name() != "client.txt" {
 			t.Errorf("%s: left %v, %v", word, left, err)
 		}
+	}
+}
+
+// uninstallNode is a node below a temporary directory with the files and
+// directories of names. run runs a script of the uninstall on it: the directory
+// of the deployer is a fixed one, which must never be that of this machine.
+func uninstallNode(t *testing.T, names ...string) (p *storage.ResolvedPaths, run func(script string) (string, error)) {
+	t.Helper()
+	root := t.TempDir()
+	for _, name := range names {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(name, ".") {
+			if err := os.WriteFile(path, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.MkdirAll(path, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := func(name string) string { return filepath.Join(root, name) }
+	p = &storage.ResolvedPaths{Platform: "windows", BinDir: at("bin"), ConfigDir: at("config"), TLSDir: at(`config\tls`), DataDir: at("data"), LogDir: at("log"), AppsDir: at("apps")}
+	return p, func(script string) (string, error) {
+		t.Helper()
+		script = strings.ReplaceAll(script, scripts.WindowsDeployerDir, at("deployer"))
+		if strings.Contains(strings.ToLower(script), "programdata") {
+			t.Fatalf("the script has a path of this machine: %s", script)
+		}
+		return localWindows{}.ExecuteCommand(script)
+	}
+}
+
+// The uninstall of a node ends well whatever of its directories is missing, and
+// fails when the last one stays.
+func TestLocalUninstall(t *testing.T) {
+	all := []string{`bin\norca.exe`, `config\tls\ca.pem`, `config\tls\admission-a.pem`, `deployer\record.json`, `data\a.db`, `log\a.log`, `apps\a.txt`}
+	for name, names := range map[string][]string{"nothing": nil, "everything": all, "all but the last directory": all[:len(all)-1]} {
+		for _, purge := range []bool{false, true} {
+			p, run := uninstallNode(t, names...)
+			if out, err := run(windowsUninstallScript(p, purge)); err != nil || out != "" {
+				t.Errorf("%s, purge %t: %v, output %q", name, purge, err, out)
+			}
+			for dir, gone := range map[string]bool{p.BinDir + `\norca.exe`: true, p.TLSDir + `\admission-a.pem`: true, p.DataDir: purge, p.LogDir: purge, p.AppsDir: purge} {
+				if _, err := os.Stat(dir); gone && !os.IsNotExist(err) {
+					t.Errorf("%s, purge %t: %s is still there (%v)", name, purge, dir, err)
+				}
+			}
+		}
+	}
+	p, run := uninstallNode(t, all...)
+	open, err := os.Open(filepath.Join(p.AppsDir, "a.txt")) // Windows does not remove an open file
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = open.Close() }()
+	if out, err := run(windowsUninstallScript(p, true)); err == nil {
+		t.Errorf("a directory that stays is no error, output %q", out)
 	}
 }

@@ -393,6 +393,8 @@ GitHub release.
 
 ### Fixed
 
+- A decommission of a Windows node no longer fails when the last directory that it removes does not exist. The node had
+  nothing of Norca any more, but it stayed in the installed list with `uninstall ... failed`.
 - Two runs of the deployer on one cluster no longer take the token or the request of each other. The private files with
   which the deployer calls the `norca` program on a node have a name of their own for each call. They are also removed
   when a copy breaks off, the node refuses the command or a second Ctrl-C aborts the run, and a call removes those that
