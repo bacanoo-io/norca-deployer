@@ -331,6 +331,8 @@ norca-deployer apply -c cluster-deploy.yaml --limit norca-worker-02
 
 With `release.source: local-path` or `host-package` there is no version to compare. The run then stops too, and it goes on with the flag `--yes`. Use the flag when you know that the servers have this release already. The same is true when a server does not say its version, or when the stored management token is missing in a cluster with ACLs.
 
+A server whose agent does not run cannot be asked for its release. If the list of installed nodes has an older one for it, the run warns and goes on. Upgrade this server before it starts again.
+
 You can upgrade one server alone. The run then warns that the servers have different releases, so upgrade the others soon.
 
 ### When a server does not answer

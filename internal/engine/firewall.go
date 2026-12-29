@@ -364,7 +364,8 @@ func (r *Runner) allocMigrateExtras(t *target) ([]firewall.Extra, []string) {
 }
 
 // firstWarning is true once per key and apply: the unresolved-address
-// warnings are printed once per datacenter, not once per node.
+// warnings are printed once per datacenter, not once per node, and the one
+// of warnStoppedServers once per server.
 func (r *Runner) firstWarning(key string) bool {
 	r.allocMigrateMu.Lock()
 	defer r.allocMigrateMu.Unlock()

@@ -491,7 +491,11 @@ func (r *Runner) checkLimited(all []*target) error {
 	if startsVoterAlone(servers) {
 		return r.refuseNewCluster(servers, "nothing was changed")
 	}
-	return r.checkClientRelease(all)
+	if err := r.checkClientRelease(all); err != nil {
+		return err
+	}
+	r.warnStoppedServers(all)
+	return nil
 }
 
 // askRunning asks servers whether their agents run, before the first change.
@@ -631,6 +635,28 @@ func (r *Runner) checkClientRelease(all []*target) error {
 	}
 	r.printf("    [WARN] cannot tell whether the clients of this run get a newer Norca than the servers run: %s\n", strings.Join(unknown, "; "))
 	return nil
+}
+
+// warnStoppedServers names the servers that do not run and that the clients of the run overtake.
+// Such a server cannot be asked, so the list of installed nodes tells its release. It stops no
+// run, as the client works with the servers that run.
+func (r *Runner) warnStoppedServers(all []*target) {
+	source, release := r.plan.Release.Source, r.plan.Release.Version
+	if source == config.ReleaseHostPackage || source == config.ReleaseLocalPath ||
+		!slices.ContainsFunc(all, func(t *target) bool { return !t.isMaster && !t.leftOut }) {
+		return
+	}
+	for _, t := range all {
+		if !t.leftOut || t.err != nil || t.wasRunning {
+			continue
+		}
+		key, has := config.NodeKey(t.node), r.recorded(t.node).Release
+		// The checks can run a second time, after a server stopped answering.
+		if newer, _ := newerRelease(release, has); newer && r.firstWarning("stopped server "+key) {
+			r.printf("    [WARN] the server %s does not run, and by the list of installed nodes it has Norca %s, which is older than the %s of the clients of this run: upgrade it before it starts again\n",
+				key, has, release)
+		}
+	}
 }
 
 // serverVersions asks the agents of the servers for the version of the program that runs.

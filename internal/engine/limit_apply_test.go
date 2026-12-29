@@ -499,6 +499,51 @@ func TestApplyLimit_NewerClientRefused(t *testing.T) {
 	}
 }
 
+// A server that does not run cannot be asked, and after its next start it is older than the
+// client. The run says so with what the list has.
+func TestApplyLimit_NewerThanStoppedServer(t *testing.T) {
+	for _, tt := range []struct {
+		name, limit, release, list string
+		source                     string
+		want                       bool
+	}{
+		{name: "older in the list", limit: "c1", release: "v0.3.0", list: "v0.2.0", want: true},
+		{name: "the same in the list", limit: "c1", release: "v0.3.0", list: "v0.3.0"},
+		{name: "newer in the list", limit: "c1", release: "v0.2.0", list: "v0.3.0"},
+		{name: "no client in the run", limit: "s1", release: "v0.3.0", list: "v0.2.0"},
+		{name: "a release without a version", limit: "c1", release: "v0.3.0", list: "v0.2.0", source: config.ReleaseHostPackage},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := appliedThreeServers(t, threeServersPlan)
+			c.downloads(t)
+			c.plan.Release.Version = tt.release
+			if tt.source != "" {
+				c.plan.Release.Source = tt.source
+			}
+			c.changeList(t, func(nodes map[string]*state.InstalledNode) { nodes["s2"].Release = tt.list })
+			for _, host := range []string{"10.0.0.1", "10.0.0.3"} {
+				runVersion(c.hosts[host], "0.3.0")
+			}
+			stopAgent(c.hosts["10.0.0.2"])
+			const want = "the server s2 does not run, and by the list of installed nodes it has Norca v0.2.0, which is older than the v0.3.0 of the clients of this run"
+			_, notes, _ := c.limitedPreview(t, tt.limit)
+			if got := slices.ContainsFunc(notes.Warnings, func(w string) bool { return strings.HasPrefix(w, want) }); got != tt.want {
+				t.Errorf("the plan warns %q", notes.Warnings)
+			}
+			if tt.source != "" { // the fake host has no such package
+				return
+			}
+			run := c.limitedApply(t, nil, tt.limit)
+			if run.err != nil {
+				t.Fatalf("%v\n%s", run.err, run.out)
+			}
+			if got := strings.Count(run.out, "[WARN] "+want); got != map[bool]int{true: 1}[tt.want] {
+				t.Errorf("printed %d times\n%s", got, run.out)
+			}
+		})
+	}
+}
+
 // A run that gives another release to a part of the servers says so.
 func TestApplyLimit_ServersOfTwoReleases(t *testing.T) {
 	for _, tt := range []struct {
