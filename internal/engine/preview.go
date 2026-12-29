@@ -165,6 +165,14 @@ func pendingAny(p *connector.PreviewConn) string {
 	return strings.Join(found, "")
 }
 
+// beforeStack says whether a change on a node can repair what the servers say of a stack
+// now. Nobody can tell that of each kind, so all count. Only the steps of the deployer that
+// run at every apply do not: they did the same at the last one. What a script does then can
+// be gone since, or the script is new.
+func beforeStack(c connector.NodeChange) bool {
+	return !c.EveryTime || strings.HasPrefix(c.What, "script ")
+}
+
 // dependsOn records something that a preview cannot compare, because an earlier
 // change of the run decides it.
 func dependsOn(p *connector.PreviewConn, what, on string) {

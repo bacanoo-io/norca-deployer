@@ -1396,10 +1396,28 @@ func (r *Runner) postClusterTasks(ctx context.Context, first *target) error {
 	if err != nil {
 		return err
 	}
-	for _, s := range []struct {
-		name string
-		run  func(*target, string) error
-	}{
+	for _, s := range r.postClusterSteps() {
+		if ctx.Err() != nil {
+			return interrupted(ctx, s.name)
+		}
+		if err := s.run(first, token); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// clusterStep is a step of an apply after the nodes, over the first server and with the
+// management token.
+type clusterStep struct {
+	name string
+	run  func(*target, string) error
+}
+
+// postClusterSteps are the steps in their order. PreviewCluster compares the same ones, see
+// clusterParts.
+func (r *Runner) postClusterSteps() []clusterStep {
+	return []clusterStep{
 		{"the decommission", r.decommission},
 		{"the autopilot configuration", r.applyAutopilot},
 		// Before the stacks: a task of a region link waits for the link
@@ -1413,15 +1431,7 @@ func (r *Runner) postClusterTasks(ctx context.Context, first *target) error {
 		{"the Rigger stack", r.deployRigger},
 		{"the GitOps bindings", r.deployGitOps},
 		{"the workbook", r.deployTree},
-	} {
-		if ctx.Err() != nil {
-			return interrupted(ctx, s.name)
-		}
-		if err := s.run(first, token); err != nil {
-			return err
-		}
 	}
-	return nil
 }
 
 // aclBootstrap bootstraps the ACL system once and stores the management

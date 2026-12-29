@@ -201,12 +201,27 @@ func (c *clusterRead) get(path, right string, v any) (bool, error) {
 	return true, json.Unmarshal([]byte(out), v)
 }
 
-// clusterPart is a step of postClusterTasks. Those with a run are compared over
-// the API.
+// clusterPart is a step of postClusterSteps that is compared over the API.
 type clusterPart struct {
 	name string
 	has  bool
 	run  func(*clusterRead) error
+}
+
+// clusterParts are the parts in the order of an apply. TestClusterParts_StepsOfApply
+// holds that none is missing.
+func (r *Runner) clusterParts() []clusterPart {
+	p := r.plan
+	return []clusterPart{
+		{"autopilot configuration", p.Autopilot != nil, (*clusterRead).autopilot},
+		{"link CA", p.Security.RegionLinks != nil, (*clusterRead).linkCA},
+		{"ACL policies", p.Security.ACL != nil && p.Security.ACL.Enabled && len(p.Security.ACL.Policies) > 0, (*clusterRead).policies},
+		{"node pools", len(p.NodePools) > 0, (*clusterRead).nodePools},
+		{"namespaces", len(p.EnsuredNamespaces()) > 0, (*clusterRead).namespaces},
+		{"secrets", p.Secrets != nil && len(p.Secrets.Bootstrap) > 0, (*clusterRead).secrets},
+		{"node scaling Variables", p.NodeScaling != nil && p.NodeScaling.Enabled, (*clusterRead).nodeScaling},
+		{"Rigger stack", p.Rigger != nil && p.Rigger.HasStack(), (*clusterRead).stack},
+	}
 }
 
 // PreviewCluster says what the steps of an apply after the nodes would change,
@@ -224,17 +239,7 @@ func (r *Runner) PreviewCluster(ctx context.Context, first *target, token string
 		c.changes[len(c.changes)-1].Node = leavingKey(r.installed, d)
 	}
 	why := c.connect(first, token)
-	p := r.plan
-	for _, part := range []clusterPart{
-		{"autopilot configuration", p.Autopilot != nil, (*clusterRead).autopilot},
-		{"link CA", p.Security.RegionLinks != nil, (*clusterRead).linkCA},
-		{"ACL policies", p.Security.ACL != nil && p.Security.ACL.Enabled && len(p.Security.ACL.Policies) > 0, (*clusterRead).policies},
-		{"node pools", len(p.NodePools) > 0, (*clusterRead).nodePools},
-		{"namespaces", len(p.EnsuredNamespaces()) > 0, (*clusterRead).namespaces},
-		{"secrets", p.Secrets != nil && len(p.Secrets.Bootstrap) > 0, (*clusterRead).secrets},
-		{"node scaling Variables", p.NodeScaling != nil && p.NodeScaling.Enabled, (*clusterRead).nodeScaling},
-		{"Rigger stack", p.Rigger != nil && p.Rigger.HasStack(), (*clusterRead).stack},
-	} {
+	for _, part := range r.clusterParts() {
 		if !part.has {
 			continue
 		}
@@ -250,6 +255,7 @@ func (r *Runner) PreviewCluster(ctx context.Context, first *target, token string
 		}
 	}
 	const everyTime = notCompared + "it runs at every apply"
+	p := r.plan
 	for _, b := range p.AllGitOpsBindings() {
 		c.add(connector.ChangeRun, "GitOps binding "+b.Name, everyTime)
 	}
@@ -670,10 +676,10 @@ func (c *clusterRead) stack() error {
 	return nil
 }
 
-// before names what an apply does before the stack and the servers know nothing of yet: the
-// agents that start, the changes of the cluster, and what of both was not compared.
+// before names what an apply does before the stack and the servers know nothing of yet: on
+// the nodes and in the cluster, also what of both was not compared.
 func (c *clusterRead) before() []string {
-	res := slices.Clone(c.reading.agents)
+	res := slices.Clone(c.reading.before)
 	for _, ch := range c.changes {
 		if ch.Kind != string(connector.ChangeRun) {
 			res = append(res, ch.Name)

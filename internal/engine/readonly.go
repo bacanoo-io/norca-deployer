@@ -90,9 +90,10 @@ type reading struct {
 	// noCAKey: the key file of the CA does not exist.
 	noCAKey bool
 
-	// agents names the agents that an apply (re)starts, or that may be ones: the agent
-	// of a node that was not compared to the end.
-	agents []string
+	// before names what an apply does on the nodes before the steps of the cluster, and
+	// what can repair an error of the servers: the agents that it (re)starts, those of the
+	// nodes with an error, and the nodes with any other change (beforeStack).
+	before []string
 
 	mu    sync.Mutex
 	notes Notes
@@ -166,8 +167,13 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 		}
 	})
 	for _, t := range all {
-		if r.reading.reached[t.node] && (t.err != nil || r.needsRestart(t)) {
-			r.reading.agents = append(r.reading.agents, "the agent of "+config.NodeKey(t.node))
+		p := t.preview()
+		switch key := config.NodeKey(t.node); {
+		case !r.reading.reached[t.node]:
+		case t.err != nil || r.needsRestart(t):
+			r.reading.before = append(r.reading.before, "the agent of "+key)
+		case p != nil && slices.ContainsFunc(p.Changes(), beforeStack):
+			r.reading.before = append(r.reading.before, "the changes on "+key)
 		}
 	}
 	r.warnLibvirtVersions(all)

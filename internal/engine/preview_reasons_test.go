@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -76,6 +77,9 @@ func TestPreviewCluster_ServersErrorAfterAChange(t *testing.T) {
 			changePlan(t, c, from, to)
 		}
 	}
+	script := func(with string) func(*testing.T, *readCluster, *clusterAPI) {
+		return replace("rigger:\n", "scripts:\n  - {name: s, inline: 'true', phase: "+with+"}\nrigger:\n")
+	}
 	halt := func(host string) func(*testing.T, *readCluster, *clusterAPI) {
 		return func(_ *testing.T, c *readCluster, _ *clusterAPI) {
 			answerFirst(c.hosts[host], func(cmd string) (string, error, bool) {
@@ -101,12 +105,17 @@ func TestPreviewCluster_ServersErrorAfterAChange(t *testing.T) {
 		"one not compared": {func(_ *testing.T, _ *readCluster, f *clusterAPI) {
 			f.answers["GET /v1/secrets"] = "< HTTP/1.1 500 x\nno"
 		}, false, []string{"unknown secret ", unknown + "secret default/db/app"}},
-		"a server starts":      {halt("10.0.0.1"), false, []string{unknown + "the agent of s1"}},
-		"a client starts":      {halt("10.0.0.4"), false, []string{unknown + "the agent of c1"}},
-		"a server fails":       {fail("10.0.0.1"), false, []string{unknown + "the agent of s1"}},
-		"a script of a client": {replace("rigger:\n", "scripts:\n  - {name: s, phase: post_install, roles: [client], inline: 'true', env: {A: '!enc:v1:aes-gcm:xx'}}\nrigger:\n"), false, []string{unknown + "the agent of c1"}},
-		"a registry":           {replace("  stack_dir: stack\n", "  stack_dir: stack\n  sync_registries: [acme]\n"), false, []string{"run registry acme: ", "refused Rigger stack platform: an apply stops here: " + says}},
-		"a take-over stays":    {replace(pools, pools+"\n  - {name: big}"), true, []string{"create node pool big: ", "refused Rigger stack platform: an apply stops here: the release platform/db is of ops/other"}},
+		"a server starts":                   {halt("10.0.0.1"), false, []string{unknown + "the agent of s1"}},
+		"a client starts":                   {halt("10.0.0.4"), false, []string{unknown + "the agent of c1"}},
+		"a server fails":                    {fail("10.0.0.1"), false, []string{unknown + "the agent of s1"}},
+		"a script of a client":              {replace("rigger:\n", "scripts:\n  - {name: s, phase: post_install, roles: [client], inline: 'true', env: {A: '!enc:v1:aes-gcm:xx'}}\nrigger:\n"), false, []string{unknown + "the agent of c1"}},
+		"a new script of a server, before":  {script("pre_install, roles: [master]"), false, []string{unknown + "the changes on s1"}},
+		"a new script of a server, after":   {script("post_install, roles: [master]"), false, []string{unknown + "the changes on s1"}},
+		"a new script of a client":          {script("post_install, roles: [client]"), false, []string{unknown + "the changes on c1"}},
+		"a script that runs at every apply": {script("post_install, roles: [master], always: true"), false, []string{unknown + "the changes on s1"}},
+		"a setting of the kernel":           {replace("rigger:\n", "tuning: {apply_sysctl: true}\nrigger:\n"), false, []string{unknown + "the changes on s1, the changes on c1"}},
+		"a registry":                        {replace("  stack_dir: stack\n", "  stack_dir: stack\n  sync_registries: [acme]\n"), false, []string{"run registry acme: ", "refused Rigger stack platform: an apply stops here: " + says}},
+		"a take-over stays":                 {replace(pools, pools+"\n  - {name: big}"), true, []string{"create node pool big: ", "refused Rigger stack platform: an apply stops here: the release platform/db is of ops/other"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, f := appliedClusterRead(t, clusterPlan)
@@ -134,6 +143,40 @@ func TestPreviewCluster_ServersErrorAfterAChange(t *testing.T) {
 			}
 			samePrefixes(t, got, tt.want)
 		})
+	}
+}
+
+// Whatever an apply changes on a node counts, also a kind of change that comes later. Only
+// what runs at every apply and is a step of the deployer does not.
+func TestChangesBeforeStack(t *testing.T) {
+	for _, kind := range []connector.ChangeKind{connector.ChangeCreate, connector.ChangeUpdate, connector.ChangeDelete, connector.ChangeMode,
+		connector.ChangeRun, connector.ChangeUnknown, "a kind that comes later"} {
+		if !beforeStack(connector.NodeChange{Kind: kind, What: "x"}) {
+			t.Errorf("%s does not count", kind)
+		}
+	}
+	for what, want := range map[string]bool{"apt versions": false, "script s runs": true} {
+		if got := beforeStack(connector.NodeChange{Kind: connector.ChangeRun, What: what, EveryTime: true}); got != want {
+			t.Errorf("%s at every apply: %v, want %v", what, got, want)
+		}
+	}
+}
+
+// Each step of an apply before the stack is a part of the plan, in the same order: what
+// it changes can repair an error of the servers. Whoever adds a step has to add its part.
+func TestClusterParts_StepsOfApply(t *testing.T) {
+	r := &Runner{plan: &config.DeploymentPlan{}}
+	var steps, parts []string
+	for _, s := range r.postClusterSteps() {
+		steps = append(steps, strings.TrimPrefix(s.name, "the "))
+	}
+	for _, p := range r.clusterParts() {
+		parts = append(parts, p.name)
+	}
+	// PreviewCluster has the first one and the last two itself.
+	want := slices.Concat([]string{"decommission"}, parts, []string{"GitOps bindings", "workbook"})
+	if !slices.Equal(steps, want) {
+		t.Errorf("an apply does %q\na plan has   %q", steps, want)
 	}
 }
 
