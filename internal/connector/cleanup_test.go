@@ -6,16 +6,19 @@ package connector
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -142,6 +145,91 @@ func TestSSHCleanup_AfterAbort(t *testing.T) {
 	}
 	if took := time.Since(start); took > time.Second {
 		t.Errorf("a closed connection took %s", took)
+	}
+}
+
+// slowNode is a node on which the end of a copy, which puts the file in place, waits for release.
+type slowNode struct {
+	sftp.PosixRenameFileCmder
+
+	arrived, release, ended chan struct{}
+	there                   atomic.Bool
+}
+
+func (n *slowNode) endCopy() {
+	close(n.arrived)
+	<-n.release
+	n.there.Store(true)
+	close(n.ended)
+}
+
+func (n *slowNode) PosixRename(r *sftp.Request) error {
+	n.endCopy()
+	return n.PosixRenameFileCmder.PosixRename(r)
+}
+
+// Over SSH too the removal comes after a copy that ended when nobody waited for it any more: the
+// connection said nothing for longer than the limit, or somebody interrupted the run.
+func TestSSHCleanup_CopyLeftBehind(t *testing.T) {
+	for _, tt := range []struct {
+		name                     string
+		become, asOne, interrupt bool
+	}{
+		{"silent", false, false, false},
+		{"silent, sudo", true, false, false},
+		{"silent, one limit for all", false, true, false},
+		{"interrupted", false, false, true},
+		{"interrupted, sudo, one limit for all", true, true, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			files := sftp.InMemHandler()
+			node := &slowNode{PosixRenameFileCmder: files.FileCmd.(sftp.PosixRenameFileCmder),
+				arrived: make(chan struct{}), release: make(chan struct{}), ended: make(chan struct{})}
+			files.FileCmd = node
+			if err := files.FileCmd.Filecmd(sftp.NewRequest("Mkdir", "/tmp")); err != nil {
+				t.Fatal(err)
+			}
+			removes := make(chan struct{}, 9)
+			server := startSSHServerWith(t, []ssh.Signer{hostKey(t, "ed25519")}, func(cmd string, _ []byte) (string, string, uint32) {
+				switch {
+				case strings.Contains(cmd, "install -D"):
+					node.endCopy()
+				case strings.Contains(cmd, "rm -f"):
+					node.there.Store(false)
+					removes <- struct{}{}
+				}
+				return "", "", 0
+			}, func(ch io.ReadWriteCloser) { serveFiles(ch, files) })
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			limit, want := 300*time.Millisecond, errNoAnswer
+			if tt.interrupt {
+				limit, want = time.Minute, context.Canceled
+				go func() {
+					<-node.arrived
+					cancel()
+				}()
+			}
+			conn := Limit(ctx, server.connect(t, tt.become, nil), limit)
+			call := conn
+			if tt.asOne {
+				call = AsOne(conn)
+			}
+			if err := call.CopyFile(strings.NewReader("token"), "/x", 0o600); !errors.Is(err, want) {
+				t.Fatalf("the copy: %v", err)
+			}
+			_ = CleanupNode(call, "rm -f '/x'")
+			<-removes // one that comes too early
+			<-node.arrived
+			close(node.release)
+			if err := conn.Close(); err != nil {
+				t.Error(err)
+			}
+			<-node.ended
+			if node.there.Load() {
+				t.Error("the file stays on the node")
+			}
+		})
 	}
 }
 

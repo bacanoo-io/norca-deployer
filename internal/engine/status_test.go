@@ -1522,31 +1522,64 @@ func TestStatus_ServersStop(t *testing.T) {
 type slowConn struct {
 	connector.Connector
 
-	each time.Duration
+	asks, copies, calls time.Duration
 }
 
 func (c *slowConn) MkdirAll(dir string, mode os.FileMode) error {
-	time.Sleep(c.each)
+	time.Sleep(c.asks)
 	return c.Connector.MkdirAll(dir, mode)
 }
 
 func (c *slowConn) FileExists(path string) (bool, error) {
 	if path == cliStateDir {
-		time.Sleep(c.each)
+		time.Sleep(c.asks)
 	}
 	return c.Connector.FileExists(path)
 }
 
 func (c *slowConn) CopyFile(src io.Reader, dest string, mode os.FileMode) error {
-	time.Sleep(c.each)
+	time.Sleep(c.copies)
 	return c.Connector.CopyFile(src, dest, mode)
 }
 
 func (c *slowConn) ExecuteCommand(cmd string) (string, error) {
 	if apiCallRe.MatchString(cmd) {
-		time.Sleep(c.each)
+		time.Sleep(c.calls)
 	}
 	return c.Connector.ExecuteCommand(cmd)
+}
+
+// slowServers is a runner whose connections to these nodes are slow.
+func (c *readCluster) slowServers(nodes map[string]slowConn) *Runner {
+	r := c.runner()
+	connect := r.connect
+	r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
+		conn, err := connect(n)
+		if slow, ok := nodes[n.Hostname]; ok {
+			slow.Connector = conn
+			conn = &slow
+		}
+		return conn, err
+	}
+	return r
+}
+
+// The limit ends while the private file is on its way to a server, and the file arrives after
+// that, while the run still asks the others. It does not stay there.
+func TestStatus_FileArrivesLate(t *testing.T) {
+	setStatusLimit(t, time.Second)
+	c, _ := newStatusCluster(t, threeServers)
+	res := c.status(t, c.slowServers(map[string]slowConn{ // it looks at the files
+		"s1": {asks: 400 * time.Millisecond, copies: 700 * time.Millisecond},
+		"s2": {calls: 150 * time.Millisecond},
+	}))
+	sameLines(t, linesOf(res.Servers)[3:4], []string{"error s1: its agent does not answer: the node gave no answer within 1s; leader, voter, not sealed"})
+	h := c.hosts["10.0.0.1"]
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if n := count(h.cmds, "rm -f '"+cliStateDir+"/cli-"); n != 2 {
+		t.Errorf("%d removals", n)
+	}
 }
 
 // A request is some operations on the node: the files, and the call. They have one limit
@@ -1554,16 +1587,8 @@ func (c *slowConn) ExecuteCommand(cmd string) (string, error) {
 func TestStatus_SlowServer(t *testing.T) {
 	setStatusLimit(t, time.Second)
 	c, _ := newStatusCluster(t, threeServers)
-	r := c.runner()
-	connect := r.connect
-	r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
-		conn, err := connect(n)
-		if n.Hostname == "s1" {
-			conn = &slowConn{conn, 600 * time.Millisecond}
-		}
-		return conn, err
-	}
-	res := c.status(t, r)
+	const each = 600 * time.Millisecond
+	res := c.status(t, c.slowServers(map[string]slowConn{"s1": {asks: each, copies: each, calls: each}}))
 	sameLines(t, linesOf(res.Servers)[3:], []string{"error s1: its agent does not answer: the node gave no answer within 1s; leader, voter, not sealed", "ok s2: voter, not sealed", "ok s3: voter, not sealed"})
 	sameLines(t, linesOf(res.Clients), []string{"ok c1: ready, eligible"})
 }

@@ -37,7 +37,14 @@ type testSSHServer struct {
 // startSSHServer starts a test SSH server with the given host keys.
 func startSSHServer(t *testing.T, hostKeys []ssh.Signer, run execFunc) *testSSHServer {
 	t.Helper()
-	return startSSHServerWith(t, hostKeys, run, false)
+	return startSSHServerWith(t, hostKeys, run, func(ch io.ReadWriteCloser) { serveFiles(ch, sftp.InMemHandler()) })
+}
+
+// serveFiles is the SFTP server of a session.
+func serveFiles(ch io.ReadWriteCloser, files sftp.Handlers) {
+	srv := sftp.NewRequestServer(ch, files)
+	_ = srv.Serve()
+	_ = srv.Close()
 }
 
 // startSSHServerFS starts a test SSH server whose SFTP serves the file
@@ -48,10 +55,17 @@ func startSSHServerFS(t *testing.T, run execFunc) *testSSHServer {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX paths and modes")
 	}
-	return startSSHServerWith(t, []ssh.Signer{hostKey(t, "ed25519")}, run, true)
+	return startSSHServerWith(t, []ssh.Signer{hostKey(t, "ed25519")}, run, func(ch io.ReadWriteCloser) {
+		srv, err := sftp.NewServer(ch)
+		if err == nil {
+			_ = srv.Serve()
+			_ = srv.Close()
+		}
+	})
 }
 
-func startSSHServerWith(t *testing.T, hostKeys []ssh.Signer, run execFunc, realFS bool) *testSSHServer {
+// startSSHServerWith starts a test SSH server whose SFTP sessions are those of serve.
+func startSSHServerWith(t *testing.T, hostKeys []ssh.Signer, run execFunc, serve func(io.ReadWriteCloser)) *testSSHServer {
 	t.Helper()
 	cfg := &ssh.ServerConfig{
 		PasswordCallback: func(ssh.ConnMetadata, []byte) (*ssh.Permissions, error) { return nil, nil },
@@ -70,14 +84,14 @@ func startSSHServerWith(t *testing.T, hostKeys []ssh.Signer, run execFunc, realF
 			if err != nil {
 				return
 			}
-			go serveSSHConn(c, cfg, run, realFS)
+			go serveSSHConn(c, cfg, run, serve)
 		}
 	}()
 	addr := ln.Addr().(*net.TCPAddr)
 	return &testSSHServer{host: "127.0.0.1", port: addr.Port}
 }
 
-func serveSSHConn(c net.Conn, cfg *ssh.ServerConfig, run execFunc, realFS bool) {
+func serveSSHConn(c net.Conn, cfg *ssh.ServerConfig, run execFunc, serve func(io.ReadWriteCloser)) {
 	sconn, chans, reqs, err := ssh.NewServerConn(c, cfg)
 	if err != nil {
 		_ = c.Close()
@@ -94,11 +108,11 @@ func serveSSHConn(c net.Conn, cfg *ssh.ServerConfig, run execFunc, realFS bool) 
 		if err != nil {
 			continue
 		}
-		go serveSSHSession(ch, chReqs, run, realFS)
+		go serveSSHSession(ch, chReqs, run, serve)
 	}
 }
 
-func serveSSHSession(ch ssh.Channel, reqs <-chan *ssh.Request, run execFunc, realFS bool) {
+func serveSSHSession(ch ssh.Channel, reqs <-chan *ssh.Request, run execFunc, serve func(io.ReadWriteCloser)) {
 	defer ch.Close()
 	for req := range reqs {
 		switch req.Type {
@@ -117,17 +131,7 @@ func serveSSHSession(ch ssh.Channel, reqs <-chan *ssh.Request, run execFunc, rea
 			return
 		case "subsystem":
 			_ = req.Reply(true, nil)
-			if realFS {
-				srv, err := sftp.NewServer(ch)
-				if err == nil {
-					_ = srv.Serve()
-					_ = srv.Close()
-				}
-				return
-			}
-			srv := sftp.NewRequestServer(ch, sftp.InMemHandler())
-			_ = srv.Serve()
-			_ = srv.Close()
+			serve(ch)
 			return
 		default:
 			_ = req.Reply(false, nil)

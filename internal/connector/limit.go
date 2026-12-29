@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sync"
 	"time"
 )
@@ -16,7 +17,7 @@ import (
 // closeLimit is how long the close of a limited connection may take.
 const closeLimit = 5 * time.Second
 
-// removalGrace is how long the close waits for a CleanupNode that runs beside the rest.
+// removalGrace is how long the close waits for the calls of CleanupNode that still run.
 const removalGrace = 3 * time.Second
 
 // Limit wraps a connection whose node may stop to answer. An operation ends when
@@ -27,15 +28,16 @@ const removalGrace = 3 * time.Second
 // only reads: nobody knows how far a write came.
 //
 // CleanupNode and Close run beside an operation that was left behind, so conn must
-// allow that. An SSHConnector does: each command has a session of its own.
+// allow that. An SSHConnector does: each command has a session of its own. CleanupNode does not
+// hold up the caller then: it runs on beside the others, and Close gives it some seconds more.
+// After a copy that was left behind it runs once more, as a copy puts its file in place at its end.
 func Limit(ctx context.Context, conn Connector, d time.Duration) Connector {
 	return &limitedConn{conn: conn, ctx: ctx, limit: d, state: &limitState{}}
 }
 
 // AsOne is conn for one call that needs several operations: together they have the limit that
-// each of them has over conn, counted from now. When it is over, CleanupNode does not hold up
-// the caller: it runs on beside the others, and Close gives it some seconds more. A connection that is
-// none of Limit is returned as it is.
+// each of them has over conn, counted from now. When it is over, no other one starts, as after an
+// operation that had no answer. A connection that is none of Limit is returned as it is.
 func AsOne(conn Connector) Connector {
 	switch c := conn.(type) {
 	case *PreviewConn:
@@ -51,10 +53,12 @@ func AsOne(conn Connector) Connector {
 // Limited runs open, which makes a connection, as Limit does its operations. A
 // connection that comes too late is closed.
 func Limited(ctx context.Context, d time.Duration, open func() (Connector, error)) (Connector, error) {
-	return await(ctx, d, open, func(c Connector) {
-		if c != nil {
-			_ = c.Close()
-		}
+	return await(ctx, d, open, func(late <-chan outcome[Connector]) {
+		go func() {
+			if res := <-late; res.err == nil && res.value != nil {
+				_ = res.value.Close()
+			}
+		}()
 	})
 }
 
@@ -71,7 +75,10 @@ type limitedConn struct {
 type limitState struct {
 	mu   sync.Mutex
 	gone error // the operation that had no answer
-	// removals are the calls of CleanupNode that nobody waits for.
+	// copies are those that were left behind. Each channel is closed when its copy ended, and that
+	// is after the close at the latest.
+	copies []<-chan struct{}
+	// removals are the calls of CleanupNode.
 	removals sync.WaitGroup
 }
 
@@ -80,6 +87,24 @@ func (s *limitState) lost() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.gone
+}
+
+// leaveCopy notes a copy that nobody waits for any more.
+func (s *limitState) leaveCopy(late <-chan outcome[struct{}]) {
+	ended := make(chan struct{})
+	go func() {
+		<-late
+		close(ended)
+	}()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.copies = append(s.copies, ended)
+}
+
+func (s *limitState) leftCopies() []<-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.copies)
 }
 
 var (
@@ -108,30 +133,32 @@ func OfReading(err error) bool {
 	return false
 }
 
-// await runs f until ctx is done or d is over. late gets a result that comes
+// outcome is what an operation gave.
+type outcome[T any] struct {
+	value T
+	err   error
+}
+
+// await runs f until ctx is done or d is over. leave gets the channel of an outcome that comes
 // after that; nil when nobody needs it.
-func await[T any](ctx context.Context, d time.Duration, f func() (T, error), late func(T)) (T, error) {
+func await[T any](ctx context.Context, d time.Duration, f func() (T, error), leave func(<-chan outcome[T])) (T, error) {
 	var none T
 	if err := ctx.Err(); err != nil {
 		return none, err
 	}
-	type result struct {
-		value T
-		err   error
-	}
-	done := make(chan result, 1)
+	done := make(chan outcome[T], 1)
 	go func() {
-		res := result{err: errPanic}
+		res := outcome[T]{err: errPanic}
 		// Nobody else can stop a panic of this goroutine, and it would end the
 		// program for one node.
 		defer func() {
 			if p := recover(); p != nil {
-				res = result{err: fmt.Errorf("%w: %v", errPanic, p)}
+				res = outcome[T]{err: fmt.Errorf("%w: %v", errPanic, p)}
 			}
 			done <- res
 		}()
 		v, err := f()
-		res = result{v, err}
+		res = outcome[T]{v, err}
 	}()
 	timer := time.NewTimer(d)
 	defer timer.Stop()
@@ -144,12 +171,8 @@ func await[T any](ctx context.Context, d time.Duration, f func() (T, error), lat
 	case <-timer.C:
 		err = fmt.Errorf("%w within %s", errNoAnswer, d)
 	}
-	if late != nil {
-		go func() {
-			if res := <-done; res.err == nil {
-				late(res.value)
-			}
-		}()
+	if leave != nil {
+		leave(done)
 	}
 	return none, err
 }
@@ -172,12 +195,18 @@ func (c *limitedConn) left() time.Duration {
 }
 
 // limited runs an operation of c.
-func limited[T any](c *limitedConn, f func() (T, error)) (T, error) {
+func limited[T any](c *limitedConn, f func() (T, error)) (T, error) { return limitedOr(c, f, nil) }
+
+// limitedOr is limited with a leave as await has it.
+func limitedOr[T any](c *limitedConn, f func() (T, error), leave func(<-chan outcome[T])) (T, error) {
+	var res T
 	if err := c.over(); err != nil {
-		var none T
-		return none, err
+		return res, err
 	}
-	res, err := await(c.ctx, c.left(), f, nil)
+	err := errNoAnswer
+	if left := c.left(); left > 0 {
+		res, err = await(c.ctx, left, f, leave)
+	}
 	if errors.Is(err, errNoAnswer) {
 		err = fmt.Errorf("%w within %s", errNoAnswer, c.limit) // of all operations together
 		c.state.mu.Lock()
@@ -214,7 +243,8 @@ func (c *limitedConn) SetEscalation(esc Escalation) error {
 }
 
 func (c *limitedConn) CopyFile(src io.Reader, dest string, mode os.FileMode) error {
-	return c.do(func() error { return c.conn.CopyFile(src, dest, mode) })
+	_, err := limitedOr(c, func() (struct{}, error) { return struct{}{}, c.conn.CopyFile(src, dest, mode) }, c.state.leaveCopy)
+	return err
 }
 
 func (c *limitedConn) ReadFile(path string) ([]byte, error) {
@@ -249,24 +279,34 @@ func (c *limitedConn) Chmod(path string, mode os.FileMode) error {
 	})
 }
 
-// CleanupNode goes on after ctx is done, for as long as the connection gives it.
+// CleanupNode goes on after ctx is done, for as long as the connection gives it. See Limit for
+// one after an operation that was left behind.
 func (c *limitedConn) CleanupNode(cmd string) error {
-	run := func(d time.Duration) error {
-		_, err := await(context.WithoutCancel(c.ctx), d, func() (struct{}, error) { return struct{}{}, CleanupNode(c.conn, cmd) }, nil)
+	remove := func() error {
+		_, err := await(context.WithoutCancel(c.ctx), c.limit, func() (struct{}, error) { return struct{}{}, CleanupNode(c.conn, cmd) }, nil)
 		return err
 	}
-	if c.end.IsZero() {
-		return run(c.limit)
+	removed := make(chan error, 1)
+	c.state.removals.Go(func() { removed <- remove() })
+	// That one does not wait for a copy, as another private file may be there already. So it may
+	// come too early for the file of the copy.
+	if copies := c.state.leftCopies(); len(copies) > 0 {
+		c.state.removals.Go(func() {
+			for _, ended := range copies {
+				<-ended
+			}
+			_ = remove()
+		})
 	}
-	if err := c.state.lost(); err != nil {
-		c.state.removals.Go(func() { _ = run(c.limit) })
+	if err := c.over(); err != nil {
 		return err
 	}
-	return run(c.left())
+	_, err := await(c.ctx, c.left(), func() (struct{}, error) { return struct{}{}, <-removed }, nil)
+	return err
 }
 
-// Close closes the connection, and does not wait longer than closeLimit for it. Before that a
-// removal that still runs has removalGrace.
+// Close closes the connection, and does not wait longer than closeLimit for it. Before that the
+// removals that still run, or wait for a copy, have removalGrace.
 func (c *limitedConn) Close() error {
 	_, _ = await(context.WithoutCancel(c.ctx), removalGrace, func() (struct{}, error) { c.state.removals.Wait(); return struct{}{}, nil }, nil)
 	_, err := await(context.WithoutCancel(c.ctx), closeLimit, func() (struct{}, error) { return struct{}{}, c.conn.Close() }, nil)

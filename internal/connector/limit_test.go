@@ -7,7 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -188,6 +190,148 @@ func TestAsOne_CloseAfterCleanup(t *testing.T) {
 	}
 }
 
+// copyingConn is a node that needs some time for a file, which is there at the end of the copy.
+// "remove" takes it away.
+type copyingConn struct {
+	*deafConn
+
+	copies, removes time.Duration
+
+	mu    sync.Mutex
+	there bool
+	ran   []string
+}
+
+func (c *copyingConn) CopyFile(io.Reader, string, os.FileMode) error {
+	select {
+	case <-time.After(c.copies):
+	case <-c.closed:
+		return errors.New("closed")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.there = true
+	return nil
+}
+
+func (c *copyingConn) ExecuteCommand(cmd string) (string, error) {
+	c.mu.Lock()
+	c.ran = append(c.ran, cmd)
+	c.mu.Unlock()
+	if cmd != "remove" {
+		return c.deafConn.ExecuteCommand(cmd)
+	}
+	select {
+	case <-time.After(c.removes):
+	case <-c.closed:
+		return "", errors.New("closed")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.there = false
+	return "", nil
+}
+
+func (c *copyingConn) has() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.there
+}
+
+// A copy that the run left behind puts its file in place when nobody waits for it any more: the
+// limit was over, or somebody interrupted the run. The removal comes after that too. It holds
+// up neither the caller nor, for longer than its grace, the close.
+func TestCleanup_CopyLeftBehind(t *testing.T) {
+	const second = time.Second
+	limits := map[string]func(Connector) Connector{
+		"a limit for each":     func(c Connector) Connector { return c },
+		"one for all together": AsOne,
+	}
+	for _, tt := range []struct {
+		name string
+		// copies is how long the copy takes, removes how long a removal does. The limit is a
+		// minute, and an interrupt comes after 10 seconds.
+		copies, removes time.Duration
+		interrupt       bool
+		// closes is when the run closes the connection, after it gave the copy up.
+		closes time.Duration
+		// takes is how long the close takes.
+		takes time.Duration
+		stays bool
+	}{
+		{"the run goes on", 70 * second, second, false, 30 * second, 0, false},
+		{"the run goes on for long, and the copy too", 10 * time.Minute, second, false, 20 * time.Minute, 0, false},
+		{"the close waits for it", 61500 * time.Millisecond, second, false, 0, 2500 * time.Millisecond, false},
+		{"the copy ends too late", time.Hour, second, false, 0, removalGrace, false},
+		{"the copy ends, and the removal does not", 62 * second, time.Hour, false, 0, removalGrace, true},
+		{"an interrupt", 11500 * time.Millisecond, second, true, 0, 2500 * time.Millisecond, false},
+		{"an interrupt, and the copy ends too late", time.Hour, second, true, 0, removalGrace, false},
+	} {
+		for kind, limit := range limits {
+			t.Run(tt.name+", "+kind, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					node := &copyingConn{deafConn: newDeafConn(), copies: tt.copies, removes: tt.removes}
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					want := errNoAnswer
+					if tt.interrupt {
+						want = context.Canceled
+						time.AfterFunc(10*second, cancel)
+					}
+					conn := Limit(ctx, node, time.Minute)
+					call := limit(conn)
+					if err := call.CopyFile(strings.NewReader("token"), "/x", 0o600); !errors.Is(err, want) {
+						t.Fatalf("the copy: %v", err)
+					}
+					start := time.Now()
+					if err := CleanupNode(call, "remove"); !errors.Is(err, want) {
+						t.Errorf("the removal: %v", err)
+					}
+					if d := time.Since(start); d != 0 {
+						t.Errorf("the removal holds up the run for %s", d)
+					}
+					time.Sleep(tt.closes)
+					start = time.Now()
+					if err := conn.Close(); err != nil {
+						t.Error(err)
+					}
+					if d := time.Since(start); d != tt.takes {
+						t.Errorf("the close took %s, want %s", d, tt.takes)
+					}
+					time.Sleep(24 * time.Hour)
+					if node.has() != tt.stays {
+						t.Errorf("the file is there: %t, want %t; the node ran %q", node.has(), tt.stays, node.ran)
+					}
+				})
+			})
+		}
+	}
+}
+
+// When the caller took the whole limit between two operations, the second one does not start.
+// The removal does, and the close waits for it.
+func TestAsOne_NothingLeft(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		node := &copyingConn{deafConn: newDeafConn(), removes: time.Second}
+		conn := Limit(t.Context(), node, time.Minute)
+		call := AsOne(conn)
+		if err := call.CopyFile(strings.NewReader("token"), "/x", 0o600); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute)
+		if _, err := call.ExecuteCommand("never"); !errors.Is(err, errNoAnswer) || !strings.HasSuffix(err.Error(), "no answer within 1m0s") {
+			t.Errorf("the command: %v", err)
+		}
+		_ = CleanupNode(call, "remove")
+		if err := conn.Close(); err != nil {
+			t.Error(err)
+		}
+		if node.has() || !slices.Equal(node.ran, []string{"remove"}) {
+			t.Errorf("the file is there: %t; the node ran %q", node.has(), node.ran)
+		}
+	})
+}
+
 // After an abort the calls end at once, and what must not stay on the node is
 // removed all the same.
 func TestLimit_Abort(t *testing.T) {
@@ -206,10 +350,16 @@ func TestLimit_Abort(t *testing.T) {
 		if d := time.Since(start); d != time.Second {
 			t.Errorf("the calls took %s", d)
 		}
-		if err := CleanupNode(conn, "rm"); err != nil {
+		if err := CleanupNode(conn, "rm"); !errors.Is(err, context.Canceled) {
 			t.Errorf("the cleanup: %v", err)
 		}
 		_ = conn.Close()
+		if d := time.Since(start); d != time.Second {
+			t.Errorf("with the close it took %s", d)
+		}
+		if !slices.Equal(inner.Commands, []string{"hang", "rm"}) {
+			t.Errorf("the node ran %q", inner.Commands)
+		}
 	})
 }
 
