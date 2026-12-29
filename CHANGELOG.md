@@ -331,9 +331,9 @@ GitHub release.
   took `cluster_address` or `host` until now. A `cluster_address` counts more than these keys, now also for the agent,
   and must be an IP address. The template of the agent takes the first IPv4 address of the card in the order of the
   system, also for `network.vpn.interface_name`. **The agents of such a plan restart once at the next `apply`.** Run
-  `norca-deployer plan` first, and set `cluster_address` on a node for which it shows an address that you do not want. A
-  machine without the program `ip` stops the run unless it has `cluster_address`. A plan without these keys changes
-  nothing.
+  `norca-deployer plan` first, and set `cluster_address` on a node for which it shows an address that you do not want.
+  Without the program `ip`, a server now stops the run and a client is left out with an error, unless the node has
+  `cluster_address`. For a plan without these keys nothing changes.
 - `init` writes `cluster_interface: wg0` into the sample in place of the interface keys of `network`.
 - `apply` works without the key of the cluster CA (`certs/norca-ca-key.pem` or `security.pki.ca_key_path`) while no
   certificate is due, and prints a warning. When a node or a client certificate next to the plan needs a new one, `apply`
