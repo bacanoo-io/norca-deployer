@@ -86,7 +86,7 @@ func derOrderDN(t *testing.T, cert *x509.Certificate) string {
 
 func libvirtRunner(t *testing.T, plan *config.DeploymentPlan, vault *crypto.Vault) *Runner {
 	t.Helper()
-	r := NewRunner(plan, vault)
+	r := storeRunner(plan, vault)
 	if err := r.loadLibvirtCA(); err != nil {
 		t.Fatal(err)
 	}
@@ -443,7 +443,7 @@ func libvirtCATargets(plan *config.DeploymentPlan) []*target {
 // split the hosts silently: the apply is refused before the CA is written.
 func TestLibvirtCACheckRefusesAnotherCA(t *testing.T) {
 	plan := loadPlan(t, libvirtMigrationPlan)
-	r := NewRunner(plan, nil)
+	r := storeRunner(plan, nil)
 	if err := r.loadLibvirtCA(); err != nil {
 		t.Fatal(err)
 	}
@@ -521,7 +521,7 @@ func TestLibvirtCACheckPasses(t *testing.T) {
 		t.Fatalf("a node libvirt does not select: %v", err)
 	}
 	// Without migration there is nothing to check.
-	if err := NewRunner(plan, nil).checkLibvirtCA(ts); err != nil {
+	if err := storeRunner(plan, nil).checkLibvirtCA(ts); err != nil {
 		t.Fatal(err)
 	}
 }

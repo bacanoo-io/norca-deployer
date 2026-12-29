@@ -260,7 +260,7 @@ func TestResolveMigrationAddressesPrecedence(t *testing.T) {
 		"10.0.0.13": {"ens5": {"10.30.0.13/24"}},
 	}
 	plan := loadPlan(t, migrationPlanInterfaces)
-	r := NewRunner(plan, nil)
+	r := storeRunner(plan, nil)
 	if err := r.resolveMigrationAddresses(migTargets(plan, addrs)); err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +272,7 @@ func TestResolveMigrationAddressesPrecedence(t *testing.T) {
 
 	// Without an interface: the cluster address, else the host.
 	plan = loadPlan(t, migrationPlanStatic)
-	r = NewRunner(plan, nil)
+	r = storeRunner(plan, nil)
 	if err := r.resolveMigrationAddresses(migTargets(plan, nil)); err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestResolveMigrationAddressesPrecedence(t *testing.T) {
 
 	// A migration_address the node does not have.
 	plan = loadPlan(t, migrationPlanInterfaces)
-	r = NewRunner(plan, nil)
+	r = storeRunner(plan, nil)
 	addrs["10.0.0.11"] = map[string][]string{"ens5": {"10.30.0.111/24"}}
 	err := r.resolveMigrationAddresses(migTargets(plan, addrs))
 	if err == nil || !strings.Contains(err.Error(), "node [10.0.0.11]: libvirt migration_address 10.30.0.11 is not an address of the node (nothing was changed)") {
@@ -298,7 +298,7 @@ func TestResolveMigrationAddressesPrecedence(t *testing.T) {
 	}
 	// Migration off: nothing is resolved.
 	plan.Libvirt.Migration.Enabled = false
-	r = NewRunner(plan, nil)
+	r = storeRunner(plan, nil)
 	if err := r.resolveMigrationAddresses(migTargets(plan, addrs)); err != nil || len(r.libvirtAddrs) != 0 {
 		t.Fatalf("migration off: %v %v", r.libvirtAddrs, err)
 	}
@@ -311,7 +311,7 @@ func TestResolveMigrationAddressHostName(t *testing.T) {
 	// network.interface_prefix or bind_address.
 	plan := loadPlan(t, migrationPlanStatic)
 	plan.Inventory.Clients[2].Host = "vm-03.example"
-	r := NewRunner(plan, nil)
+	r := storeRunner(plan, nil)
 	err := r.resolveMigrationAddresses(migTargets(plan, nil))
 	if err == nil || !strings.Contains(err.Error(), "node [vm-03.example]: libvirt migration needs an IP address") {
 		t.Fatalf("error %v", err)
@@ -320,7 +320,7 @@ func TestResolveMigrationAddressHostName(t *testing.T) {
 
 func TestLibvirtFirewallExtras(t *testing.T) {
 	plan := loadPlan(t, migrationPlanStatic)
-	r := NewRunner(plan, nil)
+	r := storeRunner(plan, nil)
 	ts := migTargets(plan, nil)
 	if err := r.resolveMigrationAddresses(ts); err != nil {
 		t.Fatal(err)
@@ -349,7 +349,7 @@ func TestLibvirtFirewallExtras(t *testing.T) {
 	// mean any.
 	plan.Libvirt.Migration.CIDRs = nil
 	plan.Libvirt.Hosts = []string{"vm-01"}
-	r = NewRunner(plan, nil)
+	r = storeRunner(plan, nil)
 	if err := r.resolveMigrationAddresses(ts); err != nil {
 		t.Fatal(err)
 	}
@@ -754,7 +754,7 @@ func TestLibvirtWantedKeysAreMigrationKeys(t *testing.T) {
 
 func TestSELinuxLabelsIncludeLibvirt(t *testing.T) {
 	plan := loadPlan(t, migrationPlanStatic)
-	r := NewRunner(plan, nil)
+	r := storeRunner(plan, nil)
 	tg := migTargets(plan, nil)[1]
 	tg.facts = libvirtFacts("rocky", "9.6", "amd64")
 	tg.facts.SELinux = host.SELinuxEnforcing
@@ -875,7 +875,7 @@ func TestQEMUKeyGroupRepaired(t *testing.T) {
 // the address the plan gives, else the one the peers' records keep.
 func TestUnreachablePeerKeepsAllowance(t *testing.T) {
 	plan := loadPlan(t, migrationPlanStatic)
-	r := NewRunner(plan, nil)
+	r := storeRunner(plan, nil)
 	ts := migTargets(plan, nil)
 	ts[3].err, ts[3].conn, ts[3].facts = errors.New("ssh: no route to host"), nil, nil
 	staticOut := captureStdout(t, func() {
@@ -896,7 +896,7 @@ func TestUnreachablePeerKeepsAllowance(t *testing.T) {
 		"10.0.0.12": {"ens6": {"10.31.0.12/24"}},
 	}
 	plan = loadPlan(t, migrationPlanInterfaces)
-	r = NewRunner(plan, nil)
+	r = storeRunner(plan, nil)
 	ts = migTargets(plan, addrs)
 	ts[3].err, ts[3].conn, ts[3].facts = errors.New("ssh: no route to host"), nil, nil
 	rec, _ := json.Marshal(libvirt.Record{TLS: true, Peers: map[string]string{"vm-02": "10.31.0.12", "vm-03": "10.30.0.13"}})
@@ -931,7 +931,7 @@ func TestUnreachablePeerKeepsAllowance(t *testing.T) {
 	// Without a record the address is not known: a warning, no rule.
 	delete(ts[1].conn.(*migHost).Files, libvirt.RecordPath)
 	delete(h.Files, libvirt.RecordPath)
-	r = NewRunner(plan, nil)
+	r = storeRunner(plan, nil)
 	out = captureStdout(t, func() {
 		if err := r.resolveMigrationAddresses(ts); err != nil {
 			t.Fatal(err)

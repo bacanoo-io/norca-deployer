@@ -43,7 +43,7 @@ inventory:
     - host: 10.0.0.12
       platform: windows
 `)
-	r := NewRunner(plan, nil)
+	r := storeRunner(plan, nil)
 	var ts []*target
 	for i := range plan.Inventory.Masters {
 		ts = append(ts, &target{node: &plan.Inventory.Masters[i], isMaster: true, conn: &probeCounter{FakeConnector: connector.NewFakeConnector()}})
@@ -395,7 +395,7 @@ func TestCorruptRecordProbe(t *testing.T) {
 func TestFirewallKeptWhileRemovalDeferred(t *testing.T) {
 	plan := loadPlan(t, migrationPlanStatic)
 	plan.Libvirt.Hosts = []string{"vm-02", "10.0.0.13"} // vm-01 leaves
-	r := NewRunner(plan, nil)
+	r := storeRunner(plan, nil)
 	ts := migTargets(plan, nil)
 	for _, tg := range ts {
 		tg.facts = libvirtFacts("debian", "12", "amd64")

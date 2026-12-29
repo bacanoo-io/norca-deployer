@@ -73,7 +73,7 @@ func certSPIFFE(t *testing.T, data []byte) []string {
 
 func TestNodeCertificatesCarrySPIFFEIDs(t *testing.T) {
 	plan := loadPlan(t, spiffePlan)
-	r := NewRunner(plan, nil)
+	r := storeRunner(plan, nil)
 	if err := r.initPKI(); err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestIssueIntermediate(t *testing.T) {
 		!strings.Contains(err.Error(), "run apply first") {
 		t.Fatalf("expected a missing CA error, got %v", err)
 	}
-	if err := NewRunner(plan, nil).initPKI(); err != nil {
+	if err := storeRunner(plan, nil).initPKI(); err != nil {
 		t.Fatal(err)
 	}
 	files, err := IssueIntermediate(plan, IntermediateOptions{Name: "mesh", Years: 5, MaxPathLen: 1})
@@ -220,7 +220,7 @@ func TestLeavesDoNotOutliveTheCA(t *testing.T) {
 	plan.Security.PKI.CACertPath, plan.Security.PKI.CAKeyPath = certPath, keyPath
 	plan.Security.VerifyHTTPSClient = true
 
-	r := NewRunner(plan, nil)
+	r := storeRunner(plan, nil)
 	if err := r.initPKI(); err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +249,7 @@ func TestCANearItsEnd(t *testing.T) {
 	plan.Security.PKI.CACertPath, plan.Security.PKI.CAKeyPath = certPath, keyPath
 	plan.Security.PKI.SPIFFE = nil
 
-	r := NewRunner(plan, nil)
+	r := storeRunner(plan, nil)
 	out := captureStdout(t, func() {
 		if err := r.initPKI(); err != nil {
 			t.Fatal(err)
@@ -278,7 +278,7 @@ func TestIssueNodeCA(t *testing.T) {
 	if _, err := IssueNodeCA(plan, NodeCAOptions{Years: 5}); err == nil || !strings.Contains(err.Error(), "run apply first") {
 		t.Fatalf("expected a missing CA error, got %v", err)
 	}
-	if err := NewRunner(plan, nil).initPKI(); err != nil {
+	if err := storeRunner(plan, nil).initPKI(); err != nil {
 		t.Fatal(err)
 	}
 	files, err := IssueNodeCA(plan, NodeCAOptions{}) // the region of the plan, the default validity
@@ -325,7 +325,7 @@ func TestIssueNodeCA(t *testing.T) {
 
 func TestIssueNodeCAValidityOptions(t *testing.T) {
 	plan := loadPlan(t, spiffePlan)
-	if err := NewRunner(plan, nil).initPKI(); err != nil {
+	if err := storeRunner(plan, nil).initPKI(); err != nil {
 		t.Fatal(err)
 	}
 	expires := func(files []string) time.Duration {
@@ -405,7 +405,7 @@ func readFile(t *testing.T, path string) string {
 func TestCAKeyIsEncryptedWithAMasterKey(t *testing.T) {
 	plan := loadPlan(t, spiffePlan)
 	vault := testVault(t)
-	if err := NewRunner(plan, vault).initPKI(); err != nil {
+	if err := storeRunner(plan, vault).initPKI(); err != nil {
 		t.Fatal(err)
 	}
 	if got := readFile(t, caKeyFile(plan)); !strings.HasPrefix(got, crypto.EncryptedPrefix) || strings.Contains(got, "PRIVATE KEY") {
@@ -413,7 +413,7 @@ func TestCAKeyIsEncryptedWithAMasterKey(t *testing.T) {
 	}
 	certBefore := readFile(t, plan.BaseDir()+"/certs/norca-ca.pem")
 
-	r := NewRunner(plan, vault)
+	r := storeRunner(plan, vault)
 	if err := r.initPKI(); err != nil {
 		t.Fatalf("second run: %v", err)
 	}
@@ -429,7 +429,7 @@ func TestCAKeyIsEncryptedWithAMasterKey(t *testing.T) {
 // key that appears later encrypts it in place, and the CA stays the same.
 func TestPlainCAKeyIsEncryptedWhenAMasterKeyAppears(t *testing.T) {
 	plan := loadPlan(t, spiffePlan)
-	if err := NewRunner(plan, nil).initPKI(); err != nil {
+	if err := storeRunner(plan, nil).initPKI(); err != nil {
 		t.Fatal(err)
 	}
 	if got := readFile(t, caKeyFile(plan)); !strings.Contains(got, "PRIVATE KEY") {
@@ -438,7 +438,7 @@ func TestPlainCAKeyIsEncryptedWhenAMasterKeyAppears(t *testing.T) {
 	certBefore := readFile(t, plan.BaseDir()+"/certs/norca-ca.pem")
 
 	vault := testVault(t)
-	if err := NewRunner(plan, vault).initPKI(); err != nil {
+	if err := storeRunner(plan, vault).initPKI(); err != nil {
 		t.Fatal(err)
 	}
 	if got := readFile(t, caKeyFile(plan)); !strings.HasPrefix(got, crypto.EncryptedPrefix) {
@@ -447,7 +447,7 @@ func TestPlainCAKeyIsEncryptedWhenAMasterKeyAppears(t *testing.T) {
 	if readFile(t, plan.BaseDir()+"/certs/norca-ca.pem") != certBefore {
 		t.Fatal("the CA changed")
 	}
-	if err := NewRunner(plan, vault).initPKI(); err != nil {
+	if err := storeRunner(plan, vault).initPKI(); err != nil {
 		t.Fatalf("the encrypted key does not load: %v", err)
 	}
 }
@@ -456,10 +456,10 @@ func TestPlainCAKeyIsEncryptedWhenAMasterKeyAppears(t *testing.T) {
 // new CA is generated over it.
 func TestEncryptedCAKeyWithoutAMasterKeyFails(t *testing.T) {
 	plan := loadPlan(t, spiffePlan)
-	if err := NewRunner(plan, testVault(t)).initPKI(); err != nil {
+	if err := storeRunner(plan, testVault(t)).initPKI(); err != nil {
 		t.Fatal(err)
 	}
-	err := NewRunner(plan, nil).initPKI()
+	err := storeRunner(plan, nil).initPKI()
 	if err == nil || !strings.Contains(err.Error(), "encrypted but no master key") {
 		t.Fatalf("err = %v", err)
 	}
@@ -484,7 +484,7 @@ func TestConfiguredCAKeyIsNotRewritten(t *testing.T) {
 	}
 	plan.Security.PKI.CACertPath, plan.Security.PKI.CAKeyPath = certPath, keyPath
 
-	if err := NewRunner(plan, testVault(t)).initPKI(); err != nil {
+	if err := storeRunner(plan, testVault(t)).initPKI(); err != nil {
 		t.Fatal(err)
 	}
 	if got := readFile(t, keyPath); got != string(ca.KeyPEM) {
@@ -493,7 +493,7 @@ func TestConfiguredCAKeyIsNotRewritten(t *testing.T) {
 
 	// As in apply, with the store that encrypts the deployer's own plain
 	// secrets when it reads them.
-	r := NewRunner(plan, testVault(t))
+	r := storeRunner(plan, testVault(t))
 	if r.store, err = state.Open(plan, r.vault); err != nil {
 		t.Fatal(err)
 	}
@@ -534,7 +534,7 @@ func TestLocalClientCertsWithAConfiguredCA(t *testing.T) {
 	plan.Security.PKI.GenerateWorkerPoolCert = true
 	plan.Security.VerifyHTTPSClient = true
 
-	if err := NewRunner(plan, nil).initPKI(); err != nil {
+	if err := storeRunner(plan, nil).initPKI(); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"client-pool.pem", "client-pool-key.pem", "cli.pem", "cli-key.pem"} {
@@ -549,14 +549,14 @@ func TestLocalClientCertsWithAConfiguredCA(t *testing.T) {
 func TestLocalClientCertWithoutItsKeyIsReissued(t *testing.T) {
 	plan := loadPlan(t, spiffePlan)
 	plan.Security.VerifyHTTPSClient = true
-	if err := NewRunner(plan, nil).initPKI(); err != nil {
+	if err := storeRunner(plan, nil).initPKI(); err != nil {
 		t.Fatal(err)
 	}
 	certs := filepath.Join(plan.BaseDir(), "certs")
 	certBefore := readFile(t, filepath.Join(certs, "cli.pem"))
 
 	// Unchanged while both files are there.
-	if err := NewRunner(plan, nil).initPKI(); err != nil {
+	if err := storeRunner(plan, nil).initPKI(); err != nil {
 		t.Fatal(err)
 	}
 	if readFile(t, filepath.Join(certs, "cli.pem")) != certBefore {
@@ -566,7 +566,7 @@ func TestLocalClientCertWithoutItsKeyIsReissued(t *testing.T) {
 	if err := os.Remove(filepath.Join(certs, "cli-key.pem")); err != nil {
 		t.Fatal(err)
 	}
-	if err := NewRunner(plan, nil).initPKI(); err != nil {
+	if err := storeRunner(plan, nil).initPKI(); err != nil {
 		t.Fatal(err)
 	}
 	key, err := os.ReadFile(filepath.Join(certs, "cli-key.pem"))
@@ -585,7 +585,7 @@ func TestLocalClientCertWithoutItsKeyIsReissued(t *testing.T) {
 func TestIssueFromAnEncryptedCAKey(t *testing.T) {
 	plan := loadPlan(t, spiffePlan)
 	vault := testVault(t)
-	if err := NewRunner(plan, vault).initPKI(); err != nil {
+	if err := storeRunner(plan, vault).initPKI(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := IssueNodeCA(plan, NodeCAOptions{Vault: vault}); err != nil {
@@ -655,7 +655,7 @@ func TestCheckClusterCA(t *testing.T) {
 			plan := loadPlan(t, spiffePlan)
 			switch tt.state {
 			case "earlier":
-				if err := NewRunner(plan, nil).initPKI(); err != nil {
+				if err := storeRunner(plan, nil).initPKI(); err != nil {
 					t.Fatal(err)
 				}
 			case "configured":
@@ -672,7 +672,7 @@ func TestCheckClusterCA(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			r := NewRunner(plan, nil)
+			r := storeRunner(plan, nil)
 			if err := r.loadPKI(); err != nil {
 				t.Fatal(err)
 			}
@@ -729,7 +729,7 @@ func TestLeafWithAKeyOfAnotherCertificateIsReissued(t *testing.T) {
 	certPath, keyPath := caValidFor(t, t.TempDir(), 3*365*24*time.Hour)
 	plan.Security.PKI.CACertPath, plan.Security.PKI.CAKeyPath = certPath, keyPath
 	plan.Security.PKI.SPIFFE = nil
-	r := NewRunner(plan, nil)
+	r := storeRunner(plan, nil)
 	captureStdout(t, func() {
 		if err := r.initPKI(); err != nil {
 			t.Fatal(err)
@@ -768,7 +768,7 @@ func TestLeafWithAKeyOfAnotherCertificateIsReissued(t *testing.T) {
 func TestMasterWithClientCarriesTheClientName(t *testing.T) {
 	plan := loadPlan(t, strings.Replace(allocMigratePlan, "    - host: 10.0.0.1\n",
 		"    - host: 10.0.0.1\n      client_settings: {}\n    - host: 10.0.0.2\n", 1))
-	r := NewRunner(plan, nil)
+	r := storeRunner(plan, nil)
 	if err := r.initPKI(); err != nil {
 		t.Fatal(err)
 	}
@@ -913,6 +913,28 @@ func (c *certCluster) apply(t *testing.T) (out string, err error) {
 	return out, err
 }
 
+// storeRunner is a runner with the store that an apply opens. Without one a runner
+// writes no secret file.
+func storeRunner(plan *config.DeploymentPlan, vault *crypto.Vault) *Runner {
+	r := NewRunner(plan, vault)
+	r.store = state.New(plan, vault)
+	return r
+}
+
+func TestSavePKI_WithoutStore(t *testing.T) {
+	plan := loadPlan(t, spiffePlan)
+	r := NewRunner(plan, nil)
+	if err := r.loadPKI(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.savePKI(); !errors.Is(err, state.ErrReadOnly) {
+		t.Errorf("got %v", err)
+	}
+	if caCert, caKey, _ := caPaths(plan); !noLocalFile(caCert) || !noLocalFile(caKey) {
+		t.Error("a file of the CA was written")
+	}
+}
+
 // The key of the CA is gone and no certificate is due: apply works, keeps the
 // certificates and restarts nothing. It says so once.
 func TestApply_WithoutCAKeyKeepsCertificates(t *testing.T) {
@@ -1051,7 +1073,7 @@ func TestCheckCAKey_TimeOfTheCheck(t *testing.T) {
 		t.Run(fmt.Sprintf("key %t", withKey), func(t *testing.T) {
 			plan := loadPlan(t, spiffePlan)
 			synctest.Test(t, func(t *testing.T) {
-				first := NewRunner(plan, nil)
+				first := storeRunner(plan, nil)
 				if err := first.initPKI(); err != nil {
 					t.Fatal(err)
 				}
@@ -1073,7 +1095,7 @@ func TestCheckCAKey_TimeOfTheCheck(t *testing.T) {
 					}
 				}
 
-				r := NewRunner(plan, nil)
+				r := storeRunner(plan, nil)
 				if err := r.loadPKI(); err != nil {
 					t.Fatal(err)
 				}
@@ -1120,7 +1142,7 @@ func TestSavePKI_KeyFirst(t *testing.T) {
 	// blocked runs an apply that cannot write one of the files.
 	blocked := func(p string) {
 		t.Helper()
-		r := NewRunner(plan, nil)
+		r := storeRunner(plan, nil)
 		if err := r.loadPKI(); err != nil {
 			t.Fatal(err)
 		}
@@ -1143,7 +1165,7 @@ func TestSavePKI_KeyFirst(t *testing.T) {
 		t.Fatal("the key was not written first")
 	}
 
-	r := NewRunner(plan, nil)
+	r := storeRunner(plan, nil)
 	if err := r.initPKI(); err != nil {
 		t.Fatal(err)
 	}
@@ -1249,7 +1271,7 @@ func TestLoadPKI_CertificateOnly(t *testing.T) {
 			if configured {
 				plan.Security.PKI.CACertPath, plan.Security.PKI.CAKeyPath = writeCAFiles(t, t.TempDir(), 5)
 			}
-			withKey := NewRunner(plan, nil)
+			withKey := storeRunner(plan, nil)
 			if err := withKey.initPKI(); err != nil {
 				t.Fatal(err)
 			}
@@ -1263,7 +1285,7 @@ func TestLoadPKI_CertificateOnly(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			r := NewRunner(plan, nil)
+			r := storeRunner(plan, nil)
 			if err := r.loadPKI(); err != nil {
 				t.Fatal(err)
 			}
@@ -1335,11 +1357,11 @@ func TestLoadPKI_BrokenKeyIsAnError(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			plan := loadPlan(t, spiffePlan)
-			if err := NewRunner(plan, nil).initPKI(); err != nil {
+			if err := storeRunner(plan, nil).initPKI(); err != nil {
 				t.Fatal(err)
 			}
 			set(t, caKeyFile(plan))
-			r := NewRunner(plan, nil)
+			r := storeRunner(plan, nil)
 			if err := r.loadPKI(); err == nil || errors.Is(err, errNoCAKey) || r.ca != nil {
 				t.Fatalf("err = %v, CA %v: want an error that is not errNoCAKey, and no CA", err, r.ca)
 			}
@@ -1351,7 +1373,7 @@ func TestLoadPKI_BrokenKeyIsAnError(t *testing.T) {
 // they do not advise an apply, which makes no new key.
 func TestIssueWithoutTheCAKey(t *testing.T) {
 	plan := loadPlan(t, spiffePlan)
-	if err := NewRunner(plan, nil).initPKI(); err != nil {
+	if err := storeRunner(plan, nil).initPKI(); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(caKeyFile(plan)); err != nil {

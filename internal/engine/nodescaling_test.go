@@ -150,7 +150,7 @@ func TestGenerateNodeTemplateVolumesAndLog(t *testing.T) {
 
 func TestNodeScalingBootstrap(t *testing.T) {
 	plan := loadPlan(t, nodeScalingPlan)
-	if err := NewRunner(plan, nil).initPKI(); err != nil {
+	if err := storeRunner(plan, nil).initPKI(); err != nil {
 		t.Fatal(err)
 	}
 	// Without a node CA the bootstrap says how to make one.

@@ -731,7 +731,7 @@ func TestNodeScalingBootstrapMachineItems(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			plan := loadPlan(t, machinePlan(officialRelease, tc.machine))
-			r := NewRunner(plan, nil)
+			r := storeRunner(plan, nil)
 			if err := r.initPKI(); err != nil {
 				t.Fatal(err)
 			}

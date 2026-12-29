@@ -150,7 +150,7 @@ func previewNode(t *testing.T, r *Runner, tg *target, h *previewHost) (*target, 
 func previewRunner(t *testing.T, plan *config.DeploymentPlan) *Runner {
 	t.Helper()
 	equivArtifacts(t, plan)
-	r := NewRunner(plan, nil)
+	r := storeRunner(plan, nil)
 	r.artifacts = artifacts.NewResolver(plan, t.TempDir())
 	r.gossipKey = "Z2t0ZXN0a2V5Z2t0ZXN0a2V5Z2t0ZXN0a2V5Z2t0ZXM="
 	return r

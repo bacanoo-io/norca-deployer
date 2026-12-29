@@ -827,11 +827,12 @@ func IssueIntermediate(plan *config.DeploymentPlan, o IntermediateOptions) ([]st
 
 // secretStore is the store that reads and writes the secret files of the
 // deployer (the CA key among them): encrypted when a master key is available.
+// Before a run opened its store nothing is written.
 func (r *Runner) secretStore() *state.Store {
 	if r.store != nil {
 		return r.store
 	}
-	return state.New(r.plan, r.vault)
+	return state.OpenReadOnly(r.plan, r.vault)
 }
 
 // errNoCAKey is the error of what needs the key of a CA whose key file does not

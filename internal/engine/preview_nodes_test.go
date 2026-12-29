@@ -501,7 +501,7 @@ func TestPreviewNodes_Certificate(t *testing.T) {
 	answerFirst(h, func(cmd string) (string, error, bool) {
 		return keyStat("libvirt-qemu"), nil, strings.HasPrefix(cmd, "stat -c '%n %G %a' ")
 	})
-	r := c.runner()
+	r := storeRunner(c.plan, nil)
 	r.Out = io.Discard
 	if err := r.loadPKI(); err != nil {
 		t.Fatal(err)
