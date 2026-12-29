@@ -8,6 +8,7 @@
 package sshtest
 
 import (
+	"cmp"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
@@ -25,6 +26,9 @@ import (
 
 // Options are what a server does.
 type Options struct {
+	// Host is the address of this machine on which it listens, for a test with
+	// nodes of different addresses. Without it that is 127.0.0.1.
+	Host string
 	// Password is the password it takes, Key the public key. With neither it
 	// takes every password.
 	Password string
@@ -33,6 +37,9 @@ type Options struct {
 	HostKeys []ssh.Signer
 	// Exec answers a command.
 	Exec func(cmd string, stdin []byte) (stdout, stderr string, status uint32)
+	// Files answers the SFTP requests. Without it the server keeps files in
+	// memory, without their modes.
+	Files *sftp.Handlers
 	// Forward says where an address that a client asks for is, so that a
 	// test can use the addresses of a private network. An error refuses the
 	// connection. Without Forward the server forwards nothing.
@@ -54,6 +61,7 @@ type Server struct {
 
 	opts  Options
 	files sftp.Handlers
+	ln    net.Listener
 
 	mu       sync.Mutex
 	password string
@@ -70,7 +78,9 @@ func Start(t testing.TB, opts Options) *Server {
 		opts.HostKeys = []ssh.Signer{NewKey(t)}
 	}
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0") //nolint:noctx // a server of a test, which its end closes
+	host := cmp.Or(opts.Host, "127.0.0.1")
+
+	ln, err := net.Listen("tcp", net.JoinHostPort(host, "0")) //nolint:noctx // a server of a test, which its end closes
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,8 +90,14 @@ func Start(t testing.TB, opts Options) *Server {
 		t.Fatalf("address %v", ln.Addr())
 	}
 
-	s := &Server{Host: "127.0.0.1", Port: addr.Port, opts: opts, password: opts.Password,
-		files: sftp.InMemHandler(), conns: map[*gate]struct{}{}}
+	files := opts.Files
+	if files == nil {
+		inMemory := sftp.InMemHandler()
+		files = &inMemory
+	}
+
+	s := &Server{Host: host, Port: addr.Port, opts: opts, password: opts.Password,
+		files: *files, ln: ln, conns: map[*gate]struct{}{}}
 
 	t.Cleanup(func() {
 		_ = ln.Close()
@@ -137,6 +153,9 @@ func (s *Server) Open() int {
 
 	return len(s.conns)
 }
+
+// Stop makes the server refuse new connections. Those that are open stay.
+func (s *Server) Stop() { _ = s.ln.Close() }
 
 // Break closes the connections that are open. New ones are accepted.
 func (s *Server) Break() {

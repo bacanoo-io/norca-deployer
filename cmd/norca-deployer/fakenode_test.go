@@ -7,15 +7,12 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	"crypto/ed25519"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
-	"net"
 	"os"
 	"path"
 	"path/filepath"
@@ -27,15 +24,15 @@ import (
 	"time"
 
 	"github.com/pkg/sftp"
-	"golang.org/x/crypto/ssh"
+
+	"github.com/bacanoo-io/norca-deployer/internal/sshtest"
 )
 
 // fakeNode is a Linux node for the tests of the commands: an SSH server of the test
 // process, with files in memory. It answers the questions of the deployer as a node
 // that is new, or as one that an apply set up.
 type fakeNode struct {
-	host string
-	port int
+	*sshtest.Server
 
 	mu    sync.Mutex
 	files map[string]*fakeFile
@@ -44,12 +41,8 @@ type fakeNode struct {
 	// writes are the paths that were written, but for the private files of a call of
 	// the norca program.
 	writes []string
-	cmds   []string
 	// answer, when set, answers a command first. It runs without the lock.
 	answer func(cmd string) (out string, status uint32, ok bool)
-	conns  map[net.Conn]bool
-
-	listener net.Listener
 }
 
 type fakeFile struct {
@@ -63,88 +56,16 @@ var cliFileRe = regexp.MustCompile(`/cli-[0-9a-f]{16}\.(env|body)`)
 // startFakeNode starts a node at 127.0.0.<n>.
 func startFakeNode(t *testing.T, n int) *fakeNode {
 	t.Helper()
-	_, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	signer, err := ssh.NewSignerFromKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg := &ssh.ServerConfig{PasswordCallback: func(ssh.ConnMetadata, []byte) (*ssh.Permissions, error) { return nil, nil }}
-	cfg.AddHostKey(signer)
-	h := &fakeNode{host: fmt.Sprintf("127.0.0.%d", n), files: map[string]*fakeFile{}, conns: map[net.Conn]bool{}}
-	ln, err := net.Listen("tcp", h.host+":0")
-	if err != nil {
-		t.Skipf("this machine has no address %s: %v", h.host, err)
-	}
-	h.listener, h.port = ln, ln.Addr().(*net.TCPAddr).Port
-	t.Cleanup(func() { _ = ln.Close() })
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go h.serve(c, cfg)
-		}
-	}()
+	h := &fakeNode{files: map[string]*fakeFile{}}
+	h.Server = sshtest.Start(t, sshtest.Options{
+		Host: fmt.Sprintf("127.0.0.%d", n),
+		Exec: func(cmd string, _ []byte) (string, string, uint32) {
+			out, status := h.run(cmd)
+			return out, "", status
+		},
+		Files: &sftp.Handlers{FileGet: h, FilePut: h, FileCmd: h, FileList: h},
+	})
 	return h
-}
-
-func (h *fakeNode) serve(c net.Conn, cfg *ssh.ServerConfig) {
-	h.mu.Lock()
-	h.conns[c] = true
-	h.mu.Unlock()
-	defer func() {
-		_ = c.Close()
-		h.mu.Lock()
-		delete(h.conns, c)
-		h.mu.Unlock()
-	}()
-	_, chans, reqs, err := ssh.NewServerConn(c, cfg)
-	if err != nil {
-		return
-	}
-	go ssh.DiscardRequests(reqs)
-	for nc := range chans {
-		ch, chReqs, err := nc.Accept()
-		if err != nil {
-			continue
-		}
-		go h.session(ch, chReqs)
-	}
-}
-
-func (h *fakeNode) session(ch ssh.Channel, reqs <-chan *ssh.Request) {
-	defer ch.Close()
-	for req := range reqs {
-		switch req.Type {
-		case "exec":
-			var p struct{ Command string }
-			_ = ssh.Unmarshal(req.Payload, &p)
-			_ = req.Reply(true, nil)
-			out, status := h.run(p.Command)
-			_, _ = io.WriteString(ch, out)
-			_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{status}))
-			return
-		case "subsystem":
-			_ = req.Reply(true, nil)
-			srv := sftp.NewRequestServer(ch, sftp.Handlers{FileGet: h, FilePut: h, FileCmd: h, FileList: h})
-			_ = srv.Serve()
-			_ = srv.Close()
-			return
-		default:
-			_ = req.Reply(false, nil)
-		}
-	}
-}
-
-// connections counts the open connections.
-func (h *fakeNode) connections() int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return len(h.conns)
 }
 
 // shellWords are the words of a simple command.
@@ -185,7 +106,6 @@ func (h *fakeNode) run(line string) (string, uint32) {
 	cmd := strings.TrimSuffix(strings.TrimPrefix(line, "sh -c '"), "'")
 	cmd = strings.ReplaceAll(cmd, `'\''`, "'")
 	h.mu.Lock()
-	h.cmds = append(h.cmds, cmd)
 	answer := h.answer
 	h.mu.Unlock()
 	if answer != nil {
@@ -310,9 +230,6 @@ func (h *fakeNode) halt() {
 	defer h.mu.Unlock()
 	h.running = false
 }
-
-// stop makes the node one that nobody reaches.
-func (h *fakeNode) stop() { _ = h.listener.Close() }
 
 // Fileread implements sftp.FileReader.
 func (h *fakeNode) Fileread(r *sftp.Request) (io.ReaderAt, error) {
@@ -462,7 +379,7 @@ func newFakeCluster(t *testing.T, head string, clients int, extra map[string]str
 		}
 		h := startFakeNode(t, i+1)
 		c.nodes[name] = h
-		text += fmt.Sprintf("    - host: %s\n      hostname: %s\n      connection: {ssh_user: root, ssh_password: fake-login, ssh_port: %d}\n%s", h.host, name, h.port, extra[name])
+		text += fmt.Sprintf("    - host: %s\n      hostname: %s\n      connection: {ssh_user: root, ssh_password: fake-login, ssh_port: %d}\n%s", h.Host, name, h.Port, extra[name])
 	}
 	c.write("plan.yaml", text)
 	return c
@@ -557,9 +474,9 @@ func (c *fakeCluster) readPlan(args ...string) (code int, stdout, stderr string)
 			c.t.Errorf("%s was written: %q", name, h.writes)
 		}
 		h.mu.Unlock()
-		for end := time.Now().Add(5 * time.Second); h.connections() > 0; time.Sleep(5 * time.Millisecond) {
+		for end := time.Now().Add(5 * time.Second); h.Open() > 0; time.Sleep(5 * time.Millisecond) {
 			if time.Now().After(end) {
-				c.t.Errorf("%s has %d open connections", name, h.connections())
+				c.t.Errorf("%s has %d open connections", name, h.Open())
 				break
 			}
 		}

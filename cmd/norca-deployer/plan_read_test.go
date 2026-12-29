@@ -57,7 +57,7 @@ func changedPlan(t *testing.T) *fakeCluster {
 	c.changePlan("with a GPU", "with two GPUs")
 	c.changePlan("inventory:\n", "rigger:\n  gitops:\n    enabled: true\n    bindings:\n      - {name: shop, namespace: shop, forgejo: {url: \"https://git.example/shop.git\"}}\ninventory:\n")
 	c.nodes["c2"].edit(t, "/etc/sysctl.d/99-norca-production.conf", "vm.swappiness = 1\n", "vm.swappiness = 60\n")
-	c.nodes["c3"].stop()
+	c.nodes["c3"].Stop()
 	return c
 }
 
@@ -79,7 +79,7 @@ func TestPlan_Text(t *testing.T) {
 	const refused = "  c3   not reached: "
 	if i := strings.Index(got, refused); i >= 0 {
 		line, rest, _ := strings.Cut(got[i:], "\n")
-		if !strings.Contains(line, c.nodes["c3"].host) {
+		if !strings.Contains(line, c.nodes["c3"].Host) {
 			t.Errorf("the error of c3: %q", line)
 		}
 		got = got[:i] + refused + "...\n" + rest
@@ -181,7 +181,7 @@ func TestPlan_BeforeAndAfterApply(t *testing.T) {
 	got := afterHead(t, stdout)
 	for _, want := range []string{
 		"  c1   20 changes, the agent starts\n", "\n    + /etc/norca.d/norca.hcl\n", "\n    + /etc/norca.d/tls/client.pem   issued\n", "\n    * systemd unit\n",
-		"\nNew host keys, which an apply records:\n  " + c.nodes["s1"].host + ":",
+		"\nNew host keys, which an apply records:\n  " + c.nodes["s1"].Host + ":",
 		"\nMade by the first apply: the CA of the cluster, the gossip key\n",
 		"\n  ? node pools   not compared: ", "\n\nPlan: 2 nodes to change. The agents of 2 nodes start. 2 parts of the cluster were not compared.\n",
 	} {
@@ -225,7 +225,7 @@ func TestPlan_ExitCodes(t *testing.T) {
 		}, exitChanges, "c1   no change, but the agent restarts: an earlier apply left a restart open\n"},
 		{"an agent that does not run", func(_ *testing.T, c *fakeCluster) { c.nodes["c1"].halt() }, exitChanges, "c1   no change, but the agent starts, as it does not run\n"},
 		{"the cluster only", func(_ *testing.T, c *fakeCluster) { c.changePlan("with a GPU", "x") }, exitChanges, "Plan: no node to change. 1 change in the cluster."},
-		{"a client that is not reached", func(_ *testing.T, c *fakeCluster) { c.nodes["c1"].stop() }, exitChanges, "Plan: no node to change, 1 not reached."},
+		{"a client that is not reached", func(_ *testing.T, c *fakeCluster) { c.nodes["c1"].Stop() }, exitChanges, "Plan: no node to change, 1 not reached."},
 		{"a client that is not compared", func(_ *testing.T, c *fakeCluster) {
 			c.nodes["c1"].set(func(cmd string) (string, uint32, bool) { return "broken", 0, strings.Contains(cmd, "/etc/os-release") })
 		}, exitChanges, "Plan: no node to change, 1 not compared."},
@@ -235,7 +235,7 @@ func TestPlan_ExitCodes(t *testing.T) {
 		}, exitChanges, "Plan: no node to change. 2 parts of the cluster were not compared."},
 		{"a server that is not reached", func(t *testing.T, c *fakeCluster) {
 			c.nodes["c1"].edit(t, unitOf, "[Unit]", "[Unit]\n#")
-			c.nodes["s1"].stop()
+			c.nodes["s1"].Stop()
 		}, exitBlocked, "\nAn apply stops before its first change:\n  ! master node provisioning failed (nothing was changed): \n"},
 		{"another CA", func(t *testing.T, c *fakeCluster) {
 			const ca = "/etc/norca.d/tls/ca.pem"
