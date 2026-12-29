@@ -233,7 +233,7 @@ func (m *Metrics) writeNodes(w io.Writer) {
 		family(name, "gauge", help)
 		fmt.Fprintf(w, "norca_deployer_%s %d\n", name, n)
 	}
-	nodes("nodes_drifted", m.nodes.differ, "Installed nodes that differed from the plan at the last check.")
+	nodes("nodes_drifted", m.nodes.differ, "Installed nodes that differ from the plan. A node that the last check did not compare counts as before.")
 	nodes("nodes_not_compared", m.nodes.uncompared, "Installed nodes that the last check reached and could not compare to the end. The firewall rules of a node can need an address that only another node knows.")
 	nodes("nodes_unreachable", m.nodes.unreached, "Installed nodes that the last check did not reach.")
 	family("certificate_expiry_timestamp_seconds", "gauge", "When a certificate ends, in Unix seconds: of the CAs and clients on the machine of the daemon, and of each installed node.")

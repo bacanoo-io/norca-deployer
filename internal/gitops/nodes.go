@@ -136,17 +136,19 @@ func (w *nodeWatch) pass(ctx context.Context) {
 	w.learn(res.Nodes)
 	count := nodeCounts{all: len(res.Nodes)}
 	for i := range res.Nodes {
-		switch n := &res.Nodes[i]; {
+		n := &res.Nodes[i]
+		switch {
 		case n.Unknown != "" && n.NotReached:
 			count.unreached++
 		case n.Unknown != "":
 			count.uncompared++
-		case n.Digest != "":
+		}
+		if w.known[n.Name].digest != "" {
 			count.differ++
 		}
 	}
 	w.metrics.nodesChecked(count, w.certificateEnds(res.Certificates))
-	w.logger.Log(LogEntry{Trigger: triggerNodes, Phase: PhaseNodes, Details: nodesEntry(&res, count), DurationMs: took})
+	w.logger.Log(LogEntry{Trigger: triggerNodes, Phase: PhaseNodes, Details: w.entry(&res, count), DurationMs: took})
 	w.tell(res.Nodes, count)
 }
 
@@ -222,8 +224,9 @@ func (w *nodeWatch) certificateEnds(local map[string]time.Time) map[string]float
 	return res
 }
 
-// nodesEntry is the text of the entry of a check, on one line.
-func nodesEntry(res *NodeCheckResult, count nodeCounts) string {
+// entry is the text of the entry of a check, on one line. As in the event, a node differs
+// that did when it was compared the last time.
+func (w *nodeWatch) entry(res *NodeCheckResult, count nodeCounts) string {
 	var b strings.Builder
 	b.WriteString(countOf(count.all, "node") + " compared with the plan: ")
 	switch {
@@ -262,10 +265,11 @@ func nodesEntry(res *NodeCheckResult, count nodeCounts) string {
 		b.WriteString(andMore(count - named))
 	}
 	list(verb(count.differ, "Differs", "Differ"), count.differ, func(n *CheckedNode) string {
-		if n.Unknown != "" || n.Digest == "" {
+		k := w.known[n.Name]
+		if k.digest == "" {
 			return ""
 		}
-		shown, more := shownChanges(n.Changes)
+		shown, more := shownChanges(k.changes)
 		return strings.Join(shown, "; ") + andMore(more)
 	})
 	list("Not reached", count.unreached, func(n *CheckedNode) string {

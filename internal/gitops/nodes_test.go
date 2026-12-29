@@ -330,6 +330,38 @@ func TestNodeCheck_Gauges(t *testing.T) {
 	}
 }
 
+// A node that differs and is away then still differs, as far as anybody knows: the gauge and
+// the entry say so as the event does, or an alert would end without a repair.
+func TestNodeCheck_DiffersAndAway(t *testing.T) {
+	var nodes []CheckedNode
+	d, _ := nodeDaemon(func(context.Context) (NodeCheckResult, error) { return NodeCheckResult{Nodes: nodes}, nil })
+	for _, tt := range []struct {
+		nodes   []CheckedNode
+		drifted string
+		entry   string
+	}{
+		{[]CheckedNode{differs("a", "1"), same("b")}, "1",
+			"2 nodes compared with the plan: 1 differs. Differs: a (update /etc/norca.d/norca.hcl)"},
+		{[]CheckedNode{gone("a"), same("b")}, "1",
+			"2 nodes compared with the plan: 1 differs, 1 not reached. Differs: a (update /etc/norca.d/norca.hcl). Not reached: a (connection refused)"},
+		{[]CheckedNode{unread("a"), gone("b")}, "1",
+			"2 nodes compared with the plan: 1 differs, 1 not reached, 1 not compared. Differs: a (update /etc/norca.d/norca.hcl). " +
+				"Not reached: b (connection refused). Not compared: a (the probe of the node failed)"},
+		{[]CheckedNode{same("a"), gone("b")}, "0",
+			"2 nodes compared with the plan: none known to differ, 1 not reached. Not reached: b (connection refused)"},
+	} {
+		nodes = tt.nodes
+		d.nodes.pass(t.Context())
+		entries := d.logger.All()
+		if got := entries[len(entries)-1].Details; got != tt.entry {
+			t.Errorf("entry %s\nwant  %s", got, tt.entry)
+		}
+		if got := nodeLines(d)[2]; got != "norca_deployer_nodes_drifted "+tt.drifted {
+			t.Errorf("%s: %s", tt.entry, got)
+		}
+	}
+}
+
 // The certificates: one series for each installed node and each file here, never one that
 // was. A node that is not reached keeps its end.
 func TestNodeCheck_Certificates(t *testing.T) {
