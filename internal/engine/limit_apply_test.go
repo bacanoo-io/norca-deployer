@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -36,6 +37,11 @@ type limitedRun struct {
 
 func (c *readCluster) limitedApply(t *testing.T, set func(*Runner), limit ...string) *limitedRun {
 	t.Helper()
+	return c.limitedApplyUntil(t.Context(), t, set, limit...)
+}
+
+func (c *readCluster) limitedApplyUntil(ctx context.Context, t *testing.T, set func(*Runner), limit ...string) *limitedRun {
+	t.Helper()
 	res := &limitedRun{Runner: c.runner(), logs: map[string]*commandLog{}}
 	if len(limit) > 0 {
 		res.Selection = selected(t, c.plan, limit...)
@@ -55,7 +61,7 @@ func (c *readCluster) limitedApply(t *testing.T, set func(*Runner), limit ...str
 		res.logs[n.Host] = &commandLog{Connector: conn}
 		return res.logs[n.Host], nil
 	}
-	res.out = captureStdout(t, func() { res.err = res.Apply(t.Context()) })
+	res.out = captureStdout(t, func() { res.err = res.Apply(ctx) })
 	return res
 }
 
@@ -954,6 +960,61 @@ func TestApplyLimit_End(t *testing.T) {
 	}
 	if strings.Contains(out, "w21") || strings.Contains(out, "decommission of") {
 		t.Errorf("printed\n%s", out)
+	}
+}
+
+// An interrupt during the last restart: a limited run has no phase after it that could be left
+// out by that, and it still says what is left.
+func TestApplyLimit_Interrupted(t *testing.T) {
+	const post = "post-cluster"
+	for _, tt := range []struct {
+		name  string
+		limit []string
+		at    string // the host at whose restart the interrupt comes
+		fails bool   // and which does not start
+		want  []string
+		not   []string
+	}{
+		{name: "the only client", limit: []string{"c1"}, at: "10.0.0.4", want: []string{"interrupted, but all selected nodes are deployed: c1"}, not: []string{post, "failed"}},
+		{name: "the only server", limit: []string{"s1"}, at: "10.0.0.1", want: []string{"interrupted, but all selected nodes are deployed: s1"}, not: []string{post, "failed"}},
+		{name: "another client is left", limit: []string{"role=client"}, at: "10.0.0.4",
+			want: []string{"client node provisioning failed: interrupted before the next batch of clients"}, not: []string{post, "are deployed"}},
+		{name: "a client that fails", limit: []string{"c1"}, at: "10.0.0.4", fails: true,
+			want: []string{"client node provisioning failed: ", "exit status 1", "interrupted"}, not: []string{post, "are deployed"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := appliedThreeServers(t, threeServersPlan)
+			c.plan.Upgrade.MaxParallelClients = 1
+			for _, h := range c.hosts {
+				h.remove(agentConfig)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			answerFirst(c.hosts[tt.at], func(cmd string) (string, error, bool) {
+				if !strings.Contains(cmd, "systemctl restart norca |") {
+					return "", nil, false
+				}
+				cancel()
+				return "", errors.New("exit status 1"), tt.fails
+			})
+			run := c.limitedApplyUntil(ctx, t, nil, tt.limit...)
+			if !errors.Is(run.err, context.Canceled) {
+				t.Fatalf("err %v\n%s", run.err, run.out)
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(run.err.Error(), want) {
+					t.Errorf("err %v, want %q", run.err, want)
+				}
+			}
+			for _, not := range tt.not {
+				if strings.Contains(run.err.Error(), not) {
+					t.Errorf("err %v has %q", run.err, not)
+				}
+			}
+			if !strings.Contains(run.out, "Left out: ") || strings.Contains(run.out, "[SUCCESS]") {
+				t.Errorf("printed\n%s", run.out)
+			}
+		})
 	}
 }
 

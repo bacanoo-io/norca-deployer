@@ -409,12 +409,15 @@ func (r *Runner) Apply(ctx context.Context) error {
 	}
 	r.warnLibvirtVersions(all)
 
-	if err := stopBeforePostCluster(ctx, clientErr); err != nil {
-		return err
-	}
 	if r.Selection != nil {
 		r.endLimited(all, added)
+		if err := r.interruptedAtEnd(ctx, clientErr); err != nil {
+			return err
+		}
 	} else {
+		if err := stopBeforePostCluster(ctx, clientErr); err != nil {
+			return err
+		}
 		r.printf("==> [5/5] Post-Cluster phase (ACL, decommission, secrets, Rigger stack & GitOps)...\n")
 		if err := r.postClusterTasks(ctx, masters[0]); err != nil {
 			return postClusterFailed(err, clientErr)
@@ -558,6 +561,19 @@ func stopBeforePostCluster(ctx context.Context, clientErr error) error {
 		err = errors.Join(fmt.Errorf("client node provisioning failed: %w", clientErr), err)
 	}
 	return err
+}
+
+// interruptedAtEnd is stopBeforePostCluster of a limited run, which has nothing to do after its
+// nodes: an interrupt during the last restart leaves none of them out.
+func (r *Runner) interruptedAtEnd(ctx context.Context, clientErr error) error {
+	switch err := ctx.Err(); {
+	case err == nil || errors.Is(clientErr, err): // the failure of the clients says it already
+		return nil
+	case clientErr != nil:
+		return withClientFailure(fmt.Errorf("interrupted: %w", err), clientErr)
+	default:
+		return fmt.Errorf("interrupted, but all selected nodes are deployed: %s: %w", fewNames(r.Selection.Names), err)
+	}
 }
 
 // resolveArtifacts downloads (or reads) and verifies the Norca binary, the
