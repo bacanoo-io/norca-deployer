@@ -39,8 +39,9 @@ type Agent struct {
 	// unknown says that the agent also has a key of a type that nobody knows.
 	unknown bool
 	// hangsUp is not nil when the agent closes each connection without an answer, and it runs
-	// before that.
-	hangsUp func()
+	// before that. It is atomic, as a connection that nobody read from orders nothing between
+	// the test and the agent.
+	hangsUp atomic.Pointer[func()]
 	// delay is how long the agent takes for an answer.
 	delay time.Duration
 	// oneByOne says that a question waits until the one before it has its answer, which holds
@@ -85,8 +86,8 @@ func startAgent(t testing.TB, ln net.Listener, addr string, privateKeys []string
 
 // answer answers the questions of a connection.
 func (a *Agent) answer(c net.Conn) {
-	if a.hangsUp != nil {
-		a.hangsUp()
+	if before := a.hangsUp.Load(); before != nil {
+		(*before)()
 
 		return
 	}
@@ -154,7 +155,7 @@ func (a *Agent) work() (done func()) {
 
 // HangUp makes the agent close each connection without an answer, and run before ahead of that.
 // Call it before the first question.
-func (a *Agent) HangUp(before func()) { a.hangsUp = before }
+func (a *Agent) HangUp(before func()) { a.hangsUp.Store(&before) }
 
 // testAgent has the keys of an agent, and does what the methods of Agent say.
 type testAgent struct {
