@@ -185,3 +185,53 @@ func TestApply_NoRestartForAddress(t *testing.T) {
 		})
 	}
 }
+
+// Only the selected nodes of a limited run get the new address of a server.
+func TestApplyLimit_ServerMovedWarning(t *testing.T) {
+	c := appliedCardCluster(t, withoutVMs(cardPlanYAML))
+	hasCards(c.hosts["10.0.0.1"], "10.8.0.21 wg0")
+	const says = "the server s1 had the address 10.8.0.1 before and has 10.8.0.21 (wg0) now: only the selected nodes get the new address in their lists of the servers, " +
+		"and the others need an apply without --limit"
+	if _, notes, _ := c.limitedPreview(t, "s1"); !slices.Contains(notes.Warnings, says) {
+		t.Errorf("the plan warns %q, want %q", notes.Warnings, says)
+	}
+	run := c.limitedApply(t, nil, "s1")
+	if run.err != nil || strings.Count(run.out, "[WARN] "+says+"\n") != 1 || strings.Contains(run.out, "change on all nodes") {
+		t.Errorf("err = %v, want the line %q in\n%s", run.err, says, run.out)
+	}
+}
+
+// With default_deny the servers let nobody in from outside of cluster_cidrs. The address on a card
+// is known only when it was read, so nothing says that before a run.
+func TestApply_CardOutsideTheRanges(t *testing.T) {
+	const says = "firewall: with tuning.firewall.default_deny the servers refuse nodes whose address is in none of the cluster_cidrs: "
+	const how = ". Add the network of the addresses, or name another network card"
+	for _, tt := range []struct{ name, firewall, want string }{
+		{"two nodes", "cluster_cidrs: [10.8.0.0/30, 10.8.0.9], default_deny: true", "c1 (10.8.0.4), c2 (10.8.0.5)"},
+		{"one by its address", "cluster_cidrs: [10.8.0.0/30, 10.8.0.4], default_deny: true", "c2 (10.8.0.5)"},
+		{"all in the network", "cluster_cidrs: [10.8.0.0/24], default_deny: true", ""},
+		{"any address", "default_deny: true", ""},
+		{"everything is open", "cluster_cidrs: [10.8.0.0/30]", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// c3 has no card, and its address is the business of the plan.
+			c := cardCluster(t, "yaml", strings.Replace(withoutVMs(cardPlanYAML), "apply_firewall_rules: true", "apply_firewall_rules: true, firewall: {"+tt.firewall+"}", 1)+
+				"    - {host: 10.0.0.6, hostname: c3}\n")
+			r := c.runner()
+			if _, err := c.previewWith(t, r); err != nil {
+				t.Fatal(err)
+			}
+			warned := slices.DeleteFunc(slices.Clone(r.Notes().Warnings), func(w string) bool { return !strings.Contains(w, "cluster_cidrs") })
+			var want []string
+			if tt.want != "" {
+				want = []string{says + tt.want + how}
+			}
+			if !slices.Equal(warned, want) {
+				t.Errorf("the plan warns %q, want %q", warned, want)
+			}
+			if run := c.limitedApply(t, nil); run.err != nil || strings.Count(run.out, "[WARN] "+says) != len(want) {
+				t.Errorf("err = %v, want %d warnings\n%s", run.err, len(want), run.out)
+			}
+		})
+	}
+}

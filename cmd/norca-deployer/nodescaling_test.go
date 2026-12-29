@@ -95,6 +95,18 @@ func TestNodeScalingInstallScript_ServerOnCard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// With a key of network the script has host for the server then, and says so beside it.
+	byPrefix := filepath.Join(t.TempDir(), "plan.yaml")
+	if err := os.WriteFile(byPrefix, []byte(strings.Replace(strings.Replace(text, "      cluster_interface: wg0\n", "", 1),
+		"node_scaling:\n", "network: {interface_prefix: wg}\nnode_scaling:\n", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, stdout, stderr := execute(t, "node-scaling", "install-script", "-c", byPrefix, "--arch", "arm64"); code != exitOK ||
+		!strings.Contains(stdout, "10.0.0.1 s1") || strings.Contains(stdout, "[WARN] hosts") ||
+		!strings.Contains(stderr, "[WARN] hosts.servers: no apply has read the address of the server s1 on its network card wg*") {
+		t.Errorf("with a key of network: code=%d stderr=%q", code, stderr)
+	}
+
 	inst.Record(&plan.Inventory.Masters[0], config.RoleMaster, "v0.3.0", nil)
 	inst.Nodes["s1"].ClusterAddress = "10.8.0.1"
 	if err := store.SaveInstalled(inst); err != nil {

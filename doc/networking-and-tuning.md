@@ -72,7 +72,7 @@ Addresses in the cluster:
 - **The cards of a machine cannot be read,** for example because `ip` is missing: a server stops the run before its first change, and a client is left out with an error.
 - **A client does not answer:** the address of its last `apply` counts, from the [list of installed nodes](adding-and-removing-nodes.md#the-list-of-installed-nodes). Without one, the firewall rules for this client are left out, and the Rigger stack gets its `host`. The run warns about both.
 
-**The addresses of servers must stay the same.** All nodes have the addresses of all servers in their files. If a server has another address than before, `plan` and `apply` warn. The next `apply` writes the new address into these files, and all agents restart. Until then the other nodes look for the server at its old address. So give a server a fixed address on its card, and not one that DHCP can change.
+**The addresses of servers must stay the same.** All nodes have the addresses of all servers in their files. If a server has another address than before, `plan` and `apply` warn. The next `apply` writes the new address into these files, and all agents restart. Until then the other nodes look for the server at its old address. An `apply --limit` gives only the selected nodes the new address, and the warning says so. Run `apply` without `--limit` afterwards. So give a server a fixed address on its card, and not one that DHCP can change.
 
 If you have to change the addresses of servers, change them **one server at a time, with an `apply` after each**. That `apply` restarts the server with the new address first and waits until it votes again (see [Server restarts](how-apply-works.md#3-server-restarts)). If the addresses of most servers changed together, the cluster has no leader, and `apply` stops before it restarts a server. It names the servers and their old addresses. Then:
 
@@ -85,7 +85,9 @@ If you have to change the addresses of servers, change them **one server at a ti
 - If the agent started by itself since then, for example with its machine, it has the new address already. The next `apply` does not know that and restarts it once more.
 - If the list has no such address, for example because an older version of the deployer wrote it, nothing restarts for the address. The next `apply` writes it into the list.
 
-The machines of the [node scaling operator](node-scaling-machines.md) are not in the inventory. They use the keys of `network` and not `cluster_interface`.
+The machines of the [node scaling operator](node-scaling-machines.md) are not in the inventory. They use the keys of `network` and not `cluster_interface`. With `hosts.servers`, their install script has the addresses of the servers from the last `apply`. If no `apply` on this machine has read the address of a server, `node-scaling install-script` stops for `cluster_interface`. For the keys of `network` it writes the `host` of the server and warns on stderr.
+
+**The firewall can shut a node out.** With `tuning.firewall.default_deny` the servers accept other nodes only from `cluster_cidrs`. If the address that `apply` or `plan` finds on a network card is in none of these ranges, both name the node and its address in a warning. The run goes on. So look at `plan` before the first `apply`.
 
 > [!NOTE]
 > **A plan with `network.interface_prefix`, `interface_suffix` or `network.vpn` changes with this version.** Before, only the agent itself took the address of the card, and the other places took `cluster_address` or `host`. Now all of them take the same one. `cluster_address` counts more than these keys, also for the agent. The template in the file of the agent is another one too, so the agents restart once at the next `apply`. Look at `norca-deployer plan` first. If it shows an address that you do not want, set `cluster_address`.

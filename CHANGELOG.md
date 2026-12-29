@@ -91,7 +91,8 @@ GitHub release.
   card (`address`, `address_from` and `address_before` in JSON) and says when it is another one than before. An
   agent reads its card only when it starts, so `apply` restarts the agent of a node whose card has another address
   since then. A server with another address restarts before the other servers, and the next one waits until it votes
-  again. If the addresses of most servers change together, the run stops and says how to go back. `plan --offline` and
+  again. If the addresses of most servers change together, the run stops and says how to go back. A warning names the
+  nodes whose address on a card is in none of the `cluster_cidrs` when `default_deny` is on. `plan --offline` and
   `validate -o json` say `wg0, read at apply`. See
   [The address of a node](doc/networking-and-tuning.md#the-address-of-a-node).
 - `client_settings.driver_options` (also in `client_defaults` and `node_scaling.client`): what jobs may ask of the

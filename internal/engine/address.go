@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"slices"
 	"strings"
@@ -51,7 +52,7 @@ func readCards(conn connector.Connector, windows bool) ([]cardAddress, error) {
 	if err != nil {
 		err = fmt.Errorf("the addresses of its network cards cannot be read: %w", err)
 		if out = strings.TrimSpace(out); out != "" {
-			err = fmt.Errorf("%w (output: %s)", err, out)
+			err = fmt.Errorf("%w (output: %s)", err, printable(cut(out, maxText), ""))
 		}
 		return nil, err
 	}
@@ -60,7 +61,8 @@ func readCards(conn connector.Connector, windows bool) ([]cardAddress, error) {
 
 // parseCards reads the output of `ip -o addr show`. Each line has the number of the card, its
 // name, the family and the address: "7: eth0@if5    inet 172.17.0.2/16 ...". The address of a
-// tunnel to one machine has no network: "inet 10.8.0.6 peer 10.8.0.5/32".
+// tunnel to one machine has no network: "inet 10.8.0.6 peer 10.8.0.5/32". ip writes no zone, and
+// the text of one can be anything.
 func parseCards(out string) []cardAddress {
 	var res []cardAddress
 	for line := range strings.Lines(out) {
@@ -70,7 +72,7 @@ func parseCards(out string) []cardAddress {
 		}
 		name, _, _ := strings.Cut(strings.TrimSuffix(f[1], ":"), "@")
 		text, _, _ := strings.Cut(f[3], "/")
-		if addr, err := netip.ParseAddr(text); err == nil {
+		if addr, err := netip.ParseAddr(text); err == nil && addr.Zone() == "" {
 			res = append(res, cardAddress{name, addr.Unmap()})
 		}
 	}
@@ -92,17 +94,31 @@ func parseWindowsCards(out string) []cardAddress {
 	return res
 }
 
+// isMachine says whether an address is the IPv4 address of one machine. The others mean none, all of
+// them, a group, or the machine itself. The text comes from another machine, and the address goes
+// into the files of all nodes.
+func isMachine(a netip.Addr) bool {
+	return a.Is4() && !a.IsUnspecified() && !a.IsLoopback() && !a.IsMulticast() && a != netip.AddrFrom4([4]byte{255, 255, 255, 255})
+}
+
 // addressOf is the address that the template of the agent takes for a card
 // (discovery.cardTemplate): the first one of a card with this name that other machines can use, ""
 // when there is none.
 func addressOf(card config.Card, have []cardAddress) string {
 	for _, a := range have {
-		if card.Matches(a.card) && !a.addr.IsLoopback() && !a.addr.IsLinkLocalUnicast() {
+		if card.Matches(a.card) && isMachine(a.addr) && !a.addr.IsLinkLocalUnicast() {
 			return a.addr.String()
 		}
 	}
 	return ""
 }
+
+// How many cards of a machine an error names, and how many addresses of each. A card for the
+// services of containers can have hundreds.
+const (
+	shownCards     = 10
+	shownAddresses = 3
+)
 
 // noAddress says what a machine has in place of the address that addressOf did not find.
 func noAddress(card config.Card, have []cardAddress) string {
@@ -120,12 +136,12 @@ func noAddress(card config.Card, have []cardAddress) string {
 		}
 	}
 	if len(useless) > 0 {
-		return fmt.Sprintf("its network card %s has only %s, which other machines cannot use", card, strings.Join(useless, ", "))
+		return fmt.Sprintf("its network card %s has only %s, which other machines cannot use", card, few(useless, shownAddresses))
 	}
 	for i, name := range names {
-		names[i] = fmt.Sprintf("%s (%s)", name, strings.Join(addrs[name], ", "))
+		names[i] = fmt.Sprintf("%s (%s)", printable(name, ""), few(addrs[name], shownAddresses))
 	}
-	return fmt.Sprintf("it has no network card %s with an IPv4 address. It has %s", card, cmp.Or(strings.Join(names, ", "), "no other one either"))
+	return fmt.Sprintf("it has no network card %s with an IPv4 address. It has %s", card, cmp.Or(few(names, shownCards), "no other one either"))
 }
 
 // foundAddresses is what a run knows of the addresses of the nodes whose plan names a card, by
@@ -190,6 +206,7 @@ func (r *Runner) resolveAddresses(masters, all []*target) error {
 	}
 	r.warnNoRule(all)
 	r.warnMovedServers()
+	r.warnOutsideRanges()
 	var err error
 	if unread != nil {
 		err = r.unreadServers(collect(unread))
@@ -433,9 +450,40 @@ func (r *Runner) warnMovedServers() {
 		n := &r.plan.Inventory.Masters[i]
 		card, ok := r.plan.AddressCard(n)
 		if before, changed := r.addressChanged(n); ok && changed && n.FoundAddress != "" && r.firstWarning("moved\x00"+config.NodeKey(n)) {
-			r.printf("    [WARN] the server %s had the address %s before and has %s (%s) now: "+
-				"the lists of the servers change on all nodes, and their agents restart\n", config.NodeKey(n), before, n.FoundAddress, card)
+			what := "the lists of the servers change on all nodes, and their agents restart"
+			if r.Selection != nil {
+				what = "only the selected nodes get the new address in their lists of the servers, and the others need an apply without --limit"
+			}
+			r.printf("    [WARN] the server %s had the address %s before and has %s (%s) now: %s\n", config.NodeKey(n), before, n.FoundAddress, card, what)
 		}
+	}
+}
+
+// warnOutsideRanges names the nodes that the firewall of the servers would shut out. The address
+// on a card is no part of the plan, so nobody sees that in it.
+func (r *Runner) warnOutsideRanges() {
+	fw := r.plan.Tuning.Firewall
+	if fw == nil || !fw.DefaultDeny || len(fw.ClusterCIDRs) == 0 {
+		return
+	}
+	inside := func(addr netip.Addr) bool {
+		return slices.ContainsFunc(fw.ClusterCIDRs, func(c string) bool {
+			network, err := netip.ParsePrefix(c)
+			if one, errOne := netip.ParseAddr(c); errOne == nil {
+				return one.Unmap() == addr
+			}
+			return err == nil && network.Contains(addr)
+		})
+	}
+	var outside []string
+	for _, n := range planNodes(r.plan) {
+		if addr, err := netip.ParseAddr(n.FoundAddress); err == nil && !inside(addr) {
+			outside = append(outside, fmt.Sprintf("%s (%s)", config.NodeKey(n.NodeConfig), addr))
+		}
+	}
+	if len(outside) > 0 && r.firstWarning("outside\x00"+strings.Join(outside, ",")) {
+		r.printf("    [WARN] firewall: with tuning.firewall.default_deny the servers refuse nodes whose address is in none of the cluster_cidrs: %s. "+
+			"Add the network of the addresses, or name another network card\n", fewNames(outside))
 	}
 }
 
@@ -467,8 +515,9 @@ func (r *Runner) ruleHasAddress(t *target) bool {
 }
 
 // LoadAddresses gives the servers of a plan the addresses of the list of installed nodes, for a
-// command that connects to no node and writes their names (hosts.servers).
-func LoadAddresses(plan *config.DeploymentPlan, vault *crypto.Vault) error {
+// command that connects to no node and writes their names (hosts.servers). A server whose address
+// nobody read has host there, as in an apply that does not find the card, and warn gets a line.
+func LoadAddresses(plan *config.DeploymentPlan, vault *crypto.Vault, warn io.Writer) error {
 	if plan.Hosts == nil || !plan.Hosts.Servers {
 		return nil
 	}
@@ -485,9 +534,14 @@ func LoadAddresses(plan *config.DeploymentPlan, vault *crypto.Vault) error {
 		if e := inst.Nodes[config.NodeKey(n)]; e != nil {
 			n.FoundAddress = cardAddressBefore(e)
 		}
-		if n.FoundAddress == "" && stopsWithoutCard(plan, n, true, card) {
+		switch {
+		case n.FoundAddress != "":
+		case stopsWithoutCard(plan, n, true, card):
 			return fmt.Errorf("hosts.servers: the address of the server %s is on its network card %s, and no apply has read it on this machine: "+
 				"run apply first, or set cluster_address", config.NodeKey(n), card)
+		default:
+			fmt.Fprintf(warn, "[WARN] hosts.servers: no apply has read the address of the server %s on its network card %s on this machine, "+
+				"so its name gets the address %s of host. Run apply first, or set cluster_address\n", config.NodeKey(n), card, n.Host)
 		}
 	}
 	return nil

@@ -46,7 +46,7 @@ func newNodeScalingCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := engine.LoadAddresses(plan, vault); err != nil {
+			if err := engine.LoadAddresses(plan, vault, cmd.ErrOrStderr()); err != nil {
 				return err
 			}
 			res := artifacts.NewResolver(plan, state.OpenReadOnly(plan, vault).CacheDir())

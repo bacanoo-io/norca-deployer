@@ -1017,10 +1017,12 @@ func (r *Runner) migrationAddress(t *target) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("node [%s]: libvirt migration interface %s: %w (nothing was changed)", n.Host, iface, err)
 		}
-		if len(have) == 0 {
+		// A link-local one stays possible: two VM hosts can have a cable of their own.
+		i := slices.IndexFunc(have, isMachine)
+		if i < 0 {
 			return "", fmt.Errorf("node [%s]: libvirt migration interface %s has no IPv4 address (nothing was changed)", n.Host, iface)
 		}
-		return have[0].String(), nil
+		return have[i].String(), nil
 	}
 	addr, _, err := r.plannedMigrationAddress(n)
 	if err != nil {

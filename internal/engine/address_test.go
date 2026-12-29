@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -59,6 +60,8 @@ func TestReadCards(t *testing.T) {
 			want: "tun0 10.8.0.6"},
 		{name: "a dot and a colon in the name", out: "4: eth0.100    inet 10.8.0.6/24 scope global eth0.100\n5: br:1    inet 10.9.0.6/24 scope global br:1\n",
 			want: "eth0.100 10.8.0.6, br:1 10.9.0.6"},
+		{name: "a zone, which can have any text", out: "4: wg0    inet6 fe80::1%x'y/64 scope link\n4: wg0    inet6 2001:db8::4/64 scope global\n",
+			want: "wg0 2001:db8::4"},
 		{name: "no address", out: ""},
 		{name: "other lines", out: "sudo: unable to resolve host s1\n\n4: eth1    inet x/24\n"},
 		{name: "Windows", windows: true, out: win("127.0.0.1", "Loopback Pseudo-Interface 1") + win("10.0.0.9", "Ethernet 2") + win("10.8.0.9", "Netzwerk äöü €") + "\r\n",
@@ -95,6 +98,15 @@ func TestReadCards_Fails(t *testing.T) {
 	if _, err := readCards(conn, false); err == nil || err.Error() != want {
 		t.Errorf("error %v, want %s", err, want)
 	}
+
+	// The output of another machine can have anything, and a lot of it.
+	conn.Handler = func(string) (string, error, bool) {
+		return "\x1b[2Jbad\nline " + strings.Repeat("x", 5000), errors.New("exit status 1"), true
+	}
+	_, err := readCards(conn, false)
+	if err == nil || len(err.Error()) > 500 || !strings.Contains(err.Error(), `(output: \x1b[2Jbad\x0aline xxx`) || !strings.Contains(err.Error(), "more characters)") {
+		t.Errorf("error %v", err)
+	}
 }
 
 // The deployer takes the address that the template of the agent takes (discovery.cardTemplate).
@@ -116,12 +128,47 @@ func TestCardAddress(t *testing.T) {
 		{"a prefix, and the first card has only a link-local one", config.Card{Prefix: "wg"}, "wg1 169.254.3.4, wg2 10.8.0.3", "10.8.0.3"},
 		{"a suffix without the loopback", config.Card{Suffix: "0"}, "l0 127.0.0.1, wg0 10.8.0.3", "10.8.0.3"},
 		{"no card", wg0, "", ""},
+		{"the address of no machine", wg0, "wg0 0.0.0.0, wg0 10.8.0.2", "10.8.0.2"},
+		{"the address of all machines", wg0, "wg0 255.255.255.255, wg0 10.8.0.2", "10.8.0.2"},
+		{"the address of a group", wg0, "wg0 224.0.0.1, wg0 10.8.0.2", "10.8.0.2"},
+		{"IPv6 first", wg0, "wg0 2001:db8::2, wg0 10.8.0.2", "10.8.0.2"},
+		{"only IPv6", wg0, "wg0 2001:db8::2", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := addressOf(tt.card, cardsOf(t, tt.have)); got != tt.want {
 				t.Errorf("got %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// The message about a card that is not there has some of the others, and no text that a terminal
+// acts on.
+func TestNoAddress_ManyCards(t *testing.T) {
+	addr := func(i int) netip.Addr { return netip.AddrFrom4([4]byte{10, 1, byte(i / 256), byte(i)}) }
+	var have []cardAddress
+	for i := range 300 {
+		have = append(have, cardAddress{"kube-ipvs0", addr(i)})
+	}
+	for i := range 40 {
+		have = append(have, cardAddress{fmt.Sprintf("veth%d", i), addr(1000 + i)})
+	}
+	const want = "it has no network card wg0 with an IPv4 address. It has kube-ipvs0 (10.1.0.0, 10.1.0.1, 10.1.0.2 and 297 more), " +
+		"veth0 (10.1.3.232), veth1 (10.1.3.233), veth2 (10.1.3.234), veth3 (10.1.3.235), veth4 (10.1.3.236), veth5 (10.1.3.237), " +
+		"veth6 (10.1.3.238), veth7 (10.1.3.239), veth8 (10.1.3.240) and 31 more"
+	if got := noAddress(config.Card{Name: "wg0"}, have); got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+	have = []cardAddress{{"x\x1b[2J\n", addr(1)}}
+	if got, want := noAddress(config.Card{Name: "wg0"}, have), `It has x\x1b[2J\x0a (10.1.0.1)`; !strings.HasSuffix(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	have = nil
+	for i := range 40 {
+		have = append(have, cardAddress{"wg0", netip.AddrFrom4([4]byte{169, 254, 0, byte(i)})})
+	}
+	if got, want := noAddress(config.Card{Name: "wg0"}, have), "has only 169.254.0.0, 169.254.0.1, 169.254.0.2 and 37 more, which other machines cannot use"; !strings.HasSuffix(got, want) {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 
@@ -1000,6 +1047,7 @@ func TestCheckInventory_AddressOfCard(t *testing.T) {
 // The command node-scaling install-script connects to nothing. It has the servers from the list.
 func TestLoadAddresses(t *testing.T) {
 	c := appliedCardCluster(t, cardPlanYAML)
+	var warned strings.Builder
 	fresh := func(change func(*config.DeploymentPlan)) (string, error) {
 		plan := *c.plan
 		plan.Inventory.Masters = slices.Clone(plan.Inventory.Masters)
@@ -1009,11 +1057,12 @@ func TestLoadAddresses(t *testing.T) {
 		if change != nil {
 			change(&plan)
 		}
-		err := LoadAddresses(&plan, nil)
+		warned.Reset()
+		err := LoadAddresses(&plan, nil, &warned)
 		return strings.Join(plan.HostsLines(), ", "), err
 	}
-	if got, err := fresh(nil); err != nil || got != "10.8.0.1 s1, 10.8.0.2 s2" {
-		t.Errorf("the lines %q, %v", got, err)
+	if got, err := fresh(nil); err != nil || got != "10.8.0.1 s1, 10.8.0.2 s2" || warned.Len() > 0 {
+		t.Errorf("the lines %q, %v, and it warns %q", got, err, warned.String())
 	}
 	c.changeList(t, func(nodes map[string]*state.InstalledNode) { delete(nodes, "s2") })
 	const want = "hosts.servers: the address of the server s2 is on its network card wg0, and no apply has read it on this machine: run apply first, or set cluster_address"
@@ -1030,6 +1079,12 @@ func TestLoadAddresses(t *testing.T) {
 	} {
 		if _, err := fresh(change); err != nil {
 			t.Errorf("%s: %v", name, err)
+		}
+		// The one with a card gets host, as an apply does. Nobody sees that in the script.
+		const says = "[WARN] hosts.servers: no apply has read the address of the server s2 on its network card wg* on this machine, " +
+			"so its name gets the address 10.0.0.2 of host. Run apply first, or set cluster_address\n"
+		if got := warned.String(); got != map[bool]string{true: says}[name == "a card of network"] {
+			t.Errorf("%s: it warns %q", name, got)
 		}
 	}
 }
