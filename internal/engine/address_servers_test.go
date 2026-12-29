@@ -87,9 +87,9 @@ func fastPolls(t *testing.T) {
 // returns gives the time back.
 func noPatience(t *testing.T, c *readCluster) (patience func()) {
 	t.Helper()
-	moved, health := movedTimeout, c.plan.Upgrade.HealthTimeout
-	patience = func() { movedTimeout, c.plan.Upgrade.HealthTimeout = moved, health }
-	movedTimeout, c.plan.Upgrade.HealthTimeout = 0, 0
+	vote, moved, health := voteTimeout, movedTimeout, c.plan.Upgrade.HealthTimeout
+	patience = func() { voteTimeout, movedTimeout, c.plan.Upgrade.HealthTimeout = vote, moved, health }
+	voteTimeout, movedTimeout, c.plan.Upgrade.HealthTimeout = 0, 0, 0
 	t.Cleanup(patience)
 	return patience
 }

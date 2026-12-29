@@ -172,7 +172,7 @@ func (r *Runner) restartServer(t *target) (addressChange, error) {
 }
 
 // waitJoined waits after the start of the agent of a server until it is healthy and has its vote.
-func (r *Runner) waitJoined(t *target, masters []*target, change addressChange, expectPeers int) error {
+func (r *Runner) waitJoined(t *target, masters []*target, change addressChange, unsure map[*target]bool, expectPeers int) error {
 	if !change.changed {
 		return r.waitHealthy(t, expectPeers)
 	}
@@ -180,7 +180,7 @@ func (r *Runner) waitJoined(t *target, masters []*target, change addressChange, 
 	if err := r.waitHealthyAtLeast(movedTimeout, t, expectPeers); err != nil {
 		return err
 	}
-	return r.waitVote(t, masters, change, expectPeers)
+	return r.waitVote(t, masters, change, unsure, expectPeers)
 }
 
 // voteAddress is the address with which a server has to be a voter before another one may stop, ""
@@ -199,7 +199,7 @@ func voteAddress(t *target, masters []*target) string {
 // waitVote waits until a server that came back with another address votes again. The other voters are
 // fewer until then, and the stop of the next one could cost the quorum, although all are healthy.
 // The server is not done before (restartDone), so that the next apply begins with it again.
-func (r *Runner) waitVote(t *target, masters []*target, change addressChange, expectPeers int) error {
+func (r *Runner) waitVote(t *target, masters []*target, change addressChange, unsure map[*target]bool, expectPeers int) error {
 	addr := voteAddress(t, masters)
 	if addr == "" {
 		return nil
@@ -265,5 +265,6 @@ func (r *Runner) waitVote(t *target, masters []*target, change addressChange, ex
 	if err := sleep(r.abortCtx(), voteUnread); err != nil {
 		return fmt.Errorf("server [%s]: waiting for its vote aborted: %w", t.node.Host, err)
 	}
+	clear(unsure) // the others had that time too
 	return r.waitHealthy(t, expectPeers)
 }

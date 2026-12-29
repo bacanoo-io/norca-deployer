@@ -4,10 +4,260 @@
 package engine
 
 import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/state"
 )
+
+const notRestartedYet = "] not restarted yet: "
+
+// standbyPlan are three voters and the standby s4.
+var standbyPlan = strings.Replace(serversPlan(4), "hostname: s4,", "hostname: s4, server_settings: {role: standby},", 1)
+
+// voteOfServer2 leaves s2 with another address and without a vote, as an apply that stopped there.
+// patience gives the next run its time, in which autopilot gives the vote.
+func voteOfServer2(t *testing.T, plan string) (c *readCluster, f *raftServers, patience func()) {
+	t.Helper()
+	c, f = appliedRaftServers(t, plan)
+	f.move("10.0.0.2", "10.8.0.72")
+	votes := f.votes
+	f.votes = func(*raftEntry) bool { return false }
+	time := noPatience(t, c)
+	if run := c.limitedApply(t, nil); run.err == nil || !strings.Contains(run.err.Error(), "server [10.0.0.2] is healthy, but not a voter again") {
+		t.Fatalf("err = %v", run.err)
+	}
+	f.events = nil
+	return c, f, func() {
+		time()
+		f.votes, f.entry("10.0.0.2").asked = votes, 0
+	}
+}
+
+// A run that leaves out the server without a vote does not stop another voter before that one votes.
+func TestApplyLimit_OtherServerHasNoVote(t *testing.T) {
+	c, f, patience := voteOfServer2(t, serversPlan(3))
+	run := c.limitedApply(t, nil, "s1")
+	const want = "server [10.0.0.1]: not enough voters without it after 0s: only 1 of the 2 voters of Raft would be left. Not among them: s2 (it has no vote).\n" +
+		"  Its restart could cost the cluster its leader. See `norca operator autopilot health`, and apply again when all of them vote " +
+		"(rolling restart stopped; the remaining servers were not restarted)"
+	if run.err == nil || run.err.Error() != want {
+		t.Errorf("err = %v\nwant  %s", run.err, want)
+	}
+	if len(f.events) != 0 {
+		t.Errorf("events %q", f.events)
+	}
+	patience()
+	run = c.limitedApply(t, nil, "s1")
+	f.restartsOnly(t, run, "10.0.0.1")
+	const says = "    [10.0.0.1] not restarted yet: only 1 of the 2 voters of Raft would be left. Not among them: s2 (it has no vote)\n"
+	if strings.Count(run.out, says) != 1 {
+		t.Errorf("want one line %q in\n%s", says, run.out)
+	}
+	c.hosts["10.0.0.3"].remove(agentConfig)
+	run = c.limitedApply(t, nil, "s3")
+	f.restartsOnly(t, run, "10.0.0.3")
+	if strings.Contains(run.out, notRestartedYet) {
+		t.Errorf("it waits, although all servers vote:\n%s", run.out)
+	}
+}
+
+// health_timeout can be shorter than autopilot needs for a vote.
+func TestApplyLimit_VoteGetsTime(t *testing.T) {
+	c, f, patience := voteOfServer2(t, serversPlan(3))
+	patience()
+	c.plan.Upgrade.HealthTimeout = 0
+	f.restartsOnly(t, c.limitedApply(t, nil, "s1"), "10.0.0.1")
+}
+
+// The machines of two servers started again with new addresses. The one votes again, and the
+// other one does not yet.
+func TestApply_MovedServersStartedAgain(t *testing.T) {
+	c, f := appliedRaftServers(t, serversPlan(3))
+	f.startedAgain("10.0.0.2", "10.8.0.72")
+	f.startedAgain("10.0.0.3", "10.8.0.73")
+	f.entry("10.0.0.3").voter = false
+	run := c.limitedApply(t, nil)
+	f.restartsOnly(t, run, "10.0.0.2", "10.0.0.3", "10.0.0.1")
+	if !strings.Contains(run.out, "[10.0.0.2"+notRestartedYet) {
+		t.Errorf("it does not wait for the vote of s3:\n%s", run.out)
+	}
+}
+
+// startedAgain says that the machine of a server started again after its card got another address.
+func (f *raftServers) startedAgain(host, addr string) {
+	f.move(host, addr)
+	f.agents[host], f.entry(host).addr = addr, addr
+}
+
+// The first plan with network cards stops at the second server, which gets no vote in time. The
+// same command again begins with that server, although each one has a reason to restart.
+func TestApply_FirstCardsAgain(t *testing.T) {
+	c, f := firstCards(t, serversPlan(3))
+	votes := f.votes
+	f.votes = func(e *raftEntry) bool { return e.host == "10.0.0.1" && votes(e) }
+	moved := movedTimeout
+	t.Cleanup(func() { movedTimeout = moved })
+	force := func(r *Runner) { r.ForceRestart = true }
+	answerFirst(c.hosts["10.0.0.2"], func(cmd string) (string, error, bool) {
+		if strings.Contains(cmd, "systemctl restart norca") {
+			movedTimeout, c.plan.Upgrade.HealthTimeout = 0, 0 // s1 had its time
+		}
+		return "", nil, false
+	})
+	run := c.limitedApply(t, force)
+	if run.err == nil || !strings.Contains(run.err.Error(), "server [10.0.0.2] is healthy, but not a voter again") {
+		t.Fatalf("err = %v", run.err)
+	}
+	f.restartsOnly(t, &limitedRun{}, "10.0.0.1", "10.0.0.2")
+	f.votes, f.entry("10.0.0.2").asked = votes, 0
+	answerFirst(c.hosts["10.0.0.2"], func(string) (string, error, bool) {
+		movedTimeout, c.plan.Upgrade.HealthTimeout = moved, 60
+		return "", nil, false
+	})
+	f.restartsOnly(t, c.limitedApply(t, force), "10.0.0.2", "10.0.0.3", "10.0.0.1")
+}
+
+// Two servers have new addresses, and both machines started again. The agent of s3 is broken, and s2
+// misses the leader for one question, so both count as lost. But s2 votes, and with it the
+// cluster would lose its leader.
+func TestApply_ServerCountsAsLostAndVotes(t *testing.T) {
+	c, f := appliedRaftServers(t, serversPlan(3))
+	f.startedAgain("10.0.0.2", "10.8.0.72")
+	f.move("10.0.0.3", "10.8.0.73")
+	f.starting["10.0.0.2"] = 1
+	noPatience(t, c)
+	run := c.limitedApply(t, nil)
+	const want = "server [10.0.0.2]: not enough voters without it after 0s: only 1 of the 3 voters of Raft would be left. Not among them: s3 (the others do not reach it).\n"
+	if run.err == nil || !strings.HasPrefix(run.err.Error(), want) || len(f.events) != 0 {
+		t.Errorf("err = %v\nwant  %s\nevents %q", run.err, want, f.events)
+	}
+}
+
+// Autopilot gave the vote of a stopped server to a standby. That one moves, and nobody waits for its
+// vote. The stopped server is back and has no vote yet, so the next voter waits.
+func TestApply_PromotedStandbyMoved(t *testing.T) {
+	c, f := appliedRaftServers(t, standbyPlan)
+	stopAgent(c.hosts["10.0.0.3"])
+	f.entry("10.0.0.4").voter = true
+	f.entries = slices.DeleteFunc(f.entries, func(e *raftEntry) bool { return e.host == "10.0.0.3" })
+	votes := f.votes
+	f.votes = func(e *raftEntry) bool { return e.host == "10.0.0.3" && votes(e) }
+	f.move("10.0.0.4", "10.8.0.74")
+	run := c.limitedApply(t, nil)
+	f.restartsOnly(t, run, "10.0.0.3", "10.0.0.4", "10.0.0.1", "10.0.0.2")
+	if !strings.Contains(run.out, notRestartedYet) {
+		t.Errorf("nothing waits for the vote of s3:\n%s", run.out)
+	}
+}
+
+// A running server that answers nothing is repaired: the others are asked for the votes.
+func TestApplyLimit_BrokenServerRestarts(t *testing.T) {
+	c, f := appliedRaftServers(t, serversPlan(3))
+	c.hosts["10.0.0.2"].remove(agentConfig)
+	broken := true
+	answerFirst(c.hosts["10.0.0.2"], func(cmd string) (string, error, bool) {
+		broken = broken && !strings.Contains(cmd, "systemctl restart norca")
+		return "connection refused", errors.New("exit status 1"), broken && strings.Contains(cmd, "'operator' 'api'")
+	})
+	f.restartsOnly(t, c.limitedApply(t, nil, "s2"), "10.0.0.2")
+}
+
+// An interrupt while a run waits for the votes stops it before the next restart.
+func TestApplyLimit_InterruptedBeforeVotes(t *testing.T) {
+	c, f, patience := voteOfServer2(t, serversPlan(3))
+	patience()
+	ctx, cancel := context.WithCancel(t.Context())
+	votes := f.votes
+	f.votes = func(e *raftEntry) bool {
+		if votes(e) {
+			cancel()
+		}
+		return votes(e)
+	}
+	run := c.limitedApplyUntil(ctx, t, nil, "s1")
+	if !errors.Is(run.err, context.Canceled) || len(f.events) != 0 {
+		t.Errorf("err = %v, events %q\n%s", run.err, f.events, run.out)
+	}
+}
+
+// Nobody can read the votes without a management token. A server that can have lost its vote before
+// the run gets the time of autopilot before the first restart.
+func TestApply_VotesUnreadBeforeFirstRestart(t *testing.T) {
+	aclPlan := strings.Replace(standbyPlan, "tls_enabled: true", "tls_enabled: true, acl: {enabled: true}", 1)
+	marked := func(c *readCluster, host string) {
+		c.hosts[host].files["/var/lib/norca-deployer/restart-pending"] = nil
+	}
+	for _, tt := range []struct {
+		name   string
+		change func(c *readCluster, f *raftServers)
+		limit  []string
+		order  []string
+		who    string // of the warning, "" for none
+	}{
+		{"a restart that is open, left out", func(c *readCluster, f *raftServers) {
+			marked(c, "10.0.0.2")
+			f.noVote("10.0.0.2")
+		}, []string{"s1", "s3"}, []string{"10.0.0.1", "10.0.0.3"}, "s2"},
+		{"a restart that is open", func(c *readCluster, f *raftServers) {
+			marked(c, "10.0.0.2")
+			f.noVote("10.0.0.2")
+		}, nil, []string{"10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4"}, "s2"},
+		{"started again with another address", func(_ *readCluster, f *raftServers) {
+			f.startedAgain("10.0.0.2", "10.8.0.72")
+			f.startedAgain("10.0.0.3", "10.8.0.73")
+			f.noVote("10.0.0.3")
+		}, nil, []string{"10.0.0.2", "10.0.0.3", "10.0.0.1", "10.0.0.4"}, "s3"},
+		{"started by this run", func(c *readCluster, f *raftServers) {
+			stopAgent(c.hosts["10.0.0.3"])
+			f.noVote("10.0.0.3")
+		}, nil, []string{"10.0.0.3", "10.0.0.1", "10.0.0.2", "10.0.0.4"}, "s3"},
+		{"only the server that restarts", func(_ *readCluster, f *raftServers) { f.move("10.0.0.2", "10.8.0.72") },
+			[]string{"s2"}, []string{"10.0.0.2"}, ""},
+		{"only a standby", func(c *readCluster, _ *raftServers) { marked(c, "10.0.0.4") },
+			[]string{"s1"}, []string{"10.0.0.1"}, ""},
+		{"no server", func(*readCluster, *raftServers) {}, nil, []string{"10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4"}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, f := appliedRaftServers(t, aclPlan)
+			c.storeToken(t, "")
+			shortVoteUnread(t)
+			f.token = "the-management-token"
+			f.votes = func(e *raftEntry) bool { return e.host != "10.0.0.4" && time.Since(e.since) > 30*time.Millisecond }
+			for host, h := range c.hosts {
+				if host != "10.0.0.9" {
+					h.remove(agentConfig)
+				}
+			}
+			tt.change(c, f)
+			run := c.limitedApply(t, nil, tt.limit...)
+			f.restartsOnly(t, run, tt.order...)
+			says := "[WARN] [" + first(tt.order, tt.who) + "] not restarted yet: " + tt.who + " can be without a vote, and the run cannot read that " +
+				"(the deployer has no management token of this cluster): waiting 60ms, as long as autopilot needs by default\n"
+			if got := strings.Count(run.out, "not restarted yet"); got != 0 && tt.who == "" || tt.who != "" && (got != 1 || !strings.Contains(run.out, says)) {
+				t.Errorf("want %q in\n%s", says, run.out)
+			}
+		})
+	}
+}
+
+// first is the first server that restarts, or the one after it, if the run started that one itself.
+func first(order []string, started string) string {
+	if order[0] == "10.0.0.3" && started == "s3" {
+		return order[1]
+	}
+	return order[0]
+}
+
+// noVote takes the vote of a server.
+func (f *raftServers) noVote(host string) {
+	e := f.entry(host)
+	e.voter, e.since = false, time.Now()
+}
 
 // Which entry of Raft is which server of the plan.
 func TestIsRaftServer(t *testing.T) {
@@ -48,5 +298,61 @@ func TestIsRaftServer(t *testing.T) {
 		if got := r.isRaftServer(raftServer{Node: tt.name, Address: tt.addr}, &node); got != tt.want {
 			t.Errorf("%q at %s, without a name in the plan %t: got %t", tt.name, tt.addr, tt.noName, got)
 		}
+	}
+}
+
+// How many voters are left without a server.
+func TestVotersWithout(t *testing.T) {
+	voter := func(name, addr string) raftServer {
+		return raftServer{Node: name, Address: addr + ":4647", Voter: true}
+	}
+	s1, s2, s3 := voter("s1.eu", "10.8.0.1"), voter("s2.eu", "10.8.0.2"), voter("s3.eu", "10.8.0.3")
+	mute := func(s raftServer) raftServer {
+		s.Voter = false
+		return s
+	}
+	for _, tt := range []struct {
+		name    string
+		servers []raftServer
+		noName  bool // of s1 in the plan
+		why     string
+	}{
+		{name: "all vote", servers: []raftServer{s1, s2, s3}},
+		{name: "one has none", servers: []raftServer{s1, s2, mute(s3)},
+			why: "only 1 of the 2 voters of Raft would be left. Not among them: s3 (it has no vote)"},
+		{name: "one is not there", servers: []raftServer{s1, s2},
+			why: "only 1 of the 2 voters of Raft would be left. Not among them: s3 (it has no vote)"},
+		{name: "it has no vote itself", servers: []raftServer{mute(s1), s2, s3}},
+		{name: "it is not there itself", servers: []raftServer{s2, s3}},
+		{name: "twice there", servers: []raftServer{s1, voter("(unknown)", "10.0.0.1"), s2, s3},
+			why: "only 2 of the 4 voters of Raft would be left"},
+		{name: "others that leave the plan", servers: []raftServer{s1, mute(s2), mute(s3), voter("s8.eu", "10.8.0.8"), voter("s9.eu", "10.8.0.9")}},
+		{name: "one that is gone", servers: []raftServer{s1, s2, s3, voter("(unknown)", "10.7.0.9")},
+			why: "only 2 of the 4 voters of Raft would be left. Not among them: 10.7.0.9:4647 (no server is there any more)"},
+		{name: "one that is gone, of five", servers: []raftServer{s1, s2, s3, voter("s8.eu", "10.8.0.8"), voter("(unknown)", "10.7.0.9")}},
+		{name: "half is not enough", servers: []raftServer{s1, s2, mute(s3), voter("s8.eu", "10.8.0.8"), voter("s1.eu", "10.8.0.99")},
+			why: "only 2 of the 4 voters of Raft would be left. Not among them: s3 (it has no vote)"},
+		{name: "one with the address of before", servers: []raftServer{s1, s2, voter("s3.eu", "10.0.0.3")},
+			why: "only 1 of the 3 voters of Raft would be left. Not among them: s3 (the others still have its old address)"},
+		{name: "nobody knows its name", servers: []raftServer{voter("machine-1.eu", "10.7.0.1"), s2, mute(s3)}, noName: true,
+			why: "only 1 of the 2 voters of Raft would be left. Not among them: s3 (it has no vote)"},
+		{name: "nobody knows its name, and it has no vote", servers: []raftServer{mute(voter("machine-1.eu", "10.8.0.1")), s2, s3}, noName: true},
+		{name: "nobody knows its name, and all vote", servers: []raftServer{voter("machine-1.eu", "10.7.0.1"), s2, s3}, noName: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := appliedCardCluster(t, serversPlan(3))
+			r := c.runner()
+			var err error
+			if r.installed, err = state.OpenReadOnly(c.plan, nil).LoadInstalled("eu"); err != nil {
+				t.Fatal(err)
+			}
+			if tt.noName {
+				c.plan.Inventory.Masters[0].Hostname = ""
+			}
+			masters := r.targets(c.plan.Inventory.Masters, true)
+			if got := r.votersMissing(tt.servers, masters[0], masters, nil); got != tt.why {
+				t.Errorf("got  %q\nwant %q", got, tt.why)
+			}
+		})
 	}
 }

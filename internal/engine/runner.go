@@ -1081,6 +1081,7 @@ func (r *Runner) needsRestart(t *target) bool {
 // join; then the running servers restart one at a time, each waited for
 // until it is healthy, has a leader and sees all peers. Those whose address
 // changed come first, and get their vote back before the next one (waitVote).
+// No voter stops while the others are too few without it (waitVoters).
 //
 // masters are all servers of the plan, also those that a limited run leaves out:
 // they count for the state of the cluster, and are not started or restarted.
@@ -1159,9 +1160,10 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 		// or a limited run leaves out one that does not run. Such a server is no
 		// peer yet, or autopilot took it out of them.
 		lost := r.lostServers(masters) // no peers either, until they restart
+		unsure := r.unsureVoters(masters, lost)
 		expectPeers := running + len(started)
 		for _, t := range started {
-			if err := r.waitJoined(t, masters, changes[t], expectPeers-len(lost)); err != nil {
+			if err := r.waitJoined(t, masters, changes[t], unsure, expectPeers-len(lost)); err != nil {
 				return fmt.Errorf("%w (rolling restart stopped; the running servers were not restarted)", err)
 			}
 			r.restartDone(t)
@@ -1181,7 +1183,14 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 				t.settled = true
 				continue
 			}
-			if err := r.othersHealthy(t, masters, lost); err != nil {
+			err := r.othersHealthy(t, masters, lost)
+			if err == nil {
+				err = r.waitVoters(t, masters, lost, unsure)
+			}
+			if err == nil && ctx.Err() != nil { // during the waits
+				err = interrupted(ctx, "the restart of "+t.node.Host)
+			}
+			if err != nil {
 				return fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", err)
 			}
 			r.printf("    [%s] restarting...\n", t.node.Host)
@@ -1190,7 +1199,7 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 				return err
 			}
 			delete(lost, t)
-			if err := r.waitJoined(t, masters, change, expectPeers-len(lost)); err != nil {
+			if err := r.waitJoined(t, masters, change, unsure, expectPeers-len(lost)); err != nil {
 				return fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", err)
 			}
 			r.restartDone(t)

@@ -5,9 +5,12 @@ package engine
 
 import (
 	"errors"
+	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -15,6 +18,10 @@ import (
 
 // The votes of the servers in Raft. A server without a vote is healthy and sees a leader all the
 // same, so its health does not tell whether the cluster can do without another one.
+
+// voteTimeout is how long a run waits at least before it stops a server while another one has no
+// vote. health_timeout can be shorter than autopilot needs (voteUnread).
+var voteTimeout = time.Minute
 
 // voteUnread is how long a run waits for a vote that it cannot read: server_stabilization_time of
 // autopilot (10s by default), one round in which autopilot gives votes (10s), and the time until it
@@ -88,6 +95,15 @@ func (r *Runner) isRaftServer(s raftServer, n *config.NodeConfig) bool {
 	})
 }
 
+// isOldAddress says whether an entry has an address of n that its agent no longer has. The others
+// take such an entry out soon, so its vote does not count.
+func (r *Runner) isOldAddress(s raftServer, n *config.NodeConfig) bool {
+	addr, _ := s.address()
+	agent, known := plainAddr(r.agentAddress(n))
+	now, _ := plainAddr(n.Address())
+	return known && addr != agent && addr != now
+}
+
 // planVoters is the number of the voters of the plan.
 func planVoters(masters []*target) int {
 	voters := 0
@@ -97,4 +113,144 @@ func planVoters(masters []*target) int {
 		}
 	}
 	return voters
+}
+
+// votersMissing says why t cannot stop, "" when it can: the voters that are left have to be more than
+// half of all voters of Raft. A voter that the plan does not have counts, as one that leaves the
+// cluster after the restarts. A server that nobody reaches (lost) does not, and neither does an
+// entry whose address no server has any more.
+func (r *Runner) votersMissing(servers []raftServer, t *target, masters []*target, lost map[*target]string) string {
+	voters, left, own := 0, 0, false
+	counts, old := map[*target]bool{}, map[*target]bool{}
+	var missing []string
+	for _, s := range servers {
+		if !s.Voter {
+			if r.isRaftServer(s, t.node) {
+				return "" // its stop costs no vote
+			}
+			continue
+		}
+		voters++
+		var m *target
+		if i := slices.IndexFunc(masters, func(o *target) bool { return r.isRaftServer(s, o.node) }); i >= 0 {
+			m = masters[i]
+		}
+		_, away := lost[m]
+		switch {
+		case m == t:
+			own = true
+		case away:
+		case m == nil && !s.named():
+			missing = append(missing, s.Address+" (no server is there any more)")
+		case m != nil && r.isOldAddress(s, m.node):
+			old[m] = true
+		default:
+			left++
+			counts[m] = true
+		}
+	}
+	if !own {
+		if t.node.Hostname != "" {
+			return "" // Raft does not know it, so its stop costs no vote either
+		}
+		left-- // one of the others can be this server, as the plan has no name for it
+	}
+	if left*2 > voters {
+		return ""
+	}
+	for _, m := range masters {
+		if m == t || counts[m] || !isVoter(m.node) {
+			continue
+		}
+		why := "it has no vote"
+		if _, away := lost[m]; away {
+			why = "the others do not reach it"
+		} else if old[m] {
+			why = "the others still have its old address"
+		}
+		missing = append(missing, fmt.Sprintf("%s (%s)", config.NodeKey(m.node), why))
+	}
+	res := fmt.Sprintf("only %d of the %d voters of Raft would be left", left, voters)
+	if len(missing) > 0 {
+		res += ". Not among them: " + strings.Join(missing, ", ")
+	}
+	return res
+}
+
+// waitVoters waits before the stop of t until enough voters are left without it. With one or two
+// voters in the plan each restart costs the leader for its time, so nobody is asked then. The
+// question goes to another server: t can be broken, and its restart be the repair.
+//
+// unsure are the voters that can miss their vote (unsureVoters). If the run cannot read the votes,
+// they get the time in which autopilot gives them back, once.
+func (r *Runner) waitVoters(t *target, masters []*target, lost map[*target]string, unsure map[*target]bool) error {
+	i := slices.IndexFunc(masters, func(o *target) bool {
+		_, away := lost[o]
+		return o != t && !away
+	})
+	if planVoters(masters) < 3 || i < 0 {
+		return nil
+	}
+	waited := false
+	token, unread := r.voteToken()
+	if unread == "" {
+		cli := masters[i].cli(r, token)
+		err := r.waitAtLeast(voteTimeout, "enough voters without it", func() (bool, string) {
+			servers, status, err := raftConfiguration(cli)
+			reason := ""
+			switch {
+			case status == http.StatusForbidden:
+				unread = tokenRefused(token)
+			case err != nil:
+				reason = err.Error()
+			default:
+				reason = r.votersMissing(servers, t, masters, lost)
+			}
+			if reason != "" && !waited {
+				waited = true
+				r.printf("    [%s] not restarted yet: %s\n", t.node.Host, reason)
+			}
+			return reason == "", reason
+		})
+		if err != nil {
+			return fmt.Errorf("server [%s]: %w.\n  Its restart could cost the cluster its leader. "+
+				"See `norca operator autopilot health`, and apply again when all of them vote", t.node.Host, err)
+		}
+	}
+	if unread != "" {
+		var names []string
+		for _, m := range masters {
+			if unsure[m] && m != t {
+				names = append(names, config.NodeKey(m.node))
+			}
+		}
+		if len(names) > 0 {
+			waited = true
+			r.printf("    [WARN] [%s] not restarted yet: %s can be without a vote, and the run cannot read that (%s): waiting %s, as long as autopilot needs by default\n",
+				t.node.Host, strings.Join(names, ", "), unread, voteUnread)
+			if err := sleep(r.abortCtx(), voteUnread); err != nil {
+				return fmt.Errorf("server [%s]: waiting for the votes of the others aborted: %w", t.node.Host, err)
+			}
+			clear(unsure)
+		}
+	}
+	if !waited {
+		return nil
+	}
+	return r.othersHealthy(t, masters, lost) // time went by since the first look
+}
+
+// unsureVoters are the voters that can miss their vote although they are healthy: autopilot took
+// them out of Raft or their address changed, and they are back since a short time. That is one that
+// this run started, one that an earlier apply restarted without coming to its end, and one that
+// started again by itself with another address.
+func (r *Runner) unsureVoters(masters []*target, lost map[*target]string) map[*target]bool {
+	unsure := map[*target]bool{}
+	for _, t := range masters {
+		_, moved := r.agentMoved(t.node)
+		if _, away := lost[t]; isVoter(t.node) && !away && (moved || t.openRestart || !t.wasRunning) {
+			unsure[t] = true
+		}
+	}
+	return unsure
 }
