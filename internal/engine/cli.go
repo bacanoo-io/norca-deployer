@@ -404,13 +404,25 @@ func (c *remoteCLI) healthy(expectPeers int) (bool, string) {
 	if json.Unmarshal([]byte(body), &leader) != nil || leader == "" {
 		return false, "no leader elected yet"
 	}
-	status, body, err = c.api(reads, "GET", "/v1/status/peers", nil)
-	if err != nil || status != 200 {
-		return false, fmt.Sprintf("peers %d: %s", status, body)
+	peers, err := c.peers()
+	if err != nil {
+		return false, err.Error()
 	}
-	var peers []string
-	if json.Unmarshal([]byte(body), &peers) != nil || len(peers) < expectPeers {
+	if len(peers) < expectPeers {
 		return false, fmt.Sprintf("%d of %d raft peers", len(peers), expectPeers)
 	}
 	return true, ""
+}
+
+// peers are the addresses in the Raft configuration, with those of servers without a vote. No token
+// is needed for them.
+func (c *remoteCLI) peers() (addrs []string, err error) {
+	status, body, err := c.api(reads, "GET", "/v1/status/peers", nil)
+	if err != nil || status != 200 {
+		return nil, fmt.Errorf("peers %d: %s", status, body)
+	}
+	if err := json.Unmarshal([]byte(body), &addrs); err != nil {
+		return nil, fmt.Errorf("peers: %w", err)
+	}
+	return addrs, nil
 }

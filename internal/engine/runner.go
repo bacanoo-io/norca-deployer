@@ -1133,6 +1133,7 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 		// are checked healthy first, so that the next apply does not
 		// restart them again.
 		var started []*target
+		changes := map[*target]addressChange{}
 		var stopped error
 		for _, t := range masters {
 			if t.wasRunning || t.leftOut {
@@ -1143,10 +1144,11 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 				break
 			}
 			r.printf("    [%s] not running: starting it before the rolling restart\n", t.node.Host)
+			change := r.addressChange(t)
 			if err := t.serviceManager().Restart(t.conn, t.paths); err != nil {
 				return fmt.Errorf("node [%s]: %w", t.node.Host, err)
 			}
-			started = append(started, t)
+			started, changes[t] = append(started, t), change
 		}
 		// These are all servers of the plan, unless an interrupt stopped the starts
 		// or a limited run leaves out one that does not run. Such a server is no
@@ -1154,7 +1156,7 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 		lost := r.lostServers(masters) // no peers either, until they restart
 		expectPeers := running + len(started)
 		for _, t := range started {
-			if err := r.waitJoined(t, masters, expectPeers-len(lost)); err != nil {
+			if err := r.waitJoined(t, masters, changes[t], expectPeers-len(lost)); err != nil {
 				return fmt.Errorf("%w (rolling restart stopped; the running servers were not restarted)", err)
 			}
 			r.restartDone(t)
@@ -1178,11 +1180,12 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 				return fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", err)
 			}
 			r.printf("    [%s] restarting...\n", t.node.Host)
+			change := r.addressChange(t)
 			if err := t.serviceManager().Restart(t.conn, t.paths); err != nil {
 				return fmt.Errorf("node [%s]: %w", t.node.Host, err)
 			}
 			delete(lost, t)
-			if err := r.waitJoined(t, masters, expectPeers-len(lost)); err != nil {
+			if err := r.waitJoined(t, masters, change, expectPeers-len(lost)); err != nil {
 				return fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", err)
 			}
 			r.restartDone(t)
@@ -1306,7 +1309,13 @@ func (r *Runner) othersHealthy(t *target, masters []*target, lost map[*target]st
 
 // waitHealthy polls the agent until it is healthy or the timeout expires.
 func (r *Runner) waitHealthy(t *target, expectPeers int) error {
-	deadline := time.Now().Add(time.Duration(r.plan.Upgrade.HealthTimeout) * time.Second)
+	return r.waitHealthyAtLeast(0, t, expectPeers)
+}
+
+// waitHealthyAtLeast is waitHealthy for an agent that can need longer than upgrade.health_timeout.
+func (r *Runner) waitHealthyAtLeast(least time.Duration, t *target, expectPeers int) error {
+	limit := r.timeout(least)
+	deadline := time.Now().Add(limit)
 	cli := t.cli(r, "")
 	var last string
 	for {
@@ -1317,7 +1326,7 @@ func (r *Runner) waitHealthy(t *target, expectPeers int) error {
 		}
 		last = reason
 		if time.Now().After(deadline) {
-			return fmt.Errorf("node [%s] not healthy after %ds: %s", t.node.Host, r.plan.Upgrade.HealthTimeout, last)
+			return fmt.Errorf("node [%s] not healthy after %.0fs: %s", t.node.Host, limit.Seconds(), last)
 		}
 		if err := sleep(r.abortCtx(), healthPollInterval); err != nil {
 			return fmt.Errorf("node [%s]: waiting for it to be healthy aborted: %w", t.node.Host, err)

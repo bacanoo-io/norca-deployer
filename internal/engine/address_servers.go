@@ -4,23 +4,25 @@
 package engine
 
 import (
-	"errors"
 	"fmt"
-	"net"
 	"net/http"
-	"net/netip"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
-// The restart of servers whose address on a network card changed. Norca knows a server by its
-// address. Until the agent of such a server restarts, the others do not reach it. After the restart
-// the leader takes it out of Raft and adds it again with the new address and without a vote, and
-// autopilot gives it the vote when it was healthy for a while.
+// The restart of servers whose address changed, on their network card or in the plan. Norca knows a
+// server by its address. Until the agent of a server with another address on its card restarts, the
+// others do not reach it. After the restart the leader takes it out of Raft and adds it again with the
+// new address and without a vote, and autopilot gives it the vote when it was healthy for a while.
+
+// movedTimeout is how long a run waits at least for a server that comes back with another address.
+// The others have to find out that nobody is at the old address any more, and to forget it. Only then
+// they take the new one: that needs two to three minutes with the default times of Norca. A server
+// that listens on all addresses sees a leader in the meantime, so its vote gets that time too.
+var movedTimeout = 5 * time.Minute
 
 // lostServers are the servers that run with an address that their network card no longer has, and
 // that see no leader, with their old address. Only their restart brings them back. One that sees a
@@ -75,68 +77,93 @@ func lostHint(o *target, masters []*target, lost map[*target]string) string {
 		"Then change the address of one server at a time, with an apply after each", strings.Join(names, ", "))
 }
 
+// addressChange is what the restart of a server does to its address in the cluster.
+type addressChange struct {
+	// changed: the others know the server with another address than the one that it gets, or can.
+	changed bool
+	// before is that address, "" when no apply knows it.
+	before string
+}
+
+// says is the change for the user.
+func (c addressChange) says() string {
+	if c.before == "" {
+		return "its address may have changed"
+	}
+	return "its address changed"
+}
+
+// addressChange tells what the next restart of a server does to its address. It has to be asked
+// before, as the list has the new address when the server is done. It is no change
+// for a server that nobody knows yet, and when nobody knows the address that it gets: a script of the
+// plan can have made the card.
+func (r *Runner) addressChange(t *target) addressChange {
+	if r.installed == nil || !t.wasRunning && !r.isInstalled(t.node) {
+		return addressChange{}
+	}
+	before, now := r.agentAddress(t.node), t.node.Address()
+	_, card := r.plan.AddressCard(t.node)
+	if card {
+		if now = r.addrs.found[config.NodeKey(t.node)]; now == "" {
+			return addressChange{}
+		}
+	} else if before == "" {
+		before, _ = r.moved(t.node) // the address in the plan of its last apply
+	}
+	a, known := plainAddr(before)
+	b, isAddr := plainAddr(now)
+	same := before == now || known && isAddr && a == b
+	if before != "" && !same {
+		return addressChange{changed: true, before: before}
+	}
+	return addressChange{changed: card && before == ""}
+}
+
 // waitJoined waits after the start of the agent of a server until it is healthy and has its vote.
-func (r *Runner) waitJoined(t *target, masters []*target, expectPeers int) error {
-	if err := r.waitHealthy(t, expectPeers); err != nil {
+func (r *Runner) waitJoined(t *target, masters []*target, change addressChange, expectPeers int) error {
+	if !change.changed {
+		return r.waitHealthy(t, expectPeers)
+	}
+	r.printf("    [%s] %s: this can take two to three minutes, as the others have to give up the old one first\n", t.node.Host, change.says())
+	if err := r.waitHealthyAtLeast(movedTimeout, t, expectPeers); err != nil {
 		return err
 	}
-	return r.waitVote(t, masters, expectPeers)
+	return r.waitVote(t, masters, change, expectPeers)
 }
 
 // voteAddress is the address with which a server has to be a voter before another one may stop, ""
-// for a server that kept its vote or gets none. That is not one with the address of its last start,
-// a new one, a standby and an observer. The vote changes nothing with one or two voters, where each
-// restart costs the leader for its time. It is "" too when nobody knows the address: a script of the
-// plan can have made the card, and host can be a name.
-func (r *Runner) voteAddress(t *target, masters []*target) string {
-	voters := 0
-	for _, m := range masters {
-		if isVoter(m.node) {
-			voters++
-		}
-	}
-	if !isVoter(t.node) || voters < 3 {
+// for a server that gets no vote: a standby and an observer. The vote changes nothing with one or two
+// voters, where each restart costs the leader for its time. It is "" too for an address that is a
+// name.
+func voteAddress(t *target, masters []*target) string {
+	addr, ok := plainAddr(t.node.Address())
+	if !ok || !isVoter(t.node) || planVoters(masters) < 3 {
 		return ""
 	}
-	before, now := r.agentAddress(t.node), t.node.Address()
-	if _, card := r.plan.AddressCard(t.node); card {
-		now = r.addrs.found[config.NodeKey(t.node)]
-	} else if before == "" {
-		return ""
-	}
-	addr, err := netip.ParseAddr(now)
-	if err != nil || now == before || !t.wasRunning && !r.isInstalled(t.node) {
-		return ""
-	}
-	return addr.Unmap().WithZone("").String() // the form in which Raft has it
+	return addr.String()
 }
-
-// voteUnread is how long a run waits for a vote that it cannot read: server_stabilization_time of
-// autopilot (10s by default), one round in which autopilot gives votes (10s), and the time until it
-// has seen that the server is healthy.
-var voteUnread = 25 * time.Second
 
 // waitVote waits until a server that came back with another address votes again. The other voters are
 // fewer until then, and the stop of the next one could cost the quorum, although all are healthy.
 // The server is not done before (restartDone), so that the next apply begins with it again.
-func (r *Runner) waitVote(t *target, masters []*target, expectPeers int) error {
-	addr := r.voteAddress(t, masters)
+func (r *Runner) waitVote(t *target, masters []*target, change addressChange, expectPeers int) error {
+	addr := voteAddress(t, masters)
 	if addr == "" {
 		return nil
 	}
 	token, unread := r.voteToken()
+	cli := t.cli(r, token)
 	if unread == "" {
-		cli, rpc := t.cli(r, token), net.JoinHostPort(addr, strconv.Itoa(r.plan.Network.Ports.RPC))
 		said := false
-		err := r.waitFor("a voter again", func() (bool, string) {
+		err := r.waitAtLeast(movedTimeout, "a voter again", func() (bool, string) {
 			servers, status, err := raftConfiguration(cli)
-			i := slices.IndexFunc(servers, func(s raftServer) bool { return s.Address == rpc })
+			i := slices.IndexFunc(servers, func(s raftServer) bool {
+				at, _ := s.address()
+				return r.isRaftServer(s, t.node) && at.String() == addr
+			})
 			switch {
 			case status == http.StatusForbidden:
-				unread = "the servers refuse the stored token"
-				if token == "" {
-					unread = "the servers want a token, and the plan has no ACLs"
-				}
+				unread = tokenRefused(token)
 				return true, ""
 			case err == nil && i >= 0 && servers[i].Voter:
 				return true, ""
@@ -155,8 +182,8 @@ func (r *Runner) waitVote(t *target, masters []*target, expectPeers int) error {
 		})
 		if err != nil {
 			from := ""
-			if before := r.agentAddress(t.node); before != "" {
-				from = " from " + before
+			if change.before != "" {
+				from = " from " + change.before
 			}
 			return fmt.Errorf("server [%s] is healthy, but %w.\n  Its address changed%s to %s, so the others took it out of Raft and in again, "+
 				"and autopilot gives it the vote when it is stable. Without it the restart of the next server could lose the quorum. "+
@@ -166,34 +193,24 @@ func (r *Runner) waitVote(t *target, masters []*target, expectPeers int) error {
 	if unread == "" {
 		return nil
 	}
-	changed := "changed"
-	if r.agentAddress(t.node) == "" {
-		changed = "may have changed"
+	// Everybody may read the addresses in Raft. The time of autopilot begins when the new one is there.
+	err := r.waitAtLeast(movedTimeout, "in Raft with its new address", func() (bool, string) {
+		peers, err := cli.peers()
+		if err != nil {
+			return false, err.Error()
+		}
+		return slices.ContainsFunc(peers, func(p string) bool {
+			at, _ := raftServer{Address: p}.address()
+			return at.String() == addr
+		}), "the others have " + strings.Join(peers, ", ")
+	})
+	if err != nil {
+		return fmt.Errorf("server [%s] is healthy, but %w.\n  Without it the restart of the next server could lose the quorum. Apply again", t.node.Host, err)
 	}
-	r.printf("    [WARN] [%s] its address %s, and the run cannot read when it has its vote again (%s): waiting %s, as long as autopilot needs by default\n",
-		t.node.Host, changed, unread, voteUnread)
+	r.printf("    [WARN] [%s] %s, and the run cannot read when it has its vote again (%s): waiting %s, as long as autopilot needs by default\n",
+		t.node.Host, change.says(), unread, voteUnread)
 	if err := sleep(r.abortCtx(), voteUnread); err != nil {
 		return fmt.Errorf("server [%s]: waiting for its vote aborted: %w", t.node.Host, err)
 	}
 	return r.waitHealthy(t, expectPeers)
 }
-
-// voteToken is the token for the question who votes: the management token that an earlier apply
-// stored, "" for a cluster without ACLs. unread is why there is none.
-func (r *Runner) voteToken() (token, unread string) {
-	acl := r.plan.Security.ACL
-	if acl == nil || !acl.Enabled {
-		return "", ""
-	}
-	token, _, err := r.store.ReadSecret(r.plan.ResolveLocalPath(acl.ManagementTokenOutput))
-	switch {
-	case err != nil:
-		return "", err.Error()
-	case token == "":
-		return "", errNoManagementToken.Error()
-	}
-	return token, ""
-}
-
-// errNoManagementToken says that no apply stored the management token.
-var errNoManagementToken = errors.New("the deployer has no management token of this cluster")

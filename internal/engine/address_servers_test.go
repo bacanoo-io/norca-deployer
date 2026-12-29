@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -25,6 +24,7 @@ type raftEntry struct {
 	asked      int       // how often somebody read the configuration since it has no vote
 	since      time.Time // when it lost its vote
 	late       int       // how many questions for the peers come before the leader adds it
+	keeps      int       // how many questions come before the others give up this address, which its agent had before
 }
 
 // raftServers are servers whose addresses are on network cards, and that keep a leader by the
@@ -35,9 +35,15 @@ type raftEntry struct {
 type raftServers struct {
 	mu      sync.Mutex
 	hosts   map[string]*previewHost
+	names   map[string]string // in Norca, by host
 	cards   map[string]string // the address on the card, by host
 	agents  map[string]string // the one with which the agent started
 	entries []*raftEntry
+	// next is the address that an agent takes at its next start. The machine has the one before too.
+	next map[string]string
+	// keeps is raftEntry.keeps of a server that comes back with another address. The servers listen
+	// for RPC on all addresses then, so the old one works until the others give it up.
+	keeps int
 	// token is needed to read the configuration, "" for no ACLs.
 	token string
 	// votes says whether autopilot gives the vote to a server now.
@@ -54,11 +60,11 @@ type raftServers struct {
 func newRaftServers(t *testing.T, c *readCluster) *raftServers {
 	t.Helper()
 	fastPolls(t)
-	f := &raftServers{hosts: c.hosts, cards: map[string]string{}, agents: map[string]string{}, starting: map[string]int{},
-		votes: func(e *raftEntry) bool { return e.asked > 2 }}
+	f := &raftServers{hosts: c.hosts, names: map[string]string{}, cards: map[string]string{}, agents: map[string]string{},
+		next: map[string]string{}, starting: map[string]int{}, votes: func(e *raftEntry) bool { return e.asked > 2 }}
 	for _, m := range c.plan.Inventory.Masters {
-		addr := "10.8.0" + m.Host[strings.LastIndex(m.Host, "."):]
-		f.cards[m.Host], f.agents[m.Host] = addr, addr
+		addr := m.Address() // the apply read those on cards
+		f.names[m.Host], f.cards[m.Host], f.agents[m.Host] = m.Hostname+"."+c.plan.Metadata.Region, addr, addr
 		f.entries = append(f.entries, &raftEntry{host: m.Host, addr: addr, voter: isVoter(&m)})
 		h := c.hosts[m.Host]
 		answerFirst(h, func(cmd string) (string, error, bool) { return f.answer(m.Host, h, cmd) })
@@ -74,6 +80,17 @@ func fastPolls(t *testing.T) {
 	old := healthPollInterval
 	healthPollInterval = time.Millisecond
 	t.Cleanup(func() { healthPollInterval = old })
+}
+
+// noPatience ends each wait of a run at its first look, for what does not come. The function that it
+// returns gives the time back.
+func noPatience(t *testing.T, c *readCluster) (patience func()) {
+	t.Helper()
+	moved, health := movedTimeout, c.plan.Upgrade.HealthTimeout
+	patience = func() { movedTimeout, c.plan.Upgrade.HealthTimeout = moved, health }
+	movedTimeout, c.plan.Upgrade.HealthTimeout = 0, 0
+	t.Cleanup(patience)
+	return patience
 }
 
 // move gives the card of a host another address. Its agent does not see it.
@@ -94,7 +111,7 @@ func (f *raftServers) entry(host string) *raftEntry {
 // reached says whether the other servers reach a server.
 func (f *raftServers) reached(host string) bool {
 	e := f.entry(host)
-	return e != nil && f.agents[host] == f.cards[host] && e.addr == f.agents[host]
+	return e != nil && f.agents[host] == f.cards[host] && (e.addr == f.agents[host] || e.keeps > 0)
 }
 
 // leader says whether the voters have a leader when the server without does not run.
@@ -119,12 +136,36 @@ func (f *raftServers) restart(host string) {
 	if slices.ContainsFunc(f.entries, func(e *raftEntry) bool { return e.late > 0 }) {
 		event += ", not all are peers"
 	}
-	f.events = append(f.events, event)
-	f.agents[host], f.starting[host] = f.cards[host], f.slow
-	if e := f.entry(host); f.leader(host) && (e == nil || e.addr != f.agents[host]) {
-		f.entries = slices.DeleteFunc(f.entries, func(o *raftEntry) bool { return o == e })
-		f.entries = append(f.entries, &raftEntry{host: host, addr: f.agents[host], since: time.Now(), late: f.late})
+	if slices.ContainsFunc(f.entries, func(e *raftEntry) bool { return e.host != host && e.keeps > 0 }) {
+		event += ", an old address is a voter"
 	}
+	f.events = append(f.events, event)
+	if next := f.next[host]; next != "" {
+		f.cards[host] = next
+	}
+	f.agents[host], f.starting[host] = f.cards[host], f.slow
+	switch e := f.entry(host); {
+	case e != nil && e.addr == f.agents[host]:
+	case e != nil && f.keeps > 0:
+		e.keeps = f.keeps
+	case f.leader(host):
+		f.comesBack(host, e)
+	}
+}
+
+// comesBack gives a server a new entry in place of e.
+func (f *raftServers) comesBack(host string, e *raftEntry) {
+	f.entries = slices.DeleteFunc(f.entries, func(o *raftEntry) bool { return o == e })
+	f.entries = append(f.entries, &raftEntry{host: host, addr: f.agents[host], since: time.Now(), late: f.late})
+}
+
+// name is that of an entry in the answer of Norca, which finds it by the address of the server in
+// Serf.
+func (f *raftServers) name(e *raftEntry) string {
+	if e.addr != f.agents[e.host] && e.keeps == 0 {
+		return unknownRaftNode
+	}
+	return f.names[e.host]
 }
 
 func (f *raftServers) answer(host string, h *previewHost, cmd string) (string, error, bool) {
@@ -132,8 +173,13 @@ func (f *raftServers) answer(host string, h *previewHost, cmd string) (string, e
 	defer f.mu.Unlock()
 	sees := f.leader("") && f.reached(host)
 	refused := func(text string) (string, error, bool) { return text, errors.New("exit status 1"), true }
-	for _, e := range f.entries {
+	for _, e := range slices.Clone(f.entries) {
 		e.voter = e.voter || f.votes(e)
+		if question := strings.Contains(cmd, "/v1/"); question && e.keeps > 0 {
+			if e.keeps--; e.keeps == 0 {
+				f.comesBack(e.host, e)
+			}
+		}
 	}
 	switch {
 	case strings.Contains(cmd, "systemctl restart norca"):
@@ -169,7 +215,7 @@ func (f *raftServers) answer(host string, h *previewHost, cmd string) (string, e
 		var servers []map[string]any
 		for _, e := range f.entries {
 			e.asked++
-			servers = append(servers, map[string]any{"ID": e.host, "Node": e.host, "Address": e.addr + ":4647", "Voter": e.voter})
+			servers = append(servers, map[string]any{"ID": "id-" + e.host, "Node": f.name(e), "Address": e.addr + ":4647", "Voter": e.voter})
 		}
 		out, _ := json.Marshal(map[string]any{"Servers": servers})
 		return answer200 + string(out), nil, true
@@ -193,6 +239,25 @@ func appliedRaftServers(t *testing.T, plan string) (*readCluster, *raftServers) 
 	t.Helper()
 	c := appliedCardCluster(t, plan)
 	return c, newRaftServers(t, c)
+}
+
+// firstCards are servers after an apply of a plan without network cards. The plan names them now.
+// The others reach a server with its host until it restarts.
+func firstCards(t *testing.T, plan string) (*readCluster, *raftServers) {
+	t.Helper()
+	c, f := appliedRaftServers(t, plan)
+	c.changeList(t, func(nodes map[string]*state.InstalledNode) {
+		for _, e := range nodes {
+			e.AgentAddress, e.ClusterAddress = "", ""
+			e.Node.ClusterInterface = ""
+		}
+	})
+	for _, e := range f.entries {
+		f.next[e.host] = f.cards[e.host]
+		e.addr, f.agents[e.host], f.cards[e.host] = e.host, e.host, e.host
+		c.hosts[e.host].remove(agentConfig)
+	}
+	return c, f
 }
 
 // restartsOnly says that a run ended well and restarted these servers in this order, and that
@@ -346,7 +411,7 @@ func TestApplyLimit_MovedServerLeftOut(t *testing.T) {
 func TestApply_VoteDoesNotCome(t *testing.T) {
 	c, f := appliedRaftServers(t, serversPlan(3))
 	f.move("10.0.0.2", "10.8.0.72")
-	c.plan.Upgrade.HealthTimeout = 0
+	patience := noPatience(t, c)
 	votes := f.votes
 	f.votes = func(*raftEntry) bool { return false }
 	run := c.limitedApply(t, nil)
@@ -361,8 +426,98 @@ func TestApply_VoteDoesNotCome(t *testing.T) {
 		t.Errorf("events %q, want %q", f.events, want)
 	}
 	f.events, f.votes = nil, votes
-	c.plan.Upgrade.HealthTimeout = 60
+	patience()
 	f.restartsOnly(t, c.limitedApply(t, nil), "10.0.0.2", "10.0.0.1", "10.0.0.3")
+}
+
+// A server with another address gets its time, however short health_timeout is: the others have to
+// give up the old address first. All other servers keep to health_timeout.
+func TestApply_MovedServerGetsTime(t *testing.T) {
+	c, f := appliedRaftServers(t, serversPlan(3))
+	c.plan.Upgrade.HealthTimeout = 0
+	f.move("10.0.0.2", "10.8.0.72")
+	f.slow = 5
+	run := c.limitedApply(t, nil, "s2")
+	f.restartsOnly(t, run, "10.0.0.2")
+	const says = "    [10.0.0.2] its address changed: this can take two to three minutes, as the others have to give up the old one first\n"
+	if strings.Count(run.out, says) != 1 {
+		t.Errorf("want one line %q in\n%s", says, run.out)
+	}
+	run = c.limitedApply(t, nil, "s1")
+	if run.err == nil || !strings.Contains(run.err.Error(), "node [10.0.0.1] not healthy after 0s: no leader elected yet") {
+		t.Errorf("err = %v", run.err)
+	}
+	if strings.Contains(run.out, "its address") {
+		t.Errorf("the address of the other server is the same:\n%s", run.out)
+	}
+}
+
+// The machine of a server keeps its old address, and its agent answers there. So the server sees a
+// leader at once, and the others know it with the old address until they give that up. The next
+// server restarts after that, when the first one votes with the new address.
+func TestApply_OldAddressStillAnswers(t *testing.T) {
+	const token = "the-management-token"
+	for _, tt := range []struct{ name, stored string }{{"the votes can be read", token}, {"nobody can read the votes", ""}} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, f := firstCards(t, strings.Replace(serversPlan(3), "tls_enabled: true", "tls_enabled: true, acl: {enabled: true}", 1))
+			c.storeToken(t, tt.stored)
+			f.token, f.keeps = token, 40
+			if tt.stored == "" {
+				shortVoteUnread(t)
+				f.votes = func(e *raftEntry) bool { return e.addr != e.host && time.Since(e.since) > 30*time.Millisecond }
+			}
+			c.plan.Upgrade.HealthTimeout = 0
+			run := c.limitedApply(t, nil)
+			f.restartsOnly(t, run, "10.0.0.1", "10.0.0.2", "10.0.0.3")
+			for _, e := range f.entries {
+				if e.addr == e.host {
+					t.Errorf("Raft still has %+v", e)
+				}
+			}
+		})
+	}
+}
+
+// Without a card the plan has the address itself, and a changed one costs the vote too.
+func TestApply_ClusterAddressMoved(t *testing.T) {
+	plan := serversPlan(3)
+	for i := range 3 {
+		plan = strings.Replace(plan, "cluster_interface: wg0", fmt.Sprintf("cluster_address: 10.8.0.%d", i+1), 1)
+	}
+	c, f := appliedRaftServers(t, plan)
+	c.plan.Upgrade.HealthTimeout = 0 // each server gets its time all the same
+	for _, address := range []string{"10.8.0.72", "::ffff:10.8.0.82"} {
+		c.plan.Inventory.Masters[1].ClusterAddress = address
+		f.next["10.0.0.2"] = strings.TrimPrefix(address, "::ffff:")
+		run := c.limitedApply(t, nil)
+		f.restartsOnly(t, run, "10.0.0.1", "10.0.0.2", "10.0.0.3")
+		if strings.Count(run.out, "] its address changed, waiting for its vote\n") != 1 || !strings.Contains(run.out, "[10.0.0.2] its address changed: ") {
+			t.Errorf("%s: the output\n%s", address, run.out)
+		}
+	}
+}
+
+// storeToken stores the management token of a cluster, "" for none. The end of an apply does not make
+// one then.
+func (c *readCluster) storeToken(t *testing.T, token string) {
+	t.Helper()
+	answerFirst(c.hosts[c.plan.Inventory.Masters[0].Host], func(cmd string) (string, error, bool) {
+		return "{}", nil, strings.Contains(cmd, "'acl' 'token' 'self'")
+	})
+	if token == "" {
+		return
+	}
+	if _, err := state.New(c.plan, nil).WriteSecret(c.plan.ResolveLocalPath(c.plan.Security.ACL.ManagementTokenOutput), token); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// shortVoteUnread makes the wait for a vote that nobody can read short.
+func shortVoteUnread(t *testing.T) {
+	t.Helper()
+	old := voteUnread
+	voteUnread = 60 * time.Millisecond
+	t.Cleanup(func() { voteUnread = old })
 }
 
 // Who reads the votes needs the management token of a cluster with ACLs. Without one the run
@@ -387,20 +542,10 @@ func TestApply_VoteNeedsToken(t *testing.T) {
 			}
 			c, f := appliedRaftServers(t, text)
 			f.token = token
-			answerFirst(c.hosts["10.0.0.1"], func(cmd string) (string, error, bool) {
-				return "{}", nil, strings.Contains(cmd, "'acl' 'token' 'self'")
-			})
-			if tt.stored != "" {
-				store := state.New(c.plan, nil)
-				if _, err := store.WriteSecret(c.plan.ResolveLocalPath(c.plan.Security.ACL.ManagementTokenOutput), tt.stored); err != nil {
-					t.Fatal(err)
-				}
-			}
+			c.storeToken(t, tt.stored)
 			if tt.reason != "" {
 				// The vote comes after a time, whoever asks. The run waits longer.
-				old := voteUnread
-				voteUnread = 60 * time.Millisecond
-				t.Cleanup(func() { voteUnread = old })
+				shortVoteUnread(t)
 				f.votes = func(e *raftEntry) bool { return time.Since(e.since) > 30*time.Millisecond }
 			}
 			order, changed := []string{"10.0.0.2", "10.0.0.1", "10.0.0.3"}, "changed"
@@ -447,29 +592,7 @@ func TestApply_NoVoteToWaitFor(t *testing.T) {
 // A plan that names the cards for the first time changes the addresses of all servers. Their
 // agents are healthy with the old ones, so the order stays, and each waits for its vote.
 func TestApply_FirstCardWaitsForVotes(t *testing.T) {
-	c, f := appliedRaftServers(t, serversPlan(3))
-	c.changeList(t, func(nodes map[string]*state.InstalledNode) {
-		for _, e := range nodes {
-			e.AgentAddress, e.ClusterAddress = "", ""
-			e.Node.ClusterInterface = ""
-		}
-	})
-	for _, e := range f.entries {
-		// The others reach the old address too, until the restart.
-		e.addr = e.host
-		f.agents[e.host], f.cards[e.host] = e.host, e.host
-	}
-	for _, m := range c.plan.Inventory.Masters {
-		c.hosts[m.Host].remove(agentConfig)
-		answerFirst(c.hosts[m.Host], func(cmd string) (string, error, bool) {
-			if strings.Contains(cmd, "systemctl restart norca") {
-				f.mu.Lock()
-				defer f.mu.Unlock()
-				f.cards[m.Host] = "10.8.0" + m.Host[strings.LastIndex(m.Host, "."):]
-			}
-			return "", nil, false
-		})
-	}
+	c, f := firstCards(t, serversPlan(3))
 	run := c.limitedApply(t, nil)
 	f.restartsOnly(t, run, "10.0.0.1", "10.0.0.2", "10.0.0.3")
 	if got := strings.Count(run.out, "] its address changed, waiting for its vote\n"); got != 3 {
@@ -495,49 +618,75 @@ func TestApply_StoppedServerMoved(t *testing.T) {
 	}
 }
 
-// voteAddress is empty for a server whose address in Raft nobody can tell.
-func TestVoteAddress_Unknown(t *testing.T) {
-	plan := &config.DeploymentPlan{Network: config.NetworkConfig{InterfacePrefix: "wg"}}
-	var masters []*target
-	for i := range 3 {
-		plan.Inventory.Masters = append(plan.Inventory.Masters, config.NodeConfig{Host: fmt.Sprintf("10.0.0.%d", i+1)})
-	}
-	for i := range plan.Inventory.Masters {
-		masters = append(masters, &target{node: &plan.Inventory.Masters[i], isMaster: true, wasRunning: true})
-	}
-	r := NewRunner(plan, nil)
-	r.addrs.absent = map[string]bool{"10.0.0.1": false}
-	r.addrs.found = map[string]string{"10.0.0.2": "10.8.0.2"}
-	plan.Inventory.Masters[1].FoundAddress = "10.8.0.2"
-	got := map[string]string{}
-	for _, m := range masters {
-		got[m.node.Host] = r.voteAddress(m, masters)
-	}
-	if want := map[string]string{"10.0.0.1": "", "10.0.0.2": "10.8.0.2", "10.0.0.3": ""}; !maps.Equal(got, want) {
-		t.Errorf("got %q, want %q", got, want)
-	}
-	// An observer does not count, so two voters are left, and nobody waits for one of them.
-	plan.Inventory.Masters[2].ServerSettings = &config.ServerSettings{Role: "observer"}
-	if got := r.voteAddress(masters[1], masters); got != "" {
-		t.Errorf("two voters and an observer: got %q", got)
-	}
-	plan.Inventory.Masters[2].ServerSettings = nil
+// Which restart gives a server another address than the one that the others know, and with which
+// address it has to vote then.
+func TestAddressChange(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		card    bool
+		node    config.NodeConfig // the others come from the plan
+		found   string            // on the card
+		stopped bool
+		entry   *state.InstalledNode
+		want    addressChange
+		vote    string
+	}{
+		{name: "the same card address", card: true, found: "10.8.0.1", entry: &state.InstalledNode{AgentAddress: "10.8.0.1"}, vote: "10.8.0.1"},
+		{name: "another card address", card: true, found: "10.8.0.1", entry: &state.InstalledNode{AgentAddress: "10.8.0.9"},
+			want: addressChange{changed: true, before: "10.8.0.9"}, vote: "10.8.0.1"},
+		{name: "the first card", card: true, found: "10.8.0.1", entry: &state.InstalledNode{}, want: addressChange{changed: true}, vote: "10.8.0.1"},
+		{name: "a card that is not there yet", card: true, entry: &state.InstalledNode{AgentAddress: "10.8.0.9"}, vote: "10.0.0.1"},
+		{name: "a new server", card: true, found: "10.8.0.1", stopped: true, vote: "10.8.0.1"},
+		{name: "one whose first apply failed", card: true, found: "10.8.0.1", stopped: true,
+			entry: &state.InstalledNode{State: state.StateInstalling}, vote: "10.8.0.1"},
+		{name: "a stopped server", card: true, found: "10.8.0.1", stopped: true, entry: &state.InstalledNode{AgentAddress: "10.8.0.9"},
+			want: addressChange{changed: true, before: "10.8.0.9"}, vote: "10.8.0.1"},
 
-	// Without a card the address of a node is as before, unless its agent had one of a card.
-	plan.Network.InterfacePrefix = ""
-	plan.Inventory.Masters[0].Host = "server-1"
-	r.installed = &state.Installed{Nodes: map[string]*state.InstalledNode{
-		"server-1": {AgentAddress: "10.8.0.1"}, "10.0.0.2": {AgentAddress: "10.8.0.2"}, "10.0.0.3": {AgentAddress: "10.8.0.9"}}}
-	for i, want := range []string{"", "", "10.0.0.3"} {
-		if got := r.voteAddress(masters[i], masters); got != want {
-			t.Errorf("%s: got %q, want %q", masters[i].node.Host, got, want)
-		}
-	}
-	// Norca writes an IPv4 address in its own form, and an address without its zone.
-	for text, want := range map[string]string{"::ffff:10.0.0.3": "10.0.0.3", "fe80::3%eth0": "fe80::3"} {
-		plan.Inventory.Masters[2].ClusterAddress = text
-		if got := r.voteAddress(masters[2], masters); got != want {
-			t.Errorf("%s: got %q, want %q", text, got, want)
-		}
+		{name: "the same host", entry: &state.InstalledNode{Node: config.NodeConfig{Host: "10.0.0.1"}}, vote: "10.0.0.1"},
+		{name: "another host", entry: &state.InstalledNode{Node: config.NodeConfig{Host: "10.0.0.9"}},
+			want: addressChange{changed: true, before: "10.0.0.9"}, vote: "10.0.0.1"},
+		{name: "the same address in another form", node: config.NodeConfig{ClusterAddress: "::ffff:10.0.0.1"},
+			entry: &state.InstalledNode{Node: config.NodeConfig{Host: "10.0.0.1"}}, vote: "10.0.0.1"},
+		{name: "another address in its IPv6 form", node: config.NodeConfig{ClusterAddress: "::ffff:10.8.0.1"},
+			entry: &state.InstalledNode{Node: config.NodeConfig{Host: "10.0.0.1"}}, want: addressChange{changed: true, before: "10.0.0.1"}, vote: "10.8.0.1"},
+		{name: "the same address with its zone", node: config.NodeConfig{ClusterAddress: "fe80::3%eth0"},
+			entry: &state.InstalledNode{Node: config.NodeConfig{ClusterAddress: "fe80::3"}}, vote: "fe80::3"},
+		{name: "the card left the plan", entry: &state.InstalledNode{AgentAddress: "10.8.0.1", ClusterAddress: "10.8.0.1", Node: config.NodeConfig{Host: "10.0.0.1"}},
+			want: addressChange{changed: true, before: "10.8.0.1"}, vote: "10.0.0.1"},
+		{name: "the same name", node: config.NodeConfig{Host: "server-1"}, entry: &state.InstalledNode{Node: config.NodeConfig{Host: "server-1"}}},
+		{name: "another name", node: config.NodeConfig{Host: "server-1"}, entry: &state.InstalledNode{Node: config.NodeConfig{Host: "server-9"}},
+			want: addressChange{changed: true, before: "server-9"}},
+		{name: "not in the list", vote: "10.0.0.1"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			plan := &config.DeploymentPlan{}
+			if tt.card {
+				plan.Network.InterfacePrefix = "wg"
+			}
+			tt.node.Hostname, tt.node.FoundAddress = "s1", tt.found
+			if tt.node.Host == "" {
+				tt.node.Host = "10.0.0.1"
+			}
+			plan.Inventory.Masters = []config.NodeConfig{tt.node, {Host: "10.0.0.2"}, {Host: "10.0.0.3"}}
+			r := NewRunner(plan, nil)
+			r.installed = &state.Installed{Nodes: map[string]*state.InstalledNode{}}
+			if tt.entry != nil {
+				r.installed.Nodes["s1"] = tt.entry
+			}
+			r.addrs.found = map[string]string{"s1": tt.found}
+			masters := r.targets(plan.Inventory.Masters, true)
+			masters[0].wasRunning = !tt.stopped
+			if got := r.addressChange(masters[0]); got != tt.want {
+				t.Errorf("got %+v, want %+v", got, tt.want)
+			}
+			if got := voteAddress(masters[0], masters); got != tt.vote {
+				t.Errorf("it has to vote with %q, want %q", got, tt.vote)
+			}
+			// Without a third voter nobody waits. An observer is none.
+			plan.Inventory.Masters[2].ServerSettings = &config.ServerSettings{Role: "observer"}
+			if got := voteAddress(masters[0], masters); got != "" {
+				t.Errorf("two voters and an observer: got %q", got)
+			}
+		})
 	}
 }

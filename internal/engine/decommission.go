@@ -422,8 +422,7 @@ func (r *Runner) raftPeers(cli *remoteCLI, d *config.DecommissionNode, member st
 		// By its address only an entry Serf no longer names: a server
 		// Serf names is another one, though it took the address (the
 		// replacement on the same machine).
-		unnamed := s.Node == "" || s.Node == unknownRaftNode
-		if s.Node == member || s.Node == d.Hostname || (unnamed && s.Address == rpc) {
+		if s.Node == member || s.Node == d.Hostname || (!s.named() && s.Address == rpc) {
 			res = append(res, s)
 		}
 	}
@@ -502,16 +501,27 @@ func (r *Runner) waitRaftGone(cli *remoteCLI, d *config.DecommissionNode, member
 	})
 }
 
+// timeout is upgrade.health_timeout, or least for something that can need longer.
+func (r *Runner) timeout(least time.Duration) time.Duration {
+	return max(least, time.Duration(r.plan.Upgrade.HealthTimeout)*time.Second)
+}
+
 // waitFor polls check until it is true, for up to upgrade.health_timeout.
 func (r *Runner) waitFor(what string, check func() (bool, string)) error {
-	deadline := time.Now().Add(time.Duration(r.plan.Upgrade.HealthTimeout) * time.Second)
+	return r.waitAtLeast(0, what, check)
+}
+
+// waitAtLeast is waitFor for something that can need longer than upgrade.health_timeout.
+func (r *Runner) waitAtLeast(least time.Duration, what string, check func() (bool, string)) error {
+	limit := r.timeout(least)
+	deadline := time.Now().Add(limit)
 	for {
 		ok, reason := check()
 		if ok {
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("not %s after %ds: %s", what, r.plan.Upgrade.HealthTimeout, reason)
+			return fmt.Errorf("not %s after %.0fs: %s", what, limit.Seconds(), reason)
 		}
 		if err := sleep(r.abortCtx(), healthPollInterval); err != nil {
 			return fmt.Errorf("waiting for %s aborted: %w", what, err)
