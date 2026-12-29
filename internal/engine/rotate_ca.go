@@ -54,6 +54,9 @@ type CARotationReport struct {
 	PlainKey bool
 	// Ended: the rotation was given up, and no node knows about it. It has no files any more.
 	Ended bool
+	// Warnings are what a user should know before an apply begins the rotation. Only a
+	// rotation that was just prepared has them.
+	Warnings []string
 }
 
 // CAInfo names a CA. Fingerprint is that of openssl x509 -fingerprint -sha256.
@@ -165,18 +168,36 @@ func RotateCA(plan *config.DeploymentPlan, vault *crypto.Vault, o RotateCAOption
 	if err := files.prepare(rot, next.KeyPEM); err != nil {
 		return nil, err
 	}
-	return files.report(rot), nil
+	res := files.report(rot)
+	res.Warnings = rot.warnings(now)
+	return res, nil
+}
+
+// warnings are about dates that make a rotation of little use.
+func (rot *caRotation) warnings(now time.Time) []string {
+	var res []string
+	end, oldEnd := rot.next.NotAfter, rot.old.NotAfter
+	if left := end.Sub(now); left < caExpiryWarning || end.Before(oldEnd) {
+		res = append(res, fmt.Sprintf("The next CA ends on %s (in %d days), and the CA of today on %s. The certificates end with "+
+			"their CA, so the cluster needs another rotation before that day",
+			end.Format(time.DateOnly), int(left.Hours()/24), oldEnd.Format(time.DateOnly)))
+	}
+	return res
 }
 
 var errNoCARotation = errors.New("there is no rotation of the cluster CA")
 
 func errCARotationRuns(rot *caRotation, path string) error {
-	res := fmt.Sprintf("a rotation of the cluster CA has begun already on %s and is at the step %q (%s): %s",
-		rot.StartedAt.Format(time.DateOnly), rot.Step, path, rot.describe())
-	if slices.Contains(caStepsAfter[rot.Step], caCancel) {
-		res += ". `norca-deployer pki rotate-ca --cancel` gives it up"
+	return fmt.Errorf("a rotation of the cluster CA has begun already on %s and is at the step %q (%s): %s%s",
+		rot.StartedAt.Format(time.DateOnly), rot.Step, path, rot.describe(), rot.cancelHint())
+}
+
+// cancelHint is the end of an error about a rotation that can still be given up.
+func (rot *caRotation) cancelHint() string {
+	if !slices.Contains(caStepsAfter[rot.Step], caCancel) {
+		return ""
 	}
-	return errors.New(res)
+	return ". `norca-deployer pki rotate-ca --cancel` gives the rotation up"
 }
 
 // Check is the error of options that do not go together.
@@ -295,7 +316,7 @@ func (f caRotationFiles) nextCAOf(plan *config.DeploymentPlan, old *pki.Certific
 	case !configured:
 		next, err := makeNextCA(plan.Metadata.Name, old.Certificate, td, now)
 		if err == nil {
-			err = checkNextCA(plan, td, old.Certificate, next)
+			err = checkNextCA(plan, td, old.Certificate, next, now)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("the next CA: %w", err)
@@ -309,7 +330,7 @@ func (f caRotationFiles) nextCAOf(plan *config.DeploymentPlan, old *pki.Certific
 	if next, err = f.withKey(next, o.CAKey); err != nil {
 		return nil, fmt.Errorf("--ca-key %s: %w", o.CAKey, err)
 	}
-	if err := checkNextCA(plan, td, old.Certificate, next); err != nil {
+	if err := checkNextCA(plan, td, old.Certificate, next, now); err != nil {
 		return nil, fmt.Errorf("--ca-cert %s: %w", o.CACert, err)
 	}
 	return next, nil
@@ -335,9 +356,13 @@ func makeNextCA(cluster string, old *x509.Certificate, td *url.URL, now time.Tim
 	return pki.ParseCA(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), ca.KeyPEM)
 }
 
+// nextCALeft is how long a next CA must be valid. The steps of a rotation can take weeks, and
+// once the next CA signs there is no way back.
+const nextCALeft = 30 * 24 * time.Hour
+
 // checkNextCA is the error of a CA that cannot follow the old one, or whose certificates the
 // agents of the plan would not accept.
-func checkNextCA(plan *config.DeploymentPlan, td *url.URL, old *x509.Certificate, next *pki.CertificateAuthority) error {
+func checkNextCA(plan *config.DeploymentPlan, td *url.URL, old *x509.Certificate, next *pki.CertificateAuthority, now time.Time) error {
 	cert := next.Certificate
 	switch {
 	case cert.Equal(old):
@@ -349,6 +374,10 @@ func checkNextCA(plan *config.DeploymentPlan, td *url.URL, old *x509.Certificate
 	}
 	if why := notValidNow(cert); why != "" {
 		return errors.New("it " + why)
+	}
+	if left := cert.NotAfter.Sub(now); left < nextCALeft {
+		return fmt.Errorf("it ends on %s, in %d days: take a CA that is valid for at least %d days, as the steps of a rotation can take weeks",
+			cert.NotAfter.Format(time.DateOnly), int(left.Hours()/24), int(nextCALeft.Hours()/24))
 	}
 	return tryCA(plan, td, next)
 }

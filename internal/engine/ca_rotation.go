@@ -411,8 +411,11 @@ func (f caRotationFiles) withKey(ca *pki.CertificateAuthority, path string) (*pk
 }
 
 // nextCA is the next CA with its key. It is tried before the nodes trust that CA, and again
-// before there is no way back.
+// before there is no way back. A rotation can wait for so long that the CA has ended.
 func (f caRotationFiles) nextCA(rot *caRotation) (*pki.CertificateAuthority, error) {
+	if why := notValidNow(rot.next); why != "" {
+		return nil, fmt.Errorf("the next CA (%s) %s, so no agent would trust its certificates%s", describeCA(rot.next), why, rot.cancelHint())
+	}
 	ca, err := f.withKey(&pki.CertificateAuthority{CertPEM: rot.NextPEM}, f.nextKey)
 	if err != nil {
 		return nil, fmt.Errorf("the key of the next CA %s cannot be used: %w", f.nextKey, err)

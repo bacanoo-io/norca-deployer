@@ -85,6 +85,9 @@ func newRotateCACmd() *cobra.Command {
 				fmt.Fprintln(out, "[OK] The rotation of the cluster CA is prepared. No node knows about it.")
 			}
 			printCARotation(out, res)
+			for _, w := range res.Warnings {
+				fmt.Fprintf(out, "[WARN] %s\n", w)
+			}
 			if !o.Cancel {
 				fmt.Fprintln(out, "  Keep a backup of this directory: the next CA and its key are nowhere else.")
 				fmt.Fprintln(out, "[WARN] This version of norca-deployer cannot do the steps of a rotation yet: apply stops until "+

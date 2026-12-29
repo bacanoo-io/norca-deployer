@@ -877,6 +877,55 @@ func TestCARotationFiles_NextKeyIsTried(t *testing.T) {
 	}
 }
 
+// A rotation can wait for weeks before its next step. When the next CA has ended by then, no step
+// begins: there would be no way back from certificates that no agent trusts.
+func TestCARotationFiles_NextCAHasEnded(t *testing.T) {
+	for _, move := range []struct{ from, to caStep }{{caPrepared, caTrust}, {caTrust, caIssue}, {caIssue, caDrop}} {
+		for _, configured := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, configured %t", move.to, configured), func(t *testing.T) {
+				c := newRotationCase(t, testVault(t), configured)
+				cert, key := testCA(t, func(c *x509.Certificate) { c.NotAfter = time.Now().Add(-time.Minute) })
+				next, err := pki.ParseCA([]byte(cert), []byte(key))
+				if err != nil {
+					t.Fatal(err)
+				}
+				c.next, c.rot = next, newCARotation(c.old, next, time.Now())
+				c.rot.Configured = configured
+				if configured {
+					writeFiles(t, c.plan.BaseDir(), map[string]string{nextCACert: cert, nextCAKey: key})
+				}
+				c.at(t, caPrepared)
+				c.rot.Step = move.from
+				if err := c.files().write(c.rot); err != nil {
+					t.Fatal(err)
+				}
+				if move.to == caDrop && configured {
+					c.nameCA(nextCACert, nextCAKey)
+				}
+				if _, err := c.files().read(); err != nil { // makes the files of the step
+					t.Fatal(err)
+				}
+				before := dirTree(t, c.plan.BaseDir())
+				err = c.files().advance(c.rot, move.to)
+				if err == nil || !strings.Contains(err.Error(), "ended on") || !strings.Contains(err.Error(), describeCA(next.Certificate)) {
+					t.Errorf("got %v", err)
+				} else if hint := strings.Contains(err.Error(), "--cancel"); hint != (move.to != caDrop) {
+					t.Errorf("the error says that a cancel helps: %t, %v", hint, err)
+				}
+				if c.rot.Step != move.from {
+					t.Errorf("the step is %s now", c.rot.Step)
+				}
+				sameTree(t, before, dirTree(t, c.plan.BaseDir()))
+				if move.to != caDrop {
+					if err := c.files().cancel(c.rot); err != nil {
+						t.Errorf("cancel: %v", err)
+					}
+				}
+			})
+		}
+	}
+}
+
 // The old CA goes only when the plan names files with the next one, and not the copy of the
 // rotation, which goes too.
 func TestCARotationFiles_DropNeedsThePlan(t *testing.T) {

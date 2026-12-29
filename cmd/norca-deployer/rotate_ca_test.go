@@ -116,6 +116,25 @@ func TestPkiRotateCA_Configured(t *testing.T) {
 	wantText(t, "stdout", stdout, `"own Root CA"`, `"new Root CA"`, "security.pki.ca_cert_path")
 }
 
+func TestPkiRotateCA_WarnsAboutTheNextCA(t *testing.T) {
+	dir, plan := rotateDir(t, strings.Replace(rotatePlan, "tls_enabled: true", "tls_enabled: true, pki: {ca_cert_path: own.pem, ca_key_path: own-key.pem}", 1))
+	writeCA(t, filepath.Join(dir, "own"), "own")
+	ca, err := pki.NewCA("short", 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{"new.pem": ca.CertPEM, "new-key.pem": ca.KeyPEM} {
+		if err := os.WriteFile(name, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, stdout, stderr := execute(t, "pki", "rotate-ca", "-c", plan, "--ca-cert", "new.pem", "--ca-key", "new-key.pem")
+	if code != exitOK {
+		t.Fatalf("exit %d, %q", code, stderr)
+	}
+	wantText(t, "stdout", stdout, "\n[WARN] The next CA ends on "+ca.Certificate.NotAfter.Format(time.DateOnly))
+}
+
 func TestPkiRotateCA_Usage(t *testing.T) {
 	_, plan := rotateDir(t, rotatePlan)
 	key, err := os.ReadFile(filepath.Join("certs", "norca-ca-key.pem"))

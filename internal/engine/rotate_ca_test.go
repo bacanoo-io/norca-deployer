@@ -384,6 +384,8 @@ func TestRotateCA_Refuses(t *testing.T) {
 		{"no CA", true, next(func(c *x509.Certificate) { c.IsCA = false }), []string{"--ca-cert", "no CA"}},
 		{"a CA that signs no certificate", true, next(func(c *x509.Certificate) { c.KeyUsage = x509.KeyUsageCRLSign }), []string{"--ca-cert", "no CA"}},
 		{"a next CA that has ended", true, next(func(c *x509.Certificate) { c.NotAfter = time.Now().Add(-time.Minute) }), []string{"--ca-cert", "ended on"}},
+		{"a next CA that ends soon", true, next(func(c *x509.Certificate) { c.NotAfter = time.Now().Add(30*24*time.Hour - time.Minute) }),
+			[]string{"--ca-cert", "in 29 days", "30 days"}},
 		{"a next CA of the future", true, next(func(c *x509.Certificate) { c.NotBefore = time.Now().Add(time.Hour) }), []string{"--ca-cert", "not valid yet"}},
 		{"a next CA for other names", true, next(func(c *x509.Certificate) {
 			c.PermittedDNSDomains, c.PermittedDNSDomainsCritical = []string{"example.org"}, true
@@ -453,6 +455,44 @@ func TestRotateCA_AcceptsTheUsersCA(t *testing.T) {
 	}
 	if rot := readRotation(t, plan, nil); !strings.HasPrefix(string(rot.NextPEM), "Subject: ") {
 		t.Error("the file was not kept as it is")
+	}
+}
+
+// A next CA that lives short is taken with a warning.
+func TestRotateCA_WarnsAboutTheNextCA(t *testing.T) {
+	const day = 24 * time.Hour
+	now := time.Now()
+	for _, tt := range []struct {
+		name      string
+		old, next time.Duration
+		want      []string // none: no warning
+	}{
+		{"it lives longer", 1000 * day, 1001 * day, nil},
+		{"it ends with the old one", 1000 * day, 1000 * day, nil},
+		{"it ends before the old one", 1001 * day, 1000 * day, []string{now.Add(1000 * day).UTC().Format(time.DateOnly), now.Add(1001 * day).UTC().Format(time.DateOnly)}},
+		{"it ends in half a year", 170 * day, 179 * day, []string{now.Add(179 * day).UTC().Format(time.DateOnly), "in 178 days"}},
+		{"it is good for a month", 170 * day, 30*day + time.Hour, []string{"in 30 days"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			plan, o := configuredCA(t, spiffePlan)
+			for name, left := range map[string]time.Duration{ownCACert: tt.old, nextCACert: tt.next} {
+				cert, key := testCA(t, func(c *x509.Certificate) { c.NotAfter = now.Add(left) })
+				keyName := map[string]string{ownCACert: ownCAKey, nextCACert: nextCAKey}[name]
+				writeFiles(t, plan.BaseDir(), map[string]string{name: cert, keyName: key})
+			}
+			res, err := RotateCA(plan, nil, o, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (len(res.Warnings) == 1) != (tt.want != nil) || len(res.Warnings) > 1 {
+				t.Fatalf("warnings %q", res.Warnings)
+			}
+			for _, w := range tt.want {
+				if !strings.Contains(res.Warnings[0], w) {
+					t.Errorf("%s\nwants %q", res.Warnings[0], w)
+				}
+			}
+		})
 	}
 }
 
