@@ -397,6 +397,12 @@ region "eu-1" {
 - **A bastion** is one SSH session per region with a keepalive; each request is a `direct-tcpip` channel. The
   bastion needs no SFTP. A session that broke is opened again at the next request; a connection the bastion refuses
   (no route, a forwarding it does not allow) fails alone, and the session stays.
+- **The login to a bastion** is `ssh_key_path`, `ssh_agent = true` or `ssh_password`. `ssh_certificate_path` names a
+  user certificate for the key, or for a key of the agent. They mean what they mean in the
+  [connection of a node](configuration.md#ssh-agent-and-certificates), and the paths are relative to the startup
+  configuration. A command checks the agent and the certificate before it connects, and warns if the certificate ends
+  within 10 minutes. A daemon logs in again whenever the session broke, so give it a login that works without a
+  person: a key file, or a certificate that another tool renews in time.
 - **Not supported:** NTLM and Kerberos proxy authentication, and PAC scripts (Basic only; use an SSH bastion or a
   reverse proxy). A reverse proxy or a load balancer in front of the API is no hop: give its address, and
   `tls_server_name` when it terminates TLS.

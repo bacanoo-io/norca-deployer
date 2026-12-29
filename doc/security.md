@@ -175,6 +175,21 @@ In Windows PowerShell 5.1 write `... | Set-Content -Encoding ascii keys/webhook-
 
 An encrypted value that cannot be decrypted is an error; it is never sent as is. With a master key, the deployer's own secrets are also stored encrypted: the gossip key, the management token (and the bootstrap secret kept before it), the installed nodes, the generated values and NKey seeds, the key of the generated CA, and the key of the link root of region links. A master key that appears later encrypts the ones still in plain text in place on the next `apply` (each is reported as "encrypted with the master key"); commands that change nothing, such as `plan`, leave them as they are. Files you name in the plan (`security.pki.ca_key_path`, `consul.token_file`) are read, and decrypted when encrypted, but never rewritten.
 
+## SSH logins
+
+The deployer logs in to the nodes with a private key, with a key in an SSH agent, with a user certificate or with a password. `connection` [has the keys for it](configuration.md#connection). They differ in what the operator machine holds:
+
+| Login | What the deployer can read | When it ends |
+| --- | --- | --- |
+| Password, or a private key without the agent | The secret itself, from the plan or from a file | When somebody removes it from each node |
+| Key in an SSH agent | Only its signatures. The agent, or a hardware token behind it, keeps the key | When somebody removes the public key from each node |
+| User certificate of an SSH CA | The private key and the certificate, or only the certificate with an agent | By itself, when the certificate ends |
+
+- The deployer does not pass the agent on to a node or a bastion. So a machine cannot use the agent of the operator.
+- The deployer names in its errors and warnings the path, the time and the principals of a certificate and the fingerprint of a key. It never prints a key, a passphrase or a password.
+- The list of installed nodes keeps `ssh_agent` and `ssh_certificate_path` for a later removal, like the other keys of `connection`. They are no secrets.
+- The end of a certificate does not close a connection that is open.
+
 ## SSH host keys
 
 `connection.host_key_checking`:

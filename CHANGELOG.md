@@ -30,6 +30,14 @@ GitHub release.
   the text `${var.name}`. A reference to a variable that is not there and a value that does not fit its key are errors
   that show no value, and `validate` warns about a variable that nothing uses. See
   [variables](doc/configuration.md#variables).
+- `ssh_agent` and `ssh_certificate_path` in `connection`, in `inventory.bastions` and in a `proxy` block of the type
+  `ssh` of the startup configuration: the deployer logs in with a key in an SSH agent, for example of a hardware token,
+  or with a user certificate of an SSH CA. The file of a public key in `ssh_key_path` selects one key of the agent. On
+  Windows the agent of OpenSSH is used when `SSH_AUTH_SOCK` is not set. The certificate is read again for each new
+  connection, so a tool can renew it during a run. `apply`, `plan`, `status`, the check of the nodes by
+  `gitops daemon` and the commands with a proxy check such a login before they connect a machine, and warn about a
+  certificate that ends within 10 minutes. See
+  [SSH agent and certificates](doc/configuration.md#ssh-agent-and-certificates).
 - `programs`: programs that are one file, from an `https` URL or from the operator machine, also out of a `.tar.gz` or
   `.zip`. The deployer downloads each one once, compares its digest and places it in `programs_dir` of the node, a new
   key of `paths` (`/opt/norca/programs`, on Windows `C:\norca-programs`). Only an administrator of the node can write

@@ -169,7 +169,7 @@ Without a token, `status` still shows the nodes, their certificates, the leader 
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Each line is `ok` or `unknown` |
-| `1` | The command failed, for example because the plan file has an error |
+| `1` | The command failed, for example because the plan file has an error, or because a login with an [SSH agent or a certificate](configuration.md#ssh-agent-and-certificates) cannot work |
 | `2` | A line has the level `warn` or `error`. A wrong command line has this code too, and prints an error |
 | `130` | The command was interrupted, by Ctrl-C, by `SIGTERM` or because its terminal was closed. It prints what it read until then |
 

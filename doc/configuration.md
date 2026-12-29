@@ -1002,15 +1002,58 @@ Nodes to take out of the cluster and uninstall; see [Adding and removing nodes](
 | `ssh_port` | `22` | SSH port on the node, also with a `bastion` or a `forward_port`. The firewall rules of the node keep it open |
 | `bastion` | | Name of the [bastion](#bastions) through which the deployer reaches the node. `""` is a direct connection, also when the defaults of an [inventory directory](inventory.md) have a bastion |
 | `forward_port` | | Port of the bastion that leads to the SSH server of the node. The deployer connects to this port and does not log in to the bastion |
-| `ssh_key_path` | | Private key file, relative to the plan, or to the file of the [inventory directory](inventory.md#paths-and-secrets) that it is written in (`~` is expanded) |
+| `ssh_key_path` | | Private key file, relative to the plan, or to the file of the [inventory directory](inventory.md#paths-and-secrets) that it is written in (`~` is expanded). With `ssh_agent` it can be the file of a public key, which selects this key of the agent |
 | `ssh_private_key` | | Private key inline (may be `!enc:`) |
 | `ssh_key_passphrase` | | Key passphrase (may be `!enc:`) |
+| `ssh_agent` | `false` | Sign with the keys of the [SSH agent](#ssh-agent-and-certificates) of the operator machine |
+| `ssh_certificate_path` | | File of a [user certificate](#ssh-agent-and-certificates), relative as `ssh_key_path` is (`~` is expanded). Its key comes from `ssh_key_path`, `ssh_private_key` or the SSH agent |
 | `ssh_password` | | Password (may be `!enc:`) |
 | `become` | `false` | Run the commands as root with `sudo` or `doas` (Linux only; nothing is needed when `ssh_user` is root) |
 | `become_method` | detected | `sudo` or `doas`; without it `sudo` when the node has it, else `doas` |
 | `become_password` | | sudo password (may be `!enc:`), given to sudo on stdin and never to the command itself; not with `doas`, which does not read one |
 | `host_key_checking` | `tofu` | `tofu`, `strict` or `off` |
 | `known_hosts_file` | | Known hosts file for `strict`, relative as `ssh_key_path` is (`~` is expanded). A `@cert-authority` line trusts the host certificates its authority signed (the connection asks for the certificate); with `tofu`, a host certificate of an authority not in the file is trusted by its key, which is recorded as a plain key |
+
+#### SSH agent and certificates
+
+The deployer tries what `connection` has for the login in this order: the certificate, the private key, the keys of the SSH agent, the password.
+
+**An SSH agent** is a program on the operator machine that holds private keys and signs with them. The deployer never sees such a key. For a key on a hardware token this is the only way. In this example the agent has the key of a token, and `ssh_key_path` names the file of its **public** key:
+
+```hcl
+connection {
+  ssh_user     = "deploy"
+  ssh_agent    = true
+  ssh_key_path = "~/.ssh/token.pub"
+}
+```
+
+- **Which agent.** The deployer uses the agent that the variable `SSH_AUTH_SOCK` names. On Windows the variable can name a pipe or a Unix socket, and without it the deployer uses the agent of OpenSSH, which is the service `OpenSSH Authentication Agent`. The sockets that Git Bash and Cygwin make for their own `ssh-agent` do not work with other Windows programs. If one of them set the variable, clear it.
+- **Which key.** With the file of a public key in `ssh_key_path`, only this key of the agent is tried. Without it the deployer tries all keys of the agent in their order. An SSH server ends the connection after some wrong keys, by default after six, so select the key if the agent has many. The error of a refused login says how many keys were tried. A private key in `ssh_key_path` is used itself, before the keys of the agent.
+- **Certificates in the agent** are tried like its keys, and need no `ssh_certificate_path`.
+- **A token that wants a touch** wants one for each login: for each node and each bastion, in each run of a command. A login must end within 15 seconds (10 seconds in `status`), and `apply` logs in to all nodes at the same time. So this is good for a few nodes. For more nodes use a key that needs no touch, or a certificate.
+- The agent is only for the logins of the deployer. It is not passed on to a node or a bastion.
+
+**A user certificate** is a public key that an SSH CA signed. The nodes trust the CA (`TrustedUserCAKeys` in the configuration of their SSH server), so nobody copies a key to each node, and the login ends by itself. Tools like Vault give out such certificates for some hours. With a CA of your own, this command makes the file `~/.ssh/deploy-cert.pub`, which is valid for eight hours:
+
+```bash
+ssh-keygen -s user_ca -I deployer -n deploy -V +8h ~/.ssh/deploy.pub
+```
+
+```hcl
+connection {
+  ssh_user             = "deploy"
+  ssh_key_path         = "~/.ssh/deploy"
+  ssh_certificate_path = "~/.ssh/deploy-cert.pub"
+}
+```
+
+- The certificate must name the `ssh_user` as a principal (`-n`), and it needs its key. A certificate without `ssh_key_path`, `ssh_private_key` or `ssh_agent` is an error of `validate`.
+- The deployer does not take the file `<key>-cert.pub` by itself. `ssh_certificate_path` names it.
+- The deployer reads the file again for each new connection, so another tool can renew the certificate during a long run. The new certificate must be for the same key. A connection that is open stays open after the end of the certificate.
+- A bastion that refused a certificate is not asked again in the same run. A new certificate then needs a new run.
+
+**Checks before the first connection.** `apply`, `plan`, `status` and the [check of the nodes](gitops.md#check-the-nodes) look at each login with an agent or a certificate before they connect a machine. They check that the files are there, that the agent answers and has the selected key, and that the certificate is a user certificate, belongs to the key, is valid now and names the `ssh_user`. If one login fails such a check, the command ends with an error that names the node or the bastion, and nothing was changed. If a certificate ends within 10 minutes, a warning says so. The deployer does not check the certificates inside an agent ahead.
 
 ### bastions
 
@@ -1043,14 +1086,14 @@ inventory {
 | `name` | | Name that `connection.bastion` of a node uses (required, unique) |
 | `host` | | Address of the bastion (required) |
 | `ssh_port` | `22` | SSH port of the bastion |
-| `ssh_user`, `ssh_key_path`, `ssh_private_key`, `ssh_key_passphrase`, `ssh_password` | | The login to the bastion, as in [`connection`](#connection) |
+| `ssh_user`, `ssh_key_path`, `ssh_private_key`, `ssh_key_passphrase`, `ssh_agent`, `ssh_certificate_path`, `ssh_password` | | The login to the bastion, as in [`connection`](#connection) |
 | `host_key_checking`, `known_hosts_file` | `tofu` | The check of the key of the bastion, as in [`connection`](#connection) |
 
 A node uses a bastion in one of two ways:
 
 | `connection` of the node | What the deployer does |
 | --- | --- |
-| `bastion = "us-east"` | It logs in to the bastion and opens the connection to `host` and `ssh_port` of the node from there, as `ssh -J` does. The bastion needs a user, and a key or a password. Its SSH server must allow TCP forwarding (`AllowTcpForwarding`) |
+| `bastion = "us-east"` | It logs in to the bastion and opens the connection to `host` and `ssh_port` of the node from there, as `ssh -J` does. The bastion needs a user, and a key, the SSH agent or a password. Its SSH server must allow TCP forwarding (`AllowTcpForwarding`) |
 | `bastion = "us-east"` and `forward_port = 2201` | It connects to port 2201 of the bastion, which leads to the node. It does not log in to the bastion, which then needs only `host`. Each node has a port of its own |
 
 - `host` stays the address of the node itself. It names the node in the output, and the other nodes use it.

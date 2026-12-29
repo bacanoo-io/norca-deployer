@@ -55,7 +55,7 @@ inventory:
       purge_data: true            # also delete data, log and application directories
 ```
 
-An entry needs the hostname or host of a node in the installed list. Each key that the entry sets under `connection` counts, and the others stay as the node was installed. Two groups belong together: a key or a password of the entry replaces all stored credentials, and with another `ssh_user` the stored `become` keys do not count. `become: false` alone does not switch off a stored `become`. The rest of the node (hostname, platform, architecture, paths) still comes from the list. For a node that is not in the list (installed before the list existed, or from another state directory), give `role` (`master` or `client`), `hostname` and the connection settings explicitly, like an inventory entry.
+An entry needs the hostname or host of a node in the installed list. Each key that the entry sets under `connection` counts, and the others stay as the node was installed. Two groups belong together: a key, `ssh_agent` or a password of the entry replaces all stored credentials with their certificate, and with another `ssh_user` the stored `become` keys do not count. `ssh_certificate_path` alone is a new certificate for the stored key. `become: false` alone does not switch off a stored `become`, and `ssh_agent: false` alone does not switch off a stored `ssh_agent`. The rest of the node (hostname, platform, architecture, paths) still comes from the list. For a node that is not in the list (installed before the list existed, or from another state directory), give `role` (`master` or `client`), `hostname` and the connection settings explicitly, like an inventory entry.
 
 ### A node behind a bastion
 
@@ -69,7 +69,7 @@ The list of installed nodes keeps the name of the [bastion](configuration.md#bas
 | the stored `bastion` without `forward_port` | As it was installed. A stored port stays |
 | `bastion: ""` | Directly |
 
-The user and the key are the stored ones when the entry has none. To change from a stored port to a tunnel through the same bastion, add the machine to `bastions` once more under another name, with a login, and use this name in the entry.
+The user and the login are the stored ones when the entry has none. To change from a stored port to a tunnel through the same bastion, add the machine to `bastions` once more under another name, with a login, and use this name in the entry.
 
 `apply` stops when the inventory no longer has the stored bastion, when the way leads to a node of the plan now, when two entries have the same way, or when two entries (one by name, one by host) are the same installed node. Nothing is changed then. `plan` names the reason under `An apply stops:`, and `plan --offline` ends with it as an error. Put the bastion back, or write another way into the entry. An entry with `unreachable: true` needs no way to the machine.
 

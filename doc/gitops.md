@@ -658,9 +658,13 @@ time. A check ends after 24 hours at the latest. The nodes that it did not get t
 
 The check needs more than the bindings do:
 
-- the SSH keys of the nodes and of their [bastions](configuration.md#bastions),
+- a login to the nodes and to their [bastions](configuration.md#bastions) that works without a person,
 - the master key, if the plan or the files of `apply` are encrypted with it,
 - the directories `.norca-deployer/` and `certs/` beside the plan file. The key of the CA is not needed.
+
+The best login for a daemon is a key file. An [SSH agent](configuration.md#ssh-agent-and-certificates) usually ends
+with the session of its user, and a token can want a touch. A certificate ends after some hours, so another tool must
+renew it in time. If the agent is gone or a certificate ended, the whole check fails, and the log gives the reason.
 
 If a key is missing, the daemon does not start and names it. The check asks the servers nothing, so it needs no ACL
 token. Because the machine of the daemon can then log in to each node, protect it like the machine where you run

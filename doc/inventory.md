@@ -198,14 +198,16 @@ node {
 
 - A name can be given only once for a region, and the bastions in `<dir>/defaults` count for every region. Two bastions with the same name are an error, not an override.
 - `bastion = ""` on a node takes the bastion of the defaults away: the deployer connects to that node directly. A node with `mode = "local"` needs it too.
-- **One login key can serve all machines.** A bastion without a key or a password takes `ssh_key_path`, `ssh_private_key` and `ssh_key_passphrase` from `connection` in the `node` defaults, as in the example. It never takes the password or the user of the nodes.
+- **One login key can serve all machines.** A bastion without a login of its own takes `ssh_key_path`, `ssh_private_key`, `ssh_key_passphrase`, `ssh_agent` and `ssh_certificate_path` from `connection` in the `node` defaults, as in the example. It takes all of them or none: with a key, `ssh_agent`, a certificate or a password of its own it takes nothing. It never takes the password or the user of the nodes.
 - `forward_port` belongs to one node, so it cannot be in the defaults.
 
 ## Paths and secrets
 
-A relative path of a node or of a bastion is relative **to the file it is written in**, since plans in different directories read that file. This holds for `connection.ssh_key_path`, `connection.known_hosts_file`, `client_settings.driver_options.docker.auth.config_file`, and `ssh_key_path` and `known_hosts_file` of a bastion. A path that begins with `~/` and an absolute path stay as they are.
+A relative path of a node or of a bastion is relative **to the file it is written in**, since plans in different directories read that file. This holds for `connection.ssh_key_path`, `connection.ssh_certificate_path`, `connection.known_hosts_file`, `client_settings.driver_options.docker.auth.config_file`, and `ssh_key_path`, `ssh_certificate_path` and `known_hosts_file` of a bastion. A path that begins with `~/` and an absolute path stay as they are.
 
 When the defaults set `ssh_private_key`, a node that sets `ssh_key_path` must also set `ssh_private_key = ""`, because the private key wins over the path.
+
+When the defaults set `ssh_certificate_path`, a node with another key must also set its own certificate, or `ssh_certificate_path = ""` for none. A node that does not use the SSH agent of the defaults sets `ssh_agent = false`.
 
 An `!enc:` value works in every file. The deployer decrypts it with the master key of the plan, so the plans that share a file need the same master key.
 
