@@ -305,6 +305,19 @@ GitHub release.
   a line that names the flag of the command that ran (`apply`, `workbook apply` or `gitops run`), and the warning
   of `validate` about such an object says that moving it needs `--adopt` once. See
   [Next to a node plan](doc/workbook.md#next-to-a-node-plan).
+- The cluster CA can be replaced without an interruption. `pki rotate-ca` makes the next CA next to the plan, and each
+  `apply` after it does one step on all nodes, with a rolling restart of the agents: first they trust both CAs, then the
+  next one signs, then they trust only the next one. A step begins when every node of every region with a list of
+  installed nodes in this directory has the last one, and `apply` and `pki rotate-ca --show` name the nodes that are
+  missing. An `apply` that comes too early does its normal work, and one with `--limit` never begins a step. A machine
+  that was away or restored gets the files of the step over SSH; when most nodes have older files than the state in
+  `certs/ca-rotation.json`, `apply` stops, because the directory is an old copy. `pki rotate-ca --cancel` gives the
+  rotation up before the next CA signs. With `keyring.seal = "shares"`, `apply` waits until each server is unsealed
+  before it restarts the next one. A CA of your own (`security.pki.ca_cert_path`) needs the files of the next one
+  (`--ca-cert`, `--ca-key`), and the plan has to name them before the last step. During a rotation, `apply` stops for a
+  plan with `node_scaling`.
+- Runs of `apply` with TLS that use one directory share a lock (`certs/ca-rotation.lock`), so nobody can begin a
+  rotation of the cluster CA while one runs. Plans of several regions in one directory still run side by side.
 
 ### Changed
 
@@ -461,6 +474,9 @@ GitHub release.
 
 ### Fixed
 
+- Two runs of `apply` for two regions in one directory can load the same release at the same time. On Windows one of them
+  ended with an error about the file `norca.part` in the cache.
+- An `apply` without a master key does not write the key file of the cluster CA again when nothing in it changes.
 - A plan, a file of `inventory.dir` or a file of a workbook at which the parser panics is an error that names the place:
   in YAML with a merge key (`<<`) beside a key that is a list, in HCL with a text that has an escape such as `\400`.
   The program ended there, and the message showed the text.

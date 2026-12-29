@@ -68,6 +68,9 @@ func caInfo(cert *x509.Certificate) CAInfo {
 	return CAInfo{Name: cert.Subject.CommonName, Fingerprint: colonFingerprint(cert), NotAfter: cert.NotAfter}
 }
 
+// GivenUp: the next applies take the next CA from the nodes.
+func (r *CARotationReport) GivenUp() bool { return r.Step == string(caCancel) }
+
 func (f caRotationFiles) report(rot *caRotation) *CARotationReport {
 	res := &CARotationReport{
 		Step: string(rot.Step), Old: caInfo(rot.old), Next: caInfo(rot.next), StartedAt: rot.StartedAt,

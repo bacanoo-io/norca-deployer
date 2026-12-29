@@ -80,7 +80,7 @@ func TestPkiRotateCA(t *testing.T) {
 	if code != exitOK {
 		t.Fatalf("exit %d, stderr %q", code, stderr)
 	}
-	wantText(t, "stdout", stdout, append(facts, "[OK]", "prepared", "No node knows", "backup", "UNENCRYPTED", "cannot do the steps", "--cancel",
+	wantText(t, "stdout", stdout, append(facts, "[OK]", "prepared", "No node knows", "backup", "UNENCRYPTED", "The next apply begins the rotation",
 		"A plan in another directory that names this CA is not in this list of regions")...)
 
 	code, stdout, _ = execute(t, "pki", "rotate-ca", "-c", plan, "--show")
@@ -239,7 +239,7 @@ func TestPkiRotateCA_Immediately(t *testing.T) {
 	if err != nil || stderr == "" {
 		t.Fatalf("yes: %v, %q", err, stderr)
 	}
-	wantText(t, "stdout", stdout, "all steps in one apply")
+	wantText(t, "stdout", stdout, "all steps in one apply", "[WARN] This version of norca-deployer does one step in each apply")
 	if _, _, err := run("", "--cancel"); err == nil {
 		t.Error("--cancel with --immediately is accepted")
 	}
@@ -252,6 +252,20 @@ func TestPkiRotateCA_Immediately(t *testing.T) {
 	}
 	if _, stderr, err = run("", "--yes"); err != nil || stderr != "" {
 		t.Errorf("--yes: %v, %q", err, stderr)
+	}
+}
+
+// The applies of a plan with node scaling stop during a rotation. A cancel ends that.
+func TestPkiRotateCA_NodeScaling(t *testing.T) {
+	_, plan := rotateDir(t, rotatePlan+"node_scaling: {enabled: true}\n")
+	const warning = "[WARN] A rotation of the cluster CA for a plan with node_scaling is not built yet: apply stops"
+	for _, args := range [][]string{nil, {"--show"}} {
+		if code, stdout, stderr := execute(t, append([]string{"pki", "rotate-ca", "-c", plan}, args...)...); code != exitOK || !strings.Contains(stdout, warning) {
+			t.Errorf("%q: exit %d, %q, %q", args, code, stdout, stderr)
+		}
+	}
+	if code, stdout, stderr := execute(t, "pki", "rotate-ca", "-c", plan, "--cancel"); code != exitOK || strings.Contains(stdout, warning) {
+		t.Errorf("cancel: exit %d, %q, %q", code, stdout, stderr)
 	}
 }
 

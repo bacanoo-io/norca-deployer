@@ -27,13 +27,21 @@ func newRotateCACmd() *cobra.Command {
 		Long: "Prepares the rotation of the cluster CA. It makes the next CA in certs/ next to the plan and\n" +
 			"connects no node. The CA of today stays in use. The files of the next CA and the state of the\n" +
 			"rotation (ca-rotation.json) are only in this directory, so keep a backup of it.\n\n" +
-			"This version of norca-deployer cannot do the steps of a rotation yet. While one is prepared,\n" +
-			"apply stops before it connects a node. --cancel ends that.\n\n" +
+			"Each apply then does one step on all nodes, with a rolling restart of the agents:\n" +
+			"  trust  the nodes trust both CAs, and the old one signs\n" +
+			"  issue  the next CA signs\n" +
+			"  drop   the nodes trust only the next CA, and the rotation ends\n" +
+			"The next step begins when every node has the last one, in all regions with a list of installed\n" +
+			"nodes in this directory. --show says which nodes are missing. An apply that comes too early does\n" +
+			"its normal work. Before the step issue, --cancel gives the rotation up, and the next apply takes\n" +
+			"the next CA from the nodes.\n\n" +
+			"A plan with node_scaling cannot rotate its CA yet: its apply stops during a rotation.\n\n" +
 			"If the plan names the CA with security.pki.ca_cert_path, the next CA is yours too: name its\n" +
 			"files with --ca-cert and --ca-key. They are copied, and the files that the plan names are\n" +
 			"never changed.\n\n" +
 			"--lost-key is for a CA whose key nobody has any more. --immediately is for a stolen key: one\n" +
-			"apply is to do all steps, and it waits for no machine that is not in the plan.",
+			"apply is to do all steps, and it waits for no machine that is not in the plan. This version of\n" +
+			"norca-deployer does one step in each apply also then.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if show && (o != engine.RotateCAOptions{}) {
 				return usageError{errors.New("--show goes with no other option")}
@@ -61,6 +69,7 @@ func newRotateCACmd() *cobra.Command {
 					fmt.Fprintf(out, "A rotation of the cluster CA has begun on %s and is at the step %q.\n",
 						res.StartedAt.Local().Format(time.DateTime), res.Step)
 					printCARotation(out, res)
+					warnNodeScaling(out, plan, res)
 				}
 				return nil
 			}
@@ -89,9 +98,12 @@ func newRotateCACmd() *cobra.Command {
 			if !o.Cancel {
 				fmt.Fprintln(out, "  A plan in another directory that names this CA is not in this list of regions, and the rotation does not reach its nodes.")
 				fmt.Fprintln(out, "  Keep a backup of this directory: the next CA and its key are nowhere else.")
-				fmt.Fprintln(out, "[WARN] This version of norca-deployer cannot do the steps of a rotation yet: apply stops until "+
-					"`norca-deployer pki rotate-ca --cancel`")
+				fmt.Fprintln(out, "  The next apply begins the rotation, and each apply does one step of three. Each step restarts the agents.")
 			}
+			if res.Immediately {
+				fmt.Fprintln(out, "[WARN] This version of norca-deployer does one step in each apply, also with --immediately: apply three times")
+			}
+			warnNodeScaling(out, plan, res)
 			return nil
 		},
 	}
@@ -104,6 +116,14 @@ func newRotateCACmd() *cobra.Command {
 	fl.BoolVar(&o.Immediately, "immediately", false, "All steps in one apply, for a stolen key: machines that are not in the plan lose the cluster")
 	fl.BoolVar(&o.Yes, "yes", false, "Do not ask before --immediately")
 	return cmd
+}
+
+// warnNodeScaling says that the applies of a plan stop, as those machines cannot follow a rotation.
+func warnNodeScaling(out io.Writer, plan *config.DeploymentPlan, res *engine.CARotationReport) {
+	if ns := plan.NodeScaling; ns != nil && ns.Enabled && !res.GivenUp() {
+		fmt.Fprintln(out, "[WARN] A rotation of the cluster CA for a plan with node_scaling is not built yet: apply stops until "+
+			"`norca-deployer pki rotate-ca --cancel`")
+	}
 }
 
 // immediatelyQuestion says what a rotation without waiting costs.
