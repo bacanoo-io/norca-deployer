@@ -725,11 +725,11 @@ func (r *Resolver) fetch(ctx context.Context, src source, dest, want string) err
 	if resp.ContentLength > r.maxBytes {
 		return tooLarge
 	}
-	tmp := dest + ".part"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	f, err := createPart(dest)
 	if err != nil {
 		return err
 	}
+	tmp := f.Name()
 	h := sha256.New()
 	n, copyErr := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, r.maxBytes+1))
 	// A Close error of a written file is a file that is not complete.
@@ -750,7 +750,35 @@ func (r *Resolver) fetch(ctx context.Context, src source, dest, want string) err
 		_ = os.Remove(tmp)
 		return fmt.Errorf("download %s: sha256 %s does not match the expected %s: %w", src.shown, got, want, errChecksum)
 	}
-	return os.Rename(tmp, dest)
+	return putPart(tmp, dest)
+}
+
+// createPart makes the temporary file of dest. It has a name of its own, because the applies of
+// two regions can use one cache at the same time.
+func createPart(dest string) (*os.File, error) {
+	removeOldParts(filepath.Dir(dest))
+	return os.CreateTemp(filepath.Dir(dest), filepath.Base(dest)+".part-*")
+}
+
+// putPart puts the temporary file in the place of dest. A dest with the same content stays:
+// another apply can read it now, and Windows does not replace such a file. It also refuses for a
+// moment while another apply does the same, so there are several tries.
+func putPart(tmp, dest string) error {
+	for end := time.Now().Add(time.Second); ; time.Sleep(10 * time.Millisecond) {
+		sum, err := FileSHA256(tmp)
+		if err != nil {
+			return errors.Join(err, os.Remove(tmp))
+		}
+		if there, err := FileSHA256(dest); err == nil && there == sum {
+			return os.Remove(tmp)
+		}
+		if err = os.Rename(tmp, dest); err == nil {
+			return nil
+		}
+		if time.Now().After(end) {
+			return errors.Join(err, os.Remove(tmp))
+		}
+	}
 }
 
 // lookupSum finds the digest of a file name in a sha256sum style file.
@@ -919,12 +947,15 @@ func writeEntry(archive, name string, open func() (io.ReadCloser, error), dest s
 		return err
 	}
 	defer src.Close()
-	tmp := dest + ".part"
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0700) //nolint:gosec // G302: a binary the deployer copies to the nodes must be executable
+	out, err := createPart(dest)
 	if err != nil {
 		return err
 	}
+	tmp := out.Name()
 	n, err := io.Copy(out, io.LimitReader(src, limit+1))
+	if err == nil {
+		err = out.Chmod(0o700) // a program
+	}
 	if err == nil && n > limit {
 		err = fmt.Errorf("%s in %s is larger than %d bytes", path.Base(name), filepath.Base(archive), limit)
 	}
@@ -937,5 +968,5 @@ func writeEntry(archive, name string, open func() (io.ReadCloser, error), dest s
 		_ = os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, dest)
+	return putPart(tmp, dest)
 }
