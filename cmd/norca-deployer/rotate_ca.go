@@ -132,6 +132,9 @@ func printCARotation(out io.Writer, res *engine.CARotationReport) {
 	for _, f := range res.Files {
 		fmt.Fprintf(out, "  %s\n", f)
 	}
+	for _, w := range res.Waits {
+		fmt.Fprintf(out, "  the next step waits: %s\n", w)
+	}
 	if res.PlainKey {
 		fmt.Fprintln(out, "[WARN] The key of the next CA is stored UNENCRYPTED (create a master key with 'secret create-key')")
 	}

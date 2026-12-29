@@ -80,6 +80,11 @@ func (s *Store) mayMake(what string) error {
 	return nil
 }
 
+// ReadOnly is the same directory open for reading, as OpenReadOnly opens it.
+func (s *Store) ReadOnly() *Store {
+	return &Store{Dir: s.Dir, vault: s.vault, readOnly: true, Out: s.Out}
+}
+
 // Path returns a path inside the state directory.
 func (s *Store) Path(name string) string { return filepath.Join(s.Dir, name) }
 

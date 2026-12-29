@@ -1,0 +1,224 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package engine
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+// How far the regions are in a rotation of the cluster CA. The next step waits for all of them.
+
+// caRegion is the progress of a region, in certs/ca-rotation-<region>.json. Only an apply of this
+// region writes it, so two regions can work side by side.
+type caRegion struct {
+	Version int `json:"version"`
+	// Next is the next CA of the rotation. The file of an earlier rotation says nothing about
+	// this one.
+	Next string `json:"next"`
+	// OtherCA: the plan of the region has another CA, or no TLS, so no step waits for it.
+	OtherCA bool `json:"other_ca,omitempty"`
+	// Nodes are the steps that the nodes finished last, by config.NodeKey.
+	Nodes map[string]caStep `json:"nodes,omitempty"`
+	// VariableAt is when the Variable of node scaling was written for VariableStep.
+	VariableAt   time.Time `json:"variable_at,omitzero"`
+	VariableStep caStep    `json:"variable_step,omitempty"`
+	// Confirmed is the step that the machines followed which the deployer cannot see.
+	Confirmed caStep `json:"confirmed,omitempty"`
+}
+
+func (rot *caRotation) newRegion() *caRegion {
+	return &caRegion{Version: caRotationVersion, Next: rot.Next, Nodes: map[string]caStep{}}
+}
+
+const caRegionPrefix = "ca-rotation-"
+
+func (f caRotationFiles) regionPath(region string) string {
+	return filepath.Join(f.dir, caRegionPrefix+region+".json")
+}
+
+// readRegion reads the progress of a region, nil when it has none in this rotation. The store
+// does not note this file: it changes while an apply runs, and that is no reason for a check of
+// the daemon to begin again.
+func (f caRotationFiles) readRegion(rot *caRotation, region string) (*caRegion, error) {
+	path := f.regionPath(region)
+	data, err := os.ReadFile(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("the progress of the region %q: %w", region, err)
+	}
+	reg := &caRegion{}
+	err = caRotationVersionOf(data)
+	if err == nil {
+		err = json.Unmarshal(data, reg)
+	}
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("the progress of the region %q (%s): %w", region, path, err)
+	case reg.Next != rot.Next:
+		return nil, nil
+	case reg.Nodes == nil:
+		reg.Nodes = map[string]caStep{}
+	}
+	return reg, nil
+}
+
+func (f caRotationFiles) writeRegion(region string, reg *caRegion) error {
+	data, err := json.MarshalIndent(reg, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := f.disk.write(f.regionPath(region), append(data, '\n'), 0o600); err != nil {
+		return fmt.Errorf("failed to save the progress of the region %q in the rotation of the cluster CA: %w", region, err)
+	}
+	return nil
+}
+
+// removeRegions removes the progress of all regions.
+func (f caRotationFiles) removeRegions() error {
+	entries, err := os.ReadDir(f.dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if name := e.Name(); strings.HasPrefix(name, caRegionPrefix) && strings.HasSuffix(name, ".json") {
+			if err := f.disk.remove(filepath.Join(f.dir, name)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// installedRegion is a region with nodes that an apply installed from this directory.
+type installedRegion struct {
+	name string
+	// own: it is the region of the plan.
+	own bool
+	// list is the path of its list of installed nodes, and nodes are their names. err: nobody
+	// can read it.
+	list  string
+	nodes []string
+	err   error
+}
+
+// installedRegions are the regions with a list of installed nodes beside the plan. The files
+// tell which names are one region, as the disk can take "EU" and "eu" for the same name.
+func (f caRotationFiles) installedRegions() ([]installedRegion, error) {
+	lists := f.store.ReadOnly() // another store could write over a list that an apply changes now
+	entries, err := os.ReadDir(lists.Dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("the lists of installed nodes: %w", err)
+	}
+	var res []installedRegion
+	for _, e := range entries {
+		name, isJSON := strings.CutSuffix(e.Name(), ".json")
+		name, isNodes := strings.CutPrefix(name, "nodes-")
+		if !isJSON || !isNodes {
+			continue
+		}
+		reg := installedRegion{name: name, own: name == f.region, list: lists.Path(e.Name())}
+		if strings.EqualFold(name, f.region) && sameLocalFile(reg.list, lists.Path("nodes-"+f.region+".json")) {
+			reg.name, reg.own = f.region, true
+		}
+		installed, err := lists.LoadInstalled(reg.name)
+		if err != nil {
+			reg.err = fmt.Errorf("the installed nodes of the region %q, which can use this CA too: %w", reg.name, err)
+		} else {
+			reg.nodes = installed.Keys()
+		}
+		if err != nil || len(reg.nodes) > 0 {
+			res = append(res, reg)
+		}
+	}
+	return res, nil
+}
+
+// regionNames are the region of the plan and those with installed nodes.
+func (f caRotationFiles) regionNames() ([]string, error) {
+	regions, err := f.installedRegions()
+	if err != nil {
+		return nil, err
+	}
+	names := []string{f.region}
+	for _, reg := range regions {
+		if reg.err != nil {
+			return nil, reg.err
+		}
+		if !reg.own {
+			names = append(names, reg.name)
+		}
+	}
+	slices.Sort(names)
+	return names, nil
+}
+
+// caWait is a region that has not finished the step of the rotation.
+type caWait struct {
+	region string
+	own    bool
+	// list is the path of the list of installed nodes, and nodes are those without the step. err:
+	// nobody knows how far the region is.
+	list  string
+	nodes []string
+	err   error
+}
+
+// waits are the regions that have not finished the step. The next one can begin when there is
+// none. A region that never took part counts, except after a cancel: its nodes do not have the
+// next CA, which a cancel takes from them.
+func (f caRotationFiles) waits(rot *caRotation) ([]caWait, error) {
+	if rot.Step == caPrepared {
+		return nil, nil
+	}
+	regions, err := f.installedRegions()
+	if err != nil {
+		return nil, err
+	}
+	var res []caWait
+	for _, reg := range regions {
+		w := caWait{region: reg.name, own: reg.own, list: reg.list, err: reg.err}
+		if w.err == nil {
+			var progress *caRegion
+			progress, w.err = f.readRegion(rot, reg.name)
+			switch {
+			case w.err != nil:
+			case progress != nil && progress.OtherCA, progress == nil && rot.Step == caCancel:
+				continue
+			default:
+				w.nodes = slices.DeleteFunc(reg.nodes, func(key string) bool {
+					return progress != nil && progress.Nodes[key] == rot.Step
+				})
+			}
+		}
+		if w.err != nil || len(w.nodes) > 0 {
+			res = append(res, w)
+		}
+	}
+	return res, nil
+}
+
+// text says in one line for what the rotation waits.
+func (w caWait) text(step caStep) string {
+	var what string
+	if w.err != nil {
+		what = fmt.Sprintf("nobody can tell how far the region %q is: %v", w.region, w.err)
+	} else {
+		what = fmt.Sprintf("the region %q has not finished the step %q on %s", w.region, step, fewNames(w.nodes))
+	}
+	if w.own {
+		return what
+	}
+	return what + ". Apply its plan. If that plan has another CA or no TLS, its apply says so, and no step waits for the region " +
+		"any more. If the region is gone, move " + w.list + " away: no step waits for it then, and nodes that still run lose the " +
+		fmt.Sprintf("cluster at the step %q", caDrop)
+}

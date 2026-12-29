@@ -1247,14 +1247,10 @@ func TestCARotationFiles_End(t *testing.T) {
 	}
 }
 
-// A state that an apply wrote holds the nodes of each region.
+// The state keeps how the rotation began, and begins with its version.
 func TestCARotation_JSON(t *testing.T) {
 	c := newRotationCase(t, nil, false).at(t, caTrust)
-	at := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
 	c.rot.Immediately, c.rot.LostKey = true, true
-	c.rot.Regions = map[string]*caRegion{
-		"eu": {Nodes: map[string]caStep{"s1": caTrust}, VariableAt: at, VariableStep: caTrust, Confirmed: caPrepared}, "us": nil,
-	}
 	if err := c.files().write(c.rot); err != nil {
 		t.Fatal(err)
 	}
@@ -1262,13 +1258,8 @@ func TestCARotation_JSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eu := rot.Regions["eu"]
-	if !rot.Immediately || !rot.LostKey || eu == nil || eu.Nodes["s1"] != caTrust || !eu.VariableAt.Equal(at) ||
-		eu.VariableStep != caTrust || eu.Confirmed != caPrepared || !rot.StartedAt.Equal(c.rot.StartedAt) {
-		t.Errorf("got %+v, %+v", rot, eu)
-	}
-	if us := rot.Regions["us"]; us == nil || us.Nodes == nil {
-		t.Error("a region without nodes cannot take one")
+	if !rot.Immediately || !rot.LostKey || !rot.StartedAt.Equal(c.rot.StartedAt) {
+		t.Errorf("got %+v", rot)
 	}
 	text := readFile(t, c.path("certs/ca-rotation.json"))
 	if strings.Contains(text, "PRIVATE") {

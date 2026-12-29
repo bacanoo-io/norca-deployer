@@ -5,16 +5,14 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"maps"
 	"net/url"
-	"os"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/crypto"
@@ -47,8 +45,10 @@ type CARotationReport struct {
 	StartedAt time.Time
 	// Configured: the plan names the files of the CA.
 	Configured, Immediately, LostKey bool
-	// Regions are those that use the CA, as far as this directory knows.
+	// Regions are those with installed nodes in this directory, which can use the CA.
 	Regions []string
+	// Waits are what the next step waits for, one line for each region.
+	Waits []string
 	// Files are the files of the rotation. PlainKey: the key of the next CA is not encrypted.
 	Files    []string
 	PlainKey bool
@@ -72,7 +72,17 @@ func (f caRotationFiles) report(rot *caRotation) *CARotationReport {
 	res := &CARotationReport{
 		Step: string(rot.Step), Old: caInfo(rot.old), Next: caInfo(rot.next), StartedAt: rot.StartedAt,
 		Configured: rot.Configured, Immediately: rot.Immediately, LostKey: rot.LostKey,
-		Regions: slices.Sorted(maps.Keys(rot.Regions)),
+	}
+	names, namesErr := f.regionNames()
+	waits, err := f.waits(rot)
+	res.Regions = names
+	if err = cmp.Or(namesErr, err); err != nil {
+		res.Warnings = append(res.Warnings, err.Error())
+	}
+	for _, w := range waits {
+		if !rot.ended {
+			res.Waits = append(res.Waits, w.text(rot.Step))
+		}
 	}
 	for _, path := range []string{f.state, f.nextCert, f.nextKey, f.newKey(rot)} {
 		if !noLocalFile(path) {
@@ -156,8 +166,8 @@ func RotateCA(plan *config.DeploymentPlan, vault *crypto.Vault, o RotateCAOption
 	}
 	defer unlock()
 	rot, err := files.readEnded()
-	if rot != nil && rot.ended && !o.Cancel {
-		rot = nil
+	if rot != nil && rot.ended && (!o.Cancel || !rot.NotBegun) {
+		rot = nil // what the last apply finished is no rotation any more
 	}
 	switch {
 	case err != nil:
@@ -187,12 +197,8 @@ func RotateCA(plan *config.DeploymentPlan, vault *crypto.Vault, o RotateCAOption
 	if err := rot.notDistrusted(plan); err != nil {
 		return nil, err
 	}
-	regions, err := regionsOfTheCA(plan, vault)
-	if err != nil {
+	if _, err := files.regionNames(); err != nil { // no step could end when a list cannot be read
 		return nil, err
-	}
-	for _, region := range regions {
-		rot.Regions[region] = &caRegion{}
 	}
 	if o.Immediately && !o.Yes {
 		return nil, ErrNotAgreed
@@ -508,35 +514,4 @@ func (rot *caRotation) notDistrusted(plan *config.DeploymentPlan) error {
 		}
 	}
 	return nil
-}
-
-// regionsOfTheCA are the region of the plan and those with a node in the lists of installed
-// nodes beside it.
-func regionsOfTheCA(plan *config.DeploymentPlan, vault *crypto.Vault) ([]string, error) {
-	store := state.OpenReadOnly(plan, vault)
-	regions := map[string]bool{plan.Metadata.Region: true}
-	entries, err := os.ReadDir(store.Dir)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("the lists of installed nodes: %w", err)
-	}
-	for _, e := range entries {
-		region, isJSON := strings.CutSuffix(e.Name(), ".json")
-		region, isNodes := strings.CutPrefix(region, "nodes-")
-		if !isJSON || !isNodes {
-			continue
-		}
-		// Where the disk does not tell the two apart, it is one region, whose name the plan now
-		// writes in other letters.
-		if own := plan.Metadata.Region; strings.EqualFold(region, own) && sameLocalFile(store.Path(e.Name()), store.Path("nodes-"+own+".json")) {
-			region = own
-		}
-		installed, err := store.LoadInstalled(region)
-		if err != nil {
-			return nil, fmt.Errorf("the installed nodes of the region %q, which can use this CA too: %w", region, err)
-		}
-		if len(installed.Nodes) > 0 {
-			regions[region] = true
-		}
-	}
-	return slices.Sorted(maps.Keys(regions)), nil
 }

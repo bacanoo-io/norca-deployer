@@ -76,31 +76,21 @@ type caRotation struct {
 	Immediately bool      `json:"immediately,omitempty"`
 	LostKey     bool      `json:"lost_key,omitempty"`
 	// NotBegun: it was given up before an apply began it, so no node has the next CA.
-	NotBegun bool                 `json:"not_begun,omitempty"`
-	Regions  map[string]*caRegion `json:"regions,omitempty"`
+	NotBegun bool `json:"not_begun,omitempty"`
+	// Done: all regions finished the last step, and only files are left to remove.
+	Done bool `json:"done,omitempty"`
 
 	old, next *x509.Certificate
 	// other: the plan uses another CA than the one of the rotation.
 	other bool
-	// ended: this run finished a cancel that had stopped, and the state is removed.
+	// ended: this run finished an end that had stopped, and the state is removed.
 	ended bool
-}
-
-// caRegion is how far the nodes of a region are.
-type caRegion struct {
-	// Nodes are the steps that the nodes finished, by config.NodeKey.
-	Nodes map[string]caStep `json:"nodes,omitempty"`
-	// VariableAt is when the Variable of node scaling was written for VariableStep.
-	VariableAt   time.Time `json:"variable_at,omitzero"`
-	VariableStep caStep    `json:"variable_step,omitempty"`
-	// Confirmed is the step that the machines followed which the deployer cannot see.
-	Confirmed caStep `json:"confirmed,omitempty"`
 }
 
 // newCARotation is a prepared rotation. The certificates of both CAs are kept as they are.
 func newCARotation(old, next *pki.CertificateAuthority, now time.Time) *caRotation {
 	return &caRotation{
-		Version: caRotationVersion, Step: caPrepared, StartedAt: now.UTC(), Regions: map[string]*caRegion{},
+		Version: caRotationVersion, Step: caPrepared, StartedAt: now.UTC(),
 		Old: fingerprint(old.Certificate), OldPEM: old.CertPEM, old: old.Certificate,
 		Next: fingerprint(next.Certificate), NextPEM: next.CertPEM, next: next.Certificate,
 	}
@@ -180,6 +170,8 @@ type caRotationFiles struct {
 	planNames         bool
 	nextCert, nextKey string
 	retired           string
+	// region is that of the plan.
+	region string
 
 	store *state.Store
 	disk  caDisk
@@ -195,6 +187,7 @@ func newCARotationFiles(plan *config.DeploymentPlan, store *state.Store, readOnl
 		nextCert: filepath.Join(dir, "norca-ca-next.pem"),
 		nextKey:  filepath.Join(dir, "norca-ca-next-key.pem"),
 		retired:  filepath.Join(dir, "retired"),
+		region:   plan.Metadata.Region,
 		store:    store,
 		disk:     localCADisk{store},
 		readOnly: readOnly,
@@ -285,7 +278,7 @@ func (f caRotationFiles) readEnded() (*caRotation, error) {
 	if err := f.settle(rot); err != nil {
 		return nil, err
 	}
-	if rot.NotBegun {
+	if rot.NotBegun || rot.Done {
 		if err := f.end(rot); err != nil {
 			return nil, err
 		}
@@ -311,19 +304,27 @@ func (f caRotationFiles) withoutState() string {
 // errNewerCARotation is the error of a state that is good, and not for this program.
 var errNewerCARotation = errors.New("a newer version of norca-deployer wrote it, use that one")
 
-func parseCARotation(data []byte) (*caRotation, error) {
-	// The version alone first: the other fields of a newer one can be of another type.
+// caRotationVersionOf is the error of a file that this program cannot read. It looks at the
+// version alone: the other fields of a newer one can be of another type.
+func caRotationVersionOf(data []byte) error {
 	var head struct {
 		Version int `json:"version"`
 	}
 	if err := json.Unmarshal(data, &head); err != nil {
-		return nil, err
+		return err
 	}
 	switch {
 	case head.Version > caRotationVersion:
-		return nil, fmt.Errorf("it has version %d: %w", head.Version, errNewerCARotation)
+		return fmt.Errorf("it has version %d: %w", head.Version, errNewerCARotation)
 	case head.Version < 1:
-		return nil, errors.New("it has no version")
+		return errors.New("it has no version")
+	}
+	return nil
+}
+
+func parseCARotation(data []byte) (*caRotation, error) {
+	if err := caRotationVersionOf(data); err != nil {
+		return nil, err
 	}
 	rot := &caRotation{}
 	if err := json.Unmarshal(data, rot); err != nil {
@@ -347,18 +348,6 @@ func (rot *caRotation) check() error {
 			return fmt.Errorf("it does not have the certificate of the %s CA (SHA-256 fingerprint %s)", ca.name, ca.fingerprint)
 		}
 		*ca.cert = certs[0]
-	}
-	if rot.Regions == nil {
-		rot.Regions = map[string]*caRegion{}
-	}
-	for name, region := range rot.Regions {
-		if region == nil {
-			region = &caRegion{}
-			rot.Regions[name] = region
-		}
-		if region.Nodes == nil {
-			region.Nodes = map[string]caStep{}
-		}
 	}
 	return nil
 }
@@ -684,13 +673,27 @@ func (f caRotationFiles) writeCert(path string, data []byte) error {
 	return f.disk.write(path, data, 0o644)
 }
 
-// end removes the state after the last step, when every node has it.
+// end removes the state and the progress of the regions after the last step, when every node has
+// it. The state says first that it is done: a region whose progress is gone would otherwise have
+// to do the step again when the end stops.
 func (f caRotationFiles) end(rot *caRotation) error {
 	if rot.Step != caDrop && rot.Step != caCancel {
 		return fmt.Errorf("the rotation of the cluster CA cannot end at the step %q", rot.Step)
 	}
-	if err := f.disk.remove(f.state); err != nil {
-		return fmt.Errorf("the end of the rotation of the cluster CA: %w", err)
+	if !rot.Done && !rot.NotBegun {
+		changed := *rot
+		changed.Done = true
+		if err := f.write(&changed); err != nil {
+			return err
+		}
+		*rot = changed
+	}
+	err := f.removeRegions()
+	if err == nil {
+		err = f.disk.remove(f.state)
+	}
+	if err != nil {
+		return fmt.Errorf("the end of the rotation of the cluster CA: %w (the next run goes on with it)", err)
 	}
 	return nil
 }

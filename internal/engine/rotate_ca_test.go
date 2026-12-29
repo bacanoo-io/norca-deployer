@@ -606,8 +606,8 @@ func TestRotateCA_Regions(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"eu", "us"} // ap has no node
-	if rot := readRotation(t, plan, vault); !slices.Equal(res.Regions, want) || !slices.Equal(slices.Sorted(maps.Keys(rot.Regions)), want) {
-		t.Errorf("regions %q, %v", res.Regions, rot.Regions)
+	if !slices.Equal(res.Regions, want) || len(res.Waits) > 0 {
+		t.Errorf("regions %q, waits for %q", res.Regions, res.Waits)
 	}
 	if _, err := RotateCA(plan, vault, RotateCAOptions{Cancel: true}, time.Now()); err != nil {
 		t.Fatal(err)
