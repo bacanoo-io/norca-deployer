@@ -14,10 +14,12 @@ import (
 )
 
 // A machine that is gone for good, and that the installed list does not have, is taken out of
-// the cluster by its name. Only one that the cluster does not have either was decommissioned
-// earlier.
+// the cluster by its name. One that the cluster does not have either needs nothing.
 func TestDecommission_UnlistedNodeThatIsGone(t *testing.T) {
-	const earlier = " was decommissioned earlier (the entry can be removed from the plan)"
+	const (
+		earlier = " was decommissioned earlier (the entry can be removed from the plan)"
+		nowhere = "The cluster has no node old, so nothing is changed for it, and it counts as decommissioned"
+	)
 	gone := func(hostname, host, role string) config.DecommissionNode {
 		return config.DecommissionNode{Hostname: hostname, Host: host, Role: role, Unreachable: true}
 	}
@@ -47,7 +49,7 @@ func TestDecommission_UnlistedNodeThatIsGone(t *testing.T) {
 		{name: "the client of a server that left Raft", entry: gone("s3", "", config.RoleMaster),
 			api:    &fakeAPI{servers: []string{"s1", "s2"}, clientNode: "s3"},
 			events: "drain, drain-status, gc, purge"},
-		{name: "not in the cluster", entry: gone("old", "", config.RoleClient), api: servers(), printed: []string{"old" + earlier}},
+		{name: "not in the cluster", entry: gone("old", "", config.RoleClient), api: servers(), printed: []string{nowhere}},
 		{name: "no hostname", entry: gone("", "10.9.0.3", ""),
 			api:     &fakeAPI{servers: []string{"s1", "s2", "s3"}, unreachable: map[string]bool{"s3": true}, notInSerf: map[string]bool{"s3": true}},
 			printed: []string{"10.9.0.3" + earlier}},
@@ -70,7 +72,7 @@ func TestDecommission_UnlistedNodeThatIsGone(t *testing.T) {
 					t.Errorf("no %q in\n%s", want, out)
 				}
 			}
-			if said := strings.Contains(out, earlier); said != (tt.events == "" && tt.err == "") {
+			if said := strings.Contains(out, earlier) || strings.Contains(out, nowhere); said != (tt.events == "" && tt.err == "") {
 				t.Errorf("printed\n%s", out)
 			}
 			if strings.Contains(out, "not registered") { // the cluster was asked before

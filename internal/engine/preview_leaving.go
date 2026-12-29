@@ -60,12 +60,7 @@ func (r *Runner) readLeaving(t *target) error {
 // leavingChanges are the lines of these nodes. c.leaving gets what goes from each machine.
 // answer is the one of connect.
 func (c *clusterRead) leavingChanges(answer error) {
-	var byName []*config.DecommissionNode
-	for _, d := range c.unlisted {
-		if leavesByName(d) {
-			byName = append(byName, d)
-		}
-	}
+	byName := c.leavingByName()
 	if len(byName)+len(c.reading.leaving) == 0 {
 		return
 	}

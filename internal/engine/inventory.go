@@ -43,9 +43,10 @@ func (r *Runner) loadInventory() error {
 // resolveDecommission completes the decommission entries from the installed
 // list: an entry may name only the host or hostname, and the node then gets
 // the role and connection settings it was installed with. unlisted are the
-// entries with only a name that is not in the list. An earlier apply
-// decommissioned them, so that the entry can stay in the plan, unless the
-// cluster still has one of them (decommission).
+// entries about no installed node that the list knows as removed, whatever
+// they say, and those with only a name. An earlier apply decommissioned them,
+// so that the entry can stay in the plan, unless the cluster still has one of
+// them (leavesByName).
 func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (res, unlisted []*config.DecommissionNode, err error) {
 	leaving := map[string]string{} // the nodes by the way to them
 	listed := map[string]string{}  // the entries by the installed node
@@ -53,7 +54,9 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 		d := plan.Inventory.Decommission[i]
 		name := config.NodeKey(&d.NodeConfig)
 		key, e := inst.Lookup(name)
-		if e == nil && d.Host != "" {
+		// Another node can have the address of a removed one by now.
+		removed := e == nil && inst.RemovedAs(&d.NodeConfig) != nil
+		if e == nil && !removed && d.Host != "" {
 			key, e = inst.Lookup(d.Host)
 		}
 		if e != nil {
@@ -77,7 +80,7 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 				return nil, nil, fmt.Errorf("%s: role %s, but it was installed as %s", entryName(&d, key), d.Role, e.Role)
 			}
 		}
-		if e == nil && !d.Connection.HasConnection() {
+		if removed || e == nil && !d.Connection.HasConnection() {
 			unlisted = append(unlisted, &d)
 			continue
 		}
@@ -475,14 +478,11 @@ func (r *Runner) recordInstalled(ts []*target, role string) error {
 	return r.saveInstalled()
 }
 
-// forgetInstalled removes a decommissioned node from the list.
-func (r *Runner) forgetInstalled(d *config.DecommissionNode) error {
-	key, e := r.installed.Lookup(config.NodeKey(&d.NodeConfig))
-	if e == nil {
-		return nil
-	}
-	delete(r.installed.Nodes, key)
-	return r.store.SaveInstalled(r.installed)
+// recordRemoved moves a node that is out of the cluster from the installed to the removed nodes,
+// so that no later apply works on its machine again. dataLeft are the directories that stayed.
+func (r *Runner) recordRemoved(d *config.DecommissionNode, dataLeft []string) error {
+	r.installed.RecordRemoved(&d.NodeConfig, d.Role, dataLeft)
+	return r.saveInstalled()
 }
 
 // NodeStatus is one line of the inventory report of `plan`.
@@ -551,7 +551,10 @@ func InventoryReport(plan *config.DeploymentPlan, vault *crypto.Vault) ([]NodeSt
 	}
 	for _, d := range unlisted {
 		s := NodeStatus{Key: config.NodeKey(&d.NodeConfig), Status: "decommissioned earlier (entry can be removed)", Source: d.Source}
-		if leavesByName(d) {
+		if dataStays(inst, d) != "" {
+			s.Status = "decommissioned earlier, and its data stayed on the machine (entry can be removed)"
+		}
+		if leavesByName(inst, d) {
 			s.Host, s.Role, s.Remove = d.Host, d.Role, true
 			s.Status = "decommission, if the cluster has it (not in the installed nodes)"
 		}

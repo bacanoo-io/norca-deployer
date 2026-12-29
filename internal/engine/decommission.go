@@ -23,6 +23,7 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
+	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -32,20 +33,52 @@ import (
 // It runs after the rollout, so the remaining servers already run without the
 // leaving ones in their join lists and bootstrap_expect.
 //
-// Every step checks the current state first, so a second apply (or an apply
-// after the machine was deleted) only reports the node as removed.
+// Every step checks the current state first, so an apply after one that failed
+// goes on where that one stopped. A node that is done is remembered, and a
+// later apply only says so.
 func (r *Runner) decommission(first *target, token string) error {
-	var byName []*config.DecommissionNode
-	for _, d := range r.unlisted {
-		if leavesByName(d) {
-			byName = append(byName, d)
-		} else {
-			r.decommissionedEarlier(d)
+	byName := r.leavingByName()
+	if len(r.decom)+len(byName) > 0 {
+		if err := r.takeOut(first, token, byName); err != nil {
+			return err
 		}
 	}
-	if len(r.decom)+len(byName) == 0 {
+	if !r.installed.KeepRemoved(r.plan.Inventory.Decommission) {
 		return nil
 	}
+	return r.saveInstalled()
+}
+
+// leavingByName are the entries of leavesByName. It says of the other ones that the installed
+// list does not have that there is nothing to do.
+func (r *Runner) leavingByName() []*config.DecommissionNode {
+	var res []*config.DecommissionNode
+	for _, d := range r.unlisted {
+		if leavesByName(r.installed, d) {
+			res = append(res, d)
+			continue
+		}
+		r.printf("    %s was decommissioned earlier (the entry can be removed from the plan)\n", config.NodeKey(&d.NodeConfig))
+		if stays := dataStays(r.installed, d); stays != "" {
+			r.printf("    [WARN] %s\n", stays)
+		}
+	}
+	return res
+}
+
+// dataStays says that purge_data comes too late for a node that was decommissioned earlier, "" if
+// it does not. The machine can have another owner by now, so nothing is deleted from it.
+func dataStays(inst *state.Installed, d *config.DecommissionNode) string {
+	n := inst.RemovedAs(&d.NodeConfig)
+	if !d.PurgeData || n == nil || len(n.DataLeft) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s: purge_data deletes nothing, as the node was decommissioned earlier. These directories stayed on its machine then: %s",
+		config.NodeKey(&d.NodeConfig), strings.Join(n.DataLeft, ", "))
+}
+
+// takeOut decommissions byName and the nodes of the installed list.
+func (r *Runner) takeOut(first *target, token string, byName []*config.DecommissionNode) error {
 	if acl := r.plan.Security.ACL; acl != nil && acl.Enabled && token == "" {
 		return needsToken(acl)
 	}
@@ -59,35 +92,53 @@ func (r *Runner) decommission(first *target, token string) error {
 		case err != nil:
 			return fmt.Errorf("decommission %s: %w", withHost(d), err)
 		case found == nil:
-			r.decommissionedEarlier(d)
+			r.printf("    The cluster has no node %s, so nothing is changed for it, and it counts as decommissioned (the entry can be removed from the plan)\n", d.Hostname)
+			if err := r.recordRemoved(d, r.dataLeft(nil, d)); err != nil {
+				return err
+			}
 		default:
 			gone = append(gone, found)
 		}
 	}
 	for _, d := range leavingOrder(gone, r.decom) {
 		r.printf("    Decommissioning %s %s...\n", d.Role, withHost(d))
-		var err error
-		if d.Role == config.RoleClient {
-			err = r.decommissionClient(cli, d)
-		} else {
-			err = r.decommissionServer(cli, d)
-		}
-		if err != nil {
+		if err := r.takeOutNode(cli, d); err != nil {
 			return fmt.Errorf("decommission %s: %w", withHost(d), err)
-		}
-		if err := r.forgetInstalled(d); err != nil {
-			return fmt.Errorf("failed to save the installed nodes: %w", err)
 		}
 	}
 	return nil
 }
 
-func needsToken(acl *config.ACLConfig) error {
-	return fmt.Errorf("decommission needs the ACL management token (%s)", acl.ManagementTokenOutput)
+func (r *Runner) takeOutNode(cli *remoteCLI, d *config.DecommissionNode) error {
+	// Connected first: a node that cannot be reached stops here, before it
+	// is drained.
+	n, err := r.openDecommissioned(d)
+	if err != nil {
+		return err
+	}
+	defer n.close()
+	if d.Role == config.RoleClient {
+		err = r.decommissionClient(cli, n, d)
+	} else {
+		err = r.decommissionServer(cli, n, d)
+	}
+	if err != nil {
+		return err
+	}
+	return r.recordRemoved(d, r.dataLeft(n, d))
 }
 
-func (r *Runner) decommissionedEarlier(d *config.DecommissionNode) {
-	r.printf("    %s was decommissioned earlier (the entry can be removed from the plan)\n", config.NodeKey(&d.NodeConfig))
+// dataLeft are the directories of purge_data that stay on the machine of a node that is
+// decommissioned. n is nil for a machine that is gone.
+func (r *Runner) dataLeft(n *decomNode, d *config.DecommissionNode) []string {
+	if n != nil && d.PurgeData {
+		return nil
+	}
+	return dataDirs(storage.ResolveNodePaths(&d.NodeConfig, r.plan))
+}
+
+func needsToken(acl *config.ACLConfig) error {
+	return fmt.Errorf("decommission needs the ACL management token (%s)", acl.ManagementTokenOutput)
 }
 
 // withHost is the name of a node that leaves, with its address when the plan or the installed
@@ -102,8 +153,11 @@ func withHost(d *config.DecommissionNode) string {
 // leavesByName says whether a node that the installed list does not have leaves all the same.
 // Its machine is gone, so nothing but its name is needed: the name says whether the cluster
 // still has it. Without this mark Norca may still run on the machine, and nobody knows how to
-// connect to it.
-func leavesByName(d *config.DecommissionNode) bool { return d.Unreachable && d.Hostname != "" }
+// connect to it. The cluster is asked once: a node that it has under this name after the
+// removal is another one.
+func leavesByName(inst *state.Installed, d *config.DecommissionNode) bool {
+	return d.Unreachable && d.Hostname != "" && inst.RemovedAs(&d.NodeConfig) == nil
+}
 
 // findByName asks the cluster for a node of leavesByName. It is nil when the cluster does not
 // have it.
@@ -161,14 +215,7 @@ func leavingOrder(gone, listed []*config.DecommissionNode) []*config.Decommissio
 	return res
 }
 
-func (r *Runner) decommissionClient(cli *remoteCLI, d *config.DecommissionNode) error {
-	// Connected first: a node that cannot be reached stops here, before it
-	// is drained.
-	n, err := r.openDecommissioned(d)
-	if err != nil {
-		return err
-	}
-	defer n.close()
+func (r *Runner) decommissionClient(cli *remoteCLI, n *decomNode, d *config.DecommissionNode) error {
 	ids, err := r.drainClient(cli, d)
 	if err != nil {
 		return err
@@ -308,18 +355,13 @@ func (r *Runner) drain(cli *remoteCLI, id string, d *config.DecommissionNode) er
 // avoided. A server that did not leave is stopped only while the healthy
 // others are a majority without it; otherwise it stays, and the error says
 // how to get the leader back.
-func (r *Runner) decommissionServer(cli *remoteCLI, d *config.DecommissionNode) error {
-	n, err := r.openDecommissioned(d)
-	if err != nil {
-		return err
-	}
-	defer n.close()
-
+func (r *Runner) decommissionServer(cli *remoteCLI, n *decomNode, d *config.DecommissionNode) error {
 	// A server that runs a client too is drained first, as a client is:
 	// the uninstall would otherwise kill its allocations, and it would stay
 	// listed as a down node.
 	var clientIDs []string
 	if d.ClientSettings != nil {
+		var err error
 		if clientIDs, err = r.drainClient(cli, d); err != nil {
 			return err
 		}
@@ -718,6 +760,9 @@ const deployerDirCleanup = "if [ -d /var/lib/norca-deployer ]; then\n" +
 	"  rmdir /var/lib/norca-deployer 2>/dev/null\n" +
 	"fi\n"
 
+// dataDirs are the directories that purge_data deletes.
+func dataDirs(p *storage.ResolvedPaths) []string { return []string{p.DataDir, p.LogDir, p.AppsDir} }
+
 // linuxUninstallScript removes only the files the deployer wrote; the
 // directories are removed when they are empty afterwards. The firewall rules stay, with
 // their record. purge removes the
@@ -805,7 +850,7 @@ func windowsAgentFiles(p *storage.ResolvedPaths) []string {
 func windowsUninstallPreview(p *storage.ResolvedPaths, purge bool) string {
 	paths := append(windowsAgentFiles(p), scripts.WindowsDeployerDir)
 	if purge {
-		paths = append(paths, p.DataDir, p.LogDir, p.AppsDir)
+		paths = append(paths, dataDirs(p)...)
 	}
 	quoted := make([]string, 0, len(paths))
 	for _, f := range paths {
@@ -832,7 +877,7 @@ func windowsUninstallScript(p *storage.ResolvedPaths, purge bool) string {
 	// on Linux.
 	dirs := []string{scripts.WindowsDeployerDir}
 	if purge {
-		dirs = append(dirs, p.DataDir, p.LogDir, p.AppsDir)
+		dirs = append(dirs, dataDirs(p)...)
 	}
 	for i, dir := range dirs {
 		dirs[i] = q(dir)

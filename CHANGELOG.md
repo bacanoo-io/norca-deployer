@@ -7,6 +7,14 @@ GitHub release.
 
 ### Added
 
+- `apply` remembers the nodes that it decommissioned, in the list of installed nodes (`removed` in
+  `.norca-deployer/nodes-<region>.json`). So each entry of `inventory.decommission` can stay in the plan: a later
+  `apply` says that the node was decommissioned earlier, and does not connect to its machine. With a login of its own
+  in the entry, each `apply` uninstalled Norca from the machine again and, with `purge_data`, deleted the directories
+  again, also when the machine was a node of another cluster by then. Without `role` it stopped. If `purge_data` comes
+  into the entry after the removal, `apply` and `plan` name the directories that stayed, and nothing is deleted. The
+  deployer forgets the removal when it installs a node of the name again, and after an `apply` without `--limit` when no
+  entry names the node any more.
 - `inventory.dir`: the machines of a plan in a directory, which the plans of all regions can share. A plan reads the
   files of its own region (`<dir>/<region>/`, in HCL, YAML or JSON) and the files `defaults` of the directory and of
   the region, with what all nodes, the servers or the clients have in common. Blocks are joined key by key, and a
@@ -478,7 +486,7 @@ GitHub release.
 - An entry of `inventory.decommission` with `unreachable: true` is worked on by its `hostname` too when the node is not
   in the list of installed nodes, for example because `.norca-deployer/` was lost: `apply` asks the cluster for the
   name, and takes the client, or the server, out of it. It said "decommissioned earlier" before, and the node stayed in
-  the cluster. It says that now only if the cluster has no node of the name. With ACLs this needs the management token.
+  the cluster. If the cluster has no node of the name, it says so. With ACLs this needs the management token.
   `plan` asks the cluster too, for which a token of `--token-file` needs `node:read`.
 - With `gossip_encryption_key: AUTO_GENERATE`, `apply` stops before its first change when the servers have a gossip key
   and the deployer has none, for example because `.norca-deployer/` was lost. It made a new key without a word: the
