@@ -606,6 +606,38 @@ func TestStatus_Scaled(t *testing.T) {
 	sameLines(t, certs, []string{"unknown scaled machines: the token has no right node:read"})
 }
 
+// Machines of node scaling come and go: the operator drains one before it leaves. That is no
+// fault, but one that is down is, as the operator should take it out. An ended certificate
+// shows there too, whatever its renewal does.
+func TestStatus_ScaledInMotion(t *testing.T) {
+	c, f := newStatusCluster(t, threeServers)
+	c.plan.NodeScaling = &config.NodeScalingConfig{Enabled: true}
+	ca, err := os.ReadFile(filepath.Join(c.plan.BaseDir(), "certs/norca-ca.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, c.plan.BaseDir(), map[string]string{"certs/node-ca-eu.pem": string(ca)})
+	starts, drains, waits := scaledClient("starts", 40*day), scaledClient("drains", 40*day), scaledClient("waits", 40*day)
+	starts.Status = "initializing"
+	drains.Drain, drains.SchedulingEligibility = true, "ineligible"
+	waits.SchedulingEligibility = "ineligible"
+	f.clients = append(f.clients, starts, drains, waits)
+	res := c.status(t, c.runner())
+	sameLines(t, linesOf(res.OtherNodes), []string{"ok drains: node scaling, ready, draining", "ok starts: node scaling, initializing, eligible", "ok waits: node scaling, ready, ineligible"})
+	if res.Level != LevelOK {
+		t.Errorf("level %s", res.Level)
+	}
+	for _, status := range []string{"down", "disconnected", "strange"} {
+		f.clients[2].Status = status
+		sameLines(t, linesOf(c.status(t, c.runner()).OtherNodes)[:1], []string{"warn drains: node scaling, " + status + ", draining"})
+	}
+	// One that somebody joined by hand does not go by itself.
+	hand := client("hand")
+	hand.SchedulingEligibility = "ineligible"
+	f.clients = append(f.clients[:1], hand)
+	sameLines(t, linesOf(c.status(t, c.runner()).OtherNodes), []string{"warn hand: joined by hand, ready, ineligible"})
+}
+
 func TestScaledLimit(t *testing.T) {
 	for validity, want := range map[string]time.Duration{"": 5 * day, "60d": 5 * day, "24h": 2 * time.Hour, "3650d": 30 * day} {
 		s := &statusRun{Runner: &Runner{plan: &config.DeploymentPlan{NodeScaling: &config.NodeScalingConfig{Validity: validity}}}}

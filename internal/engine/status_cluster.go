@@ -703,18 +703,23 @@ func (s *statusRun) clientLines() []StatusLine {
 }
 
 // sayClient tells the status and the eligibility of a client. prefix says where one comes
-// from that the plan does not have.
+// from that the plan does not have. Those of node scaling start, drain and go all the time.
 func sayClient(d *lineDraft, n *clientStub, prefix string) {
 	d.ID, d.Status, d.Eligibility = n.ID, n.Status, n.SchedulingEligibility
 	eligibility, level := n.SchedulingEligibility, LevelOK
 	if n.Drain {
 		eligibility = "draining"
 	}
-	if eligibility != "eligible" {
+	moves := d.Kind == "scaled_node"
+	if eligibility != "eligible" && !moves {
 		level = LevelWarn
 	}
 	switch n.Status {
 	case "ready":
+	case "initializing":
+		if !moves {
+			level = LevelWarn
+		}
 	case "down", "disconnected":
 		level = LevelError
 	default:
