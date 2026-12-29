@@ -393,6 +393,9 @@ GitHub release.
 
 ### Fixed
 
+- An apt repository with a `pin_priority` above 1000 takes an installed package without a `version` down to its version,
+  as the documentation says. `apply` failed there with `Packages were downgraded and -y was used without
+  --allow-downgrades`.
 - `firewall.default_deny` with nftables works on a node without `/etc/protocols` (the package `netbase`, which a minimal
   Debian or Ubuntu does not have). `apply` failed there with `Could not resolve protocol name`.
 - With firewalld, a changed range of ports that is open for any source (the allocation ports, a range of `extra_ports`)

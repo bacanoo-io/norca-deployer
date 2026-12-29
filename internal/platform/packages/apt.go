@@ -359,8 +359,9 @@ func Select(apt *config.AptPackages, node *config.NodeConfig, isMaster bool) *Se
 
 // InstallCommand builds the apt-get command line. targets are package specs
 // (name or name=version) or absolute paths of local .deb files; they are
-// validated by the configuration loader and quoted here as well.
-func InstallCommand(targets []string, lockTimeout int) string {
+// validated by the configuration loader and quoted here as well. downgrades lets
+// a package without a version go down to its candidate.
+func InstallCommand(targets []string, lockTimeout int, downgrades bool) string {
 	if lockTimeout <= 0 {
 		lockTimeout = DefaultLockTimeout
 	}
@@ -374,7 +375,7 @@ func InstallCommand(targets []string, lockTimeout int) string {
 	}
 	// A package with a version (name=version, or a local file) ends at that
 	// version, also when the node has a newer one.
-	if slices.ContainsFunc(targets, func(t string) bool { return strings.Contains(t, "=") || strings.HasPrefix(t, "/") }) {
+	if downgrades || slices.ContainsFunc(targets, func(t string) bool { return strings.Contains(t, "=") || strings.HasPrefix(t, "/") }) {
 		args = append(args, "--allow-downgrades")
 	}
 	args = append(args,
@@ -678,8 +679,11 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 	// Every candidate is checked before the first install, so that none of
 	// them is installed when one is missing.
 	cands := checkedCandidates(sel, c.Candidates)
+	// Only a pin above 1000 makes a lower version the candidate of an installed
+	// package.
+	down := slices.ContainsFunc(sel.Repositories, func(r config.AptRepository) bool { return r.PinPriority > 1000 })
 	if len(targets) > 0 || len(added) > 0 {
-		install := InstallCommand(targets, lockTimeout)
+		install := InstallCommand(targets, lockTimeout, down)
 		switch {
 		case len(added) > 0 && len(targets) == 0:
 			// Only added packages: no install when none is missing.
@@ -705,7 +709,7 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		steps = append(steps, step.Step{
 			Name: "apt package " + name + " (held)", Functions: aptFunctions,
 			Check:   "apt_has " + q(name) + " ''",
-			Apply:   update + aptCandidateCheck(own, nil) + InstallCommand([]string{name}, lockTimeout),
+			Apply:   update + aptCandidateCheck(own, nil) + InstallCommand([]string{name}, lockTimeout, down),
 			Preview: after + "apt_has " + q(name) + " '' || apt_plan " + q(name) + " ''",
 		})
 	}

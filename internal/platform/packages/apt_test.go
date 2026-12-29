@@ -99,7 +99,7 @@ func TestSelectByRole(t *testing.T) {
 }
 
 func TestInstallCommand(t *testing.T) {
-	cmd := InstallCommand([]string{"norca-redis=8.0.2-1norca1", "jq", "/var/lib/norca-deployer/debs/x_1_amd64.deb"}, 0)
+	cmd := InstallCommand([]string{"norca-redis=8.0.2-1norca1", "jq", "/var/lib/norca-deployer/debs/x_1_amd64.deb"}, 0, false)
 	for _, want := range []string{
 		"DEBIAN_FRONTEND=noninteractive apt-get install -y",
 		"--allow-change-held-packages",
@@ -483,10 +483,28 @@ func TestInstallCommandAllowsDowngrades(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := strings.Contains(InstallCommand(tt.targets, 0), " --allow-downgrades "); got != tt.want {
-				t.Fatalf("--allow-downgrades in %q: %t, want %t", InstallCommand(tt.targets, 0), got, tt.want)
+			if got := strings.Contains(InstallCommand(tt.targets, 0, false), " --allow-downgrades "); got != tt.want {
+				t.Fatalf("--allow-downgrades in %q: %t, want %t", InstallCommand(tt.targets, 0, false), got, tt.want)
 			}
 		})
+	}
+}
+
+// With a pin_priority above 1000 a lower version of the repository is the
+// candidate of a package without a version. apt-get goes down to it only with
+// --allow-downgrades and stops the apply otherwise. The install of a held package
+// can take a dependency down.
+func TestAptSteps_PinAllowsDowngrades(t *testing.T) {
+	for priority, want := range map[int]bool{0: false, 1000: false, 1001: true} {
+		hp := testHostPackages()
+		hp.Apt.Repositories[0].PinPriority = priority
+		hp.Apt.Install = []config.HostPackage{{Name: "jq"}, {Name: "agent", Hold: true}}
+		steps := aptSteps(t, hp, Context{})
+		for _, name := range []string{"apt packages", "apt package agent (held)"} {
+			if apply := stepNamed(t, steps, name).Apply; strings.Contains(apply, " --allow-downgrades ") != want {
+				t.Errorf("pin_priority %d, %s: --allow-downgrades must be there: %t\n%s", priority, name, want, apply)
+			}
+		}
 	}
 }
 
