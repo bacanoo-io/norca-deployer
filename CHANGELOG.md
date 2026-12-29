@@ -395,6 +395,12 @@ GitHub release.
 
 - `firewall.default_deny` with nftables works on a node without `/etc/protocols` (the package `netbase`, which a minimal
   Debian or Ubuntu does not have). `apply` failed there with `Could not resolve protocol name`.
+- With firewalld, a changed range of ports that is open for any source (the allocation ports, a range of `extra_ports`)
+  ends with the range of the plan open. After a narrower range no port was open until the next `apply`, and a shifted
+  range left the old ports open for good, as firewalld joins ranges that overlap. The old range is removed now before
+  the new one is added. A port that an administrator opened inside or next to such a range stays open, and so does the
+  port of SSH. Ports that an earlier `apply` left open are not in its record: compare `firewall-cmd --permanent
+  --list-ports` with the plan and remove them by hand.
 - A decommission of a Windows node no longer fails when the last directory that it removes does not exist. The node had
   nothing of Norca any more, but it stayed in the installed list with `uninstall ... failed`.
 - Two runs of the deployer on one cluster no longer take the token or the request of each other. The private files with

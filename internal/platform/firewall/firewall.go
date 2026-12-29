@@ -9,12 +9,14 @@
 // the plan no longer asks for (e.g. after a CIDR change) without touching
 // other rules. New rules are added before stale ones are removed, so a port
 // that stays open is never closed in between; the nftables backend writes
-// its own table whole, in one transaction.
+// its own table whole, in one transaction, and the firewalld backend removes
+// first, but loads all its changes at once.
 package firewall
 
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"path"
 	"slices"
@@ -560,7 +562,7 @@ func configureUFW(conn connector.Connector, s Spec, enable bool) (*Result, error
 
 	// The rules as they are, before anything is added: the deployer's own
 	// (with an identifier) and the others.
-	out := res.list(conn, "ufw show added")
+	out, _ := res.list(conn, "ufw show added")
 	type addedRule struct{ spec, comment string }
 	var existing []addedRule
 	foreign := map[string]bool{}
@@ -731,25 +733,64 @@ func configureFirewalld(conn connector.Connector, s Spec) (*Result, error) {
 
 	firewalldPort := func(r Rule) string { return strings.Replace(r.Port, ":", "-", 1) + "/" + r.Proto }
 	for _, r := range s.Rules() {
-		if !r.Forward && r.Source == "" {
+		switch {
+		case r.Forward:
+		case r.Source == "":
 			wantPorts[firewalldPort(r)] = true
+		default:
+			wantRich[firewalldRich(r)] = true
 		}
 	}
-	// goes says whether a port of the node is removed: a port of the plan or one
-	// that the deployer recorded earlier (an old extra port, an old HTTP port, a
-	// replaced range) that the plan no longer asks for, never an SSH port
-	// (firewalld denies by default).
-	goes := func(p string, recorded map[string]bool) bool {
-		port, _, _ := strings.Cut(p, "/")
-		ssh := slices.ContainsFunc(s.SSHPorts, func(n int) bool { return p == strconv.Itoa(n)+"/tcp" })
-		return (managed[port] || recorded[p]) && !wantPorts[p] && !ssh
-	}
 
-	var has firewalldRules
-	if _, ok := conn.(*connector.PreviewConn); ok {
-		recorded, _ := readFirewalldRecord(conn)
-		has = listFirewalld(conn, res, "firewall-cmd --permanent ", func(p string) bool { return goes(p, recorded) })
+	// First the ports and rich rules go that the plan no longer asks for: those of
+	// the plan by their port, and those that the deployer recorded earlier (an old
+	// extra port, an old HTTP port, a replaced range). Only then the wanted ones
+	// are added, as firewalld does not add a range inside an open one, and makes
+	// one of two that overlap. Nothing is closed in between: these are the
+	// permanent rules, which one reload loads at the end. An SSH port is never
+	// removed (firewalld denies by default).
+	recPorts, recRich := readFirewalldRecord(conn)
+	has := listFirewalld(conn, res, "firewall-cmd --permanent ")
+	var ssh []string
+	for _, p := range s.SSHPorts {
+		ssh = append(ssh, strconv.Itoa(p)+"/tcp")
 	}
+	ports := changePorts(has.open, newPortSet(slices.Collect(maps.Keys(wantPorts))...), newPortSet(ssh...),
+		newPortSet(slices.Collect(maps.Keys(recPorts))...), func(entry string) bool {
+			port, _, _ := strings.Cut(entry, "/")
+			return managed[port]
+		})
+	// What could not be listed or removed stays in the record, so that the next
+	// apply tries it again.
+	newPorts, newRich := map[string]bool{}, map[string]bool{}
+	if !has.listed {
+		newPorts, newRich = recPorts, recRich
+	}
+	for _, p := range ports.remove {
+		if !res.run(conn, gone("the port "+p), "firewall-cmd --permanent --remove-port="+p) {
+			newPorts[p] = true
+		}
+	}
+	for _, rich := range has.rich {
+		byPort := func(port string) bool { return strings.Contains(rich, `port port="`+port+`"`) }
+		if wantRich[rich] || !recRich[rich] && !slices.ContainsFunc(slices.Collect(maps.Keys(managed)), byPort) {
+			continue
+		}
+		if !res.run(conn, gone("the rule "+rich), "firewall-cmd --permanent --remove-rich-rule="+connector.ShellQuote(rich)) {
+			newRich[rich] = true
+		}
+	}
+	// The record has only what the deployer opens itself: a port that somebody
+	// else has open already stays when the plan drops it. It is written before the
+	// ports are added, so that an apply that ends in between knows its own.
+	for p := range wantPorts {
+		for _, own := range newPortSet(p).without(ports.others).list() {
+			newPorts[own] = true
+		}
+	}
+	maps.Copy(newRich, wantRich)
+	writeFirewalldRecord(conn, res, newPorts, newRich)
+
 	for _, r := range s.Rules() {
 		if r.Forward {
 			// firewalld filters forwarding to the trusted zone of the
@@ -758,11 +799,10 @@ func configureFirewalld(conn connector.Connector, s Spec) (*Result, error) {
 		}
 		if r.Source == "" {
 			p := firewalldPort(r)
-			res.run(conn, added(r.String(), !has.port(p)), "firewall-cmd --permanent --add-port="+p)
+			res.run(conn, added(r.String(), !ports.left.has(p)), "firewall-cmd --permanent --add-port="+p)
 		} else {
 			rich := firewalldRich(r)
-			wantRich[rich] = true
-			res.run(conn, added(r.String(), !has.rich[rich]), "firewall-cmd --permanent --add-rich-rule="+connector.ShellQuote(rich))
+			res.run(conn, added(r.String(), !slices.Contains(has.rich, rich)), "firewall-cmd --permanent --add-rich-rule="+connector.ShellQuote(rich))
 		}
 	}
 	if s.Client {
@@ -785,36 +825,10 @@ func configureFirewalld(conn connector.Connector, s Spec) (*Result, error) {
 		}
 	}
 
-	// Remove Norca ports and rich rules the plan no longer asks for.
-	recPorts, recRich := readFirewalldRecord(conn)
-	out := res.list(conn, "firewall-cmd --permanent --list-ports")
-	for p := range strings.FieldsSeq(out) {
-		if goes(p, recPorts) {
-			res.run(conn, gone("the port "+p), "firewall-cmd --permanent --remove-port="+p)
-		}
-	}
-	out = res.list(conn, "firewall-cmd --permanent --list-rich-rules")
-	for rich := range strings.SplitSeq(out, "\n") {
-		rich = strings.TrimSpace(rich)
-		if rich == "" || wantRich[rich] {
-			continue
-		}
-		if recRich[rich] {
-			res.run(conn, gone("the rule "+rich), "firewall-cmd --permanent --remove-rich-rule="+connector.ShellQuote(rich))
-			continue
-		}
-		for port := range managed {
-			if strings.Contains(rich, `port port="`+port+`"`) {
-				res.run(conn, gone("the rule "+rich), "firewall-cmd --permanent --remove-rich-rule="+connector.ShellQuote(rich))
-				break
-			}
-		}
-	}
-	writeFirewalldRecord(conn, res, wantPorts, wantRich)
 	// A changed rule says already that the rules are loaded; the running ones
 	// can be others all the same (a port that was closed by hand).
 	res.run(conn, change{what: "firewalld loads its rules again, as the running ones are others", needed: func() (bool, error) {
-		return !res.changed && !has.same(listFirewalld(conn, res, "firewall-cmd ", nil)), nil
+		return !res.changed && !has.same(listFirewalld(conn, res, "firewall-cmd ")), nil
 	}}, "firewall-cmd --reload")
 	return res, nil
 }
@@ -839,8 +853,8 @@ func readFirewalldRecord(conn connector.Connector) (ports, rich map[string]bool)
 	return ports, rich
 }
 
-// writeFirewalldRecord records the ports and rich rules the plan asks for,
-// for the cleanup of a later apply; a failure is a warning.
+// writeFirewalldRecord records the ports and rich rules of the deployer, for
+// the cleanup of a later apply; a failure is a warning.
 func writeFirewalldRecord(conn connector.Connector, res *Result, ports, rich map[string]bool) {
 	var lines []string
 	for p := range ports {
@@ -946,7 +960,7 @@ func configureIPTables(conn connector.Connector, s Spec) (*Result, error) {
 	// Remove tagged rules the plan no longer asks for, and legacy rules.
 	for _, tool := range tools {
 		for _, chain := range []string{"INPUT", "FORWARD"} {
-			out := res.list(conn, tool+" -S "+chain)
+			out, _ := res.list(conn, tool+" -S "+chain)
 			for line := range strings.SplitSeq(out, "\n") {
 				line = strings.TrimSpace(line)
 				i := strings.Index(line, "--comment ")

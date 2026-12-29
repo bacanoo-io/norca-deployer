@@ -6,7 +6,10 @@ package firewall
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"math/rand/v2"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -29,6 +32,7 @@ type simNode struct {
 
 	permanent, running fwd
 	masquerade         bool
+	oldFirewalld       bool // ports are only words: no range is joined or cut
 
 	chains map[string][]string // "iptables INPUT": the rules without the chain
 
@@ -228,6 +232,10 @@ func (n *simNode) runFirewalld(args string) (string, bool) {
 		list = &n.permanent.interfaces
 	}
 	switch {
+	case name == "--add-port":
+		return n.addFirewalldPort(value), true
+	case name == "--remove-port":
+		return n.removeFirewalldPort(value), true
 	case args == "--list-ports":
 		return strings.Join(n.permanent.ports, " "), true
 	case args == "--list-rich-rules":
@@ -250,6 +258,97 @@ func (n *simNode) runFirewalld(args string) (string, bool) {
 	}
 	n.t.Errorf("firewalld does not know %q", args)
 	return "", false
+}
+
+// portText writes a range of ports as firewalld does.
+func portText(proto string, low, high int) string {
+	if low == high {
+		return fmt.Sprintf("%d/%s", low, proto)
+	}
+	return fmt.Sprintf("%d-%d/%s", low, high, proto)
+}
+
+// firewalldEntry is the place of the open port or range that has all of p, or -1.
+func (n *simNode) firewalldEntry(p string) int {
+	proto, want, _ := portRange(p)
+	return slices.IndexFunc(n.permanent.ports, func(entry string) bool {
+		has, rng, _ := portRange(entry)
+		return entry == p || !n.oldFirewalld && has == proto && rng[0] <= want[0] && want[1] <= rng[1]
+	})
+}
+
+// addFirewalldPort does what firewalld 1.3.4 and 2.2.3 do: a range inside an open
+// one changes nothing, and ranges with a port in common become one. Neighbours
+// stay two. An answer that begins with "Warning" has the exit status 0 too.
+func (n *simNode) addFirewalldPort(p string) string {
+	if n.firewalldEntry(p) >= 0 {
+		return "Warning: ALREADY_ENABLED: " + p
+	}
+	proto, rng, ok := portRange(p)
+	if !ok {
+		n.t.Errorf("firewalld does not know the port %q", p)
+	}
+	if !n.oldFirewalld {
+		n.permanent.ports = slices.DeleteFunc(n.permanent.ports, func(entry string) bool {
+			has, other, _ := portRange(entry)
+			common := has == proto && other[0] <= rng[1] && rng[0] <= other[1]
+			if common {
+				rng = [2]int{min(rng[0], other[0]), max(rng[1], other[1])}
+			}
+			return common
+		})
+	}
+	n.permanent.ports = append(n.permanent.ports, portText(proto, rng[0], rng[1]))
+	return "success"
+}
+
+// removeFirewalldPort cuts a range out of the open one that has all of it. When
+// there is none, nothing is changed.
+func (n *simNode) removeFirewalldPort(p string) string {
+	i := n.firewalldEntry(p)
+	if i < 0 {
+		return "Warning: NOT_ENABLED: " + p
+	}
+	proto, cut, _ := portRange(p)
+	_, rng, _ := portRange(n.permanent.ports[i])
+	n.permanent.ports = slices.Delete(n.permanent.ports, i, i+1)
+	if rng[0] < cut[0] {
+		n.permanent.ports = append(n.permanent.ports, portText(proto, rng[0], cut[0]-1))
+	}
+	if cut[1] < rng[1] {
+		n.permanent.ports = append(n.permanent.ports, portText(proto, cut[1]+1, rng[1]))
+	}
+	return "success"
+}
+
+// The simulated firewalld does what the real one was measured to do.
+func TestSimNode_FirewalldPorts(t *testing.T) {
+	for name, tt := range map[string]struct {
+		ports []string
+		args  []string // the word port left out: "add=20000-25000/tcp"
+		want  [][]string
+	}{
+		"narrower": {[]string{"20000-32000/tcp"}, []string{"add=20000-25000/tcp", "remove=20000-32000/tcp"},
+			[][]string{{"20000-32000/tcp"}, {}}},
+		"shifted": {[]string{"20000-32000/tcp"}, []string{"add=25000-35000/tcp", "remove=20000-32000/tcp"},
+			[][]string{{"20000-35000/tcp"}, {"32001-35000/tcp"}}},
+		"wider": {[]string{"20000-25000/tcp"}, []string{"add=20000-32000/tcp", "remove=20000-25000/tcp"},
+			[][]string{{"20000-32000/tcp"}, {"25001-32000/tcp"}}},
+		"neighbours": {nil, []string{"add=4646/tcp", "add=4647/tcp", "add=4648/tcp", "remove=4646/tcp"},
+			[][]string{{"4646/tcp"}, {"4646/tcp", "4647/tcp"}, {"4646/tcp", "4647/tcp", "4648/tcp"}, {"4647/tcp", "4648/tcp"}}},
+		"remove first": {[]string{"20000-32000/tcp"}, []string{"remove=20000-32000/tcp", "add=20000-25000/tcp"},
+			[][]string{{}, {"20000-25000/tcp"}}},
+		"partly open": {[]string{"30000-32000/tcp"}, []string{"remove=20000-32000/tcp"}, [][]string{{"30000-32000/tcp"}}},
+	} {
+		n := newSimNode(t, "firewalld")
+		n.permanent.ports = tt.ports
+		for i, arg := range tt.args {
+			n.runFirewalld("--permanent --" + strings.Replace(arg, "=", "-port=", 1))
+			if !slices.Equal(n.permanent.ports, tt.want[i]) {
+				t.Errorf("%s: after %s: %q, want %q", name, arg, n.permanent.ports, tt.want[i])
+			}
+		}
+	}
 }
 
 func (n *simNode) runIPTables(cmd string) (string, bool) {
@@ -444,8 +543,8 @@ func TestPreview_Firewalld(t *testing.T) {
 	narrow.DynamicMax = 25000
 	n.apply(wide)
 	n.wantPreview("a narrower range", narrow,
-		"create: firewall: 20000-25000/tcp from any source", "create: firewall: 20000-25000/udp from any source",
-		"delete: firewall: the port 20000-32000/tcp", "delete: firewall: the port 20000-32000/udp")
+		"delete: firewall: the port 20000-32000/tcp", "delete: firewall: the port 20000-32000/udp",
+		"create: firewall: 20000-25000/tcp from any source", "create: firewall: 20000-25000/udp from any source")
 	n.apply(narrow)
 	n.wantPreview("after the apply of it", narrow)
 	n.apply(s)
@@ -454,6 +553,235 @@ func TestPreview_Firewalld(t *testing.T) {
 	n.permanent.interfaces = append(n.permanent.interfaces, "cni0")
 	n.wantPreview("the settings of an earlier version", s,
 		"delete: firewall: the masquerade of the zone trusted", "delete: firewall: the bridge cni0 in the zone trusted")
+}
+
+// A change of the ports that firewalld opens for any source: after the apply
+// exactly the ports of the plan and those of the administrator are open, and the
+// preview named every change before.
+func TestFirewalld_ChangedPorts(t *testing.T) {
+	dynamic := func(low, high int, extra ...Extra) Spec {
+		return Spec{Client: true, OpenEphemeral: true, DynamicMin: low, DynamicMax: high, Extra: extra}
+	}
+	port := func(p string) Extra { return Extra{Port: p, Proto: "tcp"} }
+	from := func(s Spec, cidr string) Spec {
+		s.EphemeralCIDRs = []string{cidr}
+		return s
+	}
+	for _, tt := range []struct {
+		name     string
+		admin    string // open before the first apply
+		old, now Spec
+		want     string   // the open TCP ports after it, without 22
+		preview  []string // of the change, TCP only
+	}{
+		{"a narrower range", "", dynamic(20000, 32000), dynamic(20000, 25000), "20000-25000/tcp",
+			[]string{"delete: the port 20000-32000/tcp", "create: 20000-25000/tcp from any source"}},
+		{"a shifted range", "", dynamic(20000, 32000), dynamic(25000, 35000), "25000-35000/tcp",
+			[]string{"delete: the port 20000-32000/tcp", "create: 25000-35000/tcp from any source"}},
+		{"a wider range", "", dynamic(20000, 25000), dynamic(20000, 32000), "20000-32000/tcp",
+			[]string{"create: 20000-32000/tcp from any source"}},
+		{"a static port stays when the range around it goes", "", dynamic(20000, 32000, port("21000")), Spec{Extra: []Extra{port("21000")}},
+			"21000/tcp", []string{"delete: the port 20000-32000/tcp", "create: 21000/tcp from any source"}},
+		{"a static port goes, the range around it stays", "", dynamic(20000, 32000, port("21000")), dynamic(20000, 32000),
+			"20000-32000/tcp", nil},
+		{"a static range that has a part of the range goes", "", dynamic(20000, 32000, port("31000:33000")), dynamic(20000, 32000),
+			"20000-32000/tcp", []string{"delete: the port 20000-33000/tcp", "create: 20000-32000/tcp from any source"}},
+		{"both ranges go", "", dynamic(20000, 32000, port("31000:33000")), Spec{}, "", []string{"delete: the port 20000-33000/tcp"}},
+		{"a source for the range", "", dynamic(20000, 32000), from(dynamic(20000, 32000), "10.2.0.0/16"), "",
+			[]string{"delete: the port 20000-32000/tcp", "create: 20000-32000/tcp from 10.2.0.0/16"}},
+		{"a port of the administrator in the range", "25000/tcp", dynamic(20000, 32000), dynamic(20000, 22000), "20000-22000/tcp 25000/tcp",
+			[]string{"delete: the port 22001-24999/tcp", "delete: the port 25001-32000/tcp"}},
+		{"a range of the administrator over the end of the range", "31000-33000/tcp", dynamic(20000, 32000), Spec{}, "31000-33000/tcp",
+			[]string{"delete: the port 20000-30999/tcp"}},
+		{"a range of the administrator that has a port of the plan", "4000-5000/tcp", Spec{Extra: []Extra{port("4700")}}, Spec{}, "4000-5000/tcp", nil},
+		{"the port of the administrator is also one of the plan", "4700/tcp", Spec{Extra: []Extra{port("4700")}}, Spec{}, "4700/tcp", nil},
+		{"the port of SSH is in the range that goes", "", dynamic(20, 30), Spec{}, "22/tcp",
+			[]string{"delete: the port 20-21/tcp", "delete: the port 23-30/tcp"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			n := newSimNode(t, "firewalld")
+			n.permanent.ports = strings.Fields(tt.admin)
+			n.apply(tt.old)
+			var got []string
+			for _, c := range n.preview(tt.now) {
+				if strings.Contains(c, "/tcp") {
+					got = append(got, strings.Replace(c, " firewall:", "", 1))
+				}
+			}
+			if !slices.Equal(got, tt.preview) {
+				t.Errorf("preview:\n got %q\nwant %q", got, tt.preview)
+			}
+			n.apply(tt.now)
+			tcp := slices.DeleteFunc(slices.Clone(n.running.ports), func(p string) bool { return strings.HasSuffix(p, "/udp") })
+			if slices.Sort(tcp); strings.Join(tcp, " ") != tt.want {
+				t.Errorf("open: %q, want %q", tcp, tt.want)
+			}
+			n.wantPreview("after the apply", tt.now)
+		})
+	}
+}
+
+// What an apply could not close or list, the next one closes: it stays in the
+// record. The record knows a new port before firewalld does.
+func TestFirewalld_FailedApply(t *testing.T) {
+	wide := Spec{Client: true, OpenEphemeral: true, DynamicMin: 21000, DynamicMax: 29000}
+	narrow := wide
+	narrow.DynamicMax = 25000
+	for _, broken := range []string{"--remove-port", "--permanent --list-ports", "--add-port"} {
+		n := newSimNode(t, "firewalld")
+		n.apply(wide)
+		inner := n.Handler
+		n.Handler = func(cmd string) (string, error, bool) {
+			if strings.Contains(cmd, "--add-port") && !strings.Contains(string(n.Files[FirewalldRecord]), "21000-25000/tcp") {
+				t.Errorf("%s: %s before the record", broken, cmd)
+			}
+			return inner(cmd)
+		}
+		n.broken = broken
+		n.apply(narrow)
+		n.broken = ""
+		n.apply(narrow)
+		if want := []string{"21000-25000/tcp", "21000-25000/udp"}; !slices.Equal(n.running.ports, want) {
+			t.Errorf("%s failed once: open %q, want %q", broken, n.running.ports, want)
+		}
+	}
+}
+
+// openPorts are the open ports, each by itself.
+func openPorts(entries []string) map[string]bool {
+	open := map[string]bool{}
+	for _, e := range entries {
+		proto, rng, _ := portRange(e)
+		for p := rng[0]; p <= rng[1]; p++ {
+			open[portText(proto, p, p)] = true
+		}
+	}
+	return open
+}
+
+// Any row of plans, with ports that the administrator opens in between: the open
+// ports are those of the plan, of the administrator, and the SSH ports that were
+// open; no command closes an SSH port, not even until the next one; and the
+// preview tells what the apply does.
+func TestFirewalld_AnyChanges(t *testing.T) {
+	const low = 20000
+	for seed := range uint64(400) {
+		rnd := rand.New(rand.NewPCG(seed, 1)) // the row is the same at each run
+		n := newSimNode(t, "firewalld")
+		// An old firewalld cannot cut: there only the ports of the plan.
+		n.oldFirewalld = seed%4 == 0
+		ssh, admin := []int{22}, map[string]bool{}
+		if !n.oldFirewalld {
+			ssh = append(ssh, low+5)
+		}
+		inner := n.Handler
+		var sshOpen map[string]bool
+		n.Handler = func(cmd string) (string, error, bool) {
+			out, err, ok := inner(cmd)
+			open := openPorts(n.permanent.ports)
+			for p := range sshOpen {
+				if !open[p] {
+					t.Fatalf("seed %d: %s closed the SSH port %s", seed, cmd, p)
+				}
+			}
+			return out, err, ok
+		}
+		var history []string
+		for range 6 {
+			before := openPorts(n.permanent.ports)
+			if a := low + rnd.IntN(12); !n.oldFirewalld && rnd.IntN(2) == 0 && !before[portText("tcp", a, a)] && !before[portText("tcp", a+1, a+1)] {
+				n.addFirewalldPort(portText("tcp", a, a+1))
+				admin[portText("tcp", a, a)], admin[portText("tcp", a+1, a+1)] = true, true
+				before = openPorts(n.permanent.ports)
+				history = append(history, fmt.Sprintf("administrator %d-%d", a, a+1))
+			}
+			s := Spec{Client: true, OpenEphemeral: rnd.IntN(4) > 0, SSHPorts: ssh, DefaultDeny: rnd.IntN(3) == 0,
+				DynamicMin: low + rnd.IntN(8)}
+			s.DynamicMax = s.DynamicMin + 1 + rnd.IntN(8)
+			if rnd.IntN(5) == 0 {
+				s.EphemeralCIDRs = []string{"10.2.0.0/16"}
+			}
+			for range rnd.IntN(3) {
+				e := Extra{Port: strconv.Itoa(low + rnd.IntN(14)), Proto: "tcp"}
+				if p := low + rnd.IntN(14); rnd.IntN(3) == 0 {
+					e.Port = fmt.Sprintf("%d:%d", p, p+2)
+				}
+				if rnd.IntN(4) == 0 {
+					e.Sources = []string{"10.3.0.0/16"}
+				}
+				s.Extra = append(s.Extra, e)
+			}
+			// An entry that has the name of a port of the plan goes with a changed
+			// source, whoever opened it: so leave out a plan that can name one of
+			// the administrator.
+			names := []string{fmt.Sprintf("%d:%d", s.DynamicMin, s.DynamicMax)}
+			for _, e := range s.Extra {
+				names = append(names, e.Port)
+			}
+			if slices.ContainsFunc(names, func(name string) bool {
+				first, last, isRange := strings.Cut(name, ":")
+				if !isRange {
+					last = first
+				}
+				other := func(p string) bool { return admin[p+"/tcp"] || p == strconv.Itoa(low+5) }
+				return other(first) && other(last)
+			}) {
+				continue
+			}
+			history = append(history, fmt.Sprintf("plan %+v", s.Rules()))
+			fail := func(format string, args ...any) {
+				t.Fatalf("seed %d: %s\n%s", seed, fmt.Sprintf(format, args...), strings.Join(history, "\n"))
+			}
+
+			want := maps.Clone(admin)
+			for _, r := range s.Rules() {
+				if !r.Forward && r.Source == "" {
+					maps.Copy(want, openPorts([]string{strings.Replace(r.Port, ":", "-", 1) + "/" + r.Proto}))
+				}
+			}
+			sshOpen = map[string]bool{}
+			for _, p := range ssh {
+				if p := portText("tcp", p, p); before[p] {
+					sshOpen[p], want[p] = true, true
+				}
+			}
+			changes := n.preview(s)
+			n.Commands = nil
+			n.apply(s)
+			open := openPorts(n.permanent.ports)
+			if !maps.Equal(open, want) {
+				fail("open %v\nwant %v", slices.Sorted(maps.Keys(open)), slices.Sorted(maps.Keys(want)))
+			}
+			if !slices.Equal(n.running.ports, n.permanent.ports) {
+				fail("not loaded")
+			}
+			var deleted, removed []string
+			created := map[string]bool{}
+			for _, c := range changes {
+				if p, ok := strings.CutPrefix(c, "delete: firewall: the port "); ok {
+					deleted = append(deleted, p)
+				} else if p, ok := strings.CutPrefix(c, "create: firewall: "); ok && strings.HasSuffix(p, " from any source") {
+					maps.Copy(created, openPorts([]string{strings.TrimSuffix(p, " from any source")}))
+				}
+			}
+			for _, cmd := range n.Commands {
+				if _, p, ok := strings.Cut(cmd, "--remove-port="); ok {
+					removed = append(removed, p)
+				}
+			}
+			if !slices.Equal(deleted, removed) {
+				fail("the preview deletes %q, the apply %q", deleted, removed)
+			}
+			for p := range open {
+				if !before[p] && !created[p] {
+					fail("the preview does not tell that %s is opened: %q", p, changes)
+				}
+			}
+			if again := n.preview(s); len(again) > 0 {
+				fail("a change after the apply: %q", again)
+			}
+		}
+	}
 }
 
 // iptables: the rules of an earlier version have no comment.
