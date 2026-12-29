@@ -236,3 +236,59 @@ func TestRedactor_NoValueAfterAColon(t *testing.T) {
 	}
 	sameTexts(t, texts)
 }
+
+// More forms in which a message has a secret that nobody knows.
+func TestRedactor_MoreForms(t *testing.T) {
+	const no = notShown
+	sameTexts(t, map[string]string{
+		// The address of a database.
+		"dial app:hunter2@tcp(db:3306)/x: refused": "dial " + no + "@tcp(db:3306)/x: refused",
+		`dsn "app:hu@nt/er2@unix(/run/db.sock)/x"`: `dsn "` + no + `@unix(/run/db.sock)/x"`,
+		"dsn=app:hunter2@tcp(db)":                  "dsn=" + no + "@tcp(db)",
+		"mail to ops@tcp(1)":                       "mail to ops@tcp(1)",
+
+		// The login of a program.
+		"curl -u admin:hunter2 https://a": "curl -u " + no + " https://a",
+		"curl --user 'admin:hunt er2' x":  "curl --user " + no + " x",
+		"curl --user=admin:hunter2 x":     "curl --user=" + no + " x",
+		"curl -uadmin:hunter2 x":          "curl -u" + no + " x",
+		"curl --proxy-user admin:hunter2": "curl --proxy-user " + no,
+		"docker run -u 1000:1000 x":       "docker run -u 1000:1000 x",
+		"journalctl -u norca: no entries": "journalctl -u norca: no entries",
+		"apt -u https://a.example/x":      "apt -u https://a.example/x",
+		"sudo -u root cat a:b":            "sudo -u root cat a:b",
+
+		// JSON that somebody cut, and XML.
+		`{"password":"hunter2`:                      `{"password":` + no,
+		`{"a": 1, "token": "hunter2 and mo` + "\nb": `{"a": 1, "token": ` + no + "\nb",
+		`password: 'hunter2`:                        `password: ` + no,
+		"<password>hunter2</password> b":            "<password>" + no + "</password> b",
+		`<a><Api-Key kind="b">hunt er2</Api-Key>`:   `<a><Api-Key kind="b">` + no + "</Api-Key>",
+		"norca login <token> and then <b>":          "norca login <token> and then <b>",
+		"<password></password>":                     "<password></password>",
+
+		// The file .netrc.
+		"machine a.example login ops password hunter2":          "machine a.example login ops password " + no,
+		"machine a.example\n  login ops\n  password hunter2\nb": "machine a.example\n  login ops\n  password " + no + "\nb",
+		"the password hunter is wrong":                          "the password hunter is wrong",
+		"login failed, password wrong":                          "login failed, password wrong",
+	})
+}
+
+// Base64 whose first or last line is short.
+func TestRedactor_Base64ShortLines(t *testing.T) {
+	const secret = "a-secret-of-some-length-0123456789"
+	out := newRedactor([]string{secret})
+	b64 := base64.StdEncoding.EncodeToString([]byte("user:" + secret))
+	for first := 1; first < len(b64); first++ {
+		for _, br := range []string{"\n", "\r\n", "\n  "} {
+			if got := out.text("x: " + b64[:first] + br + b64[first:] + "\nthe end"); strings.Contains(got, b64[first:]) && first < len(b64)/2 || strings.Contains(got, b64[:first]) && first > len(b64)/2 {
+				t.Errorf("the first line has %d characters: %q", first, got)
+			}
+		}
+	}
+	const words = "error\nnorca\nis\nnot there"
+	if got := out.text(words); got != words {
+		t.Errorf("got %q", got)
+	}
+}

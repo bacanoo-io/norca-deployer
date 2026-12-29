@@ -21,7 +21,7 @@ import (
 var noSecretRe = regexp.MustCompile(`^(?i:true|false|yes|no|on|off|none|null|default|auto|enabled|disabled|required|optional|norca|rsa|ecdsa|ed25519|[0-9]{1,6}([smhd%]|ms|[KMGT]i?B?)?)$`)
 
 // maskedName is the name of a setting with a secret, as a message has it.
-const maskedName = `(?:passw|passphrase|pass(?:\b|[\d_-])|pwd|secret|token|api_?key|access_?key|private_?key|credential|encrypt)[\w.-]*`
+const maskedName = `(?:passw|passphrase|pass(?:\b|[\d_-])|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|encrypt)[\w.-]*`
 
 var (
 	// namedValueRe finds the place before a value: after "NAME=", in $1 or
@@ -29,7 +29,8 @@ var (
 	// "Bearer", where a sentence can go on too.
 	namedValueRe = regexp.MustCompile(`(?i)(` + maskedName + `(?:["']?\s*=|["']\s*:)\s*)|(` +
 		maskedName + `:[ \t]*|(?:^|\s)--?[\w-]*` + maskedName + `[ \t]+|\b(?:bearer|basic)[ \t]+)`)
-	valueRe = regexp.MustCompile(`^(?:"(?:[^"\\]|\\.)*"|'[^']*'|(?:` + notShown + `|[^\s"',;)])+)`)
+	// valueRe is a value; the end of a quoted one can be cut off.
+	valueRe = regexp.MustCompile(`^(?:"(?:[^"\\]|\\.)*"|'[^']*'|"[^"\r\n]*|'[^'\r\n]*|(?:` + notShown + `|[^\s"',;)])+)`)
 	// sentenceRe is how a sentence goes on: "token: open /a: no such file",
 	// "a bearer token is missing", "token: CreateFile a: Access is denied".
 	sentenceRe = regexp.MustCompile(`^(?:[A-Z]?[a-z]+|(?:[A-Z][a-z]+){2,}|HTTP|EOF):?[ \t]+[^\s]`)
@@ -41,6 +42,35 @@ var (
 	pathFlagRe = regexp.MustCompile(`(?i)-(?:file|path|dir)\s*$`)
 	flagRe     = regexp.MustCompile(`^\s*-`)
 )
+
+// messageForms are more forms that only a message has. $1 and $2 stay.
+var messageForms = []*regexp.Regexp{
+	// The address of a database: user:password@tcp(host).
+	regexp.MustCompile(`((?:^|[\s"'=(,;\[{]))[^\s"':@/=(,;]*:[^\s"']*(@[a-z][a-z0-9+]*\()`),
+	regexp.MustCompile(`(?i)(<[\w.:-]*` + maskedName + `[^<>]*>)(?:` + notShown + `|[^<])+(</)`),
+	// The file .netrc. "password x" alone is in too many sentences.
+	regexp.MustCompile(`(?i)(\b(?:machine\s+\S+|default)\s+login\s+\S+\s+password\s+)\S+()`),
+}
+
+var (
+	// userFlagRe is the login of a program: curl -u user:password.
+	userFlagRe = regexp.MustCompile(`((?:^|\s)(?:-u[ \t]*|--(?:proxy-)?user(?:[ \t]+|=)))("[^\s":/]+:[^"\r\n]+"|'[^\s':/]+:[^'\r\n]+'|[^\s"':/]+:/?[^\s"'/][^\s"']*)`)
+	// idsRe are the numbers of a user and a group.
+	idsRe = regexp.MustCompile(`^[0-9]{1,6}:[0-9]{1,6}$`)
+)
+
+func hideMessageForms(s string) string {
+	for _, re := range messageForms {
+		s = re.ReplaceAllString(s, "${1}"+notShown+"${2}")
+	}
+	return userFlagRe.ReplaceAllStringFunc(s, func(found string) string {
+		m := userFlagRe.FindStringSubmatch(found)
+		if idsRe.MatchString(m[2]) {
+			return found
+		}
+		return m[1] + notShown
+	})
+}
 
 // hideNamedValues hides the values that have the name of a secret.
 func hideNamedValues(s string) string {
@@ -159,8 +189,9 @@ func (r *redactor) hideEscaped(s string) string {
 	return s
 }
 
-// base64LinesRe is base64 in lines.
-var base64LinesRe = regexp.MustCompile(`[A-Za-z0-9+/_=-]{16,}(?:\r?\n[ \t]*[A-Za-z0-9+/_=-]{4,})+`)
+// base64LinesRe is what can be base64 in lines, of which the first and the last can
+// be short. Words that stand below each other look like it too.
+var base64LinesRe = regexp.MustCompile(`[A-Za-z0-9+/_=-]+(?:\r?\n[ \t]*[A-Za-z0-9+/_=-]+)+`)
 
 // hideBase64Lines hides base64 in lines that has a secret in it, which can be on two
 // of them.

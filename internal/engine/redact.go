@@ -187,7 +187,7 @@ func (r *redactor) text(s string) string {
 	for _, re := range secretTexts {
 		s = re.ReplaceAllString(s, "${1}"+notShown+"${2}")
 	}
-	return printable(hideNamedValues(s), "\n\t")
+	return printable(hideNamedValues(hideMessageForms(s)), "\n\t")
 }
 
 // title is a message of one line.
