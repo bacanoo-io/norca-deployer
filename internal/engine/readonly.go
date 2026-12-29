@@ -450,8 +450,11 @@ func (rd *reading) Write(p []byte) (int, error) {
 // answer holds it up for the limit of the run.
 func (r *Runner) openConn(node *config.NodeConfig) (connector.Connector, error) {
 	rd := r.reading
-	if rd == nil {
+	switch {
+	case rd == nil && r.Selection.Has(node):
 		return r.connect(node)
+	case rd == nil:
+		return r.connectLeftOut(node)
 	}
 	conn, err := connector.Limited(rd.ctx, rd.limit, func() (connector.Connector, error) { return r.connect(node) })
 	if err != nil {

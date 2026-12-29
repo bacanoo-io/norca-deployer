@@ -1,0 +1,258 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package engine
+
+import (
+	"errors"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/libvirt"
+	"github.com/bacanoo-io/norca-deployer/internal/state"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// appliedThreeServers is threeServersPlan after an apply.
+func appliedThreeServers(t *testing.T, text string) (*readCluster, *clusterAPI) {
+	t.Helper()
+	c, f := newThreeServers(t, text)
+	f.applies = true
+	c.apply(t)
+	f.applies, f.calls = false, nil
+	return c, f
+}
+
+// selected are the nodes of a plan that a limit has.
+func selected(t *testing.T, plan *config.DeploymentPlan, values ...string) *Selection {
+	t.Helper()
+	l, err := ParseLimit(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := l.Select(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// changeList changes the list of installed nodes.
+func (c *readCluster) changeList(t *testing.T, change func(nodes map[string]*state.InstalledNode)) {
+	t.Helper()
+	store := state.New(c.plan, nil)
+	inst, err := store.LoadInstalled(c.plan.Metadata.Region)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change(inst.Nodes)
+	if err := store.SaveInstalled(inst); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// olderList takes the addresses out of the list, as a deployer that did not keep them
+// leaves it.
+func olderList(nodes map[string]*state.InstalledNode) {
+	for _, e := range nodes {
+		e.ClusterAddress, e.MigrationAddress = "", ""
+	}
+}
+
+// countConnections counts the connections of a runner to each host. gone are the hosts that
+// do not answer.
+func (c *readCluster) countConnections(r *Runner, gone ...string) map[string]int {
+	var mu sync.Mutex
+	res := map[string]int{}
+	r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		res[n.Host]++
+		if slices.Contains(gone, n.Host) {
+			return nil, errors.New("no route to host")
+		}
+		return c.hosts[n.Host], nil
+	}
+	return res
+}
+
+// An apply keeps the addresses that it read from the nodes.
+func TestRecordInstalled_Addresses(t *testing.T) {
+	c, f := appliedThreeServers(t, threeServersPlan)
+	f.applies = true
+	want := map[string][2]string{
+		"s1": {}, "s2": {}, // no client and no VMs
+		"s3": {"10.0.0.3", "10.2.0.3"}, "c1": {"10.0.0.4", "10.2.0.4"}, "c2": {"10.0.0.5", "10.2.0.5"},
+	}
+	check := func(when string) {
+		t.Helper()
+		c.changeList(t, func(nodes map[string]*state.InstalledNode) {
+			for key, addrs := range want {
+				if e := nodes[key]; e.ClusterAddress != addrs[0] || e.MigrationAddress != addrs[1] {
+					t.Errorf("%s: %s has %q and %q, want %q", when, key, e.ClusterAddress, e.MigrationAddress, addrs)
+				}
+			}
+		})
+	}
+	check("the first apply")
+
+	// An address that nobody asks for any more does not stay: it would be old when the plan
+	// needs one again.
+	c.plan.Network.InterfacePrefix, c.plan.Libvirt = "", nil
+	for key := range want {
+		want[key] = [2]string{}
+	}
+	c.applyKeep(t)
+	check("a plan without interfaces")
+}
+
+// A limited run knows the addresses of the nodes that it leaves out from the list, and
+// connects none of them for that. One that the list does not have is read from its node.
+func TestLeftOutAddresses(t *testing.T) {
+	const c2 = "10.0.0.5"
+	servers := map[string]int{"10.0.0.1": 1, "10.0.0.2": 1, "10.0.0.3": 1}
+	with := func(hosts ...string) map[string]int {
+		res := maps.Clone(servers)
+		for _, h := range hosts {
+			res[h]++
+		}
+		return res
+	}
+	all := map[string]string{"s3": "10.0.0.3", "c1": "10.0.0.4", "c2": c2}
+	vms := map[string]string{"s3": "10.2.0.3", "c1": "10.2.0.4", "c2": "10.2.0.5"}
+	const (
+		c2Unknown = "firewall: the address of c2 is not known, as it was not read (connection error: no route to host): " +
+			"the nodes of this run get no rule for the migration of allocation data"
+	)
+	for _, tt := range []struct {
+		name  string
+		limit string
+		plan  string // threeServersPlan when it is empty
+		list  func(nodes map[string]*state.InstalledNode)
+		// gone is a host that does not answer.
+		gone      string
+		connected map[string]int
+		// noRecords: the VM hosts have no record of an earlier apply.
+		noRecords bool
+		cluster   map[string]string
+		migration map[string]string
+		warnings  []string
+	}{
+		{name: "from the list", limit: "c1", connected: with("10.0.0.4"),
+			list: func(nodes map[string]*state.InstalledNode) {
+				nodes["c2"].ClusterAddress, nodes["c2"].MigrationAddress = "10.0.0.55", "10.2.0.55"
+				// The node of the run was read, so its entry does not count.
+				nodes["c1"].ClusterAddress, nodes["c1"].MigrationAddress = "10.0.0.44", "10.2.0.44"
+			},
+			cluster:   map[string]string{"s3": "10.0.0.3", "c1": "10.0.0.4", "c2": "10.0.0.55"},
+			migration: map[string]string{"s3": "10.2.0.3", "c1": "10.2.0.4", "c2": "10.2.0.55"}},
+		{name: "a list without addresses", limit: "c1", list: olderList, connected: with("10.0.0.4", c2), cluster: all, migration: vms},
+		{name: "a node that is not in the list", limit: "c1", connected: with("10.0.0.4", c2), cluster: all, migration: vms,
+			list: func(nodes map[string]*state.InstalledNode) { delete(nodes, "c2") }},
+		{name: "a node that does not answer", limit: "c1", gone: c2, connected: with("10.0.0.4", c2), cluster: map[string]string{"s3": "10.0.0.3", "c1": "10.0.0.4"},
+			list: olderList,
+			// c1 has it in the record of its last apply.
+			migration: vms, warnings: []string{c2Unknown + " from it"}},
+		{name: "a node that does not answer, and that no record has", limit: "c1", gone: c2, connected: with("10.0.0.4", c2),
+			cluster: map[string]string{"s3": "10.0.0.3", "c1": "10.0.0.4"}, list: olderList, noRecords: true,
+			migration: map[string]string{"s3": "10.2.0.3", "c1": "10.2.0.4"}, warnings: []string{c2Unknown + " and VMs from it"}},
+		{name: "a node that does not answer, and is in the list", limit: "c1", gone: c2, connected: with("10.0.0.4"), cluster: all, migration: vms},
+		{name: "a node of the run that does not answer", limit: "role=client", gone: c2, connected: with("10.0.0.4", c2), cluster: all, migration: vms,
+			warnings: []string{"libvirt: 10.0.0.5 not reached; its migration rules on the peers are kept"}},
+		{name: "a server without a client", limit: "s1", list: olderList, connected: servers, cluster: map[string]string{}, migration: map[string]string{}},
+		{name: "a datacenter with its own ranges", limit: "c1", list: olderList, connected: with("10.0.0.4"),
+			plan: strings.NewReplacer("apply_firewall_rules: true,", "apply_firewall_rules: true, firewall: {migrate_cidrs: {dc1: [10.0.0.0/24]}},",
+				", interface: eth1", "").Replace(threeServersPlan),
+			cluster: map[string]string{}, migration: map[string]string{"s3": "10.0.0.3", "c1": "10.1.0.4", "c2": c2}},
+		{name: "without firewall rules", limit: "c1", list: olderList, connected: with("10.0.0.4"),
+			plan:    strings.NewReplacer("apply_firewall_rules: true, ", "", ", interface: eth1", "").Replace(threeServersPlan),
+			cluster: map[string]string{"c1": "10.0.0.4"}, migration: map[string]string{"s3": "10.0.0.3", "c1": "10.1.0.4", "c2": c2}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			text := tt.plan
+			if text == "" {
+				text = threeServersPlan
+			}
+			c, _ := appliedThreeServers(t, text)
+			if tt.list != nil {
+				c.changeList(t, tt.list)
+			}
+			for _, h := range c.hosts {
+				h.closed.Store(0)
+				if tt.noRecords {
+					h.remove(libvirt.RecordPath)
+				}
+			}
+			r := c.runner()
+			r.Selection = selected(t, c.plan, tt.limit)
+			connected := c.countConnections(r, tt.gone)
+			r.store = state.New(c.plan, nil)
+			captureStdout(t, func() {
+				if err := r.loadLocal(); err != nil {
+					t.Error(err)
+				}
+			})
+			var ts []*target
+			out := captureStdout(t, func() {
+				ts = r.targets(c.plan.Inventory.Masters, true)
+				for _, tg := range r.targets(c.plan.Inventory.Clients, false) {
+					if !tg.leftOut {
+						ts = append(ts, tg)
+					}
+				}
+				r.probeAll(t.Context(), ts)
+				if err := r.resolveMigrationAddresses(ts); err != nil {
+					t.Error(err)
+				}
+				r.resolveAllocMigrateAddresses(ts)
+				r.resolveLeftOutAddresses(ts)
+				for _, tg := range ts {
+					if c.plan.Tuning.ApplyFirewallRules && !tg.leftOut && tg.err == nil { // what the files of the nodes of the run need
+						_, warnings := r.allocMigrateExtras(tg)
+						for _, w := range warnings {
+							r.printf("    [WARN] %s\n", w)
+						}
+					}
+				}
+			})
+			if !maps.Equal(connected, tt.connected) {
+				t.Errorf("connected %v, want %v", connected, tt.connected)
+			}
+			if !maps.Equal(r.allocMigrateAddrs, tt.cluster) {
+				t.Errorf("cluster addresses %v, want %v", r.allocMigrateAddrs, tt.cluster)
+			}
+			if !maps.Equal(r.libvirtAddrs, tt.migration) {
+				t.Errorf("migration addresses %v, want %v", r.libvirtAddrs, tt.migration)
+			}
+			var warnings []string
+			for line := range strings.Lines(out) {
+				if text, ok := strings.CutPrefix(strings.TrimSpace(line), "[WARN] "); ok {
+					warnings = append(warnings, text)
+				}
+			}
+			if !slices.Equal(warnings, tt.warnings) {
+				t.Errorf("warnings %q, want %q", warnings, tt.warnings)
+			}
+			for host, h := range c.hosts {
+				if h.writes > 0 {
+					t.Errorf("%s was written: %q", host, h.events)
+				}
+			}
+			// A node that was only asked for its address has no connection any more, and
+			// those of the other nodes that are left out end with the run.
+			if n := c.hosts[c2].closed.Load(); connected[c2] > 0 && tt.gone != c2 && n != 1 {
+				t.Errorf("c2 was closed %d times", n)
+			}
+			r.closeLeftOut()
+			for _, tg := range ts {
+				if n := c.hosts[tg.node.Host].closed.Load(); tg.leftOut && n != 1 {
+					t.Errorf("%s was closed %d times", tg.node.Host, n)
+				}
+			}
+		})
+	}
+}

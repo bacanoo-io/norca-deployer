@@ -379,6 +379,14 @@ func (r *Runner) recordInstalled(ts []*target, role string) error {
 	for _, t := range ts {
 		if t.settled && t.conn != nil {
 			r.installed.Record(t.node, role, r.plan.Release.Version, t.facts)
+			// A later run that leaves this node out needs its addresses. One that this apply
+			// did not look for goes: it can be another one when a plan needs it again.
+			key := config.NodeKey(t.node)
+			e := r.installed.Nodes[key]
+			e.MigrationAddress = r.libvirtAddrs[key]
+			if !r.allocMigrateUnreached[key] {
+				e.ClusterAddress = r.allocMigrateAddrs[key]
+			}
 			changed = true
 		}
 	}

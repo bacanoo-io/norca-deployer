@@ -108,12 +108,20 @@ type Runner struct {
 	// bastions are the sessions with the bastions of the plan.
 	bastions bastions
 
+	// leftOutConns are the connections of the nodes that an apply is not about
+	// (connectLeftOut).
+	leftOutConns map[*config.NodeConfig]connector.Connector
+	leftOutMu    sync.Mutex
+
 	// Out receives what the runner says; nil is the standard output.
 	Out   io.Writer
 	outMu sync.Mutex
 
 	// connect opens the connection to a node (replaced in tests).
 	connect func(*config.NodeConfig) (connector.Connector, error)
+
+	// Selection are the nodes that the run is limited to (--limit), nil for all of them.
+	Selection *Selection
 
 	// ForceRestart restarts every agent, even when nothing changed.
 	ForceRestart bool
@@ -194,8 +202,11 @@ func NewRunner(plan *config.DeploymentPlan, vault *crypto.Vault) *Runner {
 type target struct {
 	node     *config.NodeConfig
 	isMaster bool
-	paths    *storage.ResolvedPaths
-	conn     connector.Connector
+	// leftOut: the run is limited to other nodes. A server is connected all the same, only to
+	// read it.
+	leftOut bool
+	paths   *storage.ResolvedPaths
+	conn    connector.Connector
 	// facts are what the probe found on the node (with the overrides of
 	// the plan) and drivers the drivers they choose; set when the node is
 	// connected.
@@ -525,10 +536,13 @@ func (r *Runner) resolveArtifacts(ts []*target) error {
 func (r *Runner) targets(nodes []config.NodeConfig, isMaster bool) []*target {
 	res := make([]*target, 0, len(nodes))
 	for i := range nodes {
-		n := &nodes[i]
-		res = append(res, &target{node: n, isMaster: isMaster, paths: storage.ResolveNodePaths(n, r.plan)})
+		res = append(res, r.target(&nodes[i], isMaster))
 	}
 	return res
+}
+
+func (r *Runner) target(n *config.NodeConfig, isMaster bool) *target {
+	return &target{node: n, isMaster: isMaster, leftOut: !r.Selection.Has(n), paths: storage.ResolveNodePaths(n, r.plan)}
 }
 
 func closeAll(ts []*target) {

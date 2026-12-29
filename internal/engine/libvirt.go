@@ -903,6 +903,8 @@ func (r *Runner) pendingLibvirtRestart(t *target) error {
 //
 // It also collects r.libvirtPending (with migration on or off): the
 // probed records of the nodes whose removal waits for its restart.
+//
+// The VM hosts that a limited run leaves out come later (resolveLeftOutAddresses).
 func (r *Runner) resolveMigrationAddresses(ts []*target) error {
 	r.libvirtPending = map[string]*libvirt.Record{}
 	for _, t := range ts {
@@ -918,8 +920,11 @@ func (r *Runner) resolveMigrationAddresses(ts []*target) error {
 	var unreached []*target
 	known := map[string]string{}
 	for _, t := range ts {
-		if !r.plan.LibvirtSelects(t.node, t.isMaster) {
+		if t.leftOut || !r.plan.LibvirtSelects(t.node, t.isMaster) {
 			continue
+		}
+		if addr := r.recorded(t.node).MigrationAddress; addr != "" {
+			known[config.NodeKey(t.node)] = addr
 		}
 		if t.err != nil || t.conn == nil || t.facts == nil {
 			unreached = append(unreached, t)

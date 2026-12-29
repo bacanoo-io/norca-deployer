@@ -9,6 +9,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/discovery"
+	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -176,4 +179,219 @@ func (t *limitTerm) fits(plan *config.DeploymentPlan, n planNode) bool {
 		}
 	}
 	return true
+}
+
+// connectLeftOut connects a node that the run is not about. The connection records changes in
+// place of making them, so none is possible. A node that stops to answer holds up nobody for
+// longer than the limit of a run that only reads.
+func (r *Runner) connectLeftOut(node *config.NodeConfig) (connector.Connector, error) {
+	conn, err := connector.Limited(r.abortCtx(), readLimit, func() (connector.Connector, error) { return r.connect(node) })
+	if err != nil {
+		return nil, err
+	}
+	conn = connector.Limit(r.abortCtx(), conn, readLimit)
+	r.leftOutMu.Lock()
+	defer r.leftOutMu.Unlock()
+	if r.leftOutConns == nil {
+		r.leftOutConns = map[*config.NodeConfig]connector.Connector{}
+	}
+	r.leftOutConns[node] = conn
+	return connector.Preview(conn), nil
+}
+
+// closeLeftOut ends the connections of connectLeftOut, or that of one node. Those of a run
+// that only reads end with closeReadOnly.
+func (r *Runner) closeLeftOut(nodes ...*config.NodeConfig) {
+	r.leftOutMu.Lock()
+	defer r.leftOutMu.Unlock()
+	for node, conn := range r.leftOutConns {
+		if len(nodes) == 0 || slices.Contains(nodes, node) {
+			_ = conn.Close()
+			delete(r.leftOutConns, node)
+		}
+	}
+}
+
+// leftOutTargets are the nodes of the plan that the run is not about. The servers are those of
+// all, which are connected, and the clients have no connection.
+func (r *Runner) leftOutTargets(all []*target) []*target {
+	connected := map[*config.NodeConfig]*target{}
+	for _, t := range all {
+		connected[t.node] = t
+	}
+	var res []*target
+	for _, n := range planNodes(r.plan) {
+		if r.Selection.Has(n.NodeConfig) {
+			continue
+		}
+		t := connected[n.NodeConfig]
+		if t == nil {
+			t = r.target(n.NodeConfig, n.role == config.RoleMaster)
+		}
+		res = append(res, t)
+	}
+	return res
+}
+
+// recorded is the entry of a node in the list of installed nodes for a run that is limited to
+// some nodes, empty without one. A run about all nodes reads what it needs from them.
+func (r *Runner) recorded(n *config.NodeConfig) state.InstalledNode {
+	if r.Selection != nil && r.installed != nil {
+		if e := r.installed.Nodes[config.NodeKey(n)]; e != nil {
+			return *e
+		}
+	}
+	return state.InstalledNode{}
+}
+
+// leftOutNode is a node that the run is not about, and of which the files of the others need an
+// address that nobody knows yet.
+type leftOutNode struct {
+	*target
+	needsCluster, needsMigration bool
+	// cluster and migration are the addresses that were read, and unread is why not.
+	cluster, migration string
+	unread             error
+}
+
+// resolveLeftOutAddresses finds the addresses of the nodes that a limited run leaves out, for
+// the firewall rules and the certificates of the nodes that it changes: in the plan, in the list
+// of installed nodes, and else on the node, which is connected for that alone. It comes after
+// resolveMigrationAddresses and resolveAllocMigrateAddresses, which read the nodes of the run.
+func (r *Runner) resolveLeftOutAddresses(all []*target) {
+	if r.Selection == nil {
+		return
+	}
+	datacenters, migration := r.addressesNeeded(all)
+	var ask []*leftOutNode
+	for _, t := range r.leftOutTargets(all) {
+		key, n := config.NodeKey(t.node), &leftOutNode{target: t}
+		if migration && r.plan.LibvirtSelects(t.node, t.isMaster) {
+			n.needsMigration = true
+			addr, ok, _ := r.plannedMigrationAddress(t.node) // an error: only another plan has one
+			if !ok {
+				addr = r.recorded(t.node).MigrationAddress
+			}
+			if addr != "" {
+				r.libvirtAddrs[key], n.needsMigration = addr, false
+			}
+		}
+		if datacenters[r.plan.NodeDatacenter(t.node)] && t.needsClient() && !t.isWindows() {
+			n.needsCluster = true
+			if addr := r.recorded(t.node).ClusterAddress; addr != "" {
+				r.allocMigrateAddrs[key], n.needsCluster = addr, false
+			}
+		}
+		if n.needsCluster || n.needsMigration {
+			ask = append(ask, n)
+		}
+	}
+	r.askLeftOut(ask)
+	records := r.peersOfRecords(all)
+	for _, n := range ask {
+		key := config.NodeKey(n.node)
+		if n.cluster != "" {
+			r.allocMigrateAddrs[key] = n.cluster
+		}
+		if n.migration == "" {
+			n.migration = records[key]
+		}
+		if n.migration != "" {
+			r.libvirtAddrs[key] = n.migration
+		}
+		if n.unread == nil {
+			continue
+		}
+		var lost []string
+		if n.needsCluster && n.cluster == "" {
+			r.allocMigrateUnreached[key] = true // so that no node warns of it again
+			lost = append(lost, "allocation data")
+		}
+		if n.needsMigration && n.migration == "" {
+			lost = append(lost, "VMs")
+		}
+		if len(lost) > 0 {
+			r.printf("    [WARN] firewall: the address of %s is not known, as it was not read (%v): the nodes of this run get no rule for the migration of %s from it\n",
+				key, n.unread, strings.Join(lost, " and "))
+		}
+	}
+}
+
+// addressesNeeded says of which nodes the run needs an address: those with a client of some
+// datacenters, by the address of an interface, and the VM hosts.
+func (r *Runner) addressesNeeded(all []*target) (datacenters map[string]bool, migration bool) {
+	datacenters = map[string]bool{}
+	_, _, template := discovery.InterfaceSelector(&r.plan.Network)
+	for _, t := range all {
+		if t.leftOut || t.err != nil {
+			continue
+		}
+		migration = migration || r.plan.Libvirt.MigrationOn() && r.plan.LibvirtSelects(t.node, t.isMaster)
+		dc := r.plan.NodeDatacenter(t.node)
+		fw := r.plan.Tuning.Firewall
+		if template && r.plan.Tuning.ApplyFirewallRules && t.needsClient() && !t.isWindows() && (fw == nil || len(fw.MigrateCIDRs[dc]) == 0) {
+			datacenters[dc] = true
+		}
+	}
+	return datacenters, migration
+}
+
+// askLeftOut reads the addresses that are missing from their nodes, side by side.
+func (r *Runner) askLeftOut(nodes []*leftOutNode) {
+	byTarget := map[*target]*leftOutNode{}
+	var ts []*target
+	for _, n := range nodes {
+		byTarget[n.target] = n
+		ts = append(ts, n.target)
+	}
+	r.eachForwardedLast(ts, func(t *target) {
+		n := byTarget[t]
+		n.unread = t.err
+		if t.conn == nil && t.err == nil {
+			if n.unread = r.openTarget(t); n.unread == nil {
+				defer r.closeLeftOut(t.node)
+			}
+		}
+		if n.unread == nil && n.needsCluster {
+			n.cluster, n.unread = r.clusterInterfaceAddress(t)
+		}
+		if n.unread == nil && n.needsMigration {
+			n.migration, n.unread = r.migrationAddress(t)
+		}
+	})
+}
+
+// clusterInterfaceAddress reads the address of the interface that the plan names for the
+// cluster, "" when the node has none.
+func (r *Runner) clusterInterfaceAddress(t *target) (string, error) {
+	pick, ok := r.clusterInterface()
+	if !ok {
+		return "", nil
+	}
+	out, err := connector.Query(t.conn, interfaceAddresses)
+	if err != nil {
+		return "", err
+	}
+	addr, ok := pick(out)
+	if !ok {
+		return "", nil
+	}
+	return addr.String(), nil
+}
+
+// peersOfRecords are the migration addresses that the VM hosts of the run have of the others,
+// from an earlier apply.
+func (r *Runner) peersOfRecords(all []*target) map[string]string {
+	res := map[string]string{}
+	for _, t := range all {
+		if t.libvirtRecord == nil {
+			continue
+		}
+		for key, addr := range t.libvirtRecord.Peers {
+			if _, ok := res[key]; !ok {
+				res[key] = addr
+			}
+		}
+	}
+	return res
 }

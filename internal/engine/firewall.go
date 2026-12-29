@@ -162,12 +162,69 @@ const interfaceAddresses = "ip -4 -o addr show 2>/dev/null || true"
 // the agent takes it. A node that runs a client and cannot be read is
 // left out of the sources of its datacenter's direct migration rule; one
 // warning names them all.
+//
+// The nodes that a limited run leaves out come later (resolveLeftOutAddresses).
 func (r *Runner) resolveAllocMigrateAddresses(ts []*target) {
 	r.allocMigrateAddrs = map[string]string{}
 	r.allocMigrateUnreached = map[string]bool{}
-	nameRe, exact, ok := discovery.InterfaceSelector(&r.plan.Network)
+	pick, ok := r.clusterInterface()
 	if !ok {
 		return
+	}
+	var missed []string
+	for _, t := range ts {
+		if t.isWindows() || !t.needsClient() || t.leftOut {
+			continue
+		}
+		// migrate_cidrs of its datacenter replace the addresses.
+		if fw := r.plan.Tuning.Firewall; fw != nil && len(fw.MigrateCIDRs[r.plan.NodeDatacenter(t.node)]) > 0 {
+			continue
+		}
+		key := config.NodeKey(t.node)
+		if t.err != nil || t.conn == nil {
+			if r.addressKnown(t) {
+				continue
+			}
+			r.allocMigrateUnreached[key] = true
+			missed = append(missed, t.node.Host)
+			continue
+		}
+		out, err := connector.Query(t.conn, interfaceAddresses)
+		if err != nil {
+			if r.addressKnown(t) {
+				continue
+			}
+			r.allocMigrateUnreached[key] = true
+			missed = append(missed, t.node.Host)
+			continue
+		}
+		if addr, ok := pick(out); ok {
+			r.allocMigrateAddrs[key] = addr.String()
+		}
+	}
+	if len(missed) > 0 {
+		r.printf("    [WARN] firewall: %s not reached or not read: their peers get no direct-migration rule for them, "+
+			"and a migration from them uses the relay (mode auto); set tuning.firewall.migrate_cidrs to name their addresses\n",
+			strings.Join(missed, ", "))
+	}
+}
+
+// addressKnown takes the address of a node that cannot be read now from an earlier check of the
+// daemon, or for a limited run from the list of installed nodes, and says whether there is one.
+func (r *Runner) addressKnown(t *target) bool {
+	if addr := r.recorded(t.node).ClusterAddress; addr != "" {
+		r.allocMigrateAddrs[config.NodeKey(t.node)] = addr
+		return true
+	}
+	return r.addressReadBefore(t)
+}
+
+// clusterInterface picks the cluster address of a node from the answer to interfaceAddresses.
+// ok is false when the plan names no interface for it.
+func (r *Runner) clusterInterface() (pick func(out string) (netip.Addr, bool), ok bool) {
+	nameRe, exact, ok := discovery.InterfaceSelector(&r.plan.Network)
+	if !ok {
+		return nil, false
 	}
 	// The prefix and suffix templates match the interface name as a regexp
 	// and take the first IPv4 address; the exact name of the VPN is the
@@ -178,44 +235,9 @@ func (r *Runner) resolveAllocMigrateAddresses(ts []*target) {
 	}
 	re, err := regexp.Compile(pattern)
 	if err != nil {
-		return
+		return nil, false
 	}
-	var missed []string
-	for _, t := range ts {
-		if t.isWindows() || !t.needsClient() {
-			continue
-		}
-		// migrate_cidrs of its datacenter replace the addresses.
-		if fw := r.plan.Tuning.Firewall; fw != nil && len(fw.MigrateCIDRs[r.plan.NodeDatacenter(t.node)]) > 0 {
-			continue
-		}
-		key := config.NodeKey(t.node)
-		if t.err != nil || t.conn == nil {
-			if r.addressReadBefore(t) {
-				continue
-			}
-			r.allocMigrateUnreached[key] = true
-			missed = append(missed, t.node.Host)
-			continue
-		}
-		out, err := connector.Query(t.conn, interfaceAddresses)
-		if err != nil {
-			if r.addressReadBefore(t) {
-				continue
-			}
-			r.allocMigrateUnreached[key] = true
-			missed = append(missed, t.node.Host)
-			continue
-		}
-		if addr, ok := pickInterfaceAddress(out, re, exact != ""); ok {
-			r.allocMigrateAddrs[key] = addr.String()
-		}
-	}
-	if len(missed) > 0 {
-		r.printf("    [WARN] firewall: %s not reached or not read: their peers get no direct-migration rule for them, "+
-			"and a migration from them uses the relay (mode auto); set tuning.firewall.migrate_cidrs to name their addresses\n",
-			strings.Join(missed, ", "))
-	}
+	return func(out string) (netip.Addr, bool) { return pickInterfaceAddress(out, re, exact != "") }, true
 }
 
 // nonForwardableV4 are the IPv4 blocks go-sockaddr does not call

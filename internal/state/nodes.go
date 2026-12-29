@@ -27,6 +27,12 @@ type InstalledNode struct {
 	// State is StateInstalling from the first change of Norca on the node
 	// until its agent was healthy, then StateInstalled (empty: installed).
 	State string `json:"state,omitempty"`
+	// ClusterAddress and MigrationAddress are the addresses that the last apply found for the
+	// node: that of the interface which the plan names for the cluster, and the one that VMs
+	// migrate over. A run that leaves the node out takes them from here. They are empty in the
+	// list of an older deployer, and when no apply looked for them.
+	ClusterAddress   string `json:"cluster_address,omitempty"`
+	MigrationAddress string `json:"migration_address,omitempty"`
 }
 
 // The states of an installed node.
