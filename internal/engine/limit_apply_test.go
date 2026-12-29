@@ -952,7 +952,7 @@ func TestApplyLimit_End(t *testing.T) {
 	for _, tg := range all {
 		tg.settled = config.NodeKey(tg.node) != "c2"
 	}
-	out := captureStdout(t, func() { r.endLimited(all, []string{"c1", "c2"}) })
+	out := captureStdout(t, func() { r.endLimited(all, []string{"c1", "c2"}, nil) })
 	for _, want := range []string{"Left out: w1, w2, ", "w20 and 20 more\n", "do not know c1 yet", "node scaling start with the release of the last apply without --limit"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the end does not say %q:\n%s", want, out)

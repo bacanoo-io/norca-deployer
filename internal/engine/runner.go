@@ -358,15 +358,15 @@ func (r *Runner) Apply(ctx context.Context) error {
 	if err := r.loadGossipKey(); err != nil {
 		return err
 	}
-	if err := r.recordAddresses(takingPart(all)); err != nil {
-		return err
-	}
 
 	// A limited run changes only the nodes of its selection. It has the other servers too, to
-	// decide about the cluster.
-	var added []string
+	// decide about the cluster. It gives no other node the addresses that it found, so they
+	// come into the list with the nodes that are done.
+	var added, moved []string
 	if r.Selection != nil {
-		added = r.notInstalled(takingPart(all))
+		added, moved = r.notInstalled(takingPart(all)), r.movedNodes(takingPart(all))
+	} else if err := r.recordAddresses(all); err != nil {
+		return err
 	}
 	if servers := takingPart(masters); len(servers) > 0 {
 		r.printf("==> [2/5] Provisioning Master (Server) nodes (%d nodes)...\n", len(servers))
@@ -410,7 +410,7 @@ func (r *Runner) Apply(ctx context.Context) error {
 	r.warnLibvirtVersions(all)
 
 	if r.Selection != nil {
-		r.endLimited(all, added)
+		r.endLimited(all, added, moved)
 		if err := r.interruptedAtEnd(ctx, clientErr); err != nil {
 			return err
 		}

@@ -416,6 +416,25 @@ func (r *Runner) peersOfRecords(all []*target) map[string]string {
 	return res
 }
 
+// movedNodes are the names of the nodes that have another address than at their last apply, by
+// the list of installed nodes: in the plan, or on an interface that the run read.
+func (r *Runner) movedNodes(ts []*target) []string {
+	var names []string
+	for _, t := range ts {
+		key := config.NodeKey(t.node)
+		e := r.installed.Nodes[key]
+		if e == nil || !e.Installed() {
+			continue
+		}
+		differ := func(old, now string) bool { return old != "" && now != "" && old != now }
+		if ClusterAddress(&e.Node) != ClusterAddress(t.node) || differ(e.ClusterAddress, r.allocMigrateAddrs[key]) ||
+			differ(e.MigrationAddress, r.libvirtAddrs[key]) {
+			names = append(names, key)
+		}
+	}
+	return names
+}
+
 // takingPart are the nodes that the run is about.
 func takingPart(ts []*target) []*target {
 	return slices.DeleteFunc(slices.Clone(ts), func(t *target) bool { return t.leftOut })
@@ -806,7 +825,7 @@ func fewNames(names []string) string {
 
 // endLimited says what a limited run did not do. added are the nodes that no apply had installed
 // before.
-func (r *Runner) endLimited(all []*target, added []string) {
+func (r *Runner) endLimited(all []*target, added, moved []string) {
 	var out []string
 	for _, t := range r.leftOutTargets(all) {
 		out = append(out, config.NodeKey(t.node))
@@ -818,11 +837,23 @@ func (r *Runner) endLimited(all []*target, added []string) {
 	if silent := silentServers(all); len(silent) > 0 {
 		r.printf("    Without an answer: %s. The cluster can lose fewer servers until that is repaired.\n", fewNames(silent))
 	}
-	added = slices.DeleteFunc(slices.Clone(added), func(key string) bool {
-		return !slices.ContainsFunc(all, func(t *target) bool { return t.settled && config.NodeKey(t.node) == key })
-	})
-	if len(added) > 0 && len(out) > 0 {
-		r.printf("    The nodes that were left out do not know %s yet, for example in /etc/hosts and in their firewall rules.\n", fewNames(added))
+	for _, news := range []struct {
+		text string
+		keys []string
+	}{{"do not know %s yet", added}, {"still have the old address of %s", moved}} {
+		var names []string
+		where := "in their firewall rules"
+		for _, t := range all {
+			if key := config.NodeKey(t.node); t.settled && slices.Contains(news.keys, key) {
+				names = append(names, key)
+				if t.isMaster {
+					where = "in their server lists (retry_join), in /etc/hosts and in their firewall rules"
+				}
+			}
+		}
+		if len(names) > 0 && len(out) > 0 {
+			r.printf("    The nodes that were left out "+news.text+", for example %s.\n", fewNames(names), where)
+		}
 	}
 	if leaving := slices.Sorted(maps.Keys(r.libvirtLeaving)); len(leaving) > 0 {
 		what := "It is no VM host in the plan any more, but the removal of its migration setup can still be open"

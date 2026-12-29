@@ -149,8 +149,8 @@ func TestRecordAddresses_NodeNotSettled(t *testing.T) {
 	}{
 		{name: "a full run", set: moved,
 			want: func(e *state.InstalledNode) { e.ClusterAddress, e.MigrationAddress = "10.0.0.77", "10.2.0.77" }},
-		{name: "a run about this node", limit: []string{"c2"}, set: moved,
-			want: func(e *state.InstalledNode) { e.ClusterAddress, e.MigrationAddress = "10.0.0.77", "10.2.0.77" }},
+		// It gave the address to no other node, so the next run has to say that it is new.
+		{name: "a run about this node", limit: []string{"c2"}, set: moved, want: func(*state.InstalledNode) {}},
 		{name: "a node that was never installed", set: moved, added: true,
 			want: func(e *state.InstalledNode) { e.ClusterAddress, e.MigrationAddress = "10.0.0.77", "10.2.0.77" }},
 		{name: "a run that stops at the servers", set: func(c *readCluster) {
@@ -198,6 +198,94 @@ func TestRecordAddresses_NodeNotSettled(t *testing.T) {
 			}
 			if tt.want(&before); !reflect.DeepEqual(got, before) {
 				t.Errorf("the entry of c2 is\n%+v\nwant\n%+v", got, before)
+			}
+		})
+	}
+}
+
+// The end of a limited run names the nodes that the others know by an old address, or not at all,
+// and says where. The others are not changed.
+func TestApplyLimit_NewToOthers(t *testing.T) {
+	const (
+		noServer = ", for example in their firewall rules."
+		server   = ", for example in their server lists (retry_join), in /etc/hosts and in their firewall rules."
+		old      = "The nodes that were left out still have the old address of "
+	)
+	// readsAs gives an interface of a host another address.
+	readsAs := func(h *previewHost, dev, addr string) {
+		answerFirst(h, func(cmd string) (string, error, bool) {
+			vm := strings.Contains(cmd, "eth1")
+			return "2: " + dev + "    inet " + addr + "/24 brd 10.255.255.255 scope global " + dev + "\\\n", nil,
+				strings.HasPrefix(cmd, "ip -4 -o addr show") && vm == (dev == "eth1")
+		})
+	}
+	node := func(c *readCluster, name string) *config.NodeConfig {
+		for _, n := range planNodes(c.plan) {
+			if config.NodeKey(n.NodeConfig) == name {
+				return n.NodeConfig
+			}
+		}
+		return nil
+	}
+	for _, tt := range []struct {
+		name  string
+		limit []string
+		set   func(t *testing.T, c *readCluster)
+		fails bool // the first run fails at its node, and the second one tells
+		want  []string
+	}{
+		{name: "nothing is new", limit: []string{"c2"}, set: func(*testing.T, *readCluster) {}},
+		{name: "the address in the plan", limit: []string{"c2", "c1"}, want: []string{old + "c2" + noServer},
+			set: func(_ *testing.T, c *readCluster) { node(c, "c2").ClusterAddress = "10.1.0.5" }},
+		{name: "the address of a server", limit: []string{"s1"}, want: []string{old + "s1" + server},
+			set: func(_ *testing.T, c *readCluster) { node(c, "s1").ClusterAddress = "10.1.0.1" }},
+		{name: "the address of the interface", limit: []string{"c2"}, want: []string{old + "c2" + noServer},
+			set: func(_ *testing.T, c *readCluster) { readsAs(c.hosts["10.0.0.5"], "eth0", "10.0.0.77") }},
+		{name: "the address for the migration of VMs", limit: []string{"c2"}, want: []string{old + "c2" + noServer},
+			set: func(_ *testing.T, c *readCluster) { readsAs(c.hosts["10.0.0.5"], "eth1", "10.2.0.77") }},
+		{name: "a list without addresses", limit: []string{"c2"}, set: func(t *testing.T, c *readCluster) { c.changeList(t, olderList) }},
+		{name: "after a run that failed", limit: []string{"c2"}, fails: true, want: []string{old + "c2" + noServer},
+			set: func(_ *testing.T, c *readCluster) { readsAs(c.hosts["10.0.0.5"], "eth0", "10.0.0.77") }},
+		{name: "a new client, and one that moved", limit: []string{"role=client"},
+			want: []string{"do not know c1 yet" + noServer, old + "c2" + noServer},
+			set: func(t *testing.T, c *readCluster) {
+				c.changeList(t, func(nodes map[string]*state.InstalledNode) { delete(nodes, "c1") })
+				node(c, "c2").ClusterAddress = "10.1.0.5"
+			}},
+		{name: "a new server", limit: []string{"s2"}, want: []string{"do not know s2 yet" + server},
+			set: func(t *testing.T, c *readCluster) {
+				c.changeList(t, func(nodes map[string]*state.InstalledNode) { delete(nodes, "s2") })
+			}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := appliedThreeServers(t, threeServersPlan)
+			tt.set(t, c)
+			fails := tt.fails
+			answerFirst(c.hosts["10.0.0.5"], func(cmd string) (string, error, bool) {
+				return "", errors.New("exit status 1"), fails && strings.Contains(cmd, "systemctl restart norca |")
+			})
+			run := c.limitedApply(t, func(r *Runner) { r.ForceRestart = true }, tt.limit...)
+			if tt.fails {
+				if run.err == nil || strings.Contains(run.out, old) {
+					t.Fatalf("the first run: %v\n%s", run.err, run.out)
+				}
+				fails = false
+				run = c.limitedApply(t, nil, tt.limit...)
+			}
+			if run.err != nil {
+				t.Fatalf("%v\n%s", run.err, run.out)
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(run.out, want+"\n") {
+					t.Errorf("the end does not say %q\n%s", want, run.out)
+				}
+			}
+			if n := strings.Count(run.out, "The nodes that were left out "); n != len(tt.want) {
+				t.Errorf("%d such lines\n%s", n, run.out)
+			}
+			// The next run finds nothing new.
+			if run := c.limitedApply(t, nil, tt.limit...); run.err != nil || strings.Contains(run.out, "The nodes that were left out ") {
+				t.Errorf("the next run: %v\n%s", run.err, run.out)
 			}
 		})
 	}
