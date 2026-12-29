@@ -75,6 +75,9 @@ func (c *readCluster) commands(t *testing.T, connect func(host string), limit ..
 			return warnings, err
 		},
 		"plan": func() ([]string, error) {
+			for _, h := range c.hosts {
+				h.writes = 0 // a status before it wrote the files of its calls to the cluster
+			}
 			r := runner()
 			_, err := c.previewWith(t, r)
 			return r.Notes().Warnings, err
