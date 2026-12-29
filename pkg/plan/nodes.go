@@ -289,7 +289,7 @@ func checkExtraOptions(what string, cs *ClientSettings) (err error) {
 
 	file, syntaxErr := hclparser.Parse([]byte(cs.Extra))
 	if syntaxErr != nil {
-		return nil //nolint:nilerr // the agent names the syntax error
+		return nil // the agent names the syntax error
 	}
 	list, ok := file.Node.(*ast.ObjectList)
 	if !ok || len(list.Filter("options").Items) == 0 {
