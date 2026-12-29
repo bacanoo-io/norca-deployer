@@ -470,6 +470,9 @@ GitHub release.
   [Multi-region](doc/multi-region.md).
 - `workbook sync`, `pause`, `resume` and `status` with `--object` refuse `--addr` and `--api-token-env`, as `gitops sync`
   does. They ignored them, so a command that was meant for a running watcher changed the Binding object.
+- A decommission entry with a connection of its own, for a node that is not in the list of installed nodes, has to name
+  the `host`. Without it the deployer connected to the machine on which it runs. The error for such an entry without
+  `role` now says first that the entry has to go when an earlier `apply` removed the node.
 - The message about RHEL 8 names glibc 2.31, which the release of Norca needs, and not 2.34. With
   `node_scaling.machine.install: boot`, the next `apply` writes the bootstrap Variable again, because the install script
   has this text.

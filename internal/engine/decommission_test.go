@@ -330,6 +330,42 @@ func TestUnknownDecommissionNeedsRole(t *testing.T) {
 	}
 }
 
+// An earlier apply may have removed such a node: its entry had a connection of its own, which the
+// installed list does not remember. The error must not send the user into a second uninstall.
+func TestUnknownDecommissionMayBeRemovedAlready(t *testing.T) {
+	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{
+		Host: "10.0.0.9", Hostname: "old", Connection: config.ConnectionConfig{SSHUser: "root"}})
+	_, _, err := resolveDecommission(plan, installedWith(nil))
+	if err == nil || !strings.Contains(err.Error(), "if an earlier apply removed it, remove the entry") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// Without a host the address of the SSH connection is ":22", which is the machine of the operator.
+func TestUnknownDecommissionNeedsHost(t *testing.T) {
+	ssh := config.ConnectionConfig{SSHUser: "root"}
+	bastion := "gate"
+	for name, tt := range map[string]struct {
+		d    config.DecommissionNode
+		want string
+	}{
+		"direct":          {config.DecommissionNode{Connection: ssh}, "host is required"},
+		"through bastion": {config.DecommissionNode{Connection: config.ConnectionConfig{SSHUser: "root", Bastion: &bastion}}, "host is required"},
+		"with a host":     {config.DecommissionNode{Host: "10.0.0.9", Connection: ssh}, ""},
+		"on this machine": {config.DecommissionNode{Connection: config.ConnectionConfig{Mode: "local"}}, ""},
+		"gone":            {config.DecommissionNode{Connection: ssh, Unreachable: true}, ""},
+	} {
+		tt.d.Hostname, tt.d.Role = "old", config.RoleClient
+		plan := planWith([]string{"s1"}, nil, tt.d)
+		plan.Inventory.Bastions = []config.BastionConfig{{Name: bastion, Host: "192.0.2.1", SSHUser: "root", SSHPassword: "x"}}
+		_, _, err := resolveDecommission(plan, installedWith(nil))
+		if tt.want == "" && err != nil && strings.Contains(err.Error(), "host is required") ||
+			tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
+			t.Errorf("%s: got %v, want %q", name, err, tt.want)
+		}
+	}
+}
+
 func TestRoleChangeIsRefused(t *testing.T) {
 	inst := installedWith(map[string]string{"s1": "master", "w1": "client"})
 	plan := planWith([]string{"s1", "w1"}, nil)

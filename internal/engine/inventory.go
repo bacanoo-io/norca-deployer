@@ -82,9 +82,13 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 		}
 		switch {
 		case d.Role == "":
-			return nil, nil, fmt.Errorf("%s: not in the installed nodes; set role (master or client)", entryName(&d, name))
+			return nil, nil, fmt.Errorf("%s: not in the installed nodes; if an earlier apply removed it, remove the entry. "+
+				"If it was installed from another state directory, set role (master or client)", entryName(&d, name))
 		case d.Hostname == "":
 			return nil, nil, fmt.Errorf("%s: hostname is required (the cluster knows nodes by name)", entryName(&d, name))
+		case d.Host == "" && !d.Unreachable && !strings.EqualFold(d.Connection.Mode, "local"):
+			// The address of a connection without a host is this machine.
+			return nil, nil, fmt.Errorf("%s: host is required (the installed nodes do not have it)", entryName(&d, name))
 		}
 		// What neither the entry nor the installed node sets.
 		d.SetNodeDefaults()

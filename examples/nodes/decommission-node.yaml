@@ -104,5 +104,8 @@ inventory:
     # - hostname: norca-worker-07
     #   unreachable: true
 
-# The entries can stay after the apply: a later apply reports them as
-# "decommissioned earlier" and does nothing. Delete them when convenient.
+# An entry without a login of its own can stay after the apply: a later apply
+# reports it as "decommissioned earlier" and does nothing. Remove an entry with
+# a connection before the next apply. The deployer does not know that it removed
+# this node already, so with role it connects to the machine again, uninstalls
+# Norca from it and, with purge_data, deletes the directories again.
