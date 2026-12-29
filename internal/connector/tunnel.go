@@ -103,7 +103,7 @@ func NewSSHTunnel(opts TunnelOptions) (*SSHTunnel, error) {
 
 	t := &SSHTunnel{opts: opts, opening: make(chan struct{}, 1)}
 	login := Login{User: opts.User, KeyPath: opts.KeyPath, KeyData: opts.PrivateKeyData, KeyPassphrase: opts.KeyPassphrase,
-		CertificatePath: opts.CertificatePath, Agent: opts.Agent, Password: opts.Password}
+		CertificatePath: opts.CertificatePath, Agent: opts.Agent, Password: opts.Password, Forwards: true}
 	credentials, err := login.read()
 	if err != nil {
 		if opts.Name != "" {

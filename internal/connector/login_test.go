@@ -477,6 +477,46 @@ func TestLogin_GoesOnAfterARefusal(t *testing.T) {
 	})
 }
 
+// An empty key file beside a password is no key at a bastion, as before the new logins, and the
+// check knows that. At a node it always was an error. With nothing else, or with the new
+// logins, it is one at a bastion too.
+func TestSSHTunnel_EmptyKeyFile(t *testing.T) {
+	useAgent(t, sshtest.NewPrivateKey(t))
+	empty, blank := testFile(t, ""), testFile(t, "\n")
+	for _, tt := range []struct {
+		name  string
+		login Login
+		works bool
+	}{
+		{"with a password", Login{KeyPath: empty, Password: "right"}, true},
+		{"alone", Login{KeyPath: empty}, false},
+		{"with a certificate", Login{KeyPath: empty, Password: "right", CertificatePath: empty}, false},
+		{"with the agent", Login{KeyPath: empty, Password: "right", Agent: true}, false},
+		{"a file that is not empty", Login{KeyPath: blank, Password: "right"}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := sshtest.Start(t, sshtest.Options{Password: "right"})
+			tt.login.User = "deploy"
+			tun, err := NewSSHTunnel(bastionOptions(srv, tt.login))
+			if err == nil {
+				defer tun.Close()
+				err = tun.Open(t.Context())
+			}
+			if (err == nil) != tt.works {
+				t.Errorf("the bastion: %v", err)
+			}
+			tt.login.Forwards = true
+			if _, err := tt.login.Check(t.Context(), time.Now()); (err == nil) != tt.works {
+				t.Errorf("the check: %v", err)
+			}
+			if conn, err := NewSSHConnector(nodeOptions(srv, tt.login)); err == nil {
+				_ = conn.Close()
+				t.Error("a node took the login")
+			}
+		})
+	}
+}
+
 func waitClosed(t *testing.T, a *sshtest.Agent) {
 	t.Helper()
 	for range 500 {

@@ -33,8 +33,7 @@ type Login struct {
 	// Agent signs with the keys of the SSH agent of this machine.
 	Agent    bool
 	Password string
-	// Forwards says that the machine is a bastion or a proxy, which forwards connections. Only
-	// a check looks at it.
+	// Forwards says that the machine is a bastion or a proxy, which forwards connections.
 	Forwards bool
 }
 
@@ -187,6 +186,11 @@ func (c *credentials) readKeyFile() error {
 		}
 
 		return fmt.Errorf("failed to read %s (%s): %w", what, c.KeyPath, err)
+	}
+
+	// At a bastion an empty file is no key, so that it can log in with a password.
+	if len(data) == 0 && c.Forwards && !c.Agent {
+		return nil
 	}
 
 	// A file can have a private key and more, such as its public key: the private key counts.
