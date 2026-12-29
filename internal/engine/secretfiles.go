@@ -155,8 +155,11 @@ func shownHCL(text string, names map[string]bool) (res shownConfig, ok bool) {
 	return shownConfig{v.text(text), v.hidden, v.shown}, true
 }
 
+// parseHCLText is the parser; a test has another one.
+var parseHCLText = hclparser.Parse
+
 func parseHCL(src string) (*ast.File, *ast.ObjectList) {
-	file, err := hclparser.Parse([]byte(src))
+	file, err := parseHCLText([]byte(src))
 	if err != nil {
 		return nil, nil
 	}
