@@ -496,6 +496,43 @@ func TestRotateCA_WarnsAboutTheNextCA(t *testing.T) {
 	}
 }
 
+// The steps of a rotation wait for machines that the deployer does not see. The CA of today must
+// live that long, or the rotation is to wait for none.
+func TestRotateCA_WarnsAboutTheOldCA(t *testing.T) {
+	const day = 24 * time.Hour
+	now := time.Now()
+	for _, tt := range []struct {
+		left        time.Duration
+		immediately bool
+		want        string // in the warning, "" for none
+	}{
+		{60*day + time.Minute, false, ""},
+		{60*day - time.Minute, false, "in 59 days"},
+		{time.Hour, false, "in 0 days"},
+		{time.Hour, true, ""},
+	} {
+		plan, o := configuredCA(t, spiffePlan)
+		cert, key := testCA(t, func(c *x509.Certificate) { c.NotAfter = now.Add(tt.left) })
+		writeFiles(t, plan.BaseDir(), map[string]string{ownCACert: cert, ownCAKey: key})
+		o.Immediately, o.Yes = tt.immediately, tt.immediately
+		res, err := RotateCA(plan, nil, o, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (len(res.Warnings) == 1) != (tt.want != "") || len(res.Warnings) > 1 {
+			t.Fatalf("%s left, immediately %t: warnings %q", tt.left, tt.immediately, res.Warnings)
+		}
+		if tt.want == "" {
+			continue
+		}
+		for _, w := range []string{tt.want, now.Add(tt.left).UTC().Format(time.DateOnly), "--cancel", "--immediately"} {
+			if !strings.Contains(res.Warnings[0], w) {
+				t.Errorf("%s\nwants %q", res.Warnings[0], w)
+			}
+		}
+	}
+}
+
 // Without its key the old CA can still be replaced.
 func TestRotateCA_LostKey(t *testing.T) {
 	for name, lose := range map[string]func(path string) (*crypto.Vault, error){

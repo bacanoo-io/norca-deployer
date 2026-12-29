@@ -203,10 +203,20 @@ func RotateCA(plan *config.DeploymentPlan, vault *crypto.Vault, o RotateCAOption
 	return res, nil
 }
 
+// oldCALeft is how long the steps of a rotation can wait for machines that the deployer does not
+// see, such as those of node scaling.
+const oldCALeft = 60 * 24 * time.Hour
+
 // warnings are about dates that make a rotation of little use.
 func (rot *caRotation) warnings(now time.Time) []string {
 	var res []string
 	end, oldEnd := rot.next.NotAfter, rot.old.NotAfter
+	if left := oldEnd.Sub(now); left < oldCALeft && !rot.Immediately {
+		res = append(res, fmt.Sprintf("The CA of today ends on %s (in %d days), and the agents lose the cluster then. The steps of a "+
+			"rotation wait for machines that are not in the plan, which can take up to %d days. If that is too long, begin again: "+
+			"`norca-deployer pki rotate-ca --cancel`, and then pki rotate-ca with --immediately, which waits for no machine",
+			oldEnd.Format(time.DateOnly), int(left.Hours()/24), int(oldCALeft.Hours()/24)))
+	}
 	if left := end.Sub(now); left < caExpiryWarning || end.Before(oldEnd) {
 		res = append(res, fmt.Sprintf("The next CA ends on %s (in %d days), and the CA of today on %s. The certificates end with "+
 			"their CA, so the cluster needs another rotation before that day",
