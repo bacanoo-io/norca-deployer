@@ -89,9 +89,10 @@ var readLimit = 3 * time.Minute
 // the tests.
 var maxAnswer int64 = connector.MaxAnswer
 
-// maxAnswer is the limit for the connections of the run, 0 for none in an apply.
-func (r *Runner) maxAnswer() int64 {
-	if r.reading == nil {
+// maxAnswer is the limit for the connection to a node that the run only reads, 0 for none for
+// a node that an apply is about.
+func (r *Runner) maxAnswer(node *config.NodeConfig) int64 {
+	if r.reading == nil && r.Selection.Has(node) {
 		return 0
 	}
 	return maxAnswer

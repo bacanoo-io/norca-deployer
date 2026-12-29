@@ -299,7 +299,7 @@ You can repeat the flag, and the nodes of all values count. The first line of th
 
 The whole plan file is loaded and checked. Then the selected nodes are prepared and restarted by the same rules as always: servers one at a time while the others are healthy, and clients in batches. `--force-restart` restarts the selected nodes only.
 
-`apply` also connects to the servers that you did not select, but it only reads them. See [When a server does not answer](#when-a-server-does-not-answer) for what happens if one of them is down. The run does not connect to a client that you did not select, except to read an address that a firewall rule of a selected node needs and that the list of installed nodes does not have yet.
+`apply` also connects to the servers that you did not select, but it only reads them. For these servers it has the limits of `plan`: 3 minutes and 64 MiB for each answer. See [When a server does not answer](#when-a-server-does-not-answer) for what happens if one of them is down. The run does not connect to a client that you did not select, except to read an address that a firewall rule of a selected node needs and that the list of installed nodes does not have yet.
 
 The last stage does not run. So a limited `apply` changes nothing in the cluster: no ACLs, namespaces, secrets, Rigger stack or GitOps bindings. It also decommissions no node. The flag `--adopt` is about that stage and does not go with `--limit`.
 

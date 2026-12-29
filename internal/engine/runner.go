@@ -1387,7 +1387,7 @@ func (r *Runner) pendingNorcaPackage(t *target) string {
 func (r *Runner) createConnector(node *config.NodeConfig) (connector.Connector, error) {
 	if strings.ToLower(node.Connection.Mode) == "local" {
 		local := connector.NewLocalConnector(r.abortCtx())
-		local.MaxAnswer = r.maxAnswer()
+		local.MaxAnswer = r.maxAnswer(node)
 		return local, nil
 	}
 
@@ -1420,7 +1420,7 @@ func (r *Runner) createConnector(node *config.NodeConfig) (connector.Connector, 
 		BecomePassword:  c.BecomePassword,
 		HostKeyCallback: hostKeyCallback,
 		Windows:         isWin,
-		MaxAnswer:       r.maxAnswer(),
+		MaxAnswer:       r.maxAnswer(node),
 	}
 	if err := r.throughBastion(&c, &opts); err != nil {
 		return nil, err

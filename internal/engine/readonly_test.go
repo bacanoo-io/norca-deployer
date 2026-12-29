@@ -552,7 +552,8 @@ inventory:
 	sameTree(t, before, dirTree(t, plan.BaseDir()))
 }
 
-// A run that only reads takes no answer without an end. An apply is as it was.
+// A run that only reads takes no answer without an end, and so does an apply from a node that
+// it leaves out. An apply is as it was for its own nodes.
 func TestReadOnly_AnswerTooLarge(t *testing.T) {
 	old := maxAnswer
 	maxAnswer = 1000
@@ -565,6 +566,8 @@ release: {version: v0.2.0}
 inventory:
   masters:
     - {host: 127.0.0.1, hostname: s1, connection: `+connection+`}
+  clients:
+    - {host: 10.0.0.9, hostname: c1}
 `)
 		large := filepath.Join(t.TempDir(), "large")
 		if err := os.WriteFile(large, make([]byte, 1001), 0o600); err != nil {
@@ -587,6 +590,18 @@ inventory:
 			t.Errorf("%s, an apply: %v", name, err)
 		}
 		_ = conn.Close()
+		for selects, tooLarge := range map[string]bool{"s1": false, "c1": true} {
+			r.Selection = selected(t, plan, selects)
+			if conn, err = r.openConn(&plan.Inventory.Masters[0]); err != nil {
+				t.Fatal(err)
+			}
+			if err := ask(conn); errors.Is(err, connector.ErrTooLarge) != tooLarge || !tooLarge && err != nil {
+				t.Errorf("%s, an apply for %s: %v", name, selects, err)
+			}
+			_ = conn.Close()
+		}
+		r.closeLeftOut()
+		r.Selection = nil
 		if err := r.openReadOnly(t.Context()); err != nil {
 			t.Fatal(err)
 		}
