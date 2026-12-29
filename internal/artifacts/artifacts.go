@@ -43,7 +43,9 @@ type File struct {
 type Resolver struct {
 	plan     *config.DeploymentPlan
 	cacheDir string
-	client   *http.Client
+	// readCache is a cache that is only read (UseWorkDir); "" for none.
+	readCache string
+	client    *http.Client
 	// log is where the downloads are reported (stdout by default).
 	log io.Writer
 	// retryDelay is the wait before the first retry of a download that
@@ -72,6 +74,23 @@ type digestUse struct{ file, platform string }
 // SetLog sends the reports of the downloads to w instead of stdout: a
 // command whose stdout is its output (a script) reports them on stderr.
 func (r *Resolver) SetLog(w io.Writer) { r.log = w }
+
+// UseWorkDir makes the resolver leave the cache alone: what is there is used,
+// and everything else is downloaded and extracted into dir, which belongs to
+// the caller.
+func (r *Resolver) UseWorkDir(dir string) { r.readCache, r.cacheDir = r.cacheDir, dir }
+
+// places are the paths where a file of the cache can be: its own, and the one
+// in the cache that is only read.
+func (r *Resolver) places(path string) []string {
+	res := []string{path}
+	if r.readCache != "" {
+		if rel, err := filepath.Rel(r.cacheDir, path); err == nil {
+			res = append(res, filepath.Join(r.readCache, rel))
+		}
+	}
+	return res
+}
 
 type result struct {
 	once sync.Once
@@ -258,8 +277,8 @@ func (r *Resolver) releaseBinary(ctx context.Context, name, goos, arch, libc str
 			if err != nil {
 				return rf, err
 			}
-			archive = filepath.Join(rf.dir, rf.name)
-			return rf, r.download(ctx, rf.url, archive, rf.sha256)
+			archive, err = r.download(ctx, rf.url, filepath.Join(rf.dir, rf.name), rf.sha256)
+			return rf, err
 		})
 		if err != nil {
 			return nil, err
@@ -352,11 +371,13 @@ func (r *Resolver) sums(ctx context.Context, url, dest, name string, fresh bool)
 	unlock := r.fileLock(dest)
 	defer unlock()
 	if !fresh {
-		if sum, err := lookupSum(dest, name); err == nil {
-			return sum, true, nil
+		for _, p := range r.places(dest) {
+			if sum, err := lookupSum(p, name); err == nil {
+				return sum, true, nil
+			}
 		}
 	}
-	if err := r.download(ctx, url, dest, ""); err != nil {
+	if _, err := r.download(ctx, url, dest, ""); err != nil {
 		return "", false, err
 	}
 	sum, err := lookupSum(dest, name)
@@ -427,8 +448,8 @@ func (r *Resolver) CNIArchive(ctx context.Context, arch string) (*File, error) {
 				if err != nil {
 					return rf, err
 				}
-				dest = filepath.Join(rf.dir, rf.name)
-				return rf, r.download(ctx, rf.url, dest, rf.sha256)
+				dest, err = r.download(ctx, rf.url, filepath.Join(rf.dir, rf.name), rf.sha256)
+				return rf, err
 			})
 			if err != nil {
 				return nil, err
@@ -562,20 +583,23 @@ func (s source) hide(err error) error {
 	return err
 }
 
-// download fetches url into dest unless dest already has the wanted digest.
-// An empty want accepts any content (used for checksum files).
-func (r *Resolver) download(ctx context.Context, url, dest, want string) error {
+// download fetches url into dest unless the cache already has the file with the
+// wanted digest, and returns where the file is. An empty want accepts any
+// content (used for checksum files).
+func (r *Resolver) download(ctx context.Context, url, dest, want string) (string, error) {
 	return r.downloadFrom(ctx, source{url: url, shown: url, client: r.client}, dest, want)
 }
 
-func (r *Resolver) downloadFrom(ctx context.Context, src source, dest, want string) error {
+func (r *Resolver) downloadFrom(ctx context.Context, src source, dest, want string) (string, error) {
 	if want != "" {
-		if got, err := FileSHA256(dest); err == nil && got == want {
-			return nil
+		for _, p := range r.places(dest) {
+			if got, err := FileSHA256(p); err == nil && got == want {
+				return p, nil
+			}
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
-		return err
+		return "", err
 	}
 	fmt.Fprintf(r.log, "    Downloading %s\n", src.shown)
 	delay := r.retryDelay
@@ -583,12 +607,12 @@ func (r *Resolver) downloadFrom(ctx context.Context, src source, dest, want stri
 		err := r.fetch(ctx, src, dest, want)
 		var passing *passingError
 		if err == nil || !errors.As(err, &passing) || attempt == downloadAttempts {
-			return err
+			return dest, err
 		}
 		fmt.Fprintf(r.log, "    %v; trying again in %s (attempt %d of %d)\n", err, delay, attempt+1, downloadAttempts)
 		select {
 		case <-ctx.Done():
-			return err
+			return dest, err
 		case <-time.After(delay):
 		}
 		delay *= 2

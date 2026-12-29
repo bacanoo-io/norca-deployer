@@ -94,10 +94,11 @@ func (r *Resolver) programDownload(ctx context.Context, p *config.ProgramConfig,
 	// Nodes of several platforms, and several programs, can share an archive.
 	unlock := r.fileLock(dest)
 	defer unlock()
-	if err := r.downloadFrom(ctx, src, dest, want); err != nil {
+	file, err := r.downloadFrom(ctx, src, dest, want)
+	if err != nil {
 		return nil, err
 	}
-	return &File{Path: dest, SHA256: want}, nil
+	return &File{Path: file, SHA256: want}, nil
 }
 
 // programClient is c with the rules for the redirects of a program: https

@@ -150,7 +150,7 @@ func TestDownloadGivesUp(t *testing.T) {
 
 	hits.Store(0)
 	r := quickResolver(cniPlan(srv.URL), t.TempDir())
-	if err := r.download(t.Context(), srv.URL+"/missing", filepath.Join(t.TempDir(), "f"), ""); err == nil || hits.Load() != 1 {
+	if _, err := r.download(t.Context(), srv.URL+"/missing", filepath.Join(t.TempDir(), "f"), ""); err == nil || hits.Load() != 1 {
 		t.Fatalf("a 404 after %d requests: %v", hits.Load(), err)
 	}
 }
