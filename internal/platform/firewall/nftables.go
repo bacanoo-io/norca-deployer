@@ -168,11 +168,13 @@ func writeInputChain(b *strings.Builder, rules []string, deny bool) {
 	b.WriteString("\tchain input {\n")
 	b.WriteString("\t\ttype filter hook input priority filter; policy " + policy + ";\n")
 	if deny {
+		// icmpv6 and not ipv6-icmp: nft has that name itself. The other one it
+		// looks up in /etc/protocols, which a minimal Debian does not have.
 		for _, l := range []string{
 			`iifname "lo" accept`,
 			"ct state established,related accept",
 			"ct state invalid drop",
-			"meta l4proto { icmp, ipv6-icmp } accept",
+			"meta l4proto { icmp, icmpv6 } accept",
 			"udp sport 67 udp dport 68 accept",
 			"udp sport 547 udp dport 546 accept",
 		} {

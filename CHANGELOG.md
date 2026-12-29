@@ -393,6 +393,8 @@ GitHub release.
 
 ### Fixed
 
+- `firewall.default_deny` with nftables works on a node without `/etc/protocols` (the package `netbase`, which a minimal
+  Debian or Ubuntu does not have). `apply` failed there with `Could not resolve protocol name`.
 - A decommission of a Windows node no longer fails when the last directory that it removes does not exist. The node had
   nothing of Norca any more, but it stayed in the installed list with `uninstall ... failed`.
 - Two runs of the deployer on one cluster no longer take the token or the request of each other. The private files with

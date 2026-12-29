@@ -135,13 +135,18 @@ func (n *simNode) run(cmd string) (string, bool) {
 	case strings.HasPrefix(cmd, "iptables "), strings.HasPrefix(cmd, "ip6tables "):
 		return n.runIPTables(cmd)
 	case cmd == "nft -f "+NFTRulesetPath:
+		// The node is a minimal one, without /etc/protocols: nft knows the names
+		// of its own grammar only.
+		if strings.Contains(string(n.Files[NFTRulesetPath]), "ipv6-icmp") {
+			return "Error: Could not resolve protocol name", false
+		}
 		_, table, _ := strings.Cut(string(n.Files[NFTRulesetPath]), "delete table "+NFTTable+"\n")
 		n.table = table
 		return "", true
 	case cmd == "nft list table "+NFTTable:
 		// A list has other words than the file in some places, but not in a
 		// comment.
-		return strings.NewReplacer("priority filter", "priority 0", "/32 ", " ").Replace(n.table), n.table != ""
+		return strings.NewReplacer("priority filter", "priority 0", "/32 ", " ", "{ icmp, icmpv6 }", "{ 1, 58 }").Replace(n.table), n.table != ""
 	case cmd == "echo 'norca none'":
 		return "norca none\n", true
 	}
@@ -478,9 +483,9 @@ func TestPreview_NFTablesLoaded(t *testing.T) {
 		"another protocol":              replace("tcp dport 4647 accept", "udp dport 4647 accept"),
 		"another interface":             replace(`iifname "lo" accept`, `iifname "eth0" accept`),
 		"every state":                   replace("ct state established,related accept", "ct state established,related,new accept"),
-		"more protocols":                replace("{ icmp, ipv6-icmp }", "{ icmp, tcp, ipv6-icmp }"),
+		"more protocols":                replace("{ icmp, icmpv6 }", "{ icmp, tcp, icmpv6 }"),
 		"a chain that filters nothing":  replace("hook input", "hook output"),
-		"another place among the rules": replace("\t\tct state invalid drop\n\t\tmeta l4proto { icmp, ipv6-icmp } accept\n", "\t\tmeta l4proto { icmp, ipv6-icmp } accept\n\t\tct state invalid drop\n"),
+		"another place among the rules": replace("\t\tct state invalid drop\n\t\tmeta l4proto { icmp, icmpv6 } accept\n", "\t\tmeta l4proto { icmp, icmpv6 } accept\n\t\tct state invalid drop\n"),
 		"no table":                      func(string) string { return "" },
 		"another policy":                func(s string) string { return strings.Replace(s, "policy drop", "policy accept", 1) },
 		"a rule without a mark":         func(s string) string { return strings.Replace(s, "\t\tct state invalid drop\n", "", 1) },
@@ -513,8 +518,8 @@ func TestPreview_NFTablesOtherWords(t *testing.T) {
 	was := n.table
 	for name, words := range map[string][]string{
 		"addresses": {"10.7.8.9/16", "10.7.0.0/16", "10.9.0.4/32", "10.9.0.4", "fd00:0::5/128", "fd00::5", "FD01::1/64", "fd01::/64"},
-		"numbers":   {"priority filter", "priority 0", "{ icmp, ipv6-icmp }", "{ 1, 58 }", "l4proto tcp", "l4proto 6", "8080-8080", "8080"},
-		"sets": {"{ icmp, ipv6-icmp }", "{ icmpv6, icmp }", "established,related", "related,established", "ct state new drop",
+		"numbers":   {"priority filter", "priority 0", "{ icmp, icmpv6 }", "{ 1, 58 }", "l4proto tcp", "l4proto 6", "8080-8080", "8080"},
+		"sets": {"{ icmp, icmpv6 }", "{ ipv6-icmp, icmp }", "established,related", "related,established", "ct state new drop",
 			"ct state { new } drop"},
 		"no quotes": {`iifname "lo"`, "iifname lo", `oifname "nomad"`, "oifname nomad"},
 	} {
@@ -547,7 +552,7 @@ func TestPreview_NFTablesUnreadable(t *testing.T) {
 		"not an interface":    {`iifname "lo" accept`, `iifname != "lo" accept`, `iifname != "lo" accept`},
 		"another chain":       {`iifname "lo" accept`, "jump other", "jump other"},
 		"a table that is off": {"\tchain input {", "\tflags dormant\n\tchain input {", "flags dormant"},
-		"no end of a set":     {"{ icmp, ipv6-icmp } accept", "{ icmp, ipv6-icmp accept", "meta l4proto { icmp, ipv6-icmp accept"},
+		"no end of a set":     {"{ icmp, icmpv6 } accept", "{ icmp, icmpv6 accept", "meta l4proto { icmp, icmpv6 accept"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			n := newSimNode(t, "nft")

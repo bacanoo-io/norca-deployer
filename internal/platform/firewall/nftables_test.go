@@ -41,7 +41,7 @@ table inet norca {
 		iifname "lo" accept
 		ct state established,related accept
 		ct state invalid drop
-		meta l4proto { icmp, ipv6-icmp } accept
+		meta l4proto { icmp, icmpv6 } accept
 		udp sport 67 udp dport 68 accept
 		udp sport 547 udp dport 546 accept
 		tcp dport 22 accept comment "norca:22/tcp:any"
