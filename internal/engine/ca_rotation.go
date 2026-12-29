@@ -251,10 +251,14 @@ func (f caRotationFiles) read() (*caRotation, error) {
 	}
 	rot := &caRotation{}
 	if err = json.Unmarshal(data, rot); err == nil {
+		if _, ok := caStepsAfter[rot.Step]; !ok {
+			return nil, fmt.Errorf("the rotation of the cluster CA %s: the step %q is not known, a newer version of "+
+				"norca-deployer can have it", f.state, rot.Step)
+		}
 		err = rot.check()
 	}
 	if err != nil {
-		return nil, fmt.Errorf("the rotation of the cluster CA %s: %w", f.state, err)
+		return nil, fmt.Errorf("the rotation of the cluster CA %s is broken: %w. %s", f.state, err, f.withoutState())
 	}
 	if rot.other, err = f.ofAnotherCA(rot); err != nil || rot.other || f.readOnly {
 		return rot, err
@@ -284,9 +288,6 @@ func (f caRotationFiles) withoutState() string {
 
 // check finds a state that is not complete, and reads its certificates.
 func (rot *caRotation) check() error {
-	if _, ok := caStepsAfter[rot.Step]; !ok {
-		return fmt.Errorf("the step %q is not known, a newer version of norca-deployer can have it", rot.Step)
-	}
 	for _, ca := range []struct {
 		name, fingerprint string
 		data              []byte

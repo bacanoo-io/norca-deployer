@@ -1006,13 +1006,13 @@ func TestCARotationFiles_ReadRefuses(t *testing.T) {
 		{"broken JSON", func(t *testing.T, c *rotationCase) {
 			writeFiles(t, c.plan.BaseDir(), map[string]string{stateFile: `{"step":`})
 		},
-			[]string{"ca-rotation.json"}},
+			[]string{"ca-rotation.json, ", "norca-ca-next-key.pem", "restore", "move them away"}},
 		{"an empty file", func(t *testing.T, c *rotationCase) { writeFiles(t, c.plan.BaseDir(), map[string]string{stateFile: ""}) },
-			[]string{"ca-rotation.json"}},
-		{"another step", edit(func(rot *caRotation) { rot.Step = "again" }), []string{"ca-rotation.json", "again", "newer"}},
-		{"another old CA", edit(func(rot *caRotation) { rot.OldPEM = other.CertPEM }), []string{"ca-rotation.json", "old CA"}},
-		{"another next CA", edit(func(rot *caRotation) { rot.Next = rot.Old }), []string{"ca-rotation.json", "next CA"}},
-		{"no next CA", edit(func(rot *caRotation) { rot.NextPEM = nil }), []string{"ca-rotation.json", "next CA"}},
+			[]string{"ca-rotation.json, ", "norca-ca-next-key.pem", "restore", "move them away"}},
+		{"another step", edit(func(rot *caRotation) { rot.Step = "again" }), []string{"ca-rotation.json", "again", "newer", "!move them away"}},
+		{"another old CA", edit(func(rot *caRotation) { rot.OldPEM = other.CertPEM }), []string{"ca-rotation.json", "old CA", "restore"}},
+		{"another next CA", edit(func(rot *caRotation) { rot.Next = rot.Old }), []string{"ca-rotation.json", "next CA", "restore"}},
+		{"no next CA", edit(func(rot *caRotation) { rot.NextPEM = nil }), []string{"ca-rotation.json", "next CA", "restore"}},
 		{"the state is lost", remove(stateFile), []string{"ca-rotation.json", "norca-ca-next.pem, ", "norca-ca-next-key.pem", "restore", "your own", "move them away"}},
 		{"only the key is left", func(t *testing.T, c *rotationCase) {
 			remove(stateFile)(t, c)
