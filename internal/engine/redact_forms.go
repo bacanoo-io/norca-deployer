@@ -20,15 +20,15 @@ import (
 // it.
 var noSecretRe = regexp.MustCompile(`^(?i:true|false|yes|no|on|off|none|null|default|auto|enabled|disabled|required|optional|norca|rsa|ecdsa|ed25519|[0-9]{1,6}([smhd%]|ms|[KMGT]i?B?)?)$`)
 
-// secretName is the name of a setting with a secret, as a message has it.
-const secretName = `(?:passw|passphrase|pass(?:\b|[\d_-])|pwd|secret|token|api_?key|access_?key|private_?key|credential|encrypt)[\w.-]*`
+// maskedName is the name of a setting with a secret, as a message has it.
+const maskedName = `(?:passw|passphrase|pass(?:\b|[\d_-])|pwd|secret|token|api_?key|access_?key|private_?key|credential|encrypt)[\w.-]*`
 
 var (
 	// namedValueRe finds the place before a value: after "NAME=", in $1 or
 	// `"NAME":`, where any value counts, and in $2 after "NAME:", "--NAME" and
 	// "Bearer", where a sentence can go on too.
-	namedValueRe = regexp.MustCompile(`(?i)(` + secretName + `(?:["']?\s*=|["']\s*:)\s*)|(` +
-		secretName + `:[ \t]*|(?:^|\s)--?[\w-]*` + secretName + `[ \t]+|\b(?:bearer|basic)[ \t]+)`)
+	namedValueRe = regexp.MustCompile(`(?i)(` + maskedName + `(?:["']?\s*=|["']\s*:)\s*)|(` +
+		maskedName + `:[ \t]*|(?:^|\s)--?[\w-]*` + maskedName + `[ \t]+|\b(?:bearer|basic)[ \t]+)`)
 	valueRe = regexp.MustCompile(`^(?:"(?:[^"\\]|\\.)*"|'[^']*'|(?:` + notShown + `|[^\s"',;)])+)`)
 	// sentenceRe is how a sentence goes on: "token: open /a: no such file",
 	// "a bearer token is missing".

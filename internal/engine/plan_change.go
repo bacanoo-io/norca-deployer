@@ -59,8 +59,7 @@ func (r *Runner) draftPlans(ts []*target) []nodeDraft {
 func (r *Runner) draftNode(t *target) (res nodeDraft) {
 	defer func() {
 		if p := recover(); p != nil {
-			res = nodeDraft{NodePlan: NodePlan{Key: config.NodeKey(t.node), Host: t.node.Host, Role: roleOf(t.isMaster),
-				Error: "not compared: " + faultError(p).Error()}}
+			res = nodeDraft{Key: config.NodeKey(t.node), Host: t.node.Host, Role: roleOf(t.isMaster), Error: "not compared: " + faultError(p).Error()}
 		}
 	}()
 	return r.nodePlan(t)
@@ -329,10 +328,12 @@ func changedValues(a, b []settingValue) []valueChange {
 	join := func(list []settingValue) map[string]*strings.Builder {
 		res := map[string]*strings.Builder{}
 		for _, v := range list {
-			if res[v.name] == nil {
-				res[v.name] = &strings.Builder{}
+			b := res[v.name]
+			if b == nil {
+				b = &strings.Builder{}
+				res[v.name] = b
 			}
-			res[v.name].WriteString(v.text + "\x00")
+			b.WriteString(v.text + "\x00")
 		}
 		return res
 	}

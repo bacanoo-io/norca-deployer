@@ -84,7 +84,7 @@ func (r *Runner) PreviewNodes(ctx context.Context) ([]NodePlan, error) {
 
 // nodePlan is the plan of a node that was read, with its secrets.
 func (r *Runner) nodePlan(t *target) nodeDraft {
-	res := nodeDraft{NodePlan: NodePlan{Key: config.NodeKey(t.node), Host: t.node.Host, Role: roleOf(t.isMaster)}}
+	res := nodeDraft{Key: config.NodeKey(t.node), Host: t.node.Host, Role: roleOf(t.isMaster)}
 	end := r.reading.ctx.Err()
 	switch {
 	case !t.compared && end != nil && (t.err == nil || errors.Is(t.err, end)):

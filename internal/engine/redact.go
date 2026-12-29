@@ -180,15 +180,6 @@ func (r *redactor) line(s string) string {
 	return s
 }
 
-// lines is the text of a file.
-func (r *redactor) lines(s string) string {
-	var b strings.Builder
-	for line := range strings.Lines(s) {
-		b.WriteString(r.line(line))
-	}
-	return b.String()
-}
-
 // text is a message: an error, a warning, what a step does. It is safe for a
 // terminal.
 func (r *redactor) text(s string) string {
