@@ -603,6 +603,23 @@ func TestStatus_NoNameOfMachine(t *testing.T) {
 	}
 }
 
+// The servers write a name with the region behind it, or without it. A hostname can end like
+// the region too, and a name can be the start of another one.
+func TestStatus_HostnameWithRegion(t *testing.T) {
+	c, f := newStatusCluster(t, strings.NewReplacer("hostname: s1", "hostname: s1.eu", "hostname: s2", "hostname: s10").Replace(threeServers))
+	f.answers[sealPath] = `{"Servers":[{"Name":"s1.eu","Sealed":true},{"Name":"s10"},{"Name":"s3.eu"}]}`
+	res := c.status(t, c.runner())
+	sameLines(t, linesOf(res.Servers)[2:], []string{"ok autopilot: healthy, 1 server can fail", "error s1.eu: sealed; leader, voter", "ok s10: voter, not sealed", "ok s3: voter, not sealed"})
+	s := c.runner()
+	run := &statusRun{Runner: s}
+	node := &nodeState{target: &target{node: &config.NodeConfig{Hostname: "s1"}}}
+	for name, want := range map[string]bool{"s1": true, "s1.eu": true, "s10": false, "s10.eu": false, "s": false, "s1.us": false, "s1.eu.eu": false, "": false} {
+		if got := run.isServer(node, name, ""); got != want {
+			t.Errorf("s1 is %q: %t", name, got)
+		}
+	}
+}
+
 // The addresses of the plan are not those of the cluster when an interface is matched. And an
 // IPv6 address has more than one form.
 func TestStatus_Addresses(t *testing.T) {

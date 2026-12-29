@@ -457,9 +457,9 @@ func (s *statusRun) client(n *nodeState) *clientStub {
 }
 
 // isServer says whether a server of the plan is the one that the servers call name, which
-// can have the region at its end.
+// can have the region at its end. So can a hostname.
 func (s *statusRun) isServer(n *nodeState, name, address string) bool {
-	if want := n.agentName(); want != "" && strings.TrimSuffix(name, "."+s.plan.Metadata.Region) == want {
+	if want := n.agentName(); want != "" && (name == want || name == want+"."+s.plan.Metadata.Region) {
 		return true
 	}
 	addr := s.address(n)
