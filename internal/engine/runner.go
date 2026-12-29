@@ -583,7 +583,7 @@ func (r *Runner) eachNode(ts []*target, do func(*target)) {
 		wg.Go(func() {
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			do(t)
+			r.compareNode(t, do)
 		})
 	}
 	wg.Wait()

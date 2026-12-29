@@ -111,7 +111,11 @@ type hclView struct {
 	names         map[string]bool
 	show          []bool
 	hidden, shown []settingValue
-	// bad: the parser says something else than the text, so nothing is sure.
+	// depth is how many blocks are around the current one, count how many settings
+	// were there.
+	depth, count int
+	// bad: the parser says something else than the text, so nothing is sure, or the
+	// text is over a limit.
 	bad bool
 }
 
@@ -125,6 +129,9 @@ func shownHCL(text string, names map[string]bool) (res shownConfig, ok bool) {
 			res, ok = shownConfig{}, false
 		}
 	}()
+	if hclLimit(text) != nil {
+		return shownConfig{}, false
+	}
 	// The parser counts a CRLF as one character.
 	src := strings.ReplaceAll(text, "\r\n", "\n")
 	file, list := parseHCL(src)
@@ -200,6 +207,12 @@ var settingNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,63}$`)
 
 // items goes through the settings and the blocks of the block parent.
 func (v *hclView) items(list *ast.ObjectList, parent string) {
+	v.depth++
+	defer func() { v.depth-- }()
+	v.count += len(list.Items)
+	if v.depth > maxHCLDepth || v.count > maxHCLSettings {
+		v.bad = true
+	}
 	for _, item := range list.Items {
 		if v.bad {
 			return

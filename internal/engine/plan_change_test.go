@@ -4,14 +4,18 @@
 package engine
 
 import (
+	"context"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/tuning"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 // lineDiff is the difference of two texts without a secret.
@@ -73,6 +77,14 @@ func TestPlanChange_HiddenIsNamed(t *testing.T) {
 	}
 }
 
+// A file that differs never looks as if it did not, also when nobody knows where.
+func TestPlanChange_Differs(t *testing.T) {
+	r, _ := planTarget(t)
+	if got := r.cleanChange(changeDraft{compared: true}, r.redactor()); !got.Secret {
+		t.Errorf("got %+v", got)
+	}
+}
+
 // Another mode is told also when the content changes.
 func TestPlanChange_ModeOfAnUpdate(t *testing.T) {
 	modes := func(before, after os.FileMode) func(*connector.NodeChange) {
@@ -129,6 +141,7 @@ func TestPlanChange_NoDiff(t *testing.T) {
 		{"large", sysctl, "", "b", large, "it is larger than 1 MiB", false},
 		{"a key", "/etc/norca/tls/server-key.pem", "a", "b", nil, "", true},
 		{"no HCL", norcaHCL, "a {", "name = \"n\"\n", nil, "the file of the node is no HCL that can be shown", true},
+		{"a large norca.hcl", norcaHCL, strings.Repeat("# a\n", 70000), "name = \"n\"\n", nil, "the file of the node is larger than 256 KiB", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			set := tt.set
@@ -140,6 +153,99 @@ func TestPlanChange_NoDiff(t *testing.T) {
 				t.Errorf("got %+v", got)
 			}
 		})
+	}
+}
+
+// A norca.hcl that somebody made to stop the plan costs little and shows nothing.
+func TestPlanChange_HostileHCL(t *testing.T) {
+	const plan = "name = \"n\"\n"
+	for name, text := range map[string]string{
+		"nested blocks":          strings.Repeat("a{", 100<<10),
+		"and closed":             strings.Repeat("a{", 60<<10) + strings.Repeat("}", 60<<10),
+		"closed in a comment":    strings.Repeat("a{#}\n", 40<<10) + strings.Repeat("}", 40<<10),
+		"closed in a text":       strings.Repeat("a \"}\" {\n", 20<<10) + strings.Repeat("}", 20<<10),
+		"a few closed":           strings.Repeat("a{#}\n", maxHCLDepth+1) + strings.Repeat("}", maxHCLDepth+1),
+		"nested lists":           "a=" + strings.Repeat("[", 100<<10),
+		"objects in lists":       "a=" + strings.Repeat("[{a=", 50<<10),
+		"too many settings":      strings.Repeat("a=1\n", 60<<10),
+		"over the size":          strings.Repeat("a=1\n", 1<<18),
+		"many settings":          strings.Repeat("a=1\n", maxHCLSettings-1),
+		"many comments":          strings.Repeat("#\n", 100<<10),
+		"many names in a client": "client {\n" + strings.Repeat("name = 1\n", maxHCLSettings-2) + "}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			start := time.Now()
+			got := changeOf(t, norcaHCL, text, plan)
+			d := time.Since(start)
+			runtime.ReadMemStats(&after)
+			if shown := strings.HasPrefix(name, "many "); !got.Secret || (got.Detail == "") != shown {
+				t.Errorf("got %+v", got)
+			}
+			if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; mb > 400 || d > 10*time.Second {
+				t.Errorf("%d MB in %s", mb, d)
+			}
+		})
+	}
+}
+
+// A node whose comparison panics is not compared, and the others are.
+func TestPreviewNodes_Panic(t *testing.T) {
+	c := newReadCluster(t, agreePlan(machinePlan(officialRelease, joinMachine)))
+	for _, h := range c.hosts {
+		agreeHost(h)
+	}
+	c.apply(t)
+	const bad = "10.0.0.1"
+	answerFirst(c.hosts[bad], func(cmd string) (string, error, bool) {
+		if strings.HasPrefix(cmd, "# preview: ") {
+			panic("PASSWORD=" + planSecretMark)
+		}
+		return "", nil, false
+	})
+	nodes, err := c.previewWith(t, c.runner())
+	if err != nil {
+		t.Fatal(err)
+	}
+	noPlanSecret(t, "a panic", nodes)
+	for _, n := range nodes {
+		if want := "not compared: "; n.Host == bad && (!strings.HasPrefix(n.Error, want) || !strings.Contains(n.Error, "a fault of norca-deployer: PASSWORD=")) || n.Host != bad && n.Error != "" {
+			t.Errorf("%s: error %q", n.Host, n.Error)
+		}
+	}
+
+	r, tg := planTarget(t)
+	other := &target{node: &r.plan.Inventory.Clients[0], compared: true, wasRunning: true}
+	r.reading = &reading{ctx: t.Context(), reached: map[*config.NodeConfig]bool{tg.node: true, other.node: true}}
+	r.eachNode([]*target{tg, other}, func(t *target) {
+		if t == tg {
+			panic("a")
+		}
+	})
+	if tg.err == nil || other.err != nil {
+		t.Errorf("errors %v and %v", tg.err, other.err)
+	}
+	tg.err = panicError{}
+	got := r.nodePlans([]*target{tg, other})
+	if len(got) != 2 || got[0].Error != "not compared: a fault of norca-deployer: b" || got[0].Host != tg.node.Host || got[1].Error != "" {
+		t.Errorf("got %+v", got)
+	}
+}
+
+type panicError struct{}
+
+func (panicError) Error() string { panic("b") }
+
+// After the end of the run no more texts are compared, and what is known stays.
+func TestPlanChange_AfterTheEnd(t *testing.T) {
+	r, tg := planTarget(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	r.reading = &reading{ctx: ctx}
+	got := r.planChange(tg, connector.NodeChange{Kind: connector.ChangeUpdate, What: tuning.SysctlConfigPath, Before: []byte("a"), After: []byte("b")}, r.redactor())
+	if got.What != tuning.SysctlConfigPath || got.Diff != nil || got.Detail != "interrupted before the lines were compared" {
+		t.Errorf("got %+v", got)
 	}
 }
 

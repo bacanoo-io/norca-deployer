@@ -59,6 +59,9 @@ var (
 // errNoAnswer says that a node did not answer in time.
 var errNoAnswer = errors.New("the node gave no answer")
 
+// errPanic says that the operation of a node panicked.
+var errPanic = errors.New("a fault of norca-deployer")
+
 // await runs f until ctx is done or d is over. late gets a result that comes
 // after that; nil when nobody needs it.
 func await[T any](ctx context.Context, d time.Duration, f func() (T, error), late func(T)) (T, error) {
@@ -72,8 +75,17 @@ func await[T any](ctx context.Context, d time.Duration, f func() (T, error), lat
 	}
 	done := make(chan result, 1)
 	go func() {
+		res := result{err: errPanic}
+		// Nobody else can stop a panic of this goroutine, and it would end the
+		// program for one node.
+		defer func() {
+			if p := recover(); p != nil {
+				res = result{err: fmt.Errorf("%w: %v", errPanic, p)}
+			}
+			done <- res
+		}()
 		v, err := f()
-		done <- result{v, err}
+		res = result{v, err}
 	}()
 	timer := time.NewTimer(d)
 	defer timer.Stop()

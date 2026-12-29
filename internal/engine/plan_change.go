@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 // The plan of the nodes is made in two steps. The first one compares the files, with
@@ -48,9 +49,36 @@ func (r *Runner) nodePlans(ts []*target) []NodePlan { return r.cleanPlans(r.draf
 func (r *Runner) draftPlans(ts []*target) []nodeDraft {
 	res := make([]nodeDraft, 0, len(ts))
 	for _, t := range ts {
-		res = append(res, r.nodePlan(t))
+		res = append(res, r.draftNode(t))
 	}
 	return res
+}
+
+// draftNode is nodePlan. A panic concerns that node only: a file of a node has
+// whatever somebody wrote into it, and the plan of the others is worth something.
+func (r *Runner) draftNode(t *target) (res nodeDraft) {
+	defer func() {
+		if p := recover(); p != nil {
+			res = nodeDraft{NodePlan: NodePlan{Key: config.NodeKey(t.node), Host: t.node.Host, Role: roleOf(t.isMaster),
+				Error: "not compared: " + faultError(p).Error()}}
+		}
+	}()
+	return r.nodePlan(t)
+}
+
+func faultError(p any) error { return fmt.Errorf("a fault of norca-deployer: %v", p) }
+
+// compareNode is do for a node of eachNode, whose panic ends only that node in a run
+// that reads. An apply must not go on after one.
+func (r *Runner) compareNode(t *target, do func(*target)) {
+	if r.reading != nil {
+		defer func() {
+			if p := recover(); p != nil {
+				t.err = faultError(p)
+			}
+		}()
+	}
+	do(t)
 }
 
 // cleanPlans takes the secrets out of the drafts.
@@ -98,6 +126,8 @@ func (r *Runner) draftChange(t *target, c connector.NodeChange) changeDraft {
 // compareTexts compares the content of an updated file, or says why it does not.
 func (r *Runner) compareTexts(t *target, c connector.NodeChange, res *changeDraft) string {
 	switch {
+	case r.reading != nil && r.reading.ctx.Err() != nil:
+		return "interrupted before the lines were compared"
 	case c.Before == nil || c.After == nil:
 		return "it is larger than 1 MiB"
 	case !isText(c.Before) || !isText(c.After):
@@ -235,6 +265,34 @@ func (d *cleanDiff) dropSame(gone, come []blockLine) (restGone, restCome []block
 	return restGone, restCome
 }
 
+// The limits for a norca.hcl of a node, which can have anything in it. One of the
+// deployer has some hundred settings, at most six blocks deep.
+const (
+	maxHCLSize     = 256 << 10
+	maxHCLDepth    = 20
+	maxHCLSettings = 5000
+)
+
+// hclLimit says that a text is too large or too deep to be parsed. It counts each
+// bracket, also one in a text or a comment; hclView counts the real blocks.
+func hclLimit(text string) error {
+	if len(text) > maxHCLSize {
+		return fmt.Errorf("larger than %d KiB", maxHCLSize>>10)
+	}
+	depth := 0
+	for i := range len(text) {
+		switch text[i] {
+		case '{', '[', '(':
+			if depth++; depth > maxHCLDepth {
+				return errNoHCL
+			}
+		case '}', ']', ')':
+			depth = max(0, depth-1)
+		}
+	}
+	return nil
+}
+
 // textPair is what may be shown of both sides of a file. hidden names what differs
 // and is not in it, and shown has the settings that are in it and differ.
 type textPair struct {
@@ -248,6 +306,11 @@ var errNoHCL = errors.New("no HCL that can be shown")
 
 // hclTexts is shownTexts of a norca.hcl.
 func hclTexts(before, after string) (textPair, error) {
+	for _, side := range []struct{ what, text string }{{"the file of the node is ", before}, {"the file of the plan is ", after}} {
+		if err := hclLimit(side.text); err != nil {
+			return textPair{}, fmt.Errorf("%s%w", side.what, err)
+		}
+	}
 	names := hclNames(after)
 	old, okOld := shownHCL(before, names)
 	plan, okPlan := shownHCL(after, names)

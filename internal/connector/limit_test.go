@@ -143,3 +143,12 @@ func TestLimited_LateConnectionIsClosed(t *testing.T) {
 		}
 	})
 }
+
+// An operation that panics is an error of its node, and no end of the program.
+func TestLimit_Panic(t *testing.T) {
+	conn := &FakeConnector{Handler: func(string) (string, error, bool) { panic("boom") }}
+	_, err := Limit(t.Context(), conn, time.Minute).ExecuteCommand("true")
+	if !errors.Is(err, errPanic) || err.Error() != "a fault of norca-deployer: boom" {
+		t.Errorf("got %v", err)
+	}
+}
