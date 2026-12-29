@@ -159,6 +159,8 @@ In JSON the block is `"variables": {"cluster_net": "10.8.0.0/24"}`, and the refe
 
 A reference to a variable that the plan does not have is an error, which lists the names that it has. A value that does not fit the key is an error too. `norca-deployer validate` warns about a variable that nothing uses.
 
+Whichever node [`--limit`](how-apply-works.md#change-only-some-nodes) selects, the variables are replaced in the whole plan. So a wrong reference at a node that you did not select is an error too, and a value of `--limit` can be a name that comes from a variable.
+
 In all places together, the variables can give a plan and the files of its inventory 300,000 items of lists and 16 MiB of text, which is 29 items for each node of a region with 10,000 nodes. A plan above that does not load.
 
 ### Where references work

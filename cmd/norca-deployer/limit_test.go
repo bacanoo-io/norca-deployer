@@ -173,6 +173,30 @@ func TestLimit_NoSuchNode(t *testing.T) {
 	}
 }
 
+// The variables are replaced in the whole plan before a node is selected: a name can come from one, and
+// a mistake at another node stops the run.
+func TestLimit_Variables(t *testing.T) {
+	c := newFakeCluster(t, "variables: {kind: c}\n"+readHead, 2, nil)
+	c.changePlan("hostname: c1", `hostname: "${var.kind}1"`)
+	for _, command := range []string{"plan", "status"} {
+		if _, stdout, stderr := execute(t, command, "-c", c.plan, "--limit", "c1"); !strings.HasPrefix(stdout, "Limited to 1 node: c1\n") {
+			t.Errorf("%s: stdout %q, stderr %q", command, stdout, stderr)
+		}
+	}
+
+	before := c.nodes["c1"].Accepted.Load()
+	c.changePlan("hostname: c2", `hostname: "${var.knd}2"`)
+	for _, command := range []string{"apply", "plan", "status"} {
+		code, _, stderr := execute(t, command, "-c", c.plan, "--limit", "c1")
+		if code != exitError || !strings.Contains(stderr, "inventory.clients[1].hostname") || !strings.Contains(stderr, `"knd"`) {
+			t.Errorf("%s: exit code %d, stderr %q", command, code, stderr)
+		}
+	}
+	if after := c.nodes["c1"].Accepted.Load(); after != before {
+		t.Errorf("c1 was connected %d times", after-before)
+	}
+}
+
 // A plan with a limit has the selected nodes, and says that an apply with it leaves the cluster
 // alone. It stops where that apply stops.
 func TestLimit_Plan(t *testing.T) {
