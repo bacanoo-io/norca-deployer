@@ -148,11 +148,15 @@ func replaceWord(text, word string) string {
 	}
 }
 
-// secretForms are secrets that nobody has to know to find them. $1 and $2 stay.
-var secretForms = []*regexp.Regexp{
+// secretForms are secrets that nobody has to know to find them. $1 stays, and no text
+// without has is one.
+var secretForms = []struct {
+	has string
+	re  *regexp.Regexp
+}{
 	// The query of a URL. hideLogins has its login.
-	regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://(?:` + notShown + `|[^\s"'<>?])*\?)(?:` + notShown + `|[^\s"'<>])+()`),
-	regexp.MustCompile(`()AGE-SECRET-KEY-[0-9A-Za-z]+()`),
+	{"://", regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://(?:` + notShown + `|[^\s"'<>?])*\?)(?:` + notShown + `|[^\s"'<>])+`)},
+	{"AGE-SECRET-KEY-", regexp.MustCompile(`()AGE-SECRET-KEY-[0-9A-Za-z]+`)},
 }
 
 // secretTexts are those that only a message can have.
@@ -168,8 +172,10 @@ func (r *redactor) line(s string) string {
 		s = replaceWord(s, w)
 	}
 	s = hideLogins(r.hideEscaped(s))
-	for _, re := range secretForms {
-		s = re.ReplaceAllString(s, "${1}"+notShown+"${2}")
+	for _, f := range secretForms {
+		if strings.Contains(s, f.has) { // a file can have a hundred thousand lines
+			s = f.re.ReplaceAllString(s, "${1}"+notShown)
+		}
 	}
 	return s
 }

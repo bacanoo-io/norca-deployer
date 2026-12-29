@@ -170,6 +170,7 @@ func TestPlanChange_HostileHCL(t *testing.T) {
 		"too many settings":      strings.Repeat("a=1\n", 60<<10),
 		"over the size":          strings.Repeat("a=1\n", 1<<18),
 		"many settings":          strings.Repeat("a=1\n", maxHCLSettings-1),
+		"many long values":       strings.Repeat("a=\""+strings.Repeat("x", 44)+"\"\n", maxHCLSettings-1),
 		"many comments":          strings.Repeat("#\n", 100<<10),
 		"many names in a client": "client {\n" + strings.Repeat("name = 1\n", maxHCLSettings-2) + "}\n",
 	} {
@@ -183,8 +184,13 @@ func TestPlanChange_HostileHCL(t *testing.T) {
 			if shown := strings.HasPrefix(name, "many "); !got.Secret || (got.Detail == "") != shown {
 				t.Errorf("got %+v", got)
 			}
-			if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; mb > 400 || d > 10*time.Second {
-				t.Errorf("%d MB in %s", mb, d)
+			// The sum of all that was allocated. A file at a limit takes some 130 MB. One
+			// more regular expression for each line shows only with -race, where they
+			// keep nothing for the next line: that was 1036 MB.
+			mb := (after.TotalAlloc - before.TotalAlloc) >> 20
+			t.Logf("%d MB in %s", mb, d)
+			if mb > 400 || d > 10*time.Second {
+				t.Error("it costs too much")
 			}
 		})
 	}
