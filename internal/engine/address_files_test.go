@@ -40,6 +40,9 @@ func newCardNodes(t *testing.T, text string) (*readCluster, *clusterAPI) {
 	for host, h := range c.hosts {
 		readsAs(h, "wg0", "10.8.0"+host[strings.LastIndex(host, "."):])
 		answerFirst(h, func(cmd string) (string, error, bool) {
+			if strings.Contains(cmd, "/v1/operator/raft/configuration") {
+				return allVote(c.plan), nil, true
+			}
 			return answer200 + "[" + strings.Join(peers, ",") + "]", nil, strings.Contains(cmd, "/v1/status/peers")
 		})
 	}

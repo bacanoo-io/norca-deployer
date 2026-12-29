@@ -556,6 +556,23 @@ func TestApply_OldAddressStillAnswers(t *testing.T) {
 	}
 }
 
+// Two servers wait for the vote too. If both change their address at the same time, the leader is
+// the only voter for ever: it cannot correct its own address in Raft, and nobody gets a vote.
+func TestApply_TwoVotersMoveOneByOne(t *testing.T) {
+	c, f := firstCards(t, serversPlan(2))
+	f.keeps = 40
+	run := c.limitedApply(t, nil)
+	want := []string{"restart 10.0.0.1, no leader without it", "restart 10.0.0.2, no leader without it"}
+	if run.err != nil || !slices.Equal(f.events, want) {
+		t.Errorf("err = %v, events %q, want %q\n%s", run.err, f.events, want, run.out)
+	}
+	for _, e := range f.entries {
+		if e.addr == e.host || !e.voter {
+			t.Errorf("Raft has %+v", e)
+		}
+	}
+}
+
 // Without a card the plan has the address itself, and a changed one costs the vote too.
 func TestApply_ClusterAddressMoved(t *testing.T) {
 	plan := serversPlan(3)
@@ -647,8 +664,7 @@ func TestApply_VoteNeedsToken(t *testing.T) {
 	}
 }
 
-// A server that has no vote in the plan gets none back, and with one or two voters each restart
-// costs the leader for its time anyway.
+// A server that has no vote in the plan gets none back.
 func TestApply_NoVoteToWaitFor(t *testing.T) {
 	for _, tt := range []struct{ name, plan, moved string }{
 		{"an observer", strings.Replace(serversPlan(4), "hostname: s4,", "hostname: s4, server_settings: {role: observer},", 1), "10.0.0.4"},
@@ -765,10 +781,14 @@ func TestAddressChange(t *testing.T) {
 			if got := voteAddress(masters[0], masters); got != tt.vote {
 				t.Errorf("it has to vote with %q, want %q", got, tt.vote)
 			}
-			// Without a third voter nobody waits. An observer is none.
+			// The only voter keeps its vote. An observer is none.
 			plan.Inventory.Masters[2].ServerSettings = &config.ServerSettings{Role: "observer"}
-			if got := voteAddress(masters[0], masters); got != "" {
+			if got := voteAddress(masters[0], masters); got != tt.vote {
 				t.Errorf("two voters and an observer: got %q", got)
+			}
+			plan.Inventory.Masters[1].ServerSettings = &config.ServerSettings{Role: "standby"}
+			if got := voteAddress(masters[0], masters); got != "" {
+				t.Errorf("one voter: got %q", got)
 			}
 		})
 	}

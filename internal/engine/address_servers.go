@@ -184,12 +184,13 @@ func (r *Runner) waitJoined(t *target, masters []*target, change addressChange, 
 }
 
 // voteAddress is the address with which a server has to be a voter before another one may stop, ""
-// for a server that gets no vote: a standby and an observer. The vote changes nothing with one or two
-// voters, where each restart costs the leader for its time. It is "" too for an address that is a
-// name.
+// for a server that gets no vote: a standby and an observer. The only voter keeps its vote. With two
+// voters each restart costs the leader for its time, but the second one has to wait all the same: a
+// leader that is the only voter cannot change its own address in Raft, and then nobody else gets a
+// vote. It is "" too for an address that is a name.
 func voteAddress(t *target, masters []*target) string {
 	addr, ok := plainAddr(t.node.Address())
-	if !ok || !isVoter(t.node) || planVoters(masters) < 3 {
+	if !ok || !isVoter(t.node) || planVoters(masters) < 2 {
 		return ""
 	}
 	return addr.String()

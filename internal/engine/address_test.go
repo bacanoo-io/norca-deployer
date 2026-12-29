@@ -287,6 +287,8 @@ func cardCluster(t *testing.T, ext, text string) *readCluster {
 			switch {
 			case strings.Contains(cmd, "/v1/status/peers"):
 				return answer200 + "[" + strings.Join(peers, ",") + "]", nil, true
+			case strings.Contains(cmd, "/v1/operator/raft/configuration"):
+				return allVote(c.plan), nil, true
 			}
 			return "", nil, false
 		})

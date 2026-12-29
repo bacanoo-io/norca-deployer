@@ -87,6 +87,16 @@ var threeServersPlan = strings.NewReplacer(
 // threeServersOnCards is threeServersPlan with the addresses of all nodes on their cards.
 var threeServersOnCards = strings.Replace(threeServersPlan, ", cluster_address: 10.1.0.4", "", 1)
 
+// allVote is the Raft configuration in which all servers vote, with the addresses of the plan and of
+// the cards.
+func allVote(plan *config.DeploymentPlan) string {
+	var servers []string
+	for i := range plan.Inventory.Masters {
+		servers = append(servers, fmt.Sprintf(`{"Address":"%s:4647","Voter":true}`, plan.Inventory.Masters[i].Address()))
+	}
+	return answer200 + `{"Servers":[` + strings.Join(servers, ",") + `]}`
+}
+
 // newThreeServers are the nodes of threeServersPlan before the first apply. The peers of
 // Raft are the servers that run.
 func newThreeServers(t *testing.T, text string) (*readCluster, *clusterAPI) {
@@ -107,12 +117,7 @@ func newThreeServers(t *testing.T, text string) (*readCluster, *clusterAPI) {
 			case strings.HasPrefix(cmd, "stat -c '%n %G %a' "):
 				return keyStat("libvirt-qemu"), nil, true
 			case strings.Contains(cmd, "/v1/operator/raft/configuration"):
-				// All servers vote, with the addresses of the plan and of the cards.
-				var servers []string
-				for i := range c.plan.Inventory.Masters {
-					servers = append(servers, fmt.Sprintf(`{"Address":"%s:4647","Voter":true}`, c.plan.Inventory.Masters[i].Address()))
-				}
-				return answer200 + `{"Servers":[` + strings.Join(servers, ",") + `]}`, nil, true
+				return allVote(c.plan), nil, true
 			case strings.Contains(cmd, "/v1/status/peers"):
 				return answer200 + `["10.0.0.1:4647","10.0.0.2:4647","10.0.0.3:4647"]`, nil, true
 			}
