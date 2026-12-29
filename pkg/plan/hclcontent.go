@@ -186,7 +186,19 @@ func cutContentBlocksOf(data []byte, filename string, t reflect.Type) (cutPlan, 
 		return cutPlan{src: data}, nil
 	}
 
-	file, diags := hclsyntax.ParseConfig(data, filename, hcl.InitialPos)
+	var (
+		file  *hcl.File
+		diags hcl.Diagnostics
+	)
+
+	if err := guarded(func() error {
+		file, diags = hclsyntax.ParseConfig(data, filename, hcl.InitialPos)
+
+		return nil
+	}); err != nil {
+		return cutPlan{}, err
+	}
+
 	if diags.HasErrors() {
 		return cutPlan{src: data, notHCL2: firstOfHCL2(diags)}, nil
 	}

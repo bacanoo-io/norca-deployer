@@ -34,33 +34,38 @@ var labelledBlock = reflect.TypeFor[LabelledBlock]()
 // as YAML. Unlike in a plan, an attribute given twice in one block of HCL is
 // no error: the last value counts, and lists are joined. Such a file has no
 // variables, and "${var.name}" in it stays as it is.
-func DecodeInto(data []byte, format Format, target any) (err error) {
-	defer recoverParser("", &err)
-
+func DecodeInto(data []byte, format Format, target any) error {
 	if t := reflect.TypeOf(target); t == nil || t.Kind() != reflect.Pointer || t.Elem().Kind() != reflect.Struct {
 		return fmt.Errorf("decoding into %T: the target is no pointer to a struct", target)
 	}
 
-	if data, err = toYAML(data, format, "file", reflect.TypeOf(target).Elem(), nil, nil); err != nil {
+	data, err := toYAML(data, format, "file", reflect.TypeOf(target).Elem(), nil, nil)
+	if err != nil {
 		return err
 	}
 
 	return decodeYAML(data, target)
 }
 
-// recoverParser makes an error of a panic of the libraries that read a file. It
-// has to be deferred, and the error begins with place. YAML panics at a list as
-// a key beside a merge (<<), and HCL at an escape that it let through before.
-// The message of HCL has the whole text, which can be a secret, so only the
-// words of the Go runtime are shown.
-func recoverParser(place string, err *error) {
-	switch v := recover().(type) {
-	case nil:
-	case runtime.Error:
-		*err = fmt.Errorf("%sthe parser fails and does not say where: the reason can be a key that is a list or a block (%w)", place, v)
-	default:
-		*err = fmt.Errorf("%sthe parser fails and does not say where: the reason can be an escape in a text that HCL does not know, such as \"\\400\"", place)
-	}
+// errParser is a panic of a library that reads a file.
+var errParser = errors.New("the parser fails and does not say where")
+
+// guarded calls a library that reads a file, and makes an error of its panic. A
+// message of the library can have a text of the file, which can be a secret, so
+// only the words of the Go runtime are shown. No code of the deployer belongs
+// into call: a fault of it is none of the file, and needs its stack.
+func guarded(call func() error) (err error) {
+	defer func() {
+		switch v := recover().(type) {
+		case nil:
+		case runtime.Error:
+			err = fmt.Errorf("%w: %w", errParser, v)
+		default:
+			err = errParser
+		}
+	}()
+
+	return call()
 }
 
 // toYAML makes a file of any format one that the YAML decoder reads: HCL is
@@ -128,6 +133,9 @@ func valueForm(text string) string {
 // with an empty value: a password or a gossip key would be empty without a
 // word. The standard tags (!!str, ...) and the non-specific "!" stay. Aliases
 // are checked where their anchor is.
+//
+// It also refuses a key that is a list or a block. No key of a plan is one, and
+// the decoder of YAML panics at it beside a merge (<<).
 func checkTags(n *yaml.Node, path string) error {
 	switch n.Kind {
 	case yaml.DocumentNode:
@@ -139,6 +147,9 @@ func checkTags(n *yaml.Node, path string) error {
 	case yaml.MappingNode:
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			k := n.Content[i]
+			if resolveNode(k).Kind != yaml.ScalarNode {
+				return fmt.Errorf("%s (line %d): a key is a list or a block: a key has to be a text", where(path), k.Line)
+			}
 			if err := checkTags(k, path); err != nil {
 				return err
 			}
@@ -211,7 +222,7 @@ func parseYAML(data []byte) (*yaml.Node, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 
 	var doc yaml.Node
-	if err := dec.Decode(&doc); err != nil {
+	if err := guarded(func() error { return dec.Decode(&doc) }); err != nil {
 		if errors.Is(err, io.EOF) {
 			return nil, nil
 		}
@@ -220,7 +231,7 @@ func parseYAML(data []byte) (*yaml.Node, error) {
 	}
 
 	var next yaml.Node
-	switch err := dec.Decode(&next); {
+	switch err := guarded(func() error { return dec.Decode(&next) }); {
 	case err == nil:
 		return nil, fmt.Errorf("line %d: a second YAML document: the file must be one YAML document", next.Line)
 	case !errors.Is(err, io.EOF):

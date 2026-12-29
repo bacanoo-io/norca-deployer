@@ -9,11 +9,13 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/hashicorp/hcl"
 	"github.com/hashicorp/hcl/hcl/ast"
 	hclparser "github.com/hashicorp/hcl/hcl/parser"
+	"github.com/hashicorp/hcl/hcl/token"
 	"gopkg.in/yaml.v3"
 )
 
@@ -85,11 +87,13 @@ func decodeHCL(data []byte, filename string, plan *DeploymentPlan) error {
 // true for a plan and the files of its inventory, which can have references to
 // variables.
 func (cut *cutPlan) parse(inPlan bool) (*ast.File, error) {
-	file, err := hcl.ParseBytes(cut.src)
+	file, err := parseHCL(cut.src, hcl.ParseBytes)
 
 	switch {
 	case err == nil:
 		return file, nil
+	case errors.Is(err, errParser):
+		return nil, err
 	case !inPlan:
 		return nil, cut.syntaxError(err)
 	}
@@ -99,6 +103,71 @@ func (cut *cutPlan) parse(inPlan bool) (*ast.File, error) {
 	}
 
 	return nil, cut.syntaxError(withoutToken(err, !cut.stopsElsewhere(err)))
+}
+
+// parseHCL reads a file with one of the parsers of HCL v1.
+func parseHCL(data []byte, parse func([]byte) (*ast.File, error)) (file *ast.File, err error) {
+	err = guarded(func() error {
+		var err error
+		file, err = parse(data)
+
+		return err
+	})
+
+	return file, err
+}
+
+// checkTokens finds the texts and the numbers of a file that the parser of HCL
+// v1 lets through and nothing can read: its decoder panics at an escape such as
+// \400, and its error for a number has no place.
+func checkTokens(file *ast.File) error {
+	var err error
+
+	ast.Walk(file, func(n ast.Node) (ast.Node, bool) {
+		if err != nil {
+			return n, false
+		}
+
+		switch n := n.(type) {
+		case *ast.ObjectKey:
+			err = checkToken(n.Token)
+		case *ast.LiteralType:
+			err = checkToken(n.Token)
+		}
+
+		return n, true
+	})
+
+	return err
+}
+
+func checkToken(t token.Token) error {
+	var err error
+
+	switch t.Type {
+	case token.NUMBER:
+		_, err = strconv.ParseInt(t.Text, 0, 0)
+	case token.FLOAT:
+		_, err = strconv.ParseFloat(t.Text, 64)
+	default:
+		_, err = hclText(t)
+	}
+
+	// The error of a number shows it.
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, strconv.ErrRange):
+		err = errors.New("the number is out of range")
+	case errors.Is(err, strconv.ErrSyntax):
+		err = errors.New("the number has a form that HCL does not know")
+	}
+
+	if !t.Pos.IsValid() { // the parser of JSON tells none
+		return err
+	}
+
+	return &hclparser.PosError{Pos: t.Pos, Err: err}
 }
 
 // withoutToken takes the word that HCL does not know out of its error. It is a
@@ -131,8 +200,12 @@ func withoutToken(err error, advise bool) error {
 
 // decode reads the values of what parse has read, and puts the texts back.
 func (cut *cutPlan) decode(file *ast.File) (map[string]any, error) {
+	if err := checkTokens(file); err != nil {
+		return nil, err
+	}
+
 	var raw map[string]any
-	if err := hcl.DecodeObject(&raw, file); err != nil {
+	if err := guarded(func() error { return hcl.DecodeObject(&raw, file) }); err != nil {
 		return nil, cut.syntaxError(err)
 	}
 
@@ -210,9 +283,9 @@ func quoteTexts(v any) any {
 // cut out. A plan that does not parse is left to the decoder, which names
 // the syntax error.
 func repeatedAttribute(data, cut []byte) error {
-	f, err := hclparser.Parse(data)
+	f, err := parseHCL(data, hclparser.Parse)
 	if err != nil {
-		f, err = hclparser.Parse(cut)
+		f, err = parseHCL(cut, hclparser.Parse)
 	}
 
 	if err != nil {

@@ -4,8 +4,11 @@
 package plan
 
 import (
+	"errors"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // decodeTarget is a document of another format that holds a type of the
@@ -173,62 +176,117 @@ func TestParseJSONEscapes(t *testing.T) {
 	}
 }
 
-// The libraries panic at some texts, HCL with the text in the message. Such a
-// file is an error that names it and shows nothing of it.
-func TestLoadFromFile_ParserPanics(t *testing.T) {
+// The libraries panic at some texts when they read the values, HCL with the text
+// in the message. Such a text is found before, with its place, and is not shown.
+func TestLoadFromFile_TextsThatPanic(t *testing.T) {
 	const (
 		master = "inventory:\n  masters: [{host: 10.0.0.1}]\n"
-		listed = "<<: {}\n[]: hunter2\n"
-
-		key    = "the reason can be a key that is a list"
-		escape = "the reason can be an escape"
+		key    = "a key is a list or a block"
+		escape = "the text has an escape that HCL does not know"
+		number = "the number is out of range"
 	)
-	check := func(t *testing.T, err error, place, reason string) {
+	check := func(t *testing.T, err error, wants ...string) {
 		t.Helper()
-		switch {
-		case err == nil:
-			t.Error("no error")
-		case !strings.Contains(err.Error(), place+"the parser fails") || !strings.Contains(err.Error(), reason):
-			t.Errorf("the error %q does not have the place %q and %q", err, place, reason)
-		case strings.Contains(err.Error(), "hunter2"):
+		if err == nil {
+			t.Fatal("no error")
+		}
+		for _, want := range wants {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("the error %q does not have %q", err, want)
+			}
+		}
+		if strings.Contains(err.Error(), "hunter2") || strings.Contains(err.Error(), "99999") {
 			t.Errorf("the error shows the text: %v", err)
 		}
 	}
 
-	for _, tt := range []struct{ name, file, src, place, reason string }{
-		{"list as a key beside a merge", "p.yaml", master + listed, "p.yaml: ", key},
-		{"mapping as a key beside a merge", "p.yaml", master + "<<: {}\n{a: hunter2}: 1\n", "p.yaml: ", key},
-		{"list as a key in json", "p.json", `{"inventory": {"masters": [{"host": "10.0.0.1"}]}, <<: {}, []: "hunter2"}`, "p.json: ", key},
-		{"escape in a value", "p.hcl", planHeadHCL + "metadata {\n  name = \"hunter2\\400\"\n}\n", "p.hcl: ", escape},
-		{"escape in a key", "p.hcl", planHeadHCL + "metadata {\n  \"hunter2\\400\" = 1\n}\n", "p.hcl: ", escape},
-		{"escape in the settings of a client", "p.yaml", "inventory:\n  masters: [{host: 10.0.0.1, client_settings: {extra: '\"hunter2\\400\" = 1'}}]\n", "10.0.0.1: extra: ", escape},
+	for _, tt := range []struct {
+		name, file, src string
+		wants           []string
+	}{
+		{"list as a key beside a merge", "p.yaml", master + "<<: {}\n[]: hunter2\n", []string{"plan (line 4): " + key}},
+		{"mapping as a key beside a merge", "p.yaml", master + "network: {<<: {}, {a: hunter2}: 1}\n", []string{"network (line 3): " + key}},
+		{"alias of a list as a key", "p.yaml", master + "network: {<<: {}, ports: &a [hunter2], *a : 1}\n", []string{"network (line 3): " + key}},
+		{"list as a key in json", "p.json", `{"inventory": {"masters": [{"host": "10.0.0.1"}]}, <<: {}, []: "hunter2"}`, []string{"plan (line 1): " + key}},
+		{"escape in a value", "p.hcl", planHeadHCL + "metadata {\n  name = \"hunter2\\400\"\n}\n", []string{"At 13:10: " + escape}},
+		{"escape in a list", "p.hcl", planHeadHCL + "network {\n  a = [1, \"hunter2\\400\"]\n}\n", []string{"At 13:11: " + escape}},
+		{"escape in a key", "p.hcl", planHeadHCL + "metadata {\n  \"hunter2\\400\" = 1\n}\n", []string{"At 13:3: " + escape}},
+		{"escape in a label", "p.hcl", planHeadHCL + "metadata \"hunter2\\400\" {\n}\n", []string{"At 12:10: " + escape}},
+		{"escape in a file of json", "p.hcl", `{"metadata": {"name": "hunter2\ud800"}, "a": "\u12"}`, []string{"invalid HCL syntax: "}},
+		{"number", "p.hcl", planHeadHCL + "network {\n  a = 99999999999999999999\n}\n", []string{"At 13:7: " + number}},
+		{"number with a fraction", "p.hcl", planHeadHCL + "network {\n  a = 99999e9999\n}\n", []string{"At 13:7: " + number}},
+		{"number in a file of json", "p.hcl", `{"network": {"a": 99999999999999999999}}`, []string{"invalid HCL syntax: " + number}},
+		{"escape in the settings of a client", "p.yaml", "inventory:\n  masters: [{host: 10.0.0.1, client_settings: {extra: '\"hunter2\\400\" = 1'}}]\n",
+			[]string{"10.0.0.1: extra: At 1:1: " + escape}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := LoadFromFile(planFile(t, tt.file, tt.src))
-			check(t, err, tt.place, tt.reason)
+			check(t, err, tt.wants...)
 		})
 	}
 
 	for name, src := range map[string]string{
 		"us-east/a.yaml": "masters: [{host: 10.0.0.1, client_settings: {meta: {<<: {}, []: hunter2}}}]\n",
 		"us-east/a.hcl":  "masters {\n  host = \"hunter2\\400\"\n}\n",
-		"defaults.hcl":   "node {\n  connection {\n    ssh_password = \"hunter2\\400\"\n  }\n}\n",
+		"defaults.hcl":   "node {\n  host = \"hunter2\\400\"\n}\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := loadDir(t, map[string]string{"inventory/us-east/m.yaml": "masters: [{host: 10.0.0.9}]\n", "inventory/" + name: src})
-			reason := escape
+			want := "At 2:10: " + escape
 			if name == "us-east/a.yaml" {
-				reason = key
+				want = "masters[0].client_settings.meta (line 1): " + key
 			}
-			check(t, err, "inventory/"+name+": ", reason)
+			check(t, err, "inventory/"+name+": ", want)
 		})
 	}
 
-	// A plan in memory has no file, and the callers of DecodeInto name theirs.
-	_, err := Parse([]byte(master+listed), FormatYAML, "")
-	check(t, err, "plan: ", key)
-	check(t, DecodeInto([]byte("name = \"hunter2\\400\"\n"), FormatHCL, &decodeTarget{}), "", escape)
-	check(t, DecodeInto([]byte("binding: {values: {<<: {}, []: hunter2}}\n"), FormatYAML, &decodeTarget{}), "", key)
+	check(t, DecodeInto([]byte("name = \"hunter2\\400\"\n"), FormatHCL, &decodeTarget{}), "At 1:8: "+escape)
+	check(t, DecodeInto([]byte("binding: {values: {<<: {}, []: hunter2}}\n"), FormatYAML, &decodeTarget{}), "binding.values (line 1): "+key)
+}
+
+// faultyKey has a fault of our own code in its UnmarshalYAML.
+type faultyKey struct{ next *faultyKey }
+
+func (k *faultyKey) UnmarshalYAML(*yaml.Node) error {
+	k.next.next = k
+
+	return nil
+}
+
+// A panic of a library that reads a file is an error, which shows nothing of the
+// file. A panic of our own code stays one, with the stack that names its place.
+func TestGuarded(t *testing.T) {
+	var none map[string]int
+
+	for name, tt := range map[string]struct {
+		call func() error
+		want string
+	}{
+		"no error":           {func() error { return nil }, ""},
+		"error":              {func() error { return errors.New("a") }, "a"},
+		"text":               {func() error { panic("hunter2") }, "the parser fails and does not say where"},
+		"error of a library": {func() error { panic(errors.New("hunter2")) }, "the parser fails and does not say where"},
+		"runtime":            {func() error { none["hunter2"]++; return nil }, "the parser fails and does not say where: assignment to entry in nil map"},
+	} {
+		got := ""
+		if err := guarded(tt.call); err != nil {
+			got = err.Error()
+		}
+		if got != tt.want {
+			t.Errorf("%s: the error is %q, want %q", name, got, tt.want)
+		}
+	}
+
+	var target struct {
+		Key faultyKey `yaml:"key"`
+	}
+	defer func() {
+		if recover() == nil {
+			t.Error("a fault of our own code is hidden")
+		}
+	}()
+	err := DecodeInto([]byte("key: 1\n"), FormatYAML, &target)
+	t.Errorf("a fault of our own code is an error of the file: %v", err)
 }
 
 // credentials_file was taken and used nowhere: a plan that sets it is

@@ -71,6 +71,10 @@ func Parse(data []byte, format Format, baseDir string) (*DeploymentPlan, error) 
 func parse(data []byte, format Format, baseDir, filename string) (*DeploymentPlan, error) {
 	plan := &DeploymentPlan{}
 	if err := decodePlan(data, format, filename, plan); err != nil {
+		if errors.Is(err, errParser) {
+			return nil, fmt.Errorf("%s: %w", cmp.Or(filename, "plan"), err) // it has no other place
+		}
+
 		return nil, err
 	}
 
@@ -90,9 +94,7 @@ func parse(data []byte, format Format, baseDir, filename string) (*DeploymentPla
 }
 
 // decodePlan reads the values of a plan of any format, without its defaults.
-func decodePlan(data []byte, format Format, filename string, plan *DeploymentPlan) (err error) {
-	defer recoverParser(cmp.Or(filename, "plan")+": ", &err)
-
+func decodePlan(data []byte, format Format, filename string, plan *DeploymentPlan) error {
 	switch format {
 	case FormatHCL:
 		if err := decodeHCL(data, filename, plan); err != nil {
