@@ -86,7 +86,7 @@ This section has one line for each node of the plan. It says whether the service
 - `error`: the node was not reached or could not be read, or the service does not run.
 - `warn`: the installed version is not the one of the plan, the running agent has another version than the installed program, an `apply` left a restart open, the clock of the node differs from the one of this machine by more than 5 minutes, or no `apply` installed Norca there yet.
 
-If a login with an [SSH agent or a certificate](configuration.md#ssh-agent-and-certificates) cannot work, for example because the certificate ended, `status` does not connect the node. The line says `not reached` and gives the reason. If this is the login to a bastion, each node behind the bastion gets the reason. The other nodes are read as usual.
+If a login with an [SSH agent or a certificate](configuration.md#ssh-agent-and-certificates) cannot work, for example because the certificate ended, `status` does not connect the node. The line says `not reached` and gives the reason. If this is the login to a bastion, each node behind the bastion gets the reason. The other nodes are read as usual. If a token waits for a touch and nobody touches it, the line says that the SSH agent did not answer.
 
 A node that an earlier `apply` installed and that is no longer in the plan is a `warn` too. A node under `inventory.decommission` is not read and is `unknown`. If its login with an agent or a certificate cannot work, it is an `error`, because the next `apply` cannot decommission it. If the deployer does not download the release (`release.source` is neither `official` nor `custom-url`), `status` does not compare the version with the plan, because a local file or a package can have any version.
 

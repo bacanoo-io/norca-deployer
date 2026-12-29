@@ -36,8 +36,10 @@ GitHub release.
   Windows the agent of OpenSSH is used when `SSH_AUTH_SOCK` is not set. The certificate is read again for each new
   connection, so a tool can renew it during a run. `apply`, `plan` and the commands with a proxy check such a login
   before they connect a machine, and end with an error when it cannot work. `status` and the check of the nodes by
-  `gitops daemon` show the nodes with such a login as not reached, with the reason, and read the others. A warning tells
-  of a certificate that ends within 10 minutes. See
+  `gitops daemon` show the nodes with such a login as not reached, with the reason, and read the others. The daemon also
+  starts when a certificate ended or the agent is away, with a warning. A warning tells of a certificate that ends
+  within 10 minutes, is not valid yet, does not name the `ssh_user`, or is for a bastion and does not allow port
+  forwarding. The deployer asks the agent at most 32 questions at the same time. See
   [SSH agent and certificates](doc/configuration.md#ssh-agent-and-certificates).
 - `programs`: programs that are one file, from an `https` URL or from the operator machine, also out of a `.tar.gz` or
   `.zip`. The deployer downloads each one once, compares its digest and places it in `programs_dir` of the node, a new

@@ -1029,9 +1029,10 @@ connection {
 ```
 
 - **Which agent.** The deployer uses the agent that the variable `SSH_AUTH_SOCK` names. On Windows the variable can name a pipe or a Unix socket, and without it the deployer uses the agent of OpenSSH, which is the service `OpenSSH Authentication Agent`. The sockets that Git Bash and Cygwin make for their own `ssh-agent` do not work with other Windows programs. If one of them set the variable, clear it.
-- **Which key.** With the file of a public key in `ssh_key_path`, only this key of the agent is tried. Without it the deployer tries all keys of the agent in their order. An SSH server ends the connection after some wrong keys, by default after six, so select the key if the agent has many. The error of a refused login says how many keys were tried. A private key in `ssh_key_path` is used itself, before the keys of the agent.
+- **Which key.** With the file of a public key in `ssh_key_path`, only this key of the agent is tried. Without it the deployer tries all keys of the agent in their order. An SSH server ends the connection after some wrong keys, by default after six, so select the key if the agent has many. The error of a refused login says how many keys were tried. If the agent does not sign with a key, the deployer goes on with the next one. A private key in `ssh_key_path` is used itself, before the keys of the agent. The private key file of a token holds no key that the deployer can use, so name the public one, as in the example.
 - **Certificates in the agent** are tried like its keys, and need no `ssh_certificate_path`.
-- **A token that wants a touch** wants one for each login: for each node and each bastion, in each run of a command. A login must end within 15 seconds (10 seconds in `status`), and `apply` logs in to all nodes at the same time. So this is good for a few nodes. For more nodes use a key that needs no touch, or a certificate.
+- **A token that wants a touch** wants one for each login: for each node and each bastion, in each run of a command. A login must end within 15 seconds (9 seconds in `status`), and `apply` logs in to all nodes at the same time. So this is good for a few nodes. For more nodes use a key that needs no touch, or a certificate.
+- **Many nodes.** The deployer asks the agent at most 32 questions at the same time, because other programs use the agent too. A login that waits for its turn does not lose its own time.
 - The agent is only for the logins of the deployer. It is not passed on to a node or a bastion.
 
 **A user certificate** is a public key that an SSH CA signed. The nodes trust the CA (`TrustedUserCAKeys` in the configuration of their SSH server), so nobody copies a key to each node, and the login ends by itself. Tools like Vault give out such certificates for some hours. With a CA of your own, this command makes the file `~/.ssh/deploy-cert.pub`, which is valid for eight hours:
@@ -1048,12 +1049,23 @@ connection {
 }
 ```
 
-- The certificate must name the `ssh_user` as a principal (`-n`), and it needs its key. A certificate without `ssh_key_path`, `ssh_private_key` or `ssh_agent` is an error of `validate`.
+- Name the `ssh_user` as a principal of the certificate (`-n`). A node can also map another name to this user, for example with `AuthorizedPrincipalsFile` in the configuration of its SSH server. The deployer cannot see that, so another name gives a warning and no error.
+- The certificate needs its key. A certificate without `ssh_key_path`, `ssh_private_key` or `ssh_agent` is an error of `validate`.
 - The deployer does not take the file `<key>-cert.pub` by itself. `ssh_certificate_path` names it.
 - The deployer reads the file again for each new connection, so another tool can renew the certificate during a long run. The new certificate must be for the same key. A connection that is open stays open after the end of the certificate.
+- A certificate for a [bastion](#bastions) needs the extension `permit-port-forwarding`. `ssh-keygen` sets it, unless an option like `-O clear` takes it away.
 - A bastion that refused a certificate is not asked again in the same run. A new certificate then needs a new run.
 
-**Checks before the first connection.** `apply` and `plan` look at each login with an agent or a certificate before they connect a machine. They check that the files are there, that the agent answers and has the selected key, and that the certificate is a user certificate, belongs to the key, is valid now and names the `ssh_user`. If one login fails such a check, the command ends with an error that names the node or the bastion, and nothing was changed. [`status`](status.md) and the [check of the nodes](gitops.md#check-the-nodes) by `gitops daemon` do the same checks, but they go on after a failed one. They do not connect a node whose login cannot work, and no node behind a bastion whose login cannot work. They show such a node as not reached, with the reason, and read the other nodes. If a certificate ends within 10 minutes, a warning says so. The deployer does not check the certificates inside an agent ahead.
+**Checks before the first connection.** `apply` and `plan` look at each login with an agent or a certificate before they connect a machine. They check that the files are there, that the agent answers and has the selected key, and that the certificate is a user certificate, belongs to the key and has not ended. If one login fails such a check, the command ends with an error that names the node or the bastion, and nothing was changed. [`status`](status.md) and the [check of the nodes](gitops.md#check-the-nodes) by `gitops daemon` do the same checks, but they go on after a failed one. They do not connect a node whose login cannot work, and no node behind a bastion whose login cannot work. They show such a node as not reached, with the reason, and read the other nodes. The deployer does not check the certificates inside an agent ahead.
+
+A warning tells of a certificate that the machines may refuse, and the command goes on:
+
+- It ends within 10 minutes.
+- It is not valid yet. The clock of the operator machine can be behind, so the node decides.
+- It does not name the `ssh_user`.
+- It is for a bastion and does not allow port forwarding.
+
+Each warning comes once, with the name of the first node or bastion that it is true for. If a machine then refuses the login, the error gives the reason again.
 
 ### bastions
 
@@ -1093,7 +1105,7 @@ A node uses a bastion in one of two ways:
 
 | `connection` of the node | What the deployer does |
 | --- | --- |
-| `bastion = "us-east"` | It logs in to the bastion and opens the connection to `host` and `ssh_port` of the node from there, as `ssh -J` does. The bastion needs a user, and a key, the SSH agent or a password. Its SSH server must allow TCP forwarding (`AllowTcpForwarding`) |
+| `bastion = "us-east"` | It logs in to the bastion and opens the connection to `host` and `ssh_port` of the node from there, as `ssh -J` does. The bastion needs a user, and a key, the SSH agent or a password. Its SSH server must allow TCP forwarding (`AllowTcpForwarding`), and so must a certificate for the login (`permit-port-forwarding`) |
 | `bastion = "us-east"` and `forward_port = 2201` | It connects to port 2201 of the bastion, which leads to the node. It does not log in to the bastion, which then needs only `host`. Each node has a port of its own |
 
 - `host` stays the address of the node itself. It names the node in the output, and the other nodes use it.
