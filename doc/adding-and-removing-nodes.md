@@ -4,7 +4,7 @@ The inventory of the plan is the desired set of nodes. `apply` installs what is 
 
 ## The list of installed nodes
 
-`apply` records each node in `.norca-deployer/nodes-<region>.json`: its role, the node definition from the plan (including the connection settings), the release, its state and the time of installation and of the last update. A new node is recorded as `installing` before the first file of Norca is written to it (the binary), so that an apply that fails or is interrupted before its agent is healthy still leaves it in the list; it becomes `installed`, with the release of the plan, once its agent was restarted (or found running unchanged) and healthy. A node whose restart did not come (an earlier server or batch of clients failed) keeps its entry and release. Both states count as installed for the checks below. The file is 0600 and encrypted when a master key exists. Each region has its own file, so plans of several regions can share the state directory.
+`apply` records each node in `.norca-deployer/nodes-<region>.json`: its role, the node definition from the plan (including the connection settings), the release, its state, the addresses that other nodes need of it, and the time of installation and of the last update. A new node is recorded as `installing` before the first file of Norca is written to it (the binary), so that an apply that fails or is interrupted before its agent is healthy still leaves it in the list; it becomes `installed`, with the release of the plan, once its agent was restarted (or found running unchanged) and healthy. A node whose restart did not come (an earlier server or batch of clients failed) keeps its entry and release. Both states count as installed for the checks below. The file is 0600 and encrypted when a master key exists. Each region has its own file, so plans of several regions can share the state directory.
 
 The list complements the comparison with the nodes themselves. Comparing a node with the plan only works for nodes the plan still names; the list also knows the nodes the plan no longer names. Before changing anything, `apply` checks:
 
@@ -38,7 +38,7 @@ Clusters installed before the list existed get it on their next `apply`; nodes r
 
 Add the node to `inventory.masters` or `inventory.clients` and run `apply`. With an [inventory directory](inventory.md), add it to a file of the region.
 
-- **Client:** only the new node is installed. Other nodes do not change and are not restarted.
+- **Client:** only the new node is installed. Other nodes do not change and are not restarted. To add it without a visit to all other nodes, use [`apply --limit`](how-apply-works.md#change-only-some-nodes), and run `apply` without the flag later.
 - **Server:** the new server is started first; it joins the running servers through its join list and becomes a Raft peer. Every server's configuration changes (join list, `bootstrap_expect`), so the existing servers then restart one at a time with health, leader and peer checks. The clients' configuration lists the servers too, so every client restarts as well (in batches; allocations keep running). One `apply` is enough. **Keep an odd number of servers and add them one plan change at a time.**
 
 The new node gets a certificate from the existing CA, the existing gossip key and the same release.

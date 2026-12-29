@@ -48,7 +48,7 @@ The deployer records for each node whether the binary, a certificate, `norca.hcl
 
 ### 3. Server restarts
 
-- **New cluster** (no server agent running yet): all servers start at once. A single server cannot elect a leader before `bootstrap_expect` servers have joined.
+- **New cluster** (no server agent running yet): all servers start at once. A single server cannot elect a leader before `bootstrap_expect` servers have joined. If an earlier `apply` installed servers of the plan, the cluster is not new but stopped, and `apply` stops before it starts an agent (see [A cluster whose servers all stopped](#a-cluster-whose-servers-all-stopped)).
 - **Existing cluster:** a server whose agent is not running (a server added to the plan) is started first and joins the running ones. Then only changed servers restart, **one at a time**. After each restart the deployer waits until:
   - `/v1/agent/health?type=server` is OK,
   - a leader is elected (`/v1/status/leader`),
@@ -94,7 +94,7 @@ These calls use the `norca` CLI on the first server (`norca operator api`), so t
 | The files of the admission webhooks, or the key that signs the backups | Yes (servers) |
 | Host packages, scripts, CNI plugins, firewall, sysctl | No |
 | The Rigger stack, its values and `vars` | No (Rigger upgrades the releases that changed) |
-| `apply --force-restart` | Every agent, rolling |
+| `apply --force-restart` | Every agent, rolling. With `--limit` only those of the selected nodes |
 | A change of an earlier `apply` whose restart did not happen (the restart marker is on the node) | Yes |
 
 A node whose agent is not running is always started. A node is recorded in the list of installed nodes as `installing` before the first file of Norca is written to it, and as `installed` after its restart (or check) found it healthy (see [Adding and removing nodes](adding-and-removing-nodes.md#the-list-of-installed-nodes)).
@@ -244,6 +244,7 @@ The document has these keys, beside those of the plan file:
 | `nodes[].changes[]` | `kind` (`create`, `update`, `delete`, `mode`, `run` or `unknown`), `what`, `detail` and `diff[]`. `every_time` marks what each `apply` does again, and `secret` marks a difference that is not shown. For a node that leaves, the first change is the node itself (`delete`, or `refused` if an `apply` stops there), and the others are what goes from its machine |
 | `cluster_changes[]` | `kind`, `name` and `detail` of each object. The kind `refused` marks an object at which an `apply` stops |
 | `refusals[]` | The reasons for which an `apply` stops |
+| `limited_to[]` | The names of the selected nodes. The key is there only with `--limit`, and `nodes[]` then has only these nodes |
 | `summary` | `result` and the numbers of the last line of the text. The result is `unchanged`, `changes`, `refused` or `incomplete` |
 | `error` | Why the command failed or ended early |
 
@@ -268,7 +269,90 @@ In the example above, the summary is:
 
 ### Without a connection to the nodes
 
-`norca-deployer plan --offline` connects to nothing. It checks the plan file and shows its content, with the values of the `meta` keys, and the list of installed nodes. Use it in a CI job that cannot reach the nodes, for example for a pull request. On a machine without the directory `.norca-deployer/` of the cluster, each node is `new` in that list. The flags `--full`, `--detailed-exitcode` and `--token-file` do not go with `--offline`.
+`norca-deployer plan --offline` connects to nothing. It checks the plan file and shows its content, with the values of the `meta` keys, and the list of installed nodes. Use it in a CI job that cannot reach the nodes, for example for a pull request. On a machine without the directory `.norca-deployer/` of the cluster, each node is `new` in that list. The flags `--full`, `--detailed-exitcode`, `--token-file` and `--limit` do not go with `--offline`.
+
+## Change only some nodes
+
+`apply` visits each node of the plan. With `--limit` it changes only the nodes that you select, for example to repair one machine, to add one client quickly, or to try a new release on a few clients. The commands `plan` and `status` have the same flag.
+
+```sh
+norca-deployer plan  -c cluster-deploy.yaml --limit norca-worker-02
+norca-deployer apply -c cluster-deploy.yaml --limit norca-worker-02
+```
+
+A value of `--limit` is one of these:
+
+- the `hostname` or the `host` of a node, in upper or lower case,
+- a list such as `role=client,datacenter=dc2`, which selects the nodes that fit all of it.
+
+| Key | Selects |
+| --- | --- |
+| `role` | `master` for the nodes under `inventory.masters`, `client` for those under `inventory.clients` |
+| `datacenter` | The nodes of this datacenter |
+| `node_pool` | The nodes with a client in this node pool, also a server that runs a client. A client without a pool in the plan is in `default` |
+
+You can repeat the flag, and the nodes of all values count. The first line of the output names the selected nodes. A value that fits no node is an error, and the command then connects to nothing. There are no patterns such as `norca-worker-*`, because a mistyped pattern would leave machines out without a word. A node under `inventory.decommission` cannot be selected.
+
+### What a limited apply does
+
+The whole plan file is loaded and checked. Then the selected nodes are prepared and restarted by the same rules as always: servers one at a time while the others are healthy, and clients in batches. `--force-restart` restarts the selected nodes only.
+
+`apply` also connects to the servers that you did not select, but it only reads them. If one of them does not answer, the run stops, as an `apply` without `--limit` does. It does not connect to a client that you did not select, except to read an address that a firewall rule of a selected node needs and that the list of installed nodes does not have yet.
+
+The last stage does not run. So a limited `apply` changes nothing in the cluster: no ACLs, namespaces, secrets, Rigger stack or GitOps bindings. It also decommissions no node. The flag `--adopt` is about that stage and does not go with `--limit`.
+
+At its end the run names what is left:
+
+```text
+==> [5/5] The last stage is left out with --limit (ACL, decommission, secrets, Rigger stack & GitOps).
+    Left out: norca-server-01, norca-server-02, norca-server-03, norca-worker-01, norca-worker-03
+    Run `norca-deployer plan` to see what is left, and apply without --limit to do it.
+
+[SUCCESS] The selected nodes are deployed: norca-worker-02
+```
+
+If the run added a node, the others do not know it yet, for example in `/etc/hosts` and in their firewall rules. New machines of the [node scaling operator](node-scaling-machines.md) start with the old release until the next `apply` without `--limit`.
+
+### When a limited apply stops
+
+A limited `apply` never starts a cluster. It stops before it changes anything in these cases:
+
+- No server of the plan runs.
+- A server of the plan is not installed yet. The exception is a server that you select while another one runs. It joins the running servers.
+- A selected client would get a newer release than one of the servers runs.
+
+Servers are upgraded before clients, and Norca does not enforce this order. So try a new release in two steps:
+
+```sh
+norca-deployer apply -c cluster-deploy.yaml --limit role=master
+norca-deployer apply -c cluster-deploy.yaml --limit norca-worker-02
+```
+
+With `release.source: local-path` or `host-package` there is no version to compare. The run then stops too, and it goes on with the flag `--yes`. Use the flag when you know that the servers have this release already. The same is true when a server does not say its version, or when the stored management token is missing in a cluster with ACLs.
+
+You can upgrade one server alone. The run then warns that the servers have different releases, so upgrade the others soon.
+
+### plan and status with --limit
+
+`plan --limit` shows what an `apply` with the same `--limit` will change, and it stops at the same checks. It compares only the selected nodes. The part `Cluster` says that it is left out, and has only the certificates and keys beside the plan file, which each `apply` looks after. With `--detailed-exitcode` the exit code is about the selected nodes. `plan` has no flag `--yes`, so for a release without a version to compare it shows the check that `--yes` passes.
+
+To compare the versions, `plan --limit` and `apply --limit` ask the servers that are not selected. For the moment of the request, a private file with the stored management token is on each of them.
+
+`status --limit` is described in [Status of a cluster](status.md#only-some-nodes).
+
+## A cluster whose servers all stopped
+
+If the list of installed nodes names servers of the plan and none of them runs, `apply` cannot know what happened. The machines can be switched off for maintenance, or somebody set them up anew. In the second case a start would make a new, empty cluster. So `apply` writes the files of the servers and then stops before it starts an agent. `plan` shows this under `An apply stops:`.
+
+If the cluster was only stopped, start it:
+
+```sh
+norca-deployer apply -c cluster-deploy.yaml --start-stopped-cluster
+```
+
+All servers start at once, and `apply` keeps its records of what it wrote to the cluster. A cluster with one server needs the flag too, when its agent does not run. The flag has no effect while a server runs, and it does not go with `--limit`.
+
+If the machines were set up anew and the state of the cluster is lost, move the file `.norca-deployer/nodes-<region>.json` away and run `apply` again. It then sets up a new cluster.
 
 ## Local state
 
@@ -298,7 +382,7 @@ On the nodes the deployer uses `/var/lib/norca-deployer/` (script markers, the r
 
 The same check stops an `apply` whose `ca_cert_path` names another CA than the cluster has: the deployer does not rotate the CA of a running cluster.
 
-**State of an earlier cluster.** The digests in `.norca-deployer/` (`acl-policies/`, `secrets/`, `node-pools/`, `namespaces/`, `nodescaler/`) record what was written to the cluster. They are set aside as `<directory>.before-<time>`, and everything is written again, when an `apply` starts the servers from none running (the nodes may have been set up anew, for example after Norca was removed from them) and right before an ACL bootstrap. They are set aside before the servers start, so an `apply` that stops before the post-cluster phase leaves none of them to the next one. A cluster that was only stopped gets the same writes again, which change nothing.
+**State of an earlier cluster.** The digests in `.norca-deployer/` (`acl-policies/`, `secrets/`, `node-pools/`, `namespaces/`, `nodescaler/`) record what was written to the cluster. They are set aside as `<directory>.before-<time>`, and everything is written again, when an `apply` starts the servers from none running (the nodes may have been set up anew, for example after Norca was removed from them) and right before an ACL bootstrap. They are set aside before the servers start, so an `apply` that stops before the post-cluster phase leaves none of them to the next one. With `--start-stopped-cluster` they stay, because the cluster is the same one (see [A cluster whose servers all stopped](#a-cluster-whose-servers-all-stopped)).
 
 The stored management token is never set aside or replaced. Every `apply` asks the cluster whether it accepts the token. Only the answer that the token is not found counts as a refusal; a cluster that cannot answer yet (no leader, an agent that does not answer) is asked again for up to `upgrade.health_timeout` seconds, and then the `apply` stops. A cluster that refuses the token is bootstrapped with it as the bootstrap secret (with `auto_bootstrap: true`; without it the `apply` stops):
 

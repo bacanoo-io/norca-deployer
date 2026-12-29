@@ -45,6 +45,12 @@ GitHub release.
   Each line has the level `ok`, `unknown`, `warn` or `error`. The exit code is 2 with a warning or an error, so a
   monitoring system can run the command, and `-o json` has the values behind each line. A token with `node:read`,
   `operator:read` and `backup:read` is enough. See [Status of a cluster](doc/status.md).
+- `--limit` for `apply`, `plan` and `status` selects nodes by name, or by `role`, `datacenter` and `node_pool`. A limited
+  `apply` changes only these nodes and nothing in the cluster, and its end names what is left. It never starts a
+  cluster, and it stops when a client would get a newer release than a server runs. If nobody can compare the
+  releases, it needs `--yes`. `plan --limit` shows what that `apply` will change, `status --limit` limits the lines of
+  the nodes and of their certificates, and the JSON documents name the nodes in `limited_to`. See
+  [Change only some nodes](doc/how-apply-works.md#change-only-some-nodes).
 - `node_drift_interval` in the `gitops` block: `gitops daemon` compares the installed nodes with the plan, as
   `norca-deployer plan` does, when it starts and again this long after the end of each check. It is off without the
   key, and at least `10m`. The daemon reports only, and changes nothing on a node. Each check is an entry with the
@@ -285,6 +291,10 @@ GitHub release.
   that cannot reach the nodes, use `plan --offline`: it connects to nothing and prints what `plan` printed until now.
   Without `--offline` the output no longer has the values of `meta`, only their names, because a value can be a
   secret.
+- `apply` stops before it starts an agent when the list of installed nodes names servers of the plan and none of them
+  runs. Until now it took them for a new cluster. `apply --start-stopped-cluster` starts the servers of a cluster that
+  was only stopped, and keeps the records of what was written to it. See
+  [A cluster whose servers all stopped](doc/how-apply-works.md#a-cluster-whose-servers-all-stopped).
 - `apply` works without the key of the cluster CA (`certs/norca-ca-key.pem` or `security.pki.ca_key_path`) while no
   certificate is due, and prints a warning. When a node or a client certificate next to the plan needs a new one, `apply`
   stops before it changes a node and names what needs it and why. A missing key always stopped it before. A key file

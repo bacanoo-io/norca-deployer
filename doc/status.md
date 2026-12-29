@@ -50,6 +50,18 @@ Status: 2 errors, 2 warnings.
 
 If more than 20 lines of a section are `ok`, one line gives their number, and `-o json` names each of them. The same is true for more than 20 lines with the same problem.
 
+## Only some nodes
+
+With `--limit` the sections `Nodes` and `Certificates` have only the lines of the nodes that you select. The values of the flag are those of [`apply --limit`](how-apply-works.md#change-only-some-nodes).
+
+```sh
+norca-deployer status -c cluster-deploy.yaml --limit norca-worker-01 --limit norca-worker-02
+```
+
+The output begins with the selected nodes and says that the lines of the others are left out. All other sections are about the whole cluster, and so are the certificates of the CAs, of clients beside the plan file and of machines that joined by themselves. These lines count for the exit code too.
+
+`status` then connects only to the selected nodes and to the servers. The state of the other clients comes from the servers. If the plan has neither a `hostname` nor an IP address for such a client, only the machine knows its name, and its line under `Clients` is `unknown`.
+
 ## The levels
 
 Each line begins with one of four levels:
@@ -170,6 +182,7 @@ To tell `warn` from `error`, read the key `level` of the JSON document.
 | Key | Content |
 | --- | --- |
 | `cluster`, `region`, `datacenter` | The names in the plan |
+| `limited_to` | The names of the selected nodes. The key is there only with `--limit` |
 | `level` | The worst level of all lines |
 | `nodes`, `servers`, `clients`, `other_nodes`, `certificates`, `backup` | The lines of each section. A section without a line is an empty list |
 | `new_host_keys` | The SSH host keys that this machine sees for the first time, with `host` and `fingerprint`. `status` does not record them |

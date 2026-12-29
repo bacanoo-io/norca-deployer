@@ -64,9 +64,9 @@ norca-deployer status -c cluster-deploy.yaml
 | --- | --- |
 | `init [--force]` | Write a sample plan; `--force` overwrites an existing file |
 | `validate [-o json]` | Check the syntax and the logical constraints of the plan |
-| `plan [--offline] [-o json]` | Compare the nodes and the cluster with the plan and show what `apply` will change, without changing anything ([See the changes first](doc/how-apply-works.md#see-the-changes-first-with-plan)). With `--offline` it connects to nothing and shows the content of the plan and the list of installed nodes |
-| `status [-o json]` | Show how the nodes, the cluster, the certificates and the last backup are ([Status of a cluster](doc/status.md)) |
-| `apply [--force-restart]` | Provision the nodes and roll the changes out; `--force-restart` restarts every agent (rolling) even when nothing changed |
+| `plan [--offline] [--limit <nodes>] [-o json]` | Compare the nodes and the cluster with the plan and show what `apply` will change, without changing anything ([See the changes first](doc/how-apply-works.md#see-the-changes-first-with-plan)). With `--offline` it connects to nothing and shows the content of the plan and the list of installed nodes |
+| `status [--limit <nodes>] [-o json]` | Show how the nodes, the cluster, the certificates and the last backup are ([Status of a cluster](doc/status.md)) |
+| `apply [--limit <nodes>] [--force-restart]` | Provision the nodes and roll the changes out. `--limit` changes only some nodes and nothing in the cluster ([Change only some nodes](doc/how-apply-works.md#change-only-some-nodes)). `--force-restart` restarts every agent (rolling) even when nothing changed. `--start-stopped-cluster` starts a cluster [whose servers all stopped](doc/how-apply-works.md#a-cluster-whose-servers-all-stopped) |
 | `secret create-key` | Create a 256-bit master key (`.norca-deployer.key`); never overwrites an existing key |
 | `secret encrypt {<text> \| --file <path>}` | Encrypt a value for the plan (`!enc:v1:aes-gcm:...`), or the whole content of a file for a file that the plan names |
 | `pki issue-intermediate --name <name>` | Issue an intermediate CA signed by the cluster CA, for a system with a PKI of its own |

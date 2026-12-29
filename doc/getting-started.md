@@ -108,6 +108,7 @@ Change the plan, look at the changes with `plan`, and run `apply` again. Only no
 norca-deployer plan  -c cluster-deploy.yaml                   # show the changes
 norca-deployer apply -c cluster-deploy.yaml                   # roll out changes
 norca-deployer apply -c cluster-deploy.yaml --force-restart   # restart every agent (rolling)
+norca-deployer apply -c cluster-deploy.yaml --limit norca-worker-02   # change only this node, and nothing in the cluster
 norca-deployer apply -c cluster-deploy.yaml --adopt           # the Rigger stack and the workbook take over, once
 ```
 
