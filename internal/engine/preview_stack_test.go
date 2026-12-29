@@ -4,8 +4,12 @@
 package engine
 
 import (
+	"io"
+	"net"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -49,4 +53,40 @@ func TestPreviewCluster_StackValuesInErrors(t *testing.T) {
 	sameLines(t, clusterOf(t, c, c.planStacks(), ""), []string{
 		"unknown Rigger stack platform: not compared: the Rigger stack platform: plan: HTTP 500: the stack " + no + ": \"" + no + "\" is no URL, " + no + ", " + no,
 	})
+}
+
+// A server of sources that accepts a connection and says nothing ends only that part
+// of the plan, after a limit.
+func TestPreviewCluster_SourcesThatHang(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _, _ = io.Copy(io.Discard, conn) }()
+		}
+	}()
+	c, _ := appliedClusterRead(t, clusterPlan)
+	writeFiles(t, c.plan.BaseDir(), map[string]string{
+		"stack/stack.hcl": strings.Replace(testStackHCL, "}\n", "\n  registry \"acme\" {\n    source = \"http://"+ln.Addr().String()+"/acme.git\"\n  }\n}\n", 1) +
+			"module \"api\" {\n  source  = \"acme/api\"\n  version = \"~> 1.0\"\n}\n",
+	})
+	changePlan(t, c, "stack_dir: stack\n  vars: {password: \""+planSecretMark+"-var\"}", "stack: |\n    "+strings.ReplaceAll(strings.TrimSpace(string(readBytes(t, filepath.Join(c.plan.BaseDir(), "stack/stack.hcl")))), "\n", "\n    "))
+	old := stackSourcesLimit
+	stackSourcesLimit = 200 * time.Millisecond
+	defer func() { stackSourcesLimit = old }()
+	start := time.Now()
+	sameLines(t, clusterOf(t, c, c.runner(), ""), []string{"unknown Rigger stack: not compared: its sources did not answer within 200ms"})
+	if d := time.Since(start); d > 20*time.Second {
+		t.Errorf("the plan took %s", d)
+	}
+	if old != 3*time.Minute {
+		t.Errorf("the limit is %s", old)
+	}
 }

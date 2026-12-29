@@ -48,6 +48,10 @@ const (
 	byFirstApply = "made by the first apply"
 )
 
+// stackSourcesLimit is how long a plan waits for the sources of a stack: Git servers
+// and registries, which have no limit of their own.
+var stackSourcesLimit = 3 * time.Minute
+
 // stackConflictWait is how long a plan waits for another operation of a stack.
 var stackConflictWait = 30 * time.Second
 
@@ -425,8 +429,13 @@ func (c *clusterRead) nodeScaling() error {
 }
 
 func (c *clusterRead) stack() error {
-	stack, err := c.loadRiggerStack(c.ctx)
+	ctx, cancel := context.WithTimeout(c.ctx, stackSourcesLimit)
+	defer cancel()
+	stack, err := c.loadRiggerStack(ctx)
 	if err != nil {
+		if ctx.Err() != nil && c.ctx.Err() == nil {
+			return fmt.Errorf("its sources did not answer within %s", stackSourcesLimit)
+		}
 		return err
 	}
 	for _, text := range textsOf(stack.values) {
