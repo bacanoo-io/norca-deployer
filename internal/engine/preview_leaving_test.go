@@ -165,9 +165,13 @@ func TestPreview_NodeThatLeavesDoesNotAnswer(t *testing.T) {
 
 // The order is that of an apply: the clients first. What was done before the stop is there.
 func TestPreview_NodesThatLeaveInOrder(t *testing.T) {
+	entry := func(name, role string) *config.DecommissionNode {
+		return &config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: name}, Role: role}
+	}
+	mixed := &Runner{decom: []*config.DecommissionNode{entry("s2", config.RoleMaster), entry("c3", config.RoleClient), entry("c2", config.RoleClient)}}
 	var names []string
-	for _, d := range leavingOrder([]*config.DecommissionNode{{Hostname: "s2", Role: config.RoleMaster}, {Hostname: "c3", Role: config.RoleClient}, {Hostname: "c2", Role: config.RoleClient}}) {
-		names = append(names, d.Hostname)
+	for _, tg := range mixed.leavingTargets() {
+		names = append(names, tg.node.Hostname)
 	}
 	if want := []string{"c3", "c2", "s2"}; !slices.Equal(names, want) {
 		t.Errorf("order %q, want %q", names, want)
@@ -201,6 +205,24 @@ func TestPreview_NodeThatLeavesIsLost(t *testing.T) {
 	}
 	if n := left["c2"]; n.NotReached || !strings.HasPrefix(n.Error, "not compared: ") {
 		t.Errorf("got %+v", n)
+	}
+
+	// What was read before is no list of what goes.
+	setReadLimit(t, 200*time.Millisecond)
+	end := make(chan struct{})
+	t.Cleanup(func() { close(end) })
+	answerFirst(c.hosts["10.0.0.5"], func(cmd string) (string, error, bool) {
+		if strings.HasPrefix(cmd, "# preview: norca files removed") {
+			<-end
+		}
+		return "open the service\t\n", nil, strings.HasPrefix(cmd, "# preview: ")
+	})
+	lines, left = leavingLines(t, c, c.runner())
+	if want := "delete node c2: the apply decommissions it; what goes from the machine is not compared: "; len(lines) != 1 || !strings.HasPrefix(lines[0], want) || !strings.Contains(lines[0], "the node gave no answer within 200ms") {
+		t.Errorf("a node that hangs: %q", lines)
+	}
+	if n := left["c2"]; n.NotReached || !strings.HasPrefix(n.Error, "not compared: ") || len(n.Changes) > 0 {
+		t.Errorf("a node that hangs: %+v", n)
 	}
 }
 
