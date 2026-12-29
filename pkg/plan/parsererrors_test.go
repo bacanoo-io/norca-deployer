@@ -4,9 +4,14 @@
 package plan
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
+
+	hclparser "github.com/hashicorp/hcl/hcl/parser"
+	"github.com/hashicorp/hcl/hcl/token"
+	"gopkg.in/yaml.v3"
 )
 
 // secretMark is in every secret of these plans, and must be in no error.
@@ -36,7 +41,7 @@ func TestParse_MistakeShowsNoText(t *testing.T) {
 		wants     []string
 	}{
 		{"no equals sign", hclPlan(`ssh_password "Zq7 p"`), FormatHCL, []string{"At 6:5: " + noSign}},
-		{"no equals sign in a list", hclPlan(`jump = [1, { a "Zq7 p" }]`), FormatHCL, []string{"At 5:30: " + noSign}},
+		{"no equals sign in a list", hclPlan(`jump = [1, { a "Zq7 p" }]`), FormatHCL, []string{"At 5:30: " + noSign, "Missing key/value separator; Expected an equals sign"}},
 		{"no equals sign in a list of lists", hclPlan(`jump = [[{ a "Zq7 p" }]]`), FormatHCL, []string{"At 5:28: " + noSign}},
 		{"no quotes in a list of blocks", hclPlan(`jump = [{ a = Zq7 }]`), FormatHCL, []string{"At 5:21: a value without quotes"}},
 		{"keyword of a template", hclPlan(`ssh_password = "%{Zq7}"`) + "client_defaults {\n  extra {\n    a = 1\n  }\n}\n", FormatHCL,
@@ -72,6 +77,8 @@ func TestParse_MistakeShowsNoText(t *testing.T) {
 		{"yaml: text for a block", yamlPlan("Zq7"), FormatYAML, []string{"line 4: cannot unmarshal !!str into plan.ConnectionConfig"}},
 		{"yaml: text for the block of a workbook", "gitops: {bindings: [{name: a, workbook: Zq7}]}\n", FormatYAML, []string{"(line 1): workbook is a block"}},
 
+		{"yaml: star in a second document", yamlPlan("{ssh_password: a}") + "---\na: *Zq7\n", FormatYAML, []string{"line 6: a value begins with * and has no quotes"}},
+
 		{"json: comma for a colon in json", jsonPlan(`"ssh_password", "Zq7"`), FormatJSON, []string{"connection (line 3): unknown key " + notShown}},
 		{"json: no colon in json", jsonPlan(`"ssh_password" "Zq7"`), FormatJSON, []string{"line 2: did not find expected ',' or '}'"}},
 	} {
@@ -89,6 +96,79 @@ func TestParse_MistakeShowsNoText(t *testing.T) {
 				t.Errorf("the error shows the text: %v", err)
 			}
 		})
+	}
+}
+
+// The files of an inventory and of a workbook have the same errors. A file of
+// HCL has no line in an error of the decoder, which reads what HCL becomes.
+func TestDecode_MistakeShowsNoText(t *testing.T) {
+	check := func(err error, want string) {
+		t.Helper()
+		if err == nil || !strings.HasSuffix(err.Error(), want) || strings.Contains(err.Error(), secretMark) {
+			t.Errorf("the error is %v, want %q", err, want)
+		}
+	}
+
+	for name, src := range map[string]string{
+		"a.yaml": "masters: [{host: 10.0.0.1, connection: {ssh_port: Zq7}}]\n",
+		"a.hcl":  "masters {\n  host = [\"Zq7\"]\n}\n",
+	} {
+		_, err := loadDir(t, map[string]string{"inventory/us-east/m.yaml": "masters: [{host: 10.0.0.9}]\n", "inventory/us-east/" + name: src})
+		want := "a.yaml: yaml: unmarshal errors:\n  line 1: cannot unmarshal !!str into int"
+		if name == "a.hcl" {
+			want = "a.hcl: yaml: unmarshal errors:\n  cannot unmarshal !!seq into string"
+		}
+		check(err, want)
+	}
+
+	var target struct {
+		Name string `yaml:"name"`
+		Port int    `yaml:"port"`
+	}
+	check(DecodeInto([]byte("port: Zq7\n"), FormatYAML, &target), "yaml: unmarshal errors:\n  line 1: cannot unmarshal !!str into int")
+	check(DecodeInto([]byte("name = [\"Zq7\"]\n"), FormatHCL, &target), "yaml: unmarshal errors:\n  cannot unmarshal !!seq into string")
+
+	doc, err := parseYAML([]byte("port: Zq7\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(decodeMerged(resolveNode(doc), &target), "yaml: unmarshal errors:\n  line 1: cannot unmarshal !!str into int")
+}
+
+// A reason that is in no list can have a text of the file. A new version of a
+// library can bring one.
+func TestParserErrors_UnknownReason(t *testing.T) {
+	place := token.Pos{Line: 5, Column: 3}
+
+	for _, tt := range []struct {
+		got  error
+		want string
+	}{
+		{hclError(errors.New("a Zq7"), true), unknownReason},
+		{hclError(&hclparser.PosError{Pos: place, Err: errors.New("a Zq7")}, true), "At 5:3: " + unknownReason},
+		{hclError(errors.New("illegal char: Z"), true), "illegal char"},
+		{hclError(errors.New("key 'a <<A\nZq7\nA' expected start of object ('{') or assignment ('=')"), true), "a key without = or { after it"},
+		{yamlError(errors.New("yaml: a Zq7"), nil), "yaml: " + unknownReason},
+		{yamlError(errors.New("yaml: line 3: a Zq7"), nil), "yaml: line 3: " + unknownReason},
+		{yamlError(&yaml.TypeError{Errors: []string{"line 3: a Zq7"}}, nil), "yaml: unmarshal errors:\n  line 3: " + unknownReason},
+		{yamlError(errors.New("rigger: our own error"), nil), "rigger: our own error"},
+		{checkToken(token.Token{Type: token.NUMBER, Text: "0x9007", Pos: place}), "<nil>"},
+		{checkToken(token.Token{Type: token.NUMBER, Text: "0y9007", Pos: place}), "At 5:3: the number has a form that HCL does not know"},
+	} {
+		if got := fmt.Sprint(tt.got); got != tt.want {
+			t.Errorf("the error is %q, want %q", got, tt.want)
+		}
+	}
+}
+
+func TestShownName(t *testing.T) {
+	for name, want := range map[string]string{
+		"ssh_password": `"ssh_password"`, "a/b.c-1": `"a/b.c-1"`, "<<": `"<<"`, "": notShown, "a b": notShown, "a:b": notShown, "é": notShown,
+		strings.Repeat("a", 64): `"` + strings.Repeat("a", 64) + `"`, strings.Repeat("a", 65): notShown,
+	} {
+		if got := shownName(name); got != want {
+			t.Errorf("%q: got %s, want %s", name, got, want)
+		}
 	}
 }
 
