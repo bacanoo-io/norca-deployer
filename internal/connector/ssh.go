@@ -4,7 +4,6 @@
 package connector
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -40,6 +39,8 @@ type SSHConnector struct {
 	// watch finds that a node behind another machine is gone; nil for a
 	// direct connection.
 	watch *nodeWatch
+	// maxAnswer is SSHOptions.MaxAnswer.
+	maxAnswer int64
 }
 
 // SSHOptions provides connection parameters for SSH.
@@ -89,6 +90,10 @@ type SSHOptions struct {
 	// sign of life for nodeKeepaliveWait intervals is gone: its connection
 	// is closed, and with it what waits for an answer.
 	Keepalive time.Duration
+
+	// MaxAnswer is how many bytes each output of a command and a file that is read may have.
+	// An answer with more is ErrTooLarge. 0 is no limit.
+	MaxAnswer int64
 }
 
 // NewSSHConnector establishes an SSH and SFTP session to the remote target.
@@ -217,6 +222,7 @@ func newSSHConnector(opts SSHOptions) (*SSHConnector, error) {
 		ctx:            opts.Context,
 		addr:           addr,
 		watch:          watch,
+		maxAnswer:      opts.MaxAnswer,
 	}
 	if opts.BecomeMethod != "" {
 		if err := sc.SetEscalation(opts.BecomeMethod); err != nil {
@@ -299,7 +305,7 @@ func openOn[T any](ctx context.Context, conn io.Closer, open func() (T, error)) 
 // named adds the way of the connection to an error about it, so that a
 // broken session of a bastion is not looked for on the node, and the other
 // way round: of a node that is gone it says that. What the node answered (a
-// failed command, a missing file) is no fault of the way.
+// failed command, a missing file, too much) is no fault of the way.
 func (s *SSHConnector) named(err *error) {
 	if *err == nil || (s.way == "" && !s.watch.gone()) || s.ctx.Err() != nil {
 		return
@@ -310,7 +316,7 @@ func (s *SSHConnector) named(err *error) {
 	if _, ok := errors.AsType[*sftp.StatusError](*err); ok {
 		return
 	}
-	for _, answer := range []error{os.ErrNotExist, os.ErrPermission, os.ErrExist, errors.ErrUnsupported} {
+	for _, answer := range []error{os.ErrNotExist, os.ErrPermission, os.ErrExist, errors.ErrUnsupported, ErrTooLarge} {
 		if errors.Is(*err, answer) {
 			return
 		}
@@ -401,7 +407,9 @@ func (s *SSHConnector) execContext(ctx context.Context, cmd string, escalate boo
 		cmd = PosixCommand(cmd, EscalationNone, false)
 	}
 
-	var stdout, stderr bytes.Buffer
+	// An answer that is too large closes the session too: the node could write for ever.
+	stdout := answer{limit: s.maxAnswer, full: func() { _ = session.Close() }}
+	stderr := stdout
 	session.Stdout = &stdout
 	session.Stderr = &stderr
 
@@ -412,7 +420,10 @@ func (s *SSHConnector) execContext(ctx context.Context, cmd string, escalate boo
 	if err != nil && ctx.Err() != nil {
 		err = fmt.Errorf("command aborted: %w", ctx.Err())
 	}
-	return stdout.String(), stderr.String(), err
+	if stdout.over || stderr.over {
+		return "", "", tooLarge(s.maxAnswer)
+	}
+	return stdout.buf.String(), stderr.buf.String(), err
 }
 
 func (s *SSHConnector) ExecuteCommand(cmd string) (out string, err error) {
@@ -439,6 +450,9 @@ func (s *SSHConnector) ExecuteStdout(cmd string) (out string, err error) {
 
 // output joins stdout and stderr; a failed command's error carries them.
 func output(stdout, stderr string, err error) (string, error) {
+	if errors.Is(err, ErrTooLarge) {
+		return "", err
+	}
 	out := stdout
 	if stderr != "" {
 		if out != "" {
@@ -592,7 +606,7 @@ func (s *SSHConnector) ReadFile(remotePath string) (data []byte, err error) {
 	}
 	defer file.Close()
 
-	return io.ReadAll(file)
+	return readAnswer(file, s.maxAnswer)
 }
 
 func (s *SSHConnector) FileExists(path string) (exists bool, err error) {

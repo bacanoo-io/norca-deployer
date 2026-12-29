@@ -4,7 +4,6 @@
 package connector
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -19,6 +18,8 @@ import (
 // LocalConnector executes commands and file operations directly on the local operating system.
 type LocalConnector struct {
 	ctx context.Context
+	// MaxAnswer is as in SSHOptions.
+	MaxAnswer int64
 }
 
 // NewLocalConnector returns a connector for this machine. The commands it
@@ -47,6 +48,9 @@ func (l *LocalConnector) ExecuteStdout(cmd string) (string, error) {
 // localOutput joins stdout and stderr; a failed command's error carries
 // them.
 func localOutput(stdout, stderr string, err error) (string, error) {
+	if errors.Is(err, ErrTooLarge) {
+		return "", err
+	}
 	output := stdout
 	if stderr != "" {
 		if output != "" {
@@ -64,6 +68,8 @@ func localOutput(stdout, stderr string, err error) (string, error) {
 // run runs a command and returns its standard output and error apart.
 func (l *LocalConnector) run(ctx context.Context, cmd string) (string, string, error) {
 	var execCmd *exec.Cmd
+	ctx, kill := context.WithCancel(ctx)
+	defer kill()
 
 	if runtime.GOOS == "windows" {
 		execCmd = exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd)
@@ -76,12 +82,16 @@ func (l *LocalConnector) run(ctx context.Context, cmd string) (string, string, e
 	// that was not killed holds the pipes.
 	execCmd.WaitDelay = 5 * time.Second
 
-	var stdout, stderr bytes.Buffer
+	stdout := answer{limit: l.MaxAnswer, full: kill}
+	stderr := stdout
 	execCmd.Stdout = &stdout
 	execCmd.Stderr = &stderr
 
 	err := execCmd.Run()
-	return stdout.String(), stderr.String(), err
+	if stdout.over || stderr.over {
+		return "", "", tooLarge(l.MaxAnswer)
+	}
+	return stdout.buf.String(), stderr.buf.String(), err
 }
 
 // CopyFile implements Connector: the content goes to a private temporary
@@ -116,7 +126,12 @@ func (l *LocalConnector) CopyFile(srcReader io.Reader, destPath string, mode os.
 }
 
 func (l *LocalConnector) ReadFile(path string) ([]byte, error) {
-	return os.ReadFile(path)
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return readAnswer(file, l.MaxAnswer)
 }
 
 func (l *LocalConnector) FileExists(path string) (bool, error) {

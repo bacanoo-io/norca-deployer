@@ -122,10 +122,10 @@ var errNoAnswer = errors.New("the node gave no answer")
 var errPanic = errors.New("a fault of norca-deployer")
 
 // OfReading says that err comes from a run that only reads, and not from the node: the
-// node did not answer in time, the run ended, a panic, or a command that a preview cannot
-// judge. So it says nothing about the node.
+// node did not answer in time or too much, the run ended, a panic, or a command that a
+// preview cannot judge. So it says nothing about the node.
 func OfReading(err error) bool {
-	for _, own := range []error{errNoAnswer, errPanic, ErrNotCompared, context.Canceled, context.DeadlineExceeded} {
+	for _, own := range []error{errNoAnswer, errPanic, ErrTooLarge, ErrNotCompared, context.Canceled, context.DeadlineExceeded} {
 		if errors.Is(err, own) {
 			return true
 		}

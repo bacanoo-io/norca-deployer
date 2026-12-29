@@ -521,6 +521,54 @@ inventory:
 	sameTree(t, before, dirTree(t, plan.BaseDir()))
 }
 
+// A run that only reads takes no answer without an end. An apply is as it was.
+func TestReadOnly_AnswerTooLarge(t *testing.T) {
+	old := maxAnswer
+	maxAnswer = 1000
+	t.Cleanup(func() { maxAnswer = old })
+	node := sshtest.Start(t, sshtest.Options{Password: "pw", Exec: func(string, []byte) (string, string, uint32) { return strings.Repeat("x", 1001), "", 0 }})
+	for name, connection := range map[string]string{"ssh": fmt.Sprintf("{mode: ssh, ssh_port: %d, ssh_user: root, ssh_password: pw, host_key_checking: \"off\"}", node.Port), "local": "{mode: local}"} {
+		plan := loadPlan(t, `
+metadata: {name: prod, region: eu}
+release: {version: v0.2.0}
+inventory:
+  masters:
+    - {host: 127.0.0.1, hostname: s1, connection: `+connection+`}
+`)
+		large := filepath.Join(t.TempDir(), "large")
+		if err := os.WriteFile(large, make([]byte, 1001), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ask := func(conn connector.Connector) error {
+			if name == "local" {
+				_, err := conn.ReadFile(large)
+				return err
+			}
+			_, err := connector.Query(conn, "true")
+			return err
+		}
+		r := NewRunner(plan, nil)
+		conn, err := r.openConn(&plan.Inventory.Masters[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ask(conn); err != nil {
+			t.Errorf("%s, an apply: %v", name, err)
+		}
+		_ = conn.Close()
+		if err := r.openReadOnly(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if conn, err = r.openConn(&plan.Inventory.Masters[0]); err != nil {
+			t.Fatal(err)
+		}
+		if err := ask(conn); !errors.Is(err, connector.ErrTooLarge) {
+			t.Errorf("%s, a run that only reads: %v", name, err)
+		}
+		r.closeReadOnly()
+	}
+}
+
 // A connection that comes after the end of the run records its key nowhere, and
 // does not make the temporary directory again.
 func TestReadOnly_LateHostKey(t *testing.T) {

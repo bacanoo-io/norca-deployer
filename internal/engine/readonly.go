@@ -85,6 +85,18 @@ const defaultReadAtOnce = 20
 // its repositories first.
 var readLimit = 3 * time.Minute
 
+// maxAnswer is how large one answer of a node may be in such a run. It is a variable for
+// the tests.
+var maxAnswer int64 = connector.MaxAnswer
+
+// maxAnswer is the limit for the connections of the run, 0 for none in an apply.
+func (r *Runner) maxAnswer() int64 {
+	if r.reading == nil {
+		return 0
+	}
+	return maxAnswer
+}
+
 // issuedByApply stands for a certificate and its key that an apply issues.
 const issuedByApply = "<issued by the apply>"
 

@@ -194,7 +194,7 @@ If the `apply` changes nothing before the Rigger stack, an error of the servers 
 
 `plan` writes in two places. It keeps the files that it downloads in the cache `.norca-deployer/cache/`, so the first `plan` can make this directory. For the moment of a request, private files with the token are on the first server. On a node with `dnf`, the programs `dnf` and `rpm` can also write to their own logs and caches, although `plan` only asks them for versions.
 
-`plan` reads 20 nodes at a time. It waits 15 seconds for a connection, 15 seconds for the login and 3 minutes for each answer of a node. For the Rigger stack it waits 3 minutes for the sources, and 30 seconds for another operation of the stack that runs. The whole run has no time limit, so set one in a job that nobody watches.
+`plan` reads 20 nodes at a time. It waits 15 seconds for a connection, 15 seconds for the login and 3 minutes for each answer of a node. An answer with more than 64 MiB is not read, and what needs it has the reason `the answer is too large`. For the Rigger stack it waits 3 minutes for the sources, and 30 seconds for another operation of the stack that runs. The whole run has no time limit, so set one in a job that nobody watches.
 
 ### What plan cannot see
 

@@ -1273,7 +1273,9 @@ func (r *Runner) pendingNorcaPackage(t *target) string {
 
 func (r *Runner) createConnector(node *config.NodeConfig) (connector.Connector, error) {
 	if strings.ToLower(node.Connection.Mode) == "local" {
-		return connector.NewLocalConnector(r.abortCtx()), nil
+		local := connector.NewLocalConnector(r.abortCtx())
+		local.MaxAnswer = r.maxAnswer()
+		return local, nil
 	}
 
 	// Decrypt credentials stored as inline encrypted secrets
@@ -1305,6 +1307,7 @@ func (r *Runner) createConnector(node *config.NodeConfig) (connector.Connector, 
 		BecomePassword:  c.BecomePassword,
 		HostKeyCallback: hostKeyCallback,
 		Windows:         isWin,
+		MaxAnswer:       r.maxAnswer(),
 	}
 	if err := r.throughBastion(&c, &opts); err != nil {
 		return nil, err
