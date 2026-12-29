@@ -78,7 +78,7 @@ func parse(data []byte, format Format, baseDir, filename string) (*DeploymentPla
 		if format == FormatJSON {
 			data = jsonEscapesForYAML(data)
 		}
-		if err := decodeYAML(data, plan); err != nil {
+		if err := decodePlanYAML(data, plan); err != nil {
 			return nil, fmt.Errorf("invalid %s syntax: %w", strings.ToUpper(string(orYAML(format))), err)
 		}
 	default:

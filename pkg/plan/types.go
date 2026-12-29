@@ -14,6 +14,12 @@ type DeploymentPlan struct {
 	Version  string         `yaml:"version" json:"version"`
 	Kind     string         `yaml:"kind" json:"kind"`
 	Metadata MetadataConfig `yaml:"metadata" json:"metadata"`
+	// Variables are values that the plan and the files of its inventory
+	// directory use as "${var.name}": texts, numbers, booleans and lists of
+	// them. They are put in place of their references while a plan is
+	// loaded, and a loaded plan has none here.
+	Variables map[string]any `yaml:"variables,omitempty" json:"variables,omitempty"`
+
 	Release  ReleaseConfig  `yaml:"release" json:"release"`
 	Paths    PlatformPaths  `yaml:"paths,omitempty" json:"paths,omitempty"`
 	Tuning   TuningConfig   `yaml:"tuning,omitempty" json:"tuning,omitempty"`

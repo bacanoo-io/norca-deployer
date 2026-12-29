@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -395,6 +396,232 @@ func (v *variables) replace(text, path string, inList bool) (*yaml.Node, bool, e
 	}
 }
 
+// replaceFor is replace for a key of the type t. A value that does not fit
+// there is an error that names the variable: the decoder would find it too, and
+// show the value.
+func (v *variables) replaceFor(text string, t reflect.Type, path string, inList, isHCL bool) (*yaml.Node, bool, error) {
+	value, changed, err := v.replace(text, path, inList)
+	if err != nil || !changed {
+		return nil, false, err
+	}
+
+	// Without a reference it is a text of the plan, such as $${var.name}.
+	ref := firstReference(text)
+	if ref == "" || fits(value, t, isHCL) {
+		return value, true, nil
+	}
+
+	name := referenceRe.FindStringSubmatch(ref)[1]
+	has, takes := formOfValue(value), formOfType(t)
+
+	switch {
+	case ref != text:
+		return nil, false, fmt.Errorf("%s: %q in a longer text gives a text, and this key takes %s", path, ref, takes)
+	case has == takes:
+		return nil, false, fmt.Errorf("%s: the number in the variable %q is out of the range of this key", path, name)
+	case has != formList && t.Kind() == reflect.Slice && fits(value, t.Elem(), isHCL):
+		return nil, false, fmt.Errorf("%s: the variable %q is %s, and this key takes %s: write [%q]", path, name, has, takes, ref)
+	}
+
+	return nil, false, fmt.Errorf("%s: the variable %q is %s, and this key takes %s", path, name, has, takes)
+}
+
+// firstReference is the first reference in a text, "" when it has none.
+func firstReference(text string) string {
+	for {
+		at := referenceStartRe.FindStringIndex(text)
+		if at == nil {
+			return ""
+		}
+
+		if ref := referenceRe.FindString(text[at[0]:]); ref != "" {
+			return ref
+		}
+
+		text = text[at[1]:]
+	}
+}
+
+// fits reports whether a key of the type t takes a value.
+func fits(value *yaml.Node, t reflect.Type, isHCL bool) bool {
+	// YAML takes the texts yes, no, on and off for a boolean, HCL does not.
+	if isHCL && t.Kind() == reflect.Bool && formOfValue(value) != formBool {
+		return false
+	}
+
+	return value.Decode(reflect.New(t).Interface()) == nil
+}
+
+// replaceIn returns a YAML or JSON document whose keys are those of the type t
+// with the values of the variables in place of their references. It is a copy
+// where something changed: a text of another language, which stays, can be the
+// same anchor as an ordinary one.
+func (v *variables) replaceIn(doc *yaml.Node, t reflect.Type) (*yaml.Node, error) {
+	if v == nil {
+		return doc, nil
+	}
+
+	w := replaceWalk{vars: v, done: map[replaced]*yaml.Node{}}
+
+	return w.walk(doc, t, "", false)
+}
+
+// replaced is a node at a place of one kind. An anchor that is used many times
+// is walked once for each kind.
+type replaced struct {
+	node   *yaml.Node
+	typ    reflect.Type
+	inList bool
+}
+
+type replaceWalk struct {
+	vars *variables
+	done map[replaced]*yaml.Node
+}
+
+var anyType = reflect.TypeFor[any]()
+
+// walk returns what stands in place of a node at a key of the type t, the node
+// itself when nothing changes in it.
+func (w *replaceWalk) walk(n *yaml.Node, t reflect.Type, path string, inList bool) (*yaml.Node, error) {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+
+	at := replaced{node: n, typ: t, inList: inList}
+	if res, ok := w.done[at]; ok {
+		return res, nil
+	}
+
+	// An anchor that contains itself comes back here and stays as it is. The
+	// decoder refuses it.
+	w.done[at] = n
+
+	res, err := w.replaceNode(n, t, path, inList)
+	if err != nil {
+		return nil, err
+	}
+
+	w.done[at] = res
+
+	return res, nil
+}
+
+func (w *replaceWalk) replaceNode(n *yaml.Node, t reflect.Type, path string, inList bool) (*yaml.Node, error) {
+	switch n.Kind {
+	case yaml.DocumentNode:
+		return w.children(n, func(int) (*yaml.Node, error) { return w.walk(n.Content[0], t, path, false) })
+	case yaml.AliasNode:
+		target, err := w.walk(n.Alias, t, path, inList)
+		if err != nil || target == n.Alias {
+			return n, err
+		}
+
+		res := *n
+		res.Alias = target
+
+		return &res, nil
+	case yaml.ScalarNode:
+		if n.ShortTag() != "!!str" || !strings.Contains(n.Value, "${") {
+			return n, nil
+		}
+
+		value, changed, err := w.vars.replaceFor(n.Value, t, atLine(path, n.Line), inList, false)
+		if err != nil || !changed {
+			return n, err
+		}
+
+		value.Line, value.Column = n.Line, n.Column
+
+		return value, nil
+	case yaml.SequenceNode:
+		if t.Kind() != reflect.Slice && t != anyType {
+			return n, nil // the decoder says what is wrong
+		}
+
+		item := t
+		if t != anyType {
+			item = t.Elem()
+		}
+
+		return w.children(n, func(i int) (*yaml.Node, error) {
+			return w.walk(n.Content[i], item, fmt.Sprintf("%s[%d]", path, i), true)
+		})
+	case yaml.MappingNode:
+		return w.children(n, func(i int) (*yaml.Node, error) {
+			if i%2 == 0 {
+				return n.Content[i], nil // the names of keys stay
+			}
+
+			return w.valueOf(n.Content[i-1], n.Content[i], t, path)
+		})
+	}
+
+	return n, nil
+}
+
+// valueOf is walk for the value of a key of a mapping of the type t.
+func (w *replaceWalk) valueOf(k, v *yaml.Node, t reflect.Type, path string) (*yaml.Node, error) {
+	if k.ShortTag() == mergeTag {
+		// The keys of a merged mapping are keys of this one.
+		if v.Kind != yaml.SequenceNode {
+			return w.walk(v, t, path, false)
+		}
+
+		return w.children(v, func(i int) (*yaml.Node, error) { return w.walk(v.Content[i], t, path, false) })
+	}
+
+	at := join(path, k.Value)
+
+	switch t.Kind() {
+	case reflect.Struct:
+		f, ok := fieldByTag(t, k.Value)
+
+		switch {
+		case !ok || isContent(f):
+			return v, nil
+		case t == reflect.TypeFor[DeploymentPlan]() && k.Value == variablesKey:
+			// They are read, and nobody needs them in the plan.
+			return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", Value: "null", Line: v.Line, Column: v.Column}, nil
+		}
+
+		return w.walk(v, f.Type, at, false)
+	case reflect.Map:
+		return w.walk(v, t.Elem(), at, false)
+	case reflect.Interface:
+		return w.walk(v, t, at, false)
+	}
+
+	return v, nil
+}
+
+// children returns a node with other children, the node itself when each child
+// stays.
+func (w *replaceWalk) children(n *yaml.Node, child func(i int) (*yaml.Node, error)) (*yaml.Node, error) {
+	res := n
+
+	for i, c := range n.Content {
+		changed, err := child(i)
+		if err != nil {
+			return nil, err
+		}
+
+		if changed == c {
+			continue
+		}
+
+		if res == n {
+			clone := *n
+			clone.Content = slices.Clone(n.Content)
+			res = &clone
+		}
+
+		res.Content[i] = changed
+	}
+
+	return res, nil
+}
+
 // value is the value of a variable, which counts as used from now on.
 func (v *variables) value(name string) (*yaml.Node, error) {
 	if value, ok := v.values[name]; ok {
@@ -444,6 +671,7 @@ const (
 	formNumber = "a number"
 	formBool   = "true or false"
 	formList   = "a list"
+	formBlock  = "a block"
 )
 
 // formOfValue says what the value of a variable is, without the value.
@@ -457,6 +685,31 @@ func formOfValue(n *yaml.Node) string {
 		return formText
 	case "!!bool":
 		return formBool
+	}
+
+	return formNumber
+}
+
+// formOfType says what a key of the type t takes.
+func formOfType(t reflect.Type) string {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+
+	switch t.Kind() {
+	case reflect.String:
+		return formText
+	case reflect.Bool:
+		return formBool
+	case reflect.Struct, reflect.Map:
+		return formBlock
+	case reflect.Slice:
+		items := map[string]string{formText: "texts", formNumber: "numbers", formBlock: "blocks"}[formOfType(t.Elem())]
+		if items == "" {
+			return formList
+		}
+
+		return formList + " of " + items
 	}
 
 	return formNumber

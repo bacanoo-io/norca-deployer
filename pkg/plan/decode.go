@@ -30,13 +30,14 @@ var labelledBlock = reflect.TypeFor[LabelledBlock]()
 // decoded through the YAML decoder, so both formats share keys and checks.
 // An unknown key is an error in both formats, at every depth. JSON is read
 // as YAML. Unlike in a plan, an attribute given twice in one block of HCL is
-// no error: the last value counts, and lists are joined.
+// no error: the last value counts, and lists are joined. Such a file has no
+// variables, and "${var.name}" in it stays as it is.
 func DecodeInto(data []byte, format Format, target any) error {
 	if t := reflect.TypeOf(target); t == nil || t.Kind() != reflect.Pointer || t.Elem().Kind() != reflect.Struct {
 		return fmt.Errorf("decoding into %T: the target is no pointer to a struct", target)
 	}
 
-	data, err := toYAML(data, format, "file", reflect.TypeOf(target).Elem(), nil)
+	data, err := toYAML(data, format, "file", reflect.TypeOf(target).Elem(), nil, nil)
 	if err != nil {
 		return err
 	}
@@ -48,8 +49,9 @@ func DecodeInto(data []byte, format Format, target any) error {
 // shaped after the struct type t, whose keys the file has. filename names
 // the file in the errors about a block of text. check, when it is not nil,
 // tests the HCL first: the file as written, and with its blocks of text cut
-// out.
-func toYAML(data []byte, format Format, filename string, t reflect.Type, check func(data, cut []byte) error) ([]byte, error) {
+// out. vars are put into HCL here, where the types are known. YAML and JSON
+// get them in the parsed document (variables.replaceIn).
+func toYAML(data []byte, format Format, filename string, t reflect.Type, check func(data, cut []byte) error, vars *variables) ([]byte, error) {
 	switch format {
 	case FormatHCL:
 		cut, err := cutContentBlocksOf(data, filename, t)
@@ -63,12 +65,17 @@ func toYAML(data []byte, format Format, filename string, t reflect.Type, check f
 			}
 		}
 
-		raw, err := cut.decode()
+		file, err := cut.parse(vars != nil)
 		if err != nil {
 			return nil, fmt.Errorf("invalid HCL syntax: %w", err)
 		}
 
-		return cut.toYAML(raw, t)
+		raw, err := cut.decode(file)
+		if err != nil {
+			return nil, fmt.Errorf("invalid HCL syntax: %w", err)
+		}
+
+		return cut.toYAML(raw, t, vars)
 	case FormatJSON:
 		return jsonEscapesForYAML(data), nil
 	case FormatYAML, "":
@@ -113,9 +120,16 @@ func checkTags(n *yaml.Node, path string) error {
 			!strings.HasPrefix(n.Tag, "!") {
 			return nil
 		}
-		form, _, _ := strings.Cut(n.Tag, ":")
+		// Only a form of the deployer is shown: anything else can be the
+		// start of a password.
+		form := "!"
+		for _, known := range []string{"!enc:", GeneratePrefix, NKeySeedPrefix, NKeyPublicPrefix, FilePrefix} {
+			if strings.HasPrefix(n.Tag, known) {
+				form = known
+			}
+		}
 		return fmt.Errorf("%s (line %d): an unquoted value that starts with %q is a YAML tag, which YAML reads as an empty value: "+
-			"quote the value (\"%s:...\")", where(path), n.Line, form+":", form)
+			"quote the value (\"%s...\")", where(path), n.Line, form, form)
 	}
 	return nil
 }
@@ -130,6 +144,31 @@ func decodeYAML(data []byte, target any) error {
 	}
 
 	return decodeDocument(doc, target)
+}
+
+// decodePlanYAML decodes a plan in YAML or JSON, with the values of its
+// variables in place of their references.
+func decodePlanYAML(data []byte, plan *DeploymentPlan) error {
+	doc, err := parseYAML(data)
+	if err != nil || doc == nil {
+		return err
+	}
+
+	t := reflect.TypeOf(plan).Elem()
+	if err := checkDocument(doc, t); err != nil {
+		return err
+	}
+
+	vars, err := variablesOf(doc)
+	if err != nil {
+		return err
+	}
+
+	if doc, err = vars.replaceIn(doc, t); err != nil {
+		return err
+	}
+
+	return doc.Decode(plan)
 }
 
 // parseYAML parses a YAML (or JSON) document, nil when the data has none.
@@ -157,18 +196,23 @@ func parseYAML(data []byte) (*yaml.Node, error) {
 	return &doc, nil
 }
 
-// decodeDocument tests the tags and the keys of a parsed document, and
-// decodes it into target.
+// decodeDocument tests a parsed document and decodes it into target.
 func decodeDocument(doc *yaml.Node, target any) error {
-	if err := checkTags(doc, ""); err != nil {
-		return err
-	}
-
-	if err := checkKnownKeys(doc, reflect.TypeOf(target)); err != nil {
+	if err := checkDocument(doc, reflect.TypeOf(target)); err != nil {
 		return err
 	}
 
 	return doc.Decode(target)
+}
+
+// checkDocument tests the tags and the keys of a parsed document, whose keys
+// are those of the type t.
+func checkDocument(doc *yaml.Node, t reflect.Type) error {
+	if err := checkTags(doc, ""); err != nil {
+		return err
+	}
+
+	return checkKnownKeys(doc, t)
 }
 
 // jsonEscapesForYAML makes the escapes of a JSON text ones the YAML decoder

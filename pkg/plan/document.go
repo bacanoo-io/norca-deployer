@@ -31,7 +31,7 @@ func readDocument(data []byte, format Format, filename string, t reflect.Type) (
 }
 
 func parseDocument(data []byte, format Format, filename string, t reflect.Type) (*yaml.Node, error) {
-	data, err := toYAML(data, format, filename, t, repeatedAttribute)
+	data, err := toYAML(data, format, filename, t, repeatedAttribute, nil)
 	if err != nil {
 		return nil, err
 	}

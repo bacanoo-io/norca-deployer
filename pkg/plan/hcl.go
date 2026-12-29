@@ -6,6 +6,7 @@ package plan
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -26,6 +27,9 @@ import (
 // whose body is the text: such blocks are cut out first (cutContentBlocks)
 // and their texts put back after the decoder. filename names the plan in the
 // errors about them.
+//
+// The variables of the plan are taken out before the decoder, and put in place
+// of their references while the values are shaped.
 func decodeHCL(data []byte, filename string, plan *DeploymentPlan) error {
 	if filename == "" {
 		filename = "plan"
@@ -40,7 +44,17 @@ func decodeHCL(data []byte, filename string, plan *DeploymentPlan) error {
 		return err
 	}
 
-	raw, err := cut.decode()
+	file, err := cut.parse(true)
+	if err != nil {
+		return err
+	}
+
+	vars, err := variablesOfHCL(file)
+	if err != nil {
+		return err
+	}
+
+	raw, err := cut.decode(file)
 	if err != nil {
 		return err
 	}
@@ -57,7 +71,7 @@ func decodeHCL(data []byte, filename string, plan *DeploymentPlan) error {
 		plan.hasFederationKey = true
 	}
 
-	out, err := cut.toYAML(raw, reflect.TypeOf(plan).Elem())
+	out, err := cut.toYAML(raw, reflect.TypeOf(plan).Elem(), vars)
 	if err != nil {
 		return err
 	}
@@ -65,16 +79,54 @@ func decodeHCL(data []byte, filename string, plan *DeploymentPlan) error {
 	return yaml.Unmarshal(out, plan)
 }
 
-// decode reads the HCL whose blocks of text are cut out, and puts the texts
-// back.
-func (cut *cutPlan) decode() (map[string]any, error) {
-	var raw map[string]any
-	if err := hcl.Decode(&raw, string(cut.src)); err != nil {
-		if cut.notHCL2 != nil {
-			return nil, fmt.Errorf("%w; as HCL2 syntax, which the blocks of text (stack, extra, rules) need: %w", err, cut.notHCL2)
+// parse reads the syntax of the HCL whose blocks of text are cut out. inPlan is
+// true for a plan and the files of its inventory, which can have references to
+// variables.
+func (cut *cutPlan) parse(inPlan bool) (*ast.File, error) {
+	file, err := hcl.ParseBytes(cut.src)
+	if err != nil {
+		if inPlan {
+			err = withoutToken(err)
 		}
 
-		return nil, err
+		return nil, cut.syntaxError(err)
+	}
+
+	return file, nil
+}
+
+// withoutToken takes the word that HCL does not know out of its error. It is a
+// password when only its quotes are missing, or a reference to a variable.
+func withoutToken(err error) error {
+	at, ok := errors.AsType[*hclparser.PosError](err)
+	if !ok {
+		return err
+	}
+
+	msg := at.Err.Error()
+
+	// The position, the type and the text of the token.
+	if token, ok := strings.CutPrefix(msg, "Unknown token: "); ok {
+		fields := strings.Fields(token)
+		if len(fields) < 2 {
+			return err
+		}
+
+		msg = "unknown token: " + fields[1]
+	}
+
+	if msg == "unknown token: IDENT" || msg == "unexpected token while parsing list: IDENT" {
+		msg = "a value without quotes: a text needs them, also \"${var.name}\""
+	}
+
+	return fmt.Errorf("At %s: %s", at.Pos, msg)
+}
+
+// decode reads the values of what parse has read, and puts the texts back.
+func (cut *cutPlan) decode(file *ast.File) (map[string]any, error) {
+	var raw map[string]any
+	if err := hcl.DecodeObject(&raw, file); err != nil {
+		return nil, cut.syntaxError(err)
 	}
 
 	restoreTexts(raw, cut.texts)
@@ -82,10 +134,18 @@ func (cut *cutPlan) decode() (map[string]any, error) {
 	return raw, nil
 }
 
-// toYAML shapes what decode has read after the type t, and writes it as
-// YAML.
-func (cut *cutPlan) toYAML(raw map[string]any, t reflect.Type) ([]byte, error) {
-	shaped, err := shape(raw, t, "")
+func (cut *cutPlan) syntaxError(err error) error {
+	if cut.notHCL2 == nil {
+		return err
+	}
+
+	return fmt.Errorf("%w; as HCL2 syntax, which the blocks of text (stack, extra, rules) need: %w", err, cut.notHCL2)
+}
+
+// toYAML shapes what decode has read after the type t, with the values of
+// vars in place of their references, and writes it as YAML.
+func (cut *cutPlan) toYAML(raw map[string]any, t reflect.Type, vars *variables) ([]byte, error) {
+	shaped, err := shaper{vars: vars}.shape(raw, t, "", false)
 	if err != nil {
 		var form *contentFormError
 		if cut.notHCL2 != nil && errors.As(err, &form) {
@@ -108,7 +168,8 @@ func (s yamlText) MarshalYAML() (any, error) {
 	return &yaml.Node{Kind: yaml.ScalarNode, Style: yaml.DoubleQuotedStyle, Tag: "!!str", Value: string(s)}, nil
 }
 
-// quoteTexts makes the texts of a shaped HCL value yamlTexts.
+// quoteTexts makes the texts of a shaped HCL value yamlTexts. The value of a
+// variable is a node, which stays.
 func quoteTexts(v any) any {
 	switch t := v.(type) {
 	case string:
@@ -184,10 +245,33 @@ func repeatedIn(list *ast.ObjectList, path string) error {
 	return nil
 }
 
-// shape converts a generic HCL value to the form of the target type.
-func shape(v any, t reflect.Type, path string) (any, error) {
+// hclLabel is the label of a block that became the name of a list item. It is
+// no text of the plan: a reference in it is not replaced.
+type hclLabel string
+
+// shaper converts generic HCL values to the forms of the types of a plan, with
+// the values of the variables in place of their references.
+type shaper struct{ vars *variables }
+
+// shape converts a generic HCL value to the form of the target type. inList
+// is true for an item of a list.
+func (s shaper) shape(v any, t reflect.Type, path string, inList bool) (any, error) {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
+	}
+	switch text := v.(type) {
+	case hclLabel:
+		v = string(text)
+	case string:
+		value, changed, err := s.vars.replaceFor(text, t, path, inList, true)
+		switch {
+		case err != nil:
+			return nil, err
+		case changed && formOfValue(value) != formText:
+			return value, nil
+		case changed:
+			v = value.Value
+		}
 	}
 	switch t.Kind() {
 	case reflect.Struct:
@@ -195,23 +279,36 @@ func shape(v any, t reflect.Type, path string) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		res := map[string]any{}
-		for key, val := range obj {
-			f, ok := fieldByTag(t, key)
+		// The keys come before the values, as in YAML: a key that does not
+		// belong here is a better answer than what is wrong below it.
+		keys := slices.Sorted(maps.Keys(obj))
+		for _, key := range keys {
+			_, ok := fieldByTag(t, key)
 			if !ok && t == reflect.TypeFor[RiggerConfig]() && slices.Contains(removedRiggerKeys, key) {
 				return nil, removedRiggerKey(key)
 			}
 			if !ok {
 				return nil, &unknownKeyError{path: path, key: key, in: t}
 			}
-			if _, isText := val.(string); isContent(f) && !isText {
-				return nil, &contentFormError{path: join(path, key)}
+		}
+		res := map[string]any{}
+		for _, key := range keys {
+			f, _ := fieldByTag(t, key)
+			if isContent(f) {
+				// A text of another language, where var. can be a word of
+				// its own: nothing is replaced in it.
+				text, isText := obj[key].(string)
+				if !isText {
+					return nil, &contentFormError{path: join(path, key)}
+				}
+				res[key] = text
+				continue
 			}
-			s, err := shape(val, f.Type, join(path, key))
+			shaped, err := s.shape(obj[key], f.Type, join(path, key), false)
 			if err != nil {
 				return nil, err
 			}
-			res[key] = s
+			res[key] = shaped
 		}
 		return res, nil
 	case reflect.Map:
@@ -220,12 +317,12 @@ func shape(v any, t reflect.Type, path string) (any, error) {
 			return nil, err
 		}
 		res := map[string]any{}
-		for key, val := range obj {
-			s, err := shape(val, t.Elem(), join(path, key))
+		for _, key := range slices.Sorted(maps.Keys(obj)) {
+			shaped, err := s.shape(obj[key], t.Elem(), join(path, key), false)
 			if err != nil {
 				return nil, err
 			}
-			res[key] = s
+			res[key] = shaped
 		}
 		return res, nil
 	case reflect.Slice:
@@ -254,15 +351,15 @@ func shape(v any, t reflect.Type, path string) (any, error) {
 		}
 		res := make([]any, 0, len(list))
 		for i, item := range list {
-			s, err := shape(item, t.Elem(), fmt.Sprintf("%s[%d]", path, i))
+			shaped, err := s.shape(item, t.Elem(), fmt.Sprintf("%s[%d]", path, i), true)
 			if err != nil {
 				return nil, err
 			}
-			res = append(res, s)
+			res = append(res, shaped)
 		}
 		return res, nil
 	case reflect.Interface:
-		return generic(v), nil
+		return s.generic(v, path)
 	default:
 		return scalar(v, t, path)
 	}
@@ -340,32 +437,54 @@ func single(v any, path string) (map[string]any, error) {
 }
 
 // generic unwraps the single-object lists of free-form values (the values of
-// a GitOps binding).
-func generic(v any) any {
+// a GitOps binding), and puts the values of the variables into them at every
+// depth.
+func (s shaper) generic(v any, path string) (any, error) {
 	switch o := v.(type) {
 	case []map[string]any:
 		if len(o) == 1 {
-			return generic(o[0])
+			return s.generic(o[0], path)
 		}
-		res := make([]any, len(o))
+		list := make([]any, len(o))
 		for i, m := range o {
-			res[i] = generic(m)
+			list[i] = m
 		}
-		return res
+		return s.generic(list, path)
 	case map[string]any:
 		res := map[string]any{}
-		for k, val := range o {
-			res[k] = generic(val)
+		for _, key := range slices.Sorted(maps.Keys(o)) {
+			var err error
+			if res[key], err = s.genericItem(o[key], join(path, key), false); err != nil {
+				return nil, err
+			}
 		}
-		return res
+		return res, nil
 	case []any:
 		res := make([]any, len(o))
 		for i, val := range o {
-			res[i] = generic(val)
+			var err error
+			if res[i], err = s.genericItem(val, fmt.Sprintf("%s[%d]", path, i), true); err != nil {
+				return nil, err
+			}
 		}
-		return res
+		return res, nil
 	}
-	return v
+	return v, nil
+}
+
+// genericItem is generic for a value of a mapping or, inList, of a list.
+func (s shaper) genericItem(v any, path string, inList bool) (any, error) {
+	text, ok := v.(string)
+	if !ok {
+		return s.generic(v, path)
+	}
+
+	value, changed, err := s.vars.replace(text, path, inList)
+	if err != nil || !changed {
+		return text, err
+	}
+
+	return value, nil
 }
 
 func fieldByTag(t reflect.Type, key string) (reflect.StructField, bool) {

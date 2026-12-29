@@ -55,7 +55,7 @@ func expandLabelled(list []any, at string, t reflect.Type) ([]any, error) {
 				return nil, fmt.Errorf("%s[%d]: unknown key %q", at, i, label)
 			}
 			for _, block := range blocks {
-				named := map[string]any{"name": label}
+				named := map[string]any{"name": hclLabel(label)}
 				maps.Copy(named, block)
 				res = append(res, named)
 			}
