@@ -511,8 +511,12 @@ func TestApplyLimit_NewerThanStoppedServer(t *testing.T) {
 	for _, tt := range []struct {
 		name, limit, release, list string
 		source                     string
+		runs                       bool // s2 is not stopped
+		silent                     bool // s3 stops to answer, so the checks run a second time
 		want                       bool
 	}{
+		{name: "older in the list, and another server stops to answer", limit: "c1", release: "v0.3.0", list: "v0.2.0", silent: true, want: true},
+		{name: "older in the list, but it runs with the new one", limit: "c1", release: "v0.3.0", list: "v0.2.0", runs: true},
 		{name: "older in the list", limit: "c1", release: "v0.3.0", list: "v0.2.0", want: true},
 		{name: "the same in the list", limit: "c1", release: "v0.3.0", list: "v0.3.0"},
 		{name: "newer in the list", limit: "c1", release: "v0.2.0", list: "v0.3.0"},
@@ -527,13 +531,19 @@ func TestApplyLimit_NewerThanStoppedServer(t *testing.T) {
 				c.plan.Release.Source = tt.source
 			}
 			c.changeList(t, func(nodes map[string]*state.InstalledNode) { nodes["s2"].Release = tt.list })
-			for _, host := range []string{"10.0.0.1", "10.0.0.3"} {
+			for _, host := range []string{"10.0.0.1", "10.0.0.2", "10.0.0.3"} {
 				runVersion(c.hosts[host], "0.3.0")
 			}
-			stopAgent(c.hosts["10.0.0.2"])
+			if !tt.runs {
+				stopAgent(c.hosts["10.0.0.2"])
+			}
+			if tt.silent {
+				c.diesAt(func(q string) bool { return strings.HasSuffix(q, "/ca.pem") }, "10.0.0.3")
+			}
 			const want = "the server s2 does not run, and by the list of installed nodes it has Norca v0.2.0, which is older than the v0.3.0 of the clients of this run"
+			// A plan stops this check at the silent server, for which the apply needs --yes.
 			_, notes, _ := c.limitedPreview(t, tt.limit)
-			if got := slices.ContainsFunc(notes.Warnings, func(w string) bool { return strings.HasPrefix(w, want) }); got != tt.want {
+			if got := slices.ContainsFunc(notes.Warnings, func(w string) bool { return strings.HasPrefix(w, want) }); got != (tt.want && !tt.silent) {
 				t.Errorf("the plan warns %q", notes.Warnings)
 			}
 			if tt.source != "" { // the fake host has no such package
@@ -618,6 +628,28 @@ func TestApplyLimit_ServersOfTwoReleasesAfterFailure(t *testing.T) {
 	run := c.limitedApply(t, nil, "s1")
 	if run.err != nil || !strings.Contains(run.out, want) {
 		t.Errorf("err %v, printed\n%s\nwant the warning %q", run.err, run.out, want)
+	}
+}
+
+// A program without a version to compare is another release when it changed.
+func TestApplyLimit_ServersWithoutVersion(t *testing.T) {
+	for name, want := range map[string]bool{"another program": true, "the same program": false} {
+		t.Run(name, func(t *testing.T) {
+			c, _ := appliedThreeServers(t, threeServersPlan)
+			if source := c.plan.Release.Source; source != config.ReleaseLocalPath {
+				t.Fatalf("the plan has the source %q", source)
+			}
+			if want {
+				c.hosts["10.0.0.1"].files["/usr/local/bin/norca"] = []byte("the program of before")
+			}
+			run := c.limitedApply(t, func(r *Runner) { r.ForceRestart = true }, "s1")
+			if run.err != nil {
+				t.Fatalf("%v\n%s", run.err, run.out)
+			}
+			if got := strings.Contains(run.out, "[WARN] s1 gets another release than s2, s3 may have: "); got != want {
+				t.Errorf("the warning: %t, want %t\n%s", got, want, run.out)
+			}
+		})
 	}
 }
 
@@ -1010,6 +1042,9 @@ func TestApplyLimit_Interrupted(t *testing.T) {
 				if strings.Contains(run.err.Error(), not) {
 					t.Errorf("err %v has %q", run.err, not)
 				}
+			}
+			if n := strings.Count(run.err.Error(), "interrupted"); n != 1 {
+				t.Errorf("err %v says %d times that it was interrupted", run.err, n)
 			}
 			if !strings.Contains(run.out, "Left out: ") || strings.Contains(run.out, "[SUCCESS]") {
 				t.Errorf("printed\n%s", run.out)

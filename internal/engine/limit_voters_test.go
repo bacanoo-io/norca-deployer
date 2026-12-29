@@ -50,6 +50,7 @@ func TestApply_NoVoterRuns(t *testing.T) {
 			list: func(nodes map[string]*state.InstalledNode) { delete(nodes, "s1") },
 			want: []string{"no voter of the plan runs", beside}},
 		{name: "a limited run that starts an observer", limit: []string{"s2"}, stopped: []string{observer}, starts: []string{observer}},
+		{name: "a limited run that starts an observer and leaves out the voter", limit: []string{"s2"}, stopped: []string{voter, observer}, starts: []string{observer}},
 		{name: "a limited run that starts no server", limit: []string{"c1"}, stopped: []string{voter}},
 		{name: "another voter runs", plan: threeServersPlan, limit: []string{"s1"}, stopped: []string{voter, observer}, starts: []string{voter}},
 

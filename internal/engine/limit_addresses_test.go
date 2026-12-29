@@ -252,6 +252,11 @@ func TestApplyLimit_NewToOthers(t *testing.T) {
 				c.changeList(t, func(nodes map[string]*state.InstalledNode) { delete(nodes, "c1") })
 				node(c, "c2").ClusterAddress = "10.1.0.5"
 			}},
+		{name: "a client whose first apply failed", limit: []string{"c2"}, want: []string{"do not know c2 yet" + noServer},
+			set: func(t *testing.T, c *readCluster) {
+				c.changeList(t, func(nodes map[string]*state.InstalledNode) { nodes["c2"].State = state.StateInstalling })
+				node(c, "c2").ClusterAddress = "10.1.0.5"
+			}},
 		{name: "a new server", limit: []string{"s2"}, want: []string{"do not know s2 yet" + server},
 			set: func(t *testing.T, c *readCluster) {
 				c.changeList(t, func(nodes map[string]*state.InstalledNode) { delete(nodes, "s2") })
@@ -500,7 +505,16 @@ func TestApplyLimit_RemovalLeftOpen(t *testing.T) {
 			}
 			step("the removal waits", true, false)
 			step("a limited run", true, true, "c1")
+			c.plan.Tuning.ApplyFirewallRules = false
+			step("a limited run that makes no rules", true, false, "c1")
+			c.plan.Tuning.ApplyFirewallRules = true
 			migrates.Store(false)
+			if tt.key == "s3" { // its record tells more than the list, which a full apply writes
+				record := c.hosts[tt.host].files[libvirt.RecordPath]
+				c.hosts[tt.host].remove(libvirt.RecordPath)
+				step("a limited run that finds no record", false, false, "c1")
+				c.hosts[tt.host].files[libvirt.RecordPath] = record
+			}
 			step("the removal ends", true, false)
 			c.hosts[tt.host].remove(libvirt.RecordPath) // a fake host does not run rm
 			step("a limited run after the removal", false, false, "c1")

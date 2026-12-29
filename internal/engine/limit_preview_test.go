@@ -199,6 +199,7 @@ func TestPreviewLimit_GivenToken(t *testing.T) {
 		name    string
 		answers [3]string // of s1, s2 and s3
 		stored  string    // the management token of the deployer, "-" for none
+		none    bool      // the user gives no token
 		refuses []string
 		unknown string // of the part of the cluster
 		asked   bool
@@ -209,6 +210,8 @@ func TestPreviewLimit_GivenToken(t *testing.T) {
 		{name: "a server that fails", answers: [3]string{"< HTTP/1.1 500 x\nno leader", says("0.2.0"), says("0.2.0")}, asked: true, refuses: []string{"s1", "HTTP 500", "--yes"}},
 		{name: "no management token is stored", answers: [3]string{says("0.2.0"), says("0.2.0"), says("0.2.0")}, stored: "-",
 			refuses: []string{"the deployer has no management token of this cluster, and an apply does not use the token of this plan", "add --yes to the apply"}},
+		{name: "no token at all", answers: [3]string{says("0.2.0"), says("0.2.0"), says("0.2.0")}, stored: "-", none: true,
+			refuses: []string{"the deployer has no management token of this cluster.\n"}},
 		{name: "it is the management token", answers: [3]string{forbidden, says("0.2.0"), says("0.2.0")}, stored: given, asked: true, refuses: []string{"s1", "HTTP 403", "--yes"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -241,7 +244,11 @@ func TestPreviewLimit_GivenToken(t *testing.T) {
 				})
 			}
 			c.downloads(t)
-			res, notes, _ := c.limitedPreviewWith(t, given, "c1")
+			token := given
+			if tt.none {
+				token = ""
+			}
+			res, notes, _ := c.limitedPreviewWith(t, token, "c1")
 			if want := map[bool]int{true: 3}[tt.asked]; len(tokens) != want {
 				t.Errorf("%d requests, want %d", len(tokens), want)
 			}
