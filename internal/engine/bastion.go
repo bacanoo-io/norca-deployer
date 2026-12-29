@@ -182,11 +182,13 @@ func (r *Runner) openBastions(ctx context.Context) {
 	}
 
 	for i := range r.plan.Inventory.Clients {
-		add(&r.plan.Inventory.Clients[i], false)
+		if n := &r.plan.Inventory.Clients[i]; r.Selection.Has(n) {
+			add(n, false)
+		}
 	}
 
 	for _, d := range r.decom {
-		if !d.Unreachable {
+		if !d.Unreachable && r.Selection == nil {
 			add(&d.NodeConfig, false)
 		}
 	}

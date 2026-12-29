@@ -301,7 +301,9 @@ func (c *readCluster) downloads(t *testing.T) *atomic.Int32 {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked.Add(1)
 		if strings.HasSuffix(r.URL.Path, "_SHA256SUMS") {
-			fmt.Fprintf(w, "%s  norca_0.2.0_linux_amd64.tar.gz\n", equivDigest(data))
+			for _, version := range []string{"0.2.0", "0.3.0"} {
+				fmt.Fprintf(w, "%s  norca_%s_linux_amd64.tar.gz\n", equivDigest(data), version)
+			}
 			return
 		}
 		_, _ = w.Write(data)

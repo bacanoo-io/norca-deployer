@@ -123,6 +123,14 @@ type Runner struct {
 	// Selection are the nodes that the run is limited to (--limit), nil for all of them.
 	Selection *Selection
 
+	// AcceptRelease lets a limited run go on when nobody can tell whether its clients get a
+	// newer Norca than the servers run (--yes).
+	AcceptRelease bool
+
+	// StartStoppedCluster lets an apply start the servers of a cluster that all stopped, which
+	// keeps the records of what was written to it (--start-stopped-cluster).
+	StartStoppedCluster bool
+
 	// ForceRestart restarts every agent, even when nothing changed.
 	ForceRestart bool
 
@@ -309,9 +317,10 @@ func (r *Runner) Apply(ctx context.Context) error {
 	}
 
 	masters := r.targets(r.plan.Inventory.Masters, true)
-	clients := r.targets(r.plan.Inventory.Clients, false)
+	clients := takingPart(r.targets(r.plan.Inventory.Clients, false))
 	// After the connections of the nodes, which go through the bastions.
 	defer r.bastions.close()
+	defer r.closeLeftOut()
 	defer closeAll(masters)
 	defer closeAll(clients)
 
@@ -336,35 +345,49 @@ func (r *Runner) Apply(ctx context.Context) error {
 		return err
 	}
 
-	r.printf("==> [2/5] Provisioning Master (Server) nodes (%d nodes)...\n", len(masters))
-	r.prepareAll(ctx, masters)
-	if err := collect(masters); err != nil {
-		return fmt.Errorf("master node provisioning failed (no agent was restarted): %w", err)
+	// A limited run changes only the nodes of its selection. It has the other servers too, to
+	// decide about the cluster.
+	var added []string
+	if r.Selection != nil {
+		added = r.notInstalled(takingPart(all))
 	}
+	if servers := takingPart(masters); len(servers) > 0 {
+		r.printf("==> [2/5] Provisioning Master (Server) nodes (%d nodes)...\n", len(servers))
+		r.prepareAll(ctx, servers)
+		if err := collect(masters); err != nil {
+			return fmt.Errorf("master node provisioning failed (no agent was restarted): %w", err)
+		}
+		r.warnServerReleases(masters)
 
-	if ctx.Err() != nil {
-		return interrupted(ctx, "the restart of the servers (nothing was restarted)")
-	}
-	r.printf("==> [3/5] Rolling restart of Master nodes...\n")
-	restartErr := r.restartMasters(ctx, masters)
-	// The servers that were healthy are recorded also when the rollout
-	// stopped at another one.
-	if err := r.recordInstalled(masters, config.RoleMaster); err != nil {
-		return errors.Join(restartErr, err)
-	}
-	if restartErr != nil {
-		return restartErr
+		if ctx.Err() != nil {
+			return interrupted(ctx, "the restart of the servers (nothing was restarted)")
+		}
+		r.printf("==> [3/5] Rolling restart of Master nodes...\n")
+		restartErr := r.restartMasters(ctx, masters)
+		// The servers that were healthy are recorded also when the rollout
+		// stopped at another one.
+		if err := r.recordInstalled(masters, config.RoleMaster); err != nil {
+			return errors.Join(restartErr, err)
+		}
+		if restartErr != nil {
+			return restartErr
+		}
+	} else {
+		r.printf("==> [2/5] No server is selected (skipped).\n==> [3/5] No server is selected (skipped).\n")
 	}
 
 	var clientErr error
-	if len(clients) > 0 {
+	switch {
+	case len(clients) > 0:
 		r.printf("==> [4/5] Provisioning Client (Worker) nodes (%d nodes)...\n", len(clients))
 		r.prepareAll(ctx, clients)
 		clientErr = r.restartClients(ctx, clients)
 		if err := r.recordClients(clients, clientErr); err != nil {
 			return err
 		}
-	} else {
+	case r.Selection != nil:
+		r.printf("==> [4/5] No client is selected (skipped).\n")
+	default:
 		r.printf("==> [4/5] No dedicated client nodes configured (skipped).\n")
 	}
 	r.warnLibvirtVersions(all)
@@ -372,13 +395,21 @@ func (r *Runner) Apply(ctx context.Context) error {
 	if err := stopBeforePostCluster(ctx, clientErr); err != nil {
 		return err
 	}
-	r.printf("==> [5/5] Post-Cluster phase (ACL, decommission, secrets, Rigger stack & GitOps)...\n")
-	if err := r.postClusterTasks(ctx, masters[0]); err != nil {
-		return postClusterFailed(err, clientErr)
+	if r.Selection != nil {
+		r.endLimited(all, added)
+	} else {
+		r.printf("==> [5/5] Post-Cluster phase (ACL, decommission, secrets, Rigger stack & GitOps)...\n")
+		if err := r.postClusterTasks(ctx, masters[0]); err != nil {
+			return postClusterFailed(err, clientErr)
+		}
 	}
 
 	if clientErr != nil {
 		return fmt.Errorf("client node provisioning failed: %w", clientErr)
+	}
+	if r.Selection != nil {
+		r.printf("\n[SUCCESS] The selected nodes are deployed: %s\n", fewNames(r.Selection.Names))
+		return nil
 	}
 	r.printf("\n[SUCCESS] Norca cluster deployment completed successfully!\n")
 	return nil
@@ -466,6 +497,7 @@ func (r *Runner) checksBeforeChange(masters, all []*target) []func() error {
 			}
 			return fmt.Errorf("master node provisioning failed (nothing was changed): %w", err)
 		},
+		func() error { return r.checkLimited(all) },
 		func() error { return r.checkFacts(all) },
 		// The migration addresses of every VM host before any node is
 		// prepared: a node prepared early must know its peers prepared later.
@@ -473,6 +505,7 @@ func (r *Runner) checksBeforeChange(masters, all []*target) []func() error {
 		// The real addresses of the clients whose cluster address is an
 		// interface template, for the direct migration port of the firewall.
 		func() error { r.resolveAllocMigrateAddresses(all); return nil },
+		func() error { r.resolveLeftOutAddresses(all); return nil },
 		// The CA, the gossip key and the bootstrap secret that a new cluster
 		// gets are kept only once no node was found set up with another CA.
 		func() error { return r.checkClusterCA(all) },
@@ -509,7 +542,7 @@ func stopBeforePostCluster(ctx context.Context, clientErr error) error {
 func (r *Runner) resolveArtifacts(ts []*target) error {
 	cni := r.plan.CNI != nil && r.plan.CNI.Install != nil && *r.plan.CNI.Install
 	for _, t := range ts {
-		if t.err != nil {
+		if t.err != nil || t.leftOut {
 			continue // a client that cannot be reached is skipped
 		}
 		if r.plan.Release.Source != config.ReleaseHostPackage {
@@ -990,6 +1023,9 @@ func (r *Runner) needsRestart(t *target) bool {
 // cluster the servers that are not running (added ones) start first and
 // join; then the running servers restart one at a time, each waited for
 // until it is healthy, has a leader and sees all peers.
+//
+// masters are all servers of the plan, also those that a limited run leaves out:
+// they count for the state of the cluster, and are not started or restarted.
 func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 	bootstrap := true
 	for _, t := range masters {
@@ -1000,17 +1036,27 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 	expectPeers := len(masters)
 
 	if bootstrap {
+		if r.Selection != nil {
+			return errNoServerRuns
+		}
 		if err := r.checkNoServerReplacement(); err != nil {
+			return err
+		}
+		if err := r.checkStoppedCluster(masters); err != nil {
 			return err
 		}
 		// What was written to an earlier cluster is set aside before the
 		// servers start, so that an apply that stops before the
 		// post-cluster phase leaves none of it to the next one, which finds
 		// the servers running (forgetEarlierCluster).
-		if err := r.forgetEarlierCluster(); err != nil {
-			return err
+		if len(r.stoppedServers(masters)) > 0 {
+			r.printf("    The cluster is stopped: starting all %d servers, with the records of what was written to it\n", len(masters))
+		} else {
+			if err := r.forgetEarlierCluster(); err != nil {
+				return err
+			}
+			r.printf("    New cluster: starting all %d servers\n", len(masters))
 		}
-		r.printf("    New cluster: starting all %d servers\n", len(masters))
 		for _, t := range masters {
 			if err := t.serviceManager().Restart(t.conn, t.paths); err != nil {
 				return fmt.Errorf("node [%s]: %w", t.node.Host, err)
@@ -1033,7 +1079,7 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 		var started []*target
 		var stopped error
 		for _, t := range masters {
-			if t.wasRunning {
+			if t.wasRunning || t.leftOut {
 				continue
 			}
 			if ctx.Err() != nil {
@@ -1066,8 +1112,8 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 			return stopped
 		}
 		for _, t := range masters {
-			if !t.wasRunning {
-				continue // started above
+			if !t.wasRunning || t.leftOut {
+				continue // started above, or not of this run
 			}
 			if ctx.Err() != nil {
 				return fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", interrupted(ctx, "the restart of "+t.node.Host))
@@ -1091,7 +1137,7 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 		}
 	}
 
-	for _, t := range masters {
+	for _, t := range takingPart(masters) {
 		if err := scripts.Run(t.conn, r.plan, config.PhasePostInstall, t.scriptTarget(r.out()), r.resolveSecret); err != nil {
 			return fmt.Errorf("node [%s]: %w", t.node.Host, err)
 		}

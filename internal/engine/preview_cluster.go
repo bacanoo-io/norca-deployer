@@ -86,7 +86,7 @@ func (r *Runner) Preview(ctx context.Context, token string) (Preview, error) {
 		return Preview{}, err
 	}
 	var res Preview
-	drafts := r.draftPlans(slices.Concat(masters, clients))
+	drafts := r.draftPlans(takingPart(slices.Concat(masters, clients)))
 	if err == nil && len(masters) > 0 {
 		res.Cluster = r.PreviewCluster(ctx, masters[0], token)
 	}
@@ -239,13 +239,32 @@ func (r *Runner) clusterParts() []clusterPart {
 // PreviewCluster says what the steps of an apply after the nodes would change,
 // over the open connection of the first server, in their order. It belongs to a
 // run that only reads. A part that cannot be compared says why and leaves the
-// others alone.
+// others alone. An apply that is limited to some nodes has none of these steps, only
+// the certificates and keys on this machine.
 func (r *Runner) PreviewCluster(ctx context.Context, first *target, token string) []ClusterChange {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(r.reading.ctx, cancel)()
 	c := &clusterRead{Runner: r, ctx: ctx}
+	if r.Selection == nil {
+		c.steps(first, token)
+	}
+	c.localKeys()
+	c.localCerts()
 
+	out := r.redactor()
+	for i := range c.changes {
+		c.changes[i].Name, c.changes[i].Detail = out.title(c.changes[i].Name), out.title(c.changes[i].Detail)
+	}
+	for i, n := range r.cleanPlans(c.leaving) {
+		c.changes[i].Leaves = &n
+	}
+	return c.changes
+}
+
+// steps compares the steps of an apply after the nodes.
+func (c *clusterRead) steps(first *target, token string) {
+	r, ctx := c.Runner, c.ctx
 	why := c.connect(first, token)
 	c.leavingChanges(why) // the first ones of c.changes
 	for _, part := range r.clusterParts() {
@@ -271,17 +290,6 @@ func (r *Runner) PreviewCluster(ctx context.Context, first *target, token string
 	if p.Tree != nil {
 		c.add(connector.ChangeRun, "workbook "+p.Tree.Path, everyTime)
 	}
-	c.localKeys()
-	c.localCerts()
-
-	out := r.redactor()
-	for i := range c.changes {
-		c.changes[i].Name, c.changes[i].Detail = out.title(c.changes[i].Name), out.title(c.changes[i].Detail)
-	}
-	for i, n := range r.cleanPlans(c.leaving) {
-		c.changes[i].Leaves = &n
-	}
-	return c.changes
 }
 
 // localKeys names the keys on this machine that an apply encrypts with the master key

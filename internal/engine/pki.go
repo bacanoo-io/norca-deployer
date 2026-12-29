@@ -173,8 +173,8 @@ func (r *Runner) checkCAKey(ts []*target) error {
 	r.certsCheckedAt = time.Now().Round(0)
 	var due, unknown []string
 	for _, t := range ts {
-		if t.conn == nil || t.err != nil {
-			continue // not reached: this apply does not change it either
+		if t.conn == nil || t.err != nil || t.leftOut {
+			continue // not reached, or not of a limited run: this apply does not change it either
 		}
 		id, err := r.nodeIdentity(t)
 		if err != nil {

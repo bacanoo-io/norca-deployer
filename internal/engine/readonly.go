@@ -192,12 +192,14 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 		return nil, nil, err
 	}
 	masters = r.targets(r.plan.Inventory.Masters, true)
-	clients = r.targets(r.plan.Inventory.Clients, false)
+	clients = takingPart(r.targets(r.plan.Inventory.Clients, false))
 	all := slices.Concat(masters, clients)
 	toRead, mustAnswer := all, masters
 	ctx = r.reading.ctx
 	if r.check == nil {
-		r.reading.leaving = r.leavingTargets()
+		if r.Selection == nil { // a limited apply decommissions no node
+			r.reading.leaving = r.leavingTargets()
+		}
 		r.openBastions(ctx)
 	} else if toRead, mustAnswer, err = r.installedOnly(all); err != nil {
 		return nil, nil, err
@@ -222,7 +224,7 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 		return nil, nil, err
 	}
 	r.pendingToken(masters)
-	r.eachNode(slices.Concat(all, leaving), func(t *target) {
+	r.eachNode(slices.Concat(takingPart(all), leaving), func(t *target) {
 		if t.err == nil && ctx.Err() == nil {
 			if t.leaves != nil {
 				t.err = r.readLeaving(t)
@@ -232,7 +234,8 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 			t.compared = ctx.Err() == nil
 		}
 	})
-	for _, t := range all {
+	r.warnServerReleases(masters)
+	for _, t := range takingPart(all) {
 		p := t.preview()
 		switch key := config.NodeKey(t.node); {
 		case !r.reading.reached[t.node]:
@@ -243,8 +246,9 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 		}
 	}
 	r.warnLibvirtVersions(all)
-	if ctx.Err() == nil && collect(masters) == nil && !slices.ContainsFunc(masters, func(t *target) bool { return t.wasRunning }) {
-		if err := r.checkNoServerReplacement(); err != nil {
+	// checkLimited says it for a limited run.
+	if r.Selection == nil && ctx.Err() == nil && collect(masters) == nil && !slices.ContainsFunc(masters, func(t *target) bool { return t.wasRunning }) {
+		if err := cmp.Or(r.checkNoServerReplacement(), r.checkStoppedCluster(masters)); err != nil {
 			r.reading.refuse(err)
 		}
 	}

@@ -4,9 +4,13 @@
 package engine
 
 import (
+	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
@@ -268,7 +272,7 @@ func (r *Runner) resolveLeftOutAddresses(all []*target) {
 		key, n := config.NodeKey(t.node), &leftOutNode{target: t}
 		if migration && r.plan.LibvirtSelects(t.node, t.isMaster) {
 			n.needsMigration = true
-			addr, ok, _ := r.plannedMigrationAddress(t.node) // an error: only another plan has one
+			addr, ok, _ := r.plannedMigrationAddress(t.node) // an error: no address in the plan
 			if !ok {
 				addr = r.recorded(t.node).MigrationAddress
 			}
@@ -394,4 +398,329 @@ func (r *Runner) peersOfRecords(all []*target) map[string]string {
 		}
 	}
 	return res
+}
+
+// takingPart are the nodes that the run is about.
+func takingPart(ts []*target) []*target {
+	return slices.DeleteFunc(slices.Clone(ts), func(t *target) bool { return t.leftOut })
+}
+
+// notInstalled are the names of the nodes whose agent was never healthy after an apply, by the
+// list of installed nodes.
+func (r *Runner) notInstalled(ts []*target) []string {
+	var names []string
+	for _, t := range ts {
+		if !r.isInstalled(t.node) {
+			names = append(names, config.NodeKey(t.node))
+		}
+	}
+	return names
+}
+
+// errNoServerRuns stops a limited run, which never starts a cluster.
+var errNoServerRuns = errors.New("no server of the plan runs, and a run with --limit never starts a cluster (nothing was changed).\n" +
+	"  Run apply without --limit. With --start-stopped-cluster it starts the servers of a cluster that all stopped")
+
+// checkLimited decides whether a run that is limited to some nodes may start: with a cluster that
+// is installed and runs, and with no client newer than its servers. all has every server.
+func (r *Runner) checkLimited(all []*target) error {
+	if r.Selection == nil {
+		return nil
+	}
+	var servers []*target
+	for _, t := range all {
+		if t.isMaster && t.err == nil { // without an answer of one an apply does not come here
+			servers = append(servers, t)
+		}
+	}
+	unknown := make([]error, len(servers))
+	r.eachNode(servers, func(t *target) {
+		if t.wasRunning = t.serviceManager().IsRunning(t.conn); !t.wasRunning {
+			unknown[slices.Index(servers, t)] = connector.Answers(t.conn)
+		}
+	})
+	for i, err := range unknown {
+		if err != nil {
+			return fmt.Errorf("cannot tell whether the server %s runs (nothing was changed): %w", config.NodeKey(servers[i].node), err)
+		}
+	}
+	if err := r.checkServersInstalled(all, servers); err != nil {
+		return err
+	}
+	if len(servers) > 0 && !slices.ContainsFunc(servers, func(t *target) bool { return t.wasRunning }) {
+		return errNoServerRuns
+	}
+	return r.checkClientRelease(all)
+}
+
+// checkServersInstalled refuses a plan with a server that no apply has installed, except one that
+// the run is about while another server runs, which it joins.
+func (r *Runner) checkServersInstalled(all, servers []*target) error {
+	var missing, alone []string
+	for _, t := range all {
+		switch {
+		case !t.isMaster || r.isInstalled(t.node):
+		case t.leftOut:
+			missing = append(missing, config.NodeKey(t.node))
+		case !slices.ContainsFunc(servers, func(o *target) bool { return o != t && o.wasRunning }):
+			alone = append(alone, config.NodeKey(t.node))
+		}
+	}
+	const hint = "\n  Run apply without --limit, which installs all servers of the plan"
+	isAre := func(names []string) string {
+		if len(names) == 1 {
+			return names[0] + " is"
+		}
+		return strings.Join(names, ", ") + " are"
+	}
+	switch {
+	case len(missing) > 0:
+		return fmt.Errorf("--limit leaves out a server that no apply has installed: %s not installed yet (nothing was changed)."+hint, isAre(missing))
+	case len(alone) > 0:
+		return fmt.Errorf("%s not installed yet, and no other server runs that could be joined (nothing was changed)."+hint, isAre(alone))
+	}
+	return nil
+}
+
+// checkClientRelease refuses a run that gives a client a newer Norca than a server runs. Norca
+// wants the servers upgraded first, and does not enforce it. A full apply does it in that order,
+// and so does a run about the servers and clients.
+func (r *Runner) checkClientRelease(all []*target) error {
+	var servers []*target
+	clients := false
+	for _, t := range all {
+		clients = clients || !t.isMaster && !t.leftOut
+		if t.leftOut && t.err == nil && t.wasRunning {
+			servers = append(servers, t)
+		}
+	}
+	if !clients || len(servers) == 0 {
+		return nil
+	}
+	var older, unknown []string
+	release := r.plan.Release.Version
+	if source := r.plan.Release.Source; source == config.ReleaseHostPackage || source == config.ReleaseLocalPath {
+		unknown = []string{"release.source " + source + " has no version to compare"}
+	} else {
+		versions, errs := r.serverVersions(servers)
+		for i, t := range servers {
+			newer, ok := newerRelease(release, versions[i])
+			key := config.NodeKey(t.node)
+			switch {
+			case errs[i] != nil:
+				unknown = append(unknown, fmt.Sprintf("%s: %v", key, errs[i]))
+			case !ok:
+				unknown = append(unknown, fmt.Sprintf("%s: %q is no version to compare with %s", key, versions[i], release))
+			case newer:
+				older = append(older, fmt.Sprintf("%s (v%s)", key, strings.TrimPrefix(versions[i], "v")))
+			}
+		}
+	}
+	const order = "Servers are upgraded before clients"
+	switch {
+	case len(older) > 0:
+		return fmt.Errorf("the clients of this run would get Norca %s, which is newer than what these servers run: %s (nothing was changed).\n"+
+			"  "+order+": run apply with --limit role=master first", release, strings.Join(older, ", "))
+	case len(unknown) == 0:
+		return nil
+	case !r.AcceptRelease:
+		return fmt.Errorf("cannot tell whether the clients of this run get a newer Norca than the servers run (nothing was changed): %s.\n"+
+			"  "+order+". If the servers have this release already, add --yes to the apply", strings.Join(unknown, "; "))
+	}
+	r.printf("    [WARN] cannot tell whether the clients of this run get a newer Norca than the servers run: %s\n", strings.Join(unknown, "; "))
+	return nil
+}
+
+// serverVersions asks the agents of the servers for the version of the program that runs.
+func (r *Runner) serverVersions(servers []*target) ([]string, []error) {
+	versions, errs := make([]string, len(servers)), make([]error, len(servers))
+	token := ""
+	if acl := r.plan.Security.ACL; acl != nil && acl.Enabled {
+		stored, ok, err := r.store.ReadSecret(r.plan.ResolveLocalPath(acl.ManagementTokenOutput))
+		if err == nil && !ok {
+			err = errors.New("the deployer has no management token of this cluster")
+		}
+		if err != nil {
+			for i := range errs {
+				errs[i] = err
+			}
+			return versions, errs
+		}
+		token = stored
+		if r.reading != nil {
+			r.reading.keepSecret(token)
+		}
+	}
+	r.eachNode(servers, func(t *target) {
+		i := slices.Index(servers, t)
+		status, out, err := t.cli(r, token).api(reads, http.MethodGet, "/v1/agent/self", nil)
+		var self struct {
+			Version string `json:"norca_version"`
+		}
+		switch {
+		case err != nil || status != http.StatusOK:
+			errs[i] = apiError("the version of its agent", status, out, err)
+		case json.Unmarshal([]byte(out), &self) != nil || self.Version == "":
+			errs[i] = errors.New("its agent does not say its version")
+		default:
+			versions[i] = self.Version
+		}
+	})
+	return versions, errs
+}
+
+// warnServerReleases says that the servers have different releases after a run about some of them.
+func (r *Runner) warnServerReleases(masters []*target) {
+	if r.Selection == nil {
+		return
+	}
+	source := r.plan.Release.Source
+	noVersion := source == config.ReleaseHostPackage || source == config.ReleaseLocalPath
+	var gets, others []string
+	for _, t := range masters {
+		key := config.NodeKey(t.node)
+		switch {
+		case t.leftOut && (noVersion || r.recorded(t.node).Release != r.plan.Release.Version):
+			others = append(others, key)
+		case !t.leftOut && slices.Contains(t.reasons, reasonProgram):
+			gets = append(gets, key)
+		}
+	}
+	if len(gets) == 0 || len(others) == 0 {
+		return
+	}
+	have := "has"
+	if noVersion {
+		have = "may have"
+	} else if len(others) > 1 {
+		have = "have"
+	}
+	verb := "gets"
+	if len(gets) > 1 {
+		verb = "get"
+	}
+	r.printf("    [WARN] %s %s another release than %s %s: servers should not have different releases for long, so finish the upgrade soon\n",
+		strings.Join(gets, ", "), verb, strings.Join(others, ", "), have)
+}
+
+// checkStoppedCluster refuses to start the servers of a full apply when all of them stopped that
+// an earlier apply installed. They can be a cluster that was shut down, or rebuilt machines, on
+// which a new and empty one would start.
+func (r *Runner) checkStoppedCluster(masters []*target) error {
+	stopped := r.stoppedServers(masters)
+	if len(stopped) == 0 || r.StartStoppedCluster {
+		return nil
+	}
+	return fmt.Errorf("no server of the plan runs, and an earlier apply installed %s (no agent was started).\n"+
+		"  If the cluster was only stopped, run apply with --start-stopped-cluster: it starts the servers and keeps the records of the cluster.\n"+
+		"  If the machines were set up anew and the state of the cluster is lost, move %s away and apply again: that starts a new, empty cluster",
+		strings.Join(stopped, ", "), r.store.Path("nodes-"+r.plan.Metadata.Region+".json"))
+}
+
+// stoppedServers are the servers that an earlier apply installed, for a run that found none
+// running.
+func (r *Runner) stoppedServers(masters []*target) []string {
+	var names []string
+	for _, t := range masters {
+		if r.installed != nil && r.isInstalled(t.node) {
+			names = append(names, config.NodeKey(t.node))
+		}
+	}
+	return names
+}
+
+// shownNames is how many names the end of a limited run has at most.
+const shownNames = 20
+
+func fewNames(names []string) string {
+	if more := len(names) - shownNames; more > 0 {
+		return fmt.Sprintf("%s and %d more", strings.Join(names[:shownNames], ", "), more)
+	}
+	return strings.Join(names, ", ")
+}
+
+// endLimited says what a limited run did not do. added are the nodes that no apply had installed
+// before.
+func (r *Runner) endLimited(all []*target, added []string) {
+	var out []string
+	for _, t := range r.leftOutTargets(all) {
+		out = append(out, config.NodeKey(t.node))
+	}
+	r.printf("==> [5/5] The last stage is left out with --limit (ACL, decommission, secrets, Rigger stack & GitOps).\n")
+	if len(out) > 0 {
+		r.printf("    Left out: %s\n", fewNames(out))
+	}
+	added = slices.DeleteFunc(slices.Clone(added), func(key string) bool {
+		return !slices.ContainsFunc(all, func(t *target) bool { return t.settled && config.NodeKey(t.node) == key })
+	})
+	if len(added) > 0 && len(out) > 0 {
+		r.printf("    The nodes that were left out do not know %s yet, for example in /etc/hosts and in their firewall rules.\n", fewNames(added))
+	}
+	if len(r.decom) > 0 {
+		var leaving []string
+		for _, d := range r.decom {
+			leaving = append(leaving, cmp.Or(d.Hostname, d.Host))
+		}
+		r.printf("    Still to do: the decommission of %s\n", fewNames(leaving))
+	}
+	if ns := r.plan.NodeScaling; ns != nil && ns.Enabled {
+		r.printf("    New machines of the node scaling start with the release of the last apply without --limit until the next one.\n")
+	}
+	r.printf("    Run `norca-deployer plan` to see what is left, and apply without --limit to do it.\n")
+}
+
+// newerRelease says whether release a is newer than b, by the rules of semantic versions. ok is
+// false when one of them is no version.
+func newerRelease(a, b string) (newer, ok bool) {
+	va, okA := parseRelease(a)
+	vb, okB := parseRelease(b)
+	if !okA || !okB {
+		return false, false
+	}
+	if c := slices.Compare(va.numbers, vb.numbers); c != 0 {
+		return c > 0, true
+	}
+	return comparePrerelease(va.pre, vb.pre) > 0, true
+}
+
+type releaseVersion struct {
+	numbers []int
+	pre     []string // the parts of what comes after "-"
+}
+
+func parseRelease(s string) (v releaseVersion, ok bool) {
+	s, _, _ = strings.Cut(strings.TrimPrefix(s, "v"), "+")
+	s, pre, _ := strings.Cut(s, "-")
+	for part := range strings.SplitSeq(s, ".") {
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 0 {
+			return v, false
+		}
+		v.numbers = append(v.numbers, n)
+	}
+	if pre != "" {
+		v.pre = strings.Split(pre, ".")
+	}
+	return v, len(v.numbers) == 3
+}
+
+// comparePrerelease compares what comes after "-": nothing is newer than something, numbers are
+// compared as such and are older than words, and more parts are newer.
+func comparePrerelease(a, b []string) int {
+	if len(a) == 0 || len(b) == 0 {
+		return cmp.Compare(len(b), len(a))
+	}
+	return slices.CompareFunc(a, b, func(x, y string) int {
+		nx, errX := strconv.Atoi(x)
+		ny, errY := strconv.Atoi(y)
+		switch {
+		case errX == nil && errY == nil:
+			return cmp.Compare(nx, ny)
+		case errX == nil:
+			return -1
+		case errY == nil:
+			return 1
+		}
+		return strings.Compare(x, y)
+	})
 }
