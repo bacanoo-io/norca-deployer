@@ -699,51 +699,64 @@ func (r *Runner) warnStoppedServers(all []*target) {
 	}
 }
 
-// serverVersions asks the agents of the servers for the version of the program that runs. A plan
-// asks with the token that it was given, if there is one. An apply asks with the management
-// token that is stored, so without that the plan has the error of the apply and asks nothing.
+// serverVersions asks the agents of the servers for the version of the program that runs. An
+// apply asks with the management token that is stored. A plan asks with the token that it was
+// given, if there is one. But without a stored token that the servers take it has the error of
+// the apply, for each server.
 func (r *Runner) serverVersions(servers []*target) ([]string, []error) {
 	versions, errs := make([]string, len(servers)), make([]error, len(servers))
+	all := func(err error) ([]string, []error) {
+		for i := range errs {
+			errs[i] = err
+		}
+		return versions, errs
+	}
 	token, given := "", false
 	if acl := r.plan.Security.ACL; acl != nil && acl.Enabled {
-		stored, ok, err := r.store.ReadSecret(r.plan.ResolveLocalPath(acl.ManagementTokenOutput))
-		if err == nil && !ok {
-			text := "the deployer has no management token of this cluster"
-			if r.givenToken != "" {
-				text += ", and an apply does not use the token of this plan"
-			}
-			err = errors.New(text)
-		}
-		if err != nil {
-			for i := range errs {
-				errs[i] = err
-			}
-			return versions, errs
+		stored, _, err := r.store.ReadSecret(r.plan.ResolveLocalPath(acl.ManagementTokenOutput))
+		switch {
+		case err != nil:
+			return all(err)
+		case stored == "" && r.givenToken != "": // no file, or an empty one
+			return all(errors.New("the deployer has no management token of this cluster, and an apply does not use the token of this plan"))
+		case stored == "":
+			return all(errors.New("the deployer has no management token of this cluster"))
 		}
 		token = cmp.Or(r.givenToken, stored)
 		given = token != stored
 		if r.reading != nil {
-			r.reading.keepSecret(token)
+			r.reading.keepSecret(stored, token)
+		}
+		if given {
+			if _, status, err := r.serverVersion(servers[0], stored); status == http.StatusForbidden {
+				return all(err)
+			}
 		}
 	}
 	r.eachNode(servers, func(t *target) {
 		i := slices.Index(servers, t)
-		status, out, err := t.cli(r, token).api(reads, http.MethodGet, "/v1/agent/self", nil)
-		var self struct {
-			Version string `json:"norca_version"`
+		version, status, err := r.serverVersion(t, token)
+		if status == http.StatusForbidden && given {
+			err = &rightError{"agent:read"}
 		}
-		switch {
-		case err == nil && status == http.StatusForbidden && given:
-			errs[i] = &rightError{"agent:read"}
-		case err != nil || status != http.StatusOK:
-			errs[i] = apiError("the version of its agent", status, out, err)
-		case json.Unmarshal([]byte(out), &self) != nil || self.Version == "":
-			errs[i] = errors.New("its agent does not say its version")
-		default:
-			versions[i] = self.Version
-		}
+		versions[i], errs[i] = version, err
 	})
 	return versions, errs
+}
+
+// serverVersion is what one server answers to a token. status is 0 without an answer.
+func (r *Runner) serverVersion(t *target, token string) (version string, status int, err error) {
+	status, out, err := t.cli(r, token).api(reads, http.MethodGet, "/v1/agent/self", nil)
+	if err != nil || status != http.StatusOK {
+		return "", status, apiError("the version of its agent", status, out, err)
+	}
+	var self struct {
+		Version string `json:"norca_version"`
+	}
+	if json.Unmarshal([]byte(out), &self) != nil || self.Version == "" {
+		return "", status, errors.New("its agent does not say its version")
+	}
+	return self.Version, status, nil
 }
 
 // warnServerReleases says that the servers have different releases after a run about some of them.

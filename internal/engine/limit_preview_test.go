@@ -187,7 +187,8 @@ func TestPreviewLimit_HidesToken(t *testing.T) {
 }
 
 // A plan asks the servers with the token that the user gave it. An apply does not have it, so
-// what only this token may not do stops no apply.
+// what only this token may not do stops no apply. But the apply stops without a stored token that
+// the servers take, and the plan says so.
 func TestPreviewLimit_GivenToken(t *testing.T) {
 	const (
 		given     = "token-of-the-user"
@@ -199,6 +200,8 @@ func TestPreviewLimit_GivenToken(t *testing.T) {
 		name    string
 		answers [3]string // of s1, s2 and s3
 		stored  string    // the management token of the deployer, "-" for none
+		empty   bool      // its file is empty
+		strange bool      // the servers do not know it
 		none    bool      // the user gives no token
 		refuses []string
 		unknown string // of the part of the cluster
@@ -212,24 +215,30 @@ func TestPreviewLimit_GivenToken(t *testing.T) {
 			refuses: []string{"the deployer has no management token of this cluster, and an apply does not use the token of this plan", "add --yes to the apply"}},
 		{name: "no token at all", answers: [3]string{says("0.2.0"), says("0.2.0"), says("0.2.0")}, stored: "-", none: true,
 			refuses: []string{"the deployer has no management token of this cluster.\n"}},
+		{name: "the stored token is empty", answers: [3]string{says("0.2.0"), says("0.2.0"), says("0.2.0")}, empty: true,
+			refuses: []string{"the deployer has no management token of this cluster, and an apply does not use the token of this plan", "add --yes to the apply"}},
+		{name: "the stored token is empty, and the user gives none", answers: [3]string{says("0.2.0"), says("0.2.0"), says("0.2.0")}, empty: true, none: true,
+			refuses: []string{"the deployer has no management token of this cluster.\n"}},
+		{name: "the servers refuse the stored token", answers: [3]string{says("0.2.0"), says("0.2.0"), says("0.2.0")}, strange: true,
+			refuses: []string{"s1: the version of its agent: HTTP 403: ACL token not found; s2: ", "s3: ", "--yes"}},
 		{name: "it is the management token", answers: [3]string{forbidden, says("0.2.0"), says("0.2.0")}, stored: given, asked: true, refuses: []string{"s1", "HTTP 403", "--yes"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c, _ := appliedThreeServers(t, threeServersPlan)
 			file := filepath.Join(c.plan.BaseDir(), config.StateDirName, "management-token-eu")
-			switch tt.stored {
-			case "":
-			case "-":
+			switch {
+			case tt.stored == "-":
 				if err := os.Remove(file); err != nil {
 					t.Fatal(err)
 				}
-			default:
+			case tt.stored != "" || tt.empty:
 				if err := os.WriteFile(file, []byte(tt.stored), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
 			var mu sync.Mutex
-			var tokens []string
+			var tokens []string // the ones that the user gave
+			byStored := 0
 			for i, answer := range tt.answers {
 				h := c.hosts[fmt.Sprintf("10.0.0.%d", i+1)]
 				answerFirst(h, func(cmd string) (string, error, bool) {
@@ -239,8 +248,15 @@ func TestPreviewLimit_GivenToken(t *testing.T) {
 					env, _ := h.file(callFile(cmd, "env"))
 					mu.Lock()
 					defer mu.Unlock()
-					tokens = append(tokens, string(env))
-					return answer, nil, true
+					if strings.Contains(string(env), "NORCA_TOKEN='"+given+"'") {
+						tokens = append(tokens, string(env))
+						return answer, nil, true
+					}
+					byStored++
+					if tt.strange {
+						return "< HTTP/1.1 403 Forbidden\nACL token not found", nil, true
+					}
+					return says("0.2.0"), nil, true
 				})
 			}
 			c.downloads(t)
@@ -250,12 +266,11 @@ func TestPreviewLimit_GivenToken(t *testing.T) {
 			}
 			res, notes, _ := c.limitedPreviewWith(t, token, "c1")
 			if want := map[bool]int{true: 3}[tt.asked]; len(tokens) != want {
-				t.Errorf("%d requests, want %d", len(tokens), want)
+				t.Errorf("%d requests with the given token, want %d", len(tokens), want)
 			}
-			for _, env := range tokens {
-				if !strings.Contains(env, "NORCA_TOKEN='"+given+"'") {
-					t.Errorf("the environment is %q", env)
-				}
+			// One question finds out whether the servers take the other one.
+			if want := map[bool]int{true: 1}[(tt.asked || tt.strange) && tt.stored != given]; byStored != want {
+				t.Errorf("%d requests with another token, want %d", byStored, want)
 			}
 			if len(notes.Refusals) != min(len(tt.refuses), 1) {
 				t.Fatalf("refusals %q, want %q", notes.Refusals, tt.refuses)
