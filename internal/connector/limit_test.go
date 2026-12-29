@@ -1,0 +1,103 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package connector
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+// deafConn is a node that stops to answer a command of "hang".
+type deafConn struct {
+	*FakeConnector
+	closed chan struct{}
+}
+
+func newDeafConn() *deafConn {
+	c := &deafConn{FakeConnector: NewFakeConnector(), closed: make(chan struct{})}
+	c.Handler = func(cmd string) (string, error, bool) {
+		if cmd != "hang" {
+			return "ok", nil, true
+		}
+		<-c.closed
+		return "", errors.New("closed"), true
+	}
+	return c
+}
+
+func (c *deafConn) Close() error { close(c.closed); return nil }
+
+func TestLimit_NoAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		conn := Limit(t.Context(), newDeafConn(), time.Minute)
+		if out, err := conn.ExecuteCommand("x"); out != "ok" || err != nil {
+			t.Errorf("a node that answers: %q, %v", out, err)
+		}
+		if _, err := conn.ReadFile("/none"); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("a file that is not there: %v", err)
+		}
+		start := time.Now()
+		if _, err := conn.ExecuteCommand("hang"); err == nil || !strings.Contains(err.Error(), "no answer within 1m0s") {
+			t.Errorf("no answer: %v", err)
+		}
+		if _, err := conn.FileExists("/x"); !errors.Is(err, errNoAnswer) {
+			t.Errorf("the next call: %v", err)
+		}
+		if d := time.Since(start); d != time.Minute {
+			t.Errorf("both took %s", d)
+		}
+		if err := conn.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+// After an abort the calls end at once, and what must not stay on the node is
+// removed all the same.
+func TestLimit_Abort(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		inner := newDeafConn()
+		ctx, cancel := context.WithCancel(t.Context())
+		conn := Limit(ctx, inner, time.Hour)
+		time.AfterFunc(time.Second, cancel)
+		start := time.Now()
+		if _, err := conn.ExecuteCommand("hang"); !errors.Is(err, context.Canceled) {
+			t.Errorf("an abort: %v", err)
+		}
+		if _, err := conn.ReadFile("/x"); !errors.Is(err, context.Canceled) {
+			t.Errorf("a call after the abort: %v", err)
+		}
+		if d := time.Since(start); d != time.Second {
+			t.Errorf("the calls took %s", d)
+		}
+		if err := CleanupNode(conn, "rm"); err != nil {
+			t.Errorf("the cleanup: %v", err)
+		}
+		_ = conn.Close()
+	})
+}
+
+func TestLimited_LateConnectionIsClosed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		inner := newDeafConn()
+		_, err := Limited(t.Context(), time.Second, func() (Connector, error) {
+			time.Sleep(time.Minute)
+			return inner, nil
+		})
+		if !errors.Is(err, errNoAnswer) {
+			t.Errorf("a connection that takes too long: %v", err)
+		}
+		time.Sleep(time.Hour)
+		select {
+		case <-inner.closed:
+		default:
+			t.Error("the late connection was not closed")
+		}
+	})
+}
