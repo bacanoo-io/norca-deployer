@@ -8,14 +8,18 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
+	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -159,15 +163,26 @@ func bootstrapLabel(b *config.BootstrapSecret) string {
 }
 
 // bootstrapBody is the body of the request that writes a secret or a Variable,
-// and its items.
+// and its items. In a run that only reads the error is state.ErrReadOnly only when
+// nothing else is wrong with an item.
 func (r *Runner) bootstrapBody(b *config.BootstrapSecret) (map[string]any, map[string]string, error) {
 	items := map[string]string{}
-	for k, v := range b.Items {
-		val, err := r.resolveValue(v, true)
+	var unmade error
+	for _, k := range slices.Sorted(maps.Keys(b.Items)) {
+		val, err := r.resolveValue(b.Items[k], true)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%s item %s: %w", bootstrapLabel(b), k, err)
+			err = fmt.Errorf("%s item %s: %w", bootstrapLabel(b), k, err)
+			if !errors.Is(err, state.ErrReadOnly) {
+				return nil, nil, err
+			}
+			if unmade == nil {
+				unmade = err
+			}
 		}
 		items[k] = val
+	}
+	if unmade != nil {
+		return nil, nil, unmade
 	}
 	if b.Type == config.SecretTypeVariable {
 		return map[string]any{"Namespace": b.Namespace, "Path": b.Path, "Items": items}, items, nil

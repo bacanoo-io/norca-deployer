@@ -5,6 +5,8 @@ package engine
 
 import (
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -105,5 +107,25 @@ func TestPreviewCluster_StackThatIsNotPacked(t *testing.T) {
 				t.Errorf("got %q, want the reason %q", got, tt.says)
 			}
 		})
+	}
+}
+
+// Of two items without a value the one counts that stops an apply, at each run: a
+// value that the first apply makes does not.
+func TestPreviewCluster_ItemsInOrder(t *testing.T) {
+	c, _ := appliedClusterRead(t, clusterPlan)
+	writeFiles(t, c.plan.BaseDir(), map[string]string{"gone": "a", "gone2": "a"})
+	changePlan(t, c, `{api_token: "!generate:app"}`, `{a: "!generate:one", b: "!generate:two", c: "@gone", d: "!generate:three", e: "@gone2"}`)
+	for _, name := range []string{"gone", "gone2"} {
+		if err := os.Remove(filepath.Join(c.plan.BaseDir(), name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 20 {
+		got := clusterOf(t, c, c.runner(), "")
+		samePrefixes(t, got, []string{"refused variable default/jobs/app: an apply stops here: variable default/jobs/app item c: "})
+		if t.Failed() {
+			return
+		}
 	}
 }
