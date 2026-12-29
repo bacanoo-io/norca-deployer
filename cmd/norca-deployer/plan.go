@@ -18,16 +18,16 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/engine"
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
+	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 // planFlags are the flags of plan.
 type planFlags struct {
-	format    string
-	offline   bool
-	full      bool
-	detailed  bool
-	tokenFile string
+	format   string
+	offline  bool
+	full     bool
+	detailed bool
 }
 
 // check refuses a command line that has no meaning. --offline reads no node, so it
@@ -121,30 +121,37 @@ that earlier applies installed.`,
 	fl.BoolVar(&flags.offline, "offline", false, "Connect to nothing: show the content of the plan and the nodes that earlier applies installed")
 	fl.BoolVar(&flags.full, "full", false, "Show every line of a difference; without it a file has at most 40")
 	fl.BoolVar(&flags.detailed, "detailed-exitcode", false, "Exit with 2 if there are changes or something was not compared, and with 3 if an apply would stop")
-	fl.StringVar(&flags.tokenFile, "token-file", "", "File with the ACL token for the requests to the servers (default: NORCA_TOKEN, then the stored management token)")
+	fl.String("token-file", "", "File with the ACL token for the requests to the servers (default: NORCA_TOKEN, then the stored management token)")
 
 	return planCmd
 }
 
-// planToken is the token for the requests of a plan. "" is the stored management token.
-func planToken(file string) (string, error) {
-	if file == "" {
+// planToken is the token for the requests of a command with the flag --token-file. "" is the
+// stored management token. The file can be encrypted, as the token files of the plan can.
+func planToken(cmd *cobra.Command, plan *config.DeploymentPlan, vault *crypto.Vault) (string, error) {
+	file := cmd.Flags().Lookup("token-file")
+	if !file.Changed {
 		return strings.TrimSpace(os.Getenv("NORCA_TOKEN")), nil
 	}
-	data, err := os.ReadFile(file) //nolint:gosec // G304: the user names the file
-	if err != nil {
-		return "", fmt.Errorf("--token-file: %w", err)
+	name := file.Value.String()
+	if name == "" {
+		return "", errors.New("--token-file names no file") // an empty variable of a script
 	}
-	token := strings.TrimSpace(string(data))
-	if token == "" {
-		return "", fmt.Errorf("--token-file: %s is empty", file)
+	token, ok, err := state.OpenReadOnly(plan, vault).ReadUserSecret(name)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("--token-file: %w", err)
+	case !ok:
+		return "", fmt.Errorf("--token-file: %s not found", name)
+	case token == "":
+		return "", fmt.Errorf("--token-file: %s is empty", name)
 	}
 	return token, nil
 }
 
 // runPlan reads the nodes and the cluster and prints what an apply would change.
 func runPlan(cmd *cobra.Command, plan *config.DeploymentPlan, vault *crypto.Vault, flags *planFlags) error {
-	token, err := planToken(flags.tokenFile)
+	token, err := planToken(cmd, plan, vault)
 	if err != nil {
 		return err
 	}

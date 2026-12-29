@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bacanoo-io/norca-deployer/internal/crypto"
 	"github.com/bacanoo-io/norca-deployer/internal/engine"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -739,14 +740,42 @@ func TestPlan_Token(t *testing.T) {
 		t.Errorf("--token-file: %q", got)
 	}
 
+	// A file that the deployer encrypted, as its own token files are.
+	refused := func(name, path, why string) {
+		t.Helper()
+		if code, stdout, stderr := c.readPlan("--detailed-exitcode", "--token-file", path); code != exitError || !strings.Contains(stderr, "[ERROR] --token-file") ||
+			!strings.Contains(stderr, why) || strings.Contains(stderr, crypto.EncryptedPrefix) || stdout != "" {
+			t.Errorf("%s: exit code %d, stderr %q\n%s", name, code, stderr, stdout)
+		}
+	}
+	key, raw, err := crypto.GenerateMasterKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault, err := crypto.NewVault(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encrypted, err := vault.Encrypt("the-token-encrypted\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(encrypted+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refused("without the master key", file, "is encrypted but no master key is available")
+	t.Setenv("NORCA_DEPLOYER_SECRET_KEY", key)
+	if got := token("--token-file", file); got != "the-token-encrypted" {
+		t.Errorf("an encrypted file: %q", got)
+	}
+
 	if err := os.WriteFile(file, []byte(" \n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{file, file + "-missing"} {
-		if code, stdout, stderr := c.readPlan("--token-file", path); code != exitError || !strings.Contains(stderr, "--token-file") || stdout != "" {
-			t.Errorf("%s: exit code %d, stderr %q\n%s", path, code, stderr, stdout)
-		}
-	}
+	refused("an empty file", file, "is empty")
+	refused("no file", file+"-missing", "not found")
+	// A script with an empty variable must not get another token without a word.
+	refused("an empty name", "", "no file")
 }
 
 // --offline reads no node, so the flags about the nodes do not go with it. An exit code of
