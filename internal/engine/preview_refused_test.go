@@ -108,6 +108,9 @@ func TestPreviewCluster_LinkRotation(t *testing.T) {
 		{"a switch that stopped", func(root, _ string) linkRotation {
 			return linkRotation{PreviousFingerprint: root, SwitchedAt: time.Now(), DropPreviousAt: time.Now().Add(time.Hour)}
 		}, []string{"update link CA: the switch to the next link root, which an earlier run began, is finished"}, ""},
+		{"a switch that stopped after the key", func(root, _ string) linkRotation {
+			return linkRotation{PreviousFingerprint: root, SwitchedAt: time.Now(), DropPreviousAt: time.Now().Add(time.Hour)}
+		}, []string{"update link CA: the switch to the next link root, which an earlier run began, is finished"}, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r, first, api := bootstrapRunner(t, plan)
@@ -124,6 +127,11 @@ func TestPreviewCluster_LinkRotation(t *testing.T) {
 				t.Fatal(err)
 			}
 			writeFiles(t, dir, map[string]string{config.LinkRotationFile: string(data)})
+			if tt.name == "a switch that stopped after the key" {
+				if err := os.Rename(filepath.Join(dir, config.LinkNextRootKeyFile), filepath.Join(dir, config.LinkRootKeyFile)); err != nil {
+					t.Fatal(err)
+				}
+			}
 			api.answers["GET "+linkCAStatusPath] = linkAnswer(root)
 			for i := range tt.want {
 				tt.want[i] = strings.NewReplacer("NEXT", next, "DIR", dir+string(filepath.Separator)).Replace(tt.want[i])

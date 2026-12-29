@@ -269,7 +269,7 @@ func EnsureLinkCA(ctx context.Context, p *config.DeploymentPlan, client gitops.A
 		next *linkRoot
 	)
 	if auto {
-		if rot, next, err = files.readRotation(root); err != nil {
+		if rot, next, err = files.readRotation(root, opts.Vault); err != nil {
 			return res, err
 		}
 		if !opts.ReportOnly {

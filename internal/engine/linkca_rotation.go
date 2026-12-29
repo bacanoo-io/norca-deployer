@@ -96,8 +96,8 @@ func linkCADir(p *config.DeploymentPlan) (linkCADirFiles, bool) {
 // readRotation reads the rotation of ca_dir and its next root; the zero
 // rotation and nil without one. It finishes a switch that stopped between
 // the state and the files, after which root is the new one, and refuses files
-// that do not agree with the state.
-func (f linkCADirFiles) readRotation(root *linkRoot) (linkRotation, *linkRoot, error) {
+// that do not agree with the state. The vault is for the key of such a switch.
+func (f linkCADirFiles) readRotation(root *linkRoot, vault *crypto.Vault) (linkRotation, *linkRoot, error) {
 	var rot linkRotation
 	data, err := os.ReadFile(f.rotation)
 	switch {
@@ -109,7 +109,12 @@ func (f linkCADirFiles) readRotation(root *linkRoot) (linkRotation, *linkRoot, e
 			return rot, nil, fmt.Errorf("the link root rotation %s: %w", f.rotation, err)
 		}
 	}
+	// The state of a switch that is written, whose files can still have their places.
+	switching := rot.NextFingerprint == "" && root != nil && strings.EqualFold(rot.PreviousFingerprint, root.fingerprint)
 	next, err := readLinkRoot(f.nextCert, f.nextKey)
+	if err != nil && switching && noLocalFile(f.nextKey) {
+		next, err = f.nextWithMovedKey(vault, err)
+	}
 	if err != nil {
 		return rot, nil, err
 	}
@@ -119,13 +124,13 @@ func (f linkCADirFiles) readRotation(root *linkRoot) (linkRotation, *linkRoot, e
 		if rot.ActivateAt.IsZero() {
 			return rot, nil, fmt.Errorf("the link root rotation %s names the next root but not when it becomes the root", f.rotation)
 		}
-	case next != nil && rot.NextFingerprint == "" && root != nil && strings.EqualFold(rot.PreviousFingerprint, root.fingerprint):
+	case next != nil && switching:
 		// A switch that wrote its state and stopped before it moved the
 		// files: it is finished now.
 		if f.readOnly {
 			return rot, nil, errUnfinishedSwitch
 		}
-		if err := f.moveNextToRoot(); err != nil {
+		if err := f.moveNextToRoot(next); err != nil {
 			return rot, nil, err
 		}
 		// The caller goes on with the root that the files have now.
@@ -140,6 +145,19 @@ func (f linkCADirFiles) readRotation(root *linkRoot) (linkRotation, *linkRoot, e
 			"keep the files of one ca_dir together", f.nextCert, next.fingerprint, f.rotation, rot.NextFingerprint)
 	}
 	return rot, next, nil
+}
+
+// nextWithMovedKey is the next root of a switch that stopped after it moved the key. The
+// key of the root is its key then; another one gives the error noKey with the reason.
+func (f linkCADirFiles) nextWithMovedKey(vault *crypto.Vault, noKey error) (*linkRoot, error) {
+	next, err := readLinkRoot(f.nextCert, f.key)
+	if err == nil && next != nil {
+		_, err = next.key(vault)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w (a switch to it began, and the key was not found in the place of the root either: %w)", noKey, err)
+	}
+	return next, nil
 }
 
 // writeRotation writes the rotation of ca_dir, or removes the file when
@@ -167,12 +185,13 @@ func (f linkCADirFiles) writeRotation(rot linkRotation) error {
 	return nil
 }
 
-// moveNextToRoot makes the next root the root: its key first, so that a
-// stop half way leaves a key without its certificate, which readLinkRoot
-// reports.
-func (f linkCADirFiles) moveNextToRoot() error {
-	if err := os.Rename(f.nextKey, f.key); err != nil {
-		return fmt.Errorf("moving the next link root key to %s: %w", f.key, err)
+// moveNextToRoot makes the next root the root: its key first. After a stop half
+// way readRotation finds the key in its new place and moves the certificate.
+func (f linkCADirFiles) moveNextToRoot(next *linkRoot) error {
+	if next.keyPath != f.key {
+		if err := os.Rename(f.nextKey, f.key); err != nil {
+			return fmt.Errorf("moving the next link root key to %s: %w", f.key, err)
+		}
 	}
 	if err := os.Rename(f.nextCert, f.cert); err != nil {
 		return fmt.Errorf("moving the next link root to %s: %w", f.cert, err)
@@ -215,7 +234,7 @@ func (f linkCADirFiles) switchToNext(rot *linkRotation, root, next *linkRoot, no
 	if err := f.writeRotation(*rot); err != nil {
 		return err
 	}
-	return f.moveNextToRoot()
+	return f.moveNextToRoot(next)
 }
 
 // LinkRootRotation is what RotateLinkRoot did.
@@ -262,7 +281,7 @@ func RotateLinkRoot(p *config.DeploymentPlan, vault *crypto.Vault, immediately b
 	if root == nil {
 		return res, fmt.Errorf("%s holds no link root to rotate: apply creates the first one", f.dir)
 	}
-	rot, next, err := f.readRotation(root)
+	rot, next, err := f.readRotation(root, vault)
 	if err != nil {
 		return res, err
 	}

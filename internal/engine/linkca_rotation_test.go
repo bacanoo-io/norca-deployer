@@ -361,7 +361,7 @@ func TestLinkRotation_HalfWaySwitch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, next, err := f.readRotation(root); err != nil || next != nil {
+	if _, next, err := f.readRotation(root, nil); err != nil || next != nil {
 		t.Fatalf("next %v, err %v", next, err)
 	}
 	if got := fileFingerprint(t, f.cert); got != prepared.Fingerprint {
