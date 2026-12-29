@@ -620,6 +620,22 @@ func TestStatus_HostnameWithRegion(t *testing.T) {
 	}
 }
 
+// A server that is in Raft and that the others do not see has no name in the answer.
+func TestStatus_ServerWithoutName(t *testing.T) {
+	c, f := newStatusCluster(t, threeServers)
+	health := func(address string) {
+		f.answers[healthPath] = `{"Healthy":false,"Servers":[{"Name":"s1.eu","Address":"10.0.0.1:4647","SerfStatus":"alive","Healthy":true,"Leader":true,"Voter":true},` +
+			`{"Name":"s2.eu","Address":"10.0.0.2:4647","SerfStatus":"alive","Healthy":true,"Voter":true},{"Name":"","Address":"` + address + `","Voter":true}]}`
+	}
+	health("10.0.0.3:4647")
+	sameLines(t, linesOf(c.status(t, c.runner()).Servers)[3:], []string{"ok s1: leader, voter, not sealed", "ok s2: voter, not sealed", "error s3: the other servers do not reach it (none); voter, not sealed"})
+	health("10.0.0.9:4647")
+	sameLines(t, linesOf(c.status(t, c.runner()).Servers)[5:], []string{"error s3: the servers do not know it; not sealed", "warn 10.0.0.9:4647: it is not in the plan; the other servers do not reach it (none); voter"})
+	// The plan does not tell the addresses, so it can be a server of the plan.
+	c.plan.Network.InterfacePrefix = "wg"
+	sameLines(t, linesOf(c.status(t, c.runner()).Servers)[6:], []string{"warn 10.0.0.9:4647: the other servers do not know its name; the other servers do not reach it (none); voter"})
+}
+
 // The addresses of the plan are not those of the cluster when an interface is matched. And an
 // IPv6 address has more than one form.
 func TestStatus_Addresses(t *testing.T) {

@@ -457,13 +457,14 @@ func (s *statusRun) client(n *nodeState) *clientStub {
 }
 
 // isServer says whether a server of the plan is the one that the servers call name, which
-// can have the region at its end. So can a hostname.
+// can have the region at its end. So can a hostname. A server that is in Raft and that the
+// others do not see has no name.
 func (s *statusRun) isServer(n *nodeState, name, address string) bool {
 	if want := n.agentName(); want != "" && (name == want || name == want+"."+s.plan.Metadata.Region) {
 		return true
 	}
 	addr := s.address(n)
-	return n.node.Hostname == "" && addr.IsValid() && addr == ipOf(address)
+	return (n.node.Hostname == "" || name == "") && addr.IsValid() && addr == ipOf(address)
 }
 
 // agentVersion is the version of the agent that runs on a node.
@@ -562,8 +563,12 @@ func (s *statusRun) serverLines() []StatusLine {
 		}
 		h := &c.health.Servers[i]
 		if !slices.ContainsFunc(s.servers, func(n *nodeState) bool { return s.isServer(n, h.Name, h.Address) }) {
-			d := lineDraft{Kind: "server", Name: strings.TrimSuffix(h.Name, "."+s.plan.Metadata.Region)}
-			d.say(LevelWarn, "it is not in the plan")
+			d := lineDraft{Kind: "server", Name: cmp.Or(strings.TrimSuffix(h.Name, "."+s.plan.Metadata.Region), h.Address)}
+			if h.Name == "" && slices.ContainsFunc(s.servers, func(n *nodeState) bool { return !s.address(n).IsValid() }) {
+				d.say(LevelWarn, "the other servers do not know its name")
+			} else {
+				d.say(LevelWarn, "it is not in the plan")
+			}
 			s.sayHealth(&d, h, nil)
 			res = append(res, d.line())
 		}
