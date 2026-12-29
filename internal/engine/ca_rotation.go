@@ -552,8 +552,8 @@ func (f caRotationFiles) settle(rot *caRotation) error {
 	return nil
 }
 
-// retire keeps the old CA in certs/retired/ and puts the key of the next one in its place. As
-// long as the key of the next CA has its first place, the key of the CA is the old one.
+// retire keeps the old CA in certs/retired/ and puts the key of the next one in its place. It
+// writes over no key: a file that is there can be the only one with it.
 func (f caRotationFiles) retire(rot *caRotation) error {
 	if err := f.writeCert(f.retiredName(rot)+".pem", rot.OldPEM); err != nil {
 		return err
@@ -561,7 +561,18 @@ func (f caRotationFiles) retire(rot *caRotation) error {
 	if noLocalFile(f.nextKey) {
 		return nil // it is in its place
 	}
-	if err := f.moveOver(f.key, f.retiredKey(rot)); err != nil {
+	_, err := f.withKey(&pki.CertificateAuthority{CertPEM: rot.NextPEM}, f.key)
+	switch {
+	case err == nil:
+		return nil // it is in its place too, and nextKey is a copy that came back
+	case errors.Is(err, state.ErrNoMasterKey):
+		return fmt.Errorf("nobody can tell whether this is the key of the old CA or of the next one: %w", err)
+	}
+	_, free, err := f.retiredKeys(rot)
+	if err != nil {
+		return err
+	}
+	if err := f.moveOver(f.key, free); err != nil {
 		return err
 	}
 	return f.moveOver(f.nextKey, f.key)
@@ -571,7 +582,24 @@ func (f caRotationFiles) retiredName(rot *caRotation) string {
 	return filepath.Join(f.retired, "norca-ca-"+rot.Old[:16])
 }
 
-func (f caRotationFiles) retiredKey(rot *caRotation) string { return f.retiredName(rot) + "-key.pem" }
+// retiredKeys are the files in certs/retired/ for the key of the old CA, and the first name that
+// is free. There can be more than one: when a backup comes back, a CA can be rotated twice.
+func (f caRotationFiles) retiredKeys(rot *caRotation) (there []string, free string, err error) {
+	entries, err := os.ReadDir(f.retired)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, "", err
+	}
+	for i := 1; ; i++ {
+		free = f.retiredName(rot) + "-key.pem"
+		if i > 1 {
+			free = fmt.Sprintf("%s-%d-key.pem", f.retiredName(rot), i)
+		}
+		if !slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() == filepath.Base(free) }) {
+			return there, free, nil
+		}
+		there = append(there, free)
+	}
+}
 
 func (f caRotationFiles) moveOver(from, to string) error {
 	if noLocalFile(from) {

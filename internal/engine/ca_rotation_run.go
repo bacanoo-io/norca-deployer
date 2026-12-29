@@ -95,7 +95,12 @@ func (r *Runner) protectRotationKeys(files caRotationFiles) error {
 	if rot.Step == caDrop {
 		inUse = rot.NextPEM
 	}
-	return errors.Join(err, protect(files.key, inUse), protect(files.retiredKey(rot), rot.OldPEM))
+	err = errors.Join(err, protect(files.key, inUse))
+	retired, _, readErr := files.retiredKeys(rot)
+	for _, path := range retired {
+		err = errors.Join(err, protect(path, rot.OldPEM))
+	}
+	return errors.Join(err, readErr)
 }
 
 // trustedCAs is the CA file of the nodes.

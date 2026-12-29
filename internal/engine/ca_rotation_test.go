@@ -740,6 +740,91 @@ func TestCARotationFiles_AdvanceSettlesFirst(t *testing.T) {
 	}
 }
 
+// The key of the old CA is only in certs/retired/ once the next one has its place. No run writes
+// another key over it: not when a copy of the next key comes back, and not when the same CA is
+// rotated again after a backup came back.
+func TestCARotationFiles_KeepsRetiredKeys(t *testing.T) {
+	const nextKey = "certs/norca-ca-next-key.pem"
+	t.Run("a copy of the next key", func(t *testing.T) {
+		c := newRotationCase(t, testVault(t), false).at(t, caIssue)
+		key := readFile(t, c.path(nextKey))
+		if err := c.files().advance(c.rot, caDrop); err != nil {
+			t.Fatal(err)
+		}
+		before := readFile(t, caKeyFile(c.plan))
+		writeFiles(t, c.plan.BaseDir(), map[string]string{nextKey: key})
+		if _, err := c.files().read(); err != nil {
+			t.Fatal(err)
+		}
+		c.settled(t, caDrop, false)
+		if readFile(t, caKeyFile(c.plan)) != before {
+			t.Error("the key that is in use was written again")
+		}
+	})
+	t.Run("a copy of the next key, and the old one is lost", func(t *testing.T) {
+		c := newRotationCase(t, nil, false)
+		c.rot.LostKey = true
+		if err := os.Remove(caKeyFile(c.plan)); err != nil {
+			t.Fatal(err)
+		}
+		c.at(t, caDrop)
+		writeFiles(t, c.plan.BaseDir(), map[string]string{nextKey: string(c.next.KeyPEM)})
+		if _, err := c.files().read(); err != nil {
+			t.Fatal(err)
+		}
+		c.settled(t, caDrop, true)
+	})
+	t.Run("the same CA again", func(t *testing.T) {
+		c := newRotationCase(t, nil, false)
+		first := "certs/retired/norca-ca-" + fingerprint(c.old.Certificate)[:16]
+		writeFiles(t, c.plan.BaseDir(), map[string]string{first + "-key.pem": "of another master key", first + "-2-key.pem": "and one more"})
+		c.at(t, caDrop)
+		for name, want := range map[string]string{first + "-key.pem": "of another master key", first + "-2-key.pem": "and one more", first + "-3-key.pem": string(c.old.KeyPEM)} {
+			if got := readFile(t, c.path(name)); strings.TrimSpace(got) != strings.TrimSpace(want) {
+				t.Errorf("%s has %.30q, want %.30q", name, got, want)
+			}
+		}
+		// A master key that comes later protects each of them that has the key of the CA.
+		writeFiles(t, c.plan.BaseDir(), map[string]string{first + "-key.pem": string(c.old.KeyPEM)})
+		c.vault = testVault(t)
+		c.loaded(t)
+		c.privateKeys(t) // finds a plain key
+	})
+	t.Run("a key in its place that nobody can open", func(t *testing.T) {
+		c := newRotationCase(t, testVault(t), false).at(t, caDrop)
+		c.vault = nil
+		writeFiles(t, c.plan.BaseDir(), map[string]string{"certs/norca-ca.pem": ""}) // there is something to repair
+		before := dirTree(t, c.plan.BaseDir())
+		if _, err := c.files().read(); err != nil {
+			t.Fatal(err)
+		}
+		sameTree(t, onlyBelow(before, caKeyFile(c.plan)), onlyBelow(dirTree(t, c.plan.BaseDir()), caKeyFile(c.plan)))
+	})
+	t.Run("without the master key", func(t *testing.T) {
+		c := newRotationCase(t, testVault(t), false).at(t, caIssue)
+		f := c.files()
+		f.disk = &stoppingDisk{f.disk, 1} // the state
+		if err := f.advance(c.rot, caDrop); !errors.Is(err, errStopped) {
+			t.Fatalf("got %v", err)
+		}
+		if err := f.disk.(*stoppingDisk).caDisk.write(c.files().retiredName(c.rot)+".pem", c.old.CertPEM, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		before := dirTree(t, c.plan.BaseDir())
+		vault := c.vault
+		c.vault = nil
+		if _, err := c.files().read(); !errors.Is(err, state.ErrNoMasterKey) || !strings.Contains(err.Error(), "norca-ca-key.pem") {
+			t.Errorf("got %v", err)
+		}
+		sameTree(t, before, dirTree(t, c.plan.BaseDir()))
+		c.vault = vault
+		if _, err := c.files().read(); err != nil {
+			t.Fatal(err)
+		}
+		c.settled(t, caDrop, false)
+	})
+}
+
 // Only the old key can be lost. Without the next one no step can be done.
 func TestCASet_LostKeyIsTheOldOne(t *testing.T) {
 	c := newRotationCase(t, nil, false)
