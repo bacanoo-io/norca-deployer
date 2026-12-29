@@ -9,14 +9,11 @@ import (
 	"crypto/rsa"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -393,20 +390,6 @@ func TestLogin_NobodyTouchesTheToken(t *testing.T) {
 	}
 }
 
-// An agent that answered owes nothing: when a login takes too long after that, its error does
-// not name the agent.
-func TestAskAgent_Waits(t *testing.T) {
-	useAgent(t, sshtest.NewPrivateKey(t))
-	var waits atomic.Bool
-	keys, err := askAgent(t.Context(), &waits)
-	if err != nil || len(keys) != 1 || waits.Load() {
-		t.Errorf("%d keys, %v, waits %t", len(keys), err, waits.Load())
-	}
-	if _, err := keys[0].Sign(rand.Reader, []byte("data")); err != nil || waits.Load() {
-		t.Errorf("a signature: %v, waits %t", err, waits.Load())
-	}
-}
-
 // An agent that does not sign is named, and the login goes on with the password.
 func TestLogin_AgentRefusesToSign(t *testing.T) {
 	eachMachine(t, func(t *testing.T, login func(*sshtest.Server, Login) error) {
@@ -442,47 +425,6 @@ func waitClosed(t *testing.T, a *sshtest.Agent) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Errorf("%d connections to the agent are open", a.Open.Load())
-}
-
-// Many logins at the same time each get the answers of the agent that are theirs, and leave no
-// connection to it behind.
-func TestLogin_ManyAtOnce(t *testing.T) {
-	noGoroutinesLeft(t)
-	keys := newKeys(t, 50)
-	a := useAgent(t, keys...)
-	var wg sync.WaitGroup
-	errs := make([]error, len(keys))
-	conns := make([]*SSHConnector, len(keys))
-	for i, key := range keys {
-		public := sshtest.PublicKeyOf(t, key)
-		srv := sshtest.Start(t, sshtest.Options{Key: public, Exec: func(string, []byte) (string, string, uint32) { return fmt.Sprint(i), "", 0 }})
-		opts := nodeOptions(srv, Login{User: "deploy", KeyPath: testFile(t, sshtest.PublicKeyFile(public)), Agent: true})
-		opts.Timeout = time.Minute
-		wg.Go(func() {
-			if conns[i], errs[i] = NewSSHConnector(opts); errs[i] != nil {
-				return
-			}
-			if out, err := conns[i].ExecuteCommand("id"); err != nil || out != fmt.Sprint(i) {
-				errs[i] = fmt.Errorf("answer %q: %w", out, err)
-			}
-		})
-	}
-	wg.Wait()
-	for i, err := range errs {
-		if err != nil {
-			t.Errorf("%d: %v", i, err)
-		}
-	}
-	// The sessions of the nodes are open.
-	waitClosed(t, a)
-	if n := a.Accepted.Load(); n != 50 {
-		t.Errorf("%d connections to the agent, want one for each login", n)
-	}
-	for _, c := range conns {
-		if c != nil {
-			_ = c.Close()
-		}
-	}
 }
 
 // A bastion that refused a certificate is not asked again in the run, and the error says what

@@ -30,8 +30,8 @@ func (c *credentials) certificate(inAgent []*agentKey) (*ssh.Certificate, ssh.Si
 		key = nil
 
 		for _, k := range inAgent {
-			if sameKey(k.public(), cert.Key) {
-				key = k.agentSigner
+			if sameKey(k.key, cert.Key) {
+				key = &k.agentSigner
 
 				break
 			}

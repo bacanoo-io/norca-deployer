@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,14 +26,24 @@ type Agent struct {
 	// Addr is its address, as SSH_AUTH_SOCK has it: a named pipe on Windows, and a Unix
 	// socket elsewhere.
 	Addr string
-	// Accepted counts the connections, and Open those that are open now.
-	Accepted, Open atomic.Int32
+	// Accepted counts the connections, Open those that are open now, and Most is how many
+	// were open at the same time.
+	Accepted, Open, Most atomic.Int32
 
 	keys agent.ExtendedAgent
 	// touch is closed when the agent signs again, and nil when it does not wait.
 	touch atomic.Pointer[chan struct{}]
-	// refuses says that the agent signs nothing.
-	refuses atomic.Bool
+	// refused are the keys that the agent does not sign with, and refuses says that they are
+	// all.
+	refused []ssh.PublicKey
+	refuses bool
+	// unknown says that the agent also has a key of a type that nobody knows.
+	unknown bool
+	// hangsUp is not nil when the agent closes each connection without an answer, and it runs
+	// before that.
+	hangsUp func()
+	// delay is how long the agent takes for an answer.
+	delay time.Duration
 }
 
 // StartAgent starts an agent with a random address, which ends with the test. It has the
@@ -40,14 +51,43 @@ type Agent struct {
 func StartAgent(t testing.TB, privateKeys ...string) *Agent {
 	t.Helper()
 
+	ln, addr := listenAgent(t)
+
+	return startAgent(t, ln, addr, privateKeys)
+}
+
+// StartSocketAgent is StartAgent with a Unix socket on Windows too.
+func StartSocketAgent(t testing.TB, privateKeys ...string) *Agent {
+	t.Helper()
+
+	ln, addr := ListenSocket(t)
+
+	return startAgent(t, ln, addr, privateKeys)
+}
+
+func startAgent(t testing.TB, ln net.Listener, addr string, privateKeys []string) *Agent {
+	t.Helper()
+
 	a := newAgent(t)
 	for _, key := range privateKeys {
 		a.Add(t, key, nil)
 	}
 
-	a.Addr = a.serve(t, func(c net.Conn) { _ = agent.ServeAgent(waitingAgent{a.keys, a}, c) })
+	a.Addr = addr
+	a.serve(t, ln, a.answer)
 
 	return a
+}
+
+// answer answers the questions of a connection.
+func (a *Agent) answer(c net.Conn) {
+	if a.hangsUp != nil {
+		a.hangsUp()
+
+		return
+	}
+
+	_ = agent.ServeAgent(testAgent{a.keys, a}, c)
 }
 
 // StartSilentAgent starts an agent that accepts connections and never answers.
@@ -55,7 +95,9 @@ func StartSilentAgent(t testing.TB) *Agent {
 	t.Helper()
 
 	a := newAgent(t)
-	a.Addr = a.serve(t, func(c net.Conn) { _, _ = io.Copy(io.Discard, c) })
+	ln, addr := listenAgent(t)
+	a.Addr = addr
+	a.serve(t, ln, func(c net.Conn) { _, _ = io.Copy(io.Discard, c) })
 
 	return a
 }
@@ -81,22 +123,49 @@ func (a *Agent) WaitForTouch(t testing.TB) {
 	t.Cleanup(func() { close(touch) })
 }
 
-// RefuseToSign makes the agent refuse each signature, as when a touch does not come.
-func (a *Agent) RefuseToSign() { a.refuses.Store(true) }
+// RefuseToSign makes the agent refuse each signature with these keys, as when a touch does not
+// come or a token is not there. Without a key it refuses all. Call it before the first question.
+func (a *Agent) RefuseToSign(keys ...ssh.PublicKey) { a.refused, a.refuses = keys, len(keys) == 0 }
 
-// waitingAgent has the keys of an agent, and does what WaitForTouch and RefuseToSign say.
-type waitingAgent struct {
+// AddUnknown adds a key of a type that nobody knows. Call it before the first question.
+func (a *Agent) AddUnknown() { a.unknown = true }
+
+// Delay makes the agent take some time for each answer. Call it before the first question.
+func (a *Agent) Delay(d time.Duration) { a.delay = d }
+
+// HangUp makes the agent close each connection without an answer, and run before ahead of that.
+// Call it before the first question.
+func (a *Agent) HangUp(before func()) { a.hangsUp = before }
+
+// testAgent has the keys of an agent, and does what the methods of Agent say.
+type testAgent struct {
 	agent.ExtendedAgent
 
 	of *Agent
 }
 
-func (w waitingAgent) SignWithFlags(key ssh.PublicKey, data []byte, flags agent.SignatureFlags) (*ssh.Signature, error) {
+func (w testAgent) List() ([]*agent.Key, error) {
+	time.Sleep(w.of.delay)
+
+	keys, err := w.ExtendedAgent.List()
+	if w.of.unknown {
+		const format = "key-of-tomorrow@example.com"
+
+		blob := ssh.Marshal(struct{ Format, Rest string }{format, "a key"})
+		keys = slices.Insert(keys, 0, &agent.Key{Format: format, Blob: blob, Comment: "unknown"})
+	}
+
+	return keys, err
+}
+
+func (w testAgent) SignWithFlags(key ssh.PublicKey, data []byte, flags agent.SignatureFlags) (*ssh.Signature, error) {
+	time.Sleep(w.of.delay)
+
 	if touch := w.of.touch.Load(); touch != nil {
 		<-*touch
 	}
 
-	if w.of.refuses.Load() {
+	if w.of.refuses || slices.ContainsFunc(w.of.refused, func(k ssh.PublicKey) bool { return sameKey(k, key) }) {
 		return nil, errors.New("no touch")
 	}
 
@@ -127,10 +196,8 @@ func (a *Agent) Lock(t testing.TB) {
 }
 
 // serve answers each connection with answer, until the test ends.
-func (a *Agent) serve(t testing.TB, answer func(net.Conn)) (addr string) {
+func (a *Agent) serve(t testing.TB, ln net.Listener, answer func(net.Conn)) {
 	t.Helper()
-
-	ln, addr := listenAgent(t)
 
 	var (
 		mu    sync.Mutex
@@ -169,7 +236,7 @@ func (a *Agent) serve(t testing.TB, answer func(net.Conn)) (addr string) {
 			}
 
 			a.Accepted.Add(1)
-			a.Open.Add(1)
+			a.Most.Store(max(a.Most.Load(), a.Open.Add(1)))
 
 			go func() {
 				defer a.Open.Add(-1)
@@ -179,8 +246,6 @@ func (a *Agent) serve(t testing.TB, answer func(net.Conn)) (addr string) {
 			}()
 		}
 	}()
-
-	return addr
 }
 
 // NewCertificate makes a certificate of a CA for a key: for the login of a user, from an hour
@@ -231,6 +296,41 @@ func PublicKeyFile(key ssh.PublicKey) string {
 func ListenSocket(t testing.TB) (ln net.Listener, addr string) {
 	t.Helper()
 
+	addr = newSocketPath(t)
+
+	ln, err := net.Listen("unix", addr) //nolint:noctx // a socket of a test, which its end closes
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return ln, addr
+}
+
+// FullSocket is a Unix socket where somebody listens and takes no connection, and whose queue
+// is full. It ends with the test.
+func FullSocket(t testing.TB) (addr string) {
+	t.Helper()
+
+	addr = newSocketPath(t)
+	listenWithoutAccept(t, addr)
+
+	for range 100 {
+		c, err := net.DialTimeout("unix", addr, time.Second) //nolint:noctx // the end of the test closes it
+		if err != nil {
+			return addr
+		}
+
+		t.Cleanup(func() { _ = c.Close() })
+	}
+
+	t.Fatal("the queue of the socket takes 100 connections")
+
+	return ""
+}
+
+func newSocketPath(t testing.TB) string {
+	t.Helper()
+
 	// A path in t.TempDir can be too long for a socket.
 	dir, err := os.MkdirTemp("", "agent")
 	if err != nil {
@@ -239,12 +339,5 @@ func ListenSocket(t testing.TB) (ln net.Listener, addr string) {
 
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 
-	addr = filepath.Join(dir, "s")
-
-	ln, err = net.Listen("unix", addr) //nolint:noctx // a socket of a test, which its end closes
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return ln, addr
+	return filepath.Join(dir, "s")
 }

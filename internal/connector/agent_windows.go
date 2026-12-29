@@ -9,11 +9,19 @@ import (
 	"net"
 	"os"
 	"strings"
+	"syscall"
 
 	"github.com/Microsoft/go-winio"
 )
 
 const pipePrefix = `\\.\pipe\`
+
+// The errors of a Unix socket whose queue is full (WSAENOBUFS), and of one that refuses
+// (WSAECONNREFUSED). A pipe has no such error, as DialPipeContext waits for it.
+const (
+	errnoFull    = syscall.Errno(10055)
+	errnoRefused = syscall.Errno(10061)
+)
 
 // agentPipe is the pipe of the agent of OpenSSH for Windows.
 var agentPipe = pipePrefix + "openssh-ssh-agent"

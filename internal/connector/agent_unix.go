@@ -10,6 +10,14 @@ import (
 	"errors"
 	"net"
 	"os"
+	"syscall"
+)
+
+// The errors of a socket whose queue is full, and of one that refuses. On macOS both are the
+// second one.
+const (
+	errnoFull    = syscall.EAGAIN
+	errnoRefused = syscall.ECONNREFUSED
 )
 
 // dialAgent connects to the SSH agent of this machine.

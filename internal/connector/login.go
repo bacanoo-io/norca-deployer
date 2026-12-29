@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -48,13 +47,10 @@ func (l Login) Check(ctx context.Context, now time.Time) (warnings []string, err
 		return nil, err
 	}
 
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
 	var inAgent []*agentKey
 
 	if l.Agent {
-		inAgent, err = c.agentKeys(ctx, new(atomic.Bool))
+		inAgent, err = c.agentKeys(&agentLine{ctx: ctx})
 		if errors.Is(err, errNoAgentKey) && (c.key != nil || l.Password != "") {
 			err = nil // the login works without the agent
 		}
@@ -174,8 +170,8 @@ func (c *credentials) readKeyFile() error {
 type attempt struct {
 	*credentials
 
-	// waits says that the agent has a question without an answer.
-	waits atomic.Bool
+	// line asks the agent, and ends with the login.
+	line *agentLine
 
 	// The library asks for the signers in a goroutine that can be behind when the login ends.
 	mu           sync.Mutex
@@ -195,12 +191,11 @@ type offeredCertificate struct {
 func (c *credentials) attempt() *attempt { return &attempt{credentials: c} }
 
 // methods are the SSH authentications. The library tries each method only once, and
-// certificates and keys are all the method "publickey", so one callback has all of them. The
-// connection to the agent ends with ctx.
-func (a *attempt) methods(ctx context.Context) []ssh.AuthMethod {
+// certificates and keys are all the method "publickey", so one callback has all of them.
+func (a *attempt) methods() []ssh.AuthMethod {
 	var out []ssh.AuthMethod
 	if a.key != nil || a.Agent {
-		out = append(out, ssh.PublicKeysCallback(func() ([]ssh.Signer, error) { return a.signers(ctx) }))
+		out = append(out, ssh.PublicKeysCallback(a.signers))
 	}
 
 	if a.Password != "" {
@@ -212,7 +207,7 @@ func (a *attempt) methods(ctx context.Context) []ssh.AuthMethod {
 
 // signers are the certificate, the private key and the keys of the agent. One that is not
 // there does not stop the login while there is another.
-func (a *attempt) signers(ctx context.Context) ([]ssh.Signer, error) {
+func (a *attempt) signers() ([]ssh.Signer, error) {
 	var (
 		signers      []ssh.Signer
 		faults       []error
@@ -222,7 +217,7 @@ func (a *attempt) signers(ctx context.Context) ([]ssh.Signer, error) {
 
 	if a.Agent {
 		var err error
-		if inAgent, err = a.agentKeys(ctx, &a.waits); err != nil {
+		if inAgent, err = a.agentKeys(a.line); err != nil {
 			faults = append(faults, err)
 		}
 	}
@@ -274,6 +269,20 @@ func joinFaults(faults []error) error {
 	}
 
 	return out
+}
+
+// waited adds to the error of a login that took too long what it waited for at the agent.
+func (a *attempt) waited(err error) error {
+	wait := a.line.waitsFor()
+
+	switch {
+	case wait == nil:
+		return err
+	case errors.Is(wait, errAgentWaits):
+		return fmt.Errorf("%w (a key on a token waits for a touch): %w", wait, err)
+	default:
+		return fmt.Errorf("%w: %w", wait, err)
+	}
 }
 
 // explain adds to the error of a login what on this side can be its cause.
@@ -341,12 +350,12 @@ func sameKey(a, b ssh.PublicKey) bool { return bytes.Equal(a.Marshal(), b.Marsha
 // selects tells whether a key of the agent is one to use: each of them without a selection,
 // and otherwise the selected key, and the certificates for it.
 func (c *credentials) selects(k *agentKey) bool {
-	return c.selected == nil || sameKey(k.public(), c.selected) || k.cert != nil && sameKey(k.cert.Key, c.selected)
+	return c.selected == nil || sameKey(k.key, c.selected) || k.cert != nil && sameKey(k.cert.Key, c.selected)
 }
 
-// agentKeys asks the agent for the keys to use. The connection to it ends with ctx.
-func (c *credentials) agentKeys(ctx context.Context, waits *atomic.Bool) ([]*agentKey, error) {
-	all, err := askAgent(ctx, waits)
+// agentKeys asks the agent for the keys to use.
+func (c *credentials) agentKeys(line *agentLine) ([]*agentKey, error) {
+	all, err := line.keys()
 	if err != nil {
 		return nil, err
 	}
