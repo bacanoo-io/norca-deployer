@@ -59,7 +59,7 @@ network {
 }
 
 security {
-  tls_enabled            = true            # mTLS with an internal CA (certs/norca-ca.pem).
+  tls_enabled            = true            # TLS for HTTP and RPC (mutual TLS for RPC) with an internal CA (certs/norca-ca.pem).
   verify_server_hostname = true            # Check the role names on RPC connections.
   verify_https_client    = false           # true: require client certificates on the HTTP API.
   gossip_encryption_key  = "AUTO_GENERATE" # Generated once into .norca-deployer/gossip.key.
