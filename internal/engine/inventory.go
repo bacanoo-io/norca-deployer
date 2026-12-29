@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -374,15 +375,41 @@ func (r *Runner) saveInstalled() error {
 	return nil
 }
 
-// recordAddresses keeps the addresses that the run found on its nodes, before the first change:
-// the other nodes get firewall rules for them, also when the run then fails at the node itself.
+// recordAddresses keeps the addresses that an apply of the whole plan found on its nodes, before
+// the first change: the other nodes get firewall rules for them, also when the run then fails at
+// the node itself. A node with another address than before gets a mark (addressesKnown).
 func (r *Runner) recordAddresses(ts []*target) error {
 	r.installedMu.Lock()
 	defer r.installedMu.Unlock()
 	changed := false
+	for _, key := range r.movedNodes(ts) {
+		if e := r.installed.Nodes[key]; !e.Moved {
+			e.Moved, changed = true, true
+		}
+	}
 	for _, t := range ts {
 		if t.err == nil && t.conn != nil && r.keepAddresses(t) {
 			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return r.saveInstalled()
+}
+
+// addressesKnown is the end of an apply that came to its clients: a node with another address than
+// before is no longer marked in the list when all other nodes have the new one, or when the run
+// told the user of it.
+func (r *Runner) addressesKnown(all []*target, told []string) error {
+	ts := slices.Concat(all, r.leftOutTargets(all))
+	r.installedMu.Lock()
+	defer r.installedMu.Unlock()
+	changed := false
+	for key, e := range r.installed.Nodes {
+		misses := func(t *target) bool { return !t.settled && config.NodeKey(t.node) != key }
+		if e.Moved && (slices.Contains(told, key) || !slices.ContainsFunc(ts, misses)) {
+			e.Moved, changed = false, true
 		}
 	}
 	if !changed {
@@ -415,6 +442,7 @@ func (r *Runner) recordInstalled(ts []*target, role string) error {
 	changed := false
 	for _, t := range ts {
 		if t.settled && t.conn != nil {
+			moved := len(r.movedNodes([]*target{t})) > 0
 			r.installed.Record(t.node, role, r.plan.Release.Version, t.facts)
 			// A later run that leaves this node out needs its addresses. One that this apply
 			// did not look for goes: it can be another one when a plan needs it again. While
@@ -428,6 +456,7 @@ func (r *Runner) recordInstalled(ts []*target, role string) error {
 			if !r.allocMigrateUnreached[key] {
 				e.ClusterAddress = r.allocMigrateAddrs[key]
 			}
+			e.Moved = e.Moved || moved // until addressesKnown
 			changed = true
 		}
 	}

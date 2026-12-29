@@ -313,7 +313,7 @@ At its end the run names what is left:
 [SUCCESS] The selected nodes are deployed: norca-worker-02
 ```
 
-If the run added a node or gave it a new address, the others do not know that yet. They keep the old firewall rules, and for a server also the old server list and the old line in `/etc/hosts`. The run names these nodes at its end. New machines of the [node scaling operator](node-scaling-machines.md) start with the old release until the next `apply` without `--limit`.
+If the run added a node or gave it a new address, the others do not know that yet. They keep the old firewall rules, and for a server also the old server list and the old line in `/etc/hosts`. The run names these nodes at its end. If an earlier `apply` stopped before all nodes had the new address of a node, the next limited `apply` of that node says that others can still have the old one. New machines of the [node scaling operator](node-scaling-machines.md) start with the old release until the next `apply` without `--limit`.
 
 If a node is no VM host in the plan any more, the removal of its migration setup can wait for the end of a migration (see [libvirt](libvirt.md)). A limited `apply` does not know whether this removal of a client that you did not select is done. So the selected nodes keep their firewall rules for it, and the run says so at its end.
 

@@ -435,6 +435,29 @@ func (r *Runner) movedNodes(ts []*target) []string {
 	return names
 }
 
+// othersNews are the nodes of a limited run that the nodes which it leaves out do not know as they
+// are now.
+type othersNews struct {
+	added  []string // no apply had installed them
+	moved  []string // the run found another address
+	unsure []string // an earlier apply found another address, and it did not come to all nodes
+}
+
+func (r *Runner) newToOthers(ts []*target) othersNews {
+	news := othersNews{added: r.notInstalled(ts)}
+	for _, t := range ts {
+		if r.recorded(t.node).Moved {
+			news.unsure = append(news.unsure, config.NodeKey(t.node))
+		}
+	}
+	for _, key := range r.movedNodes(ts) {
+		if !slices.Contains(news.unsure, key) {
+			news.moved = append(news.moved, key)
+		}
+	}
+	return news
+}
+
 // takingPart are the nodes that the run is about.
 func takingPart(ts []*target) []*target {
 	return slices.DeleteFunc(slices.Clone(ts), func(t *target) bool { return t.leftOut })
@@ -836,9 +859,9 @@ func fewNames(names []string) string {
 	return strings.Join(names, ", ")
 }
 
-// endLimited says what a limited run did not do. added are the nodes that no apply had installed
-// before.
-func (r *Runner) endLimited(all []*target, added, moved []string) {
+// endLimited says what a limited run did not do. told are the nodes of which it said that others
+// can have an old address.
+func (r *Runner) endLimited(all []*target, news othersNews) (told []string) {
 	var out []string
 	for _, t := range r.leftOutTargets(all) {
 		out = append(out, config.NodeKey(t.node))
@@ -850,14 +873,14 @@ func (r *Runner) endLimited(all []*target, added, moved []string) {
 	if silent := silentServers(all); len(silent) > 0 {
 		r.printf("    Without an answer: %s. The cluster can lose fewer servers until that is repaired.\n", fewNames(silent))
 	}
-	for _, news := range []struct {
+	for _, line := range []struct {
 		text string
 		keys []string
-	}{{"do not know %s yet", added}, {"still have the old address of %s", moved}} {
+	}{{"do not know %s yet", news.added}, {"still have the old address of %s", news.moved}, {"can still have the old address of %s", news.unsure}} {
 		var names []string
 		where := "in their firewall rules"
 		for _, t := range all {
-			if key := config.NodeKey(t.node); t.settled && slices.Contains(news.keys, key) {
+			if key := config.NodeKey(t.node); t.settled && slices.Contains(line.keys, key) {
 				names = append(names, key)
 				if t.isMaster {
 					where = "in their server lists (retry_join), in /etc/hosts and in their firewall rules"
@@ -865,7 +888,8 @@ func (r *Runner) endLimited(all []*target, added, moved []string) {
 			}
 		}
 		if len(names) > 0 && len(out) > 0 {
-			r.printf("    The nodes that were left out "+news.text+", for example %s.\n", fewNames(names), where)
+			told = append(told, names...)
+			r.printf("    The nodes that were left out "+line.text+", for example %s.\n", fewNames(names), where)
 		}
 	}
 	if leaving := slices.Sorted(maps.Keys(r.libvirtLeaving)); len(leaving) > 0 {
@@ -886,6 +910,7 @@ func (r *Runner) endLimited(all []*target, added, moved []string) {
 		r.printf("    New machines of the node scaling start with the release of the last apply without --limit until the next one.\n")
 	}
 	r.printf("    Run `norca-deployer plan` to see what is left, and apply without --limit to do it.\n")
+	return told
 }
 
 // newerRelease says whether release a is newer than b, by the rules of semantic versions. ok is

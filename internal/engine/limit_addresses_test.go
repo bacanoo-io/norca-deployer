@@ -4,7 +4,9 @@
 package engine
 
 import (
+	"cmp"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -149,6 +151,11 @@ func TestRecordAddresses_NodeNotSettled(t *testing.T) {
 	}{
 		{name: "a full run", set: moved,
 			want: func(e *state.InstalledNode) { e.ClusterAddress, e.MigrationAddress = "10.0.0.77", "10.2.0.77" }},
+		// The peers have rules for the address of the plan, but the agent of the node has the old one.
+		{name: "a node that does not answer, with another address in the plan", set: func(c *readCluster) {
+			c.hosts[c2] = nil
+			c.plan.Inventory.Clients[1].Libvirt = &config.NodeLibvirt{MigrationAddress: "10.2.0.88"}
+		}, want: func(*state.InstalledNode) {}},
 		// It gave the address to no other node, so the next run has to say that it is new.
 		{name: "a run about this node", limit: []string{"c2"}, set: moved, want: func(*state.InstalledNode) {}},
 		{name: "a node that was never installed", set: moved, added: true,
@@ -159,7 +166,9 @@ func TestRecordAddresses_NodeNotSettled(t *testing.T) {
 			answerFirst(c.hosts["10.0.0.1"], func(cmd string) (string, error, bool) {
 				return "", errors.New("exit status 1"), strings.Contains(cmd, "systemctl restart norca |")
 			})
-		}, want: func(e *state.InstalledNode) { e.ClusterAddress, e.MigrationAddress = "10.0.0.77", "10.2.0.77" }},
+		}, want: func(e *state.InstalledNode) {
+			e.ClusterAddress, e.MigrationAddress, e.Moved = "10.0.0.77", "10.2.0.77", true
+		}},
 		{name: "a node that does not answer", set: func(c *readCluster) {
 			c.hosts[c2] = nil
 		}, want: func(*state.InstalledNode) {}},
@@ -203,6 +212,128 @@ func TestRecordAddresses_NodeNotSettled(t *testing.T) {
 	}
 }
 
+// readsAs gives an interface of a host another address.
+func readsAs(h *previewHost, dev, addr string) {
+	answerFirst(h, func(cmd string) (string, error, bool) {
+		vm := strings.Contains(cmd, "eth1")
+		return "2: " + dev + "    inet " + addr + "/24 brd 10.255.255.255 scope global " + dev + "\\\n", nil,
+			strings.HasPrefix(cmd, "ip -4 -o addr show") && vm == (dev == "eth1")
+	})
+}
+
+// A full apply that stops can leave a node with the old address of another one. The list then has
+// the new address already, and the next run about that node says so all the same.
+func TestApplyLimit_AddressAfterStoppedApply(t *testing.T) {
+	const says = "The nodes that were left out can still have the old address of %s, for example in their firewall rules.\n"
+	inPlan := func(c *readCluster) { c.plan.Inventory.Clients[1].ClusterAddress = "10.1.0.5" }
+	onNode := func(c *readCluster) { readsAs(c.hosts["10.0.0.5"], "eth0", "10.0.0.77") }
+	for _, tt := range []struct {
+		name  string
+		moves func(c *readCluster)
+		fails string // the host whose agent does not start in the full apply
+		want  bool
+		node  string // the one with the new address, or c2
+	}{
+		{name: "it stopped at a server", moves: onNode, fails: "10.0.0.1", want: true},
+		{name: "it failed at the other client", moves: onNode, fails: "10.0.0.4", want: true},
+		{name: "it failed at the other client, and the plan has the address", moves: inPlan, fails: "10.0.0.4", want: true},
+		{name: "it failed at the other client after the node was done", moves: func(c *readCluster) {
+			readsAs(c.hosts["10.0.0.4"], "eth0", "10.0.0.77")
+		}, fails: "10.0.0.5", want: true, node: "c1"},
+		{name: "it failed at the node itself, and all others were done", moves: onNode, fails: "10.0.0.5"},
+		{name: "it ended well", moves: onNode},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, f := appliedThreeServers(t, threeServersPlan)
+			f.applies = true
+			tt.moves(c)
+			fails := tt.fails != ""
+			if fails {
+				c.hosts[tt.fails].remove(agentConfig)
+				answerFirst(c.hosts[tt.fails], func(cmd string) (string, error, bool) {
+					return "", errors.New("exit status 1"), fails && strings.Contains(cmd, "systemctl restart norca |")
+				})
+			}
+			if run := c.limitedApply(t, nil); (run.err != nil) != fails {
+				t.Fatalf("the full apply: %v\n%s", run.err, run.out)
+			}
+			fails = false
+			// A run about other nodes says nothing of it, and the one about the node still does.
+			if run := c.limitedApply(t, nil, "role=master"); run.err != nil || strings.Contains(run.out, "old address") {
+				t.Fatalf("the apply of the servers: %v\n%s", run.err, run.out)
+			}
+			node := cmp.Or(tt.node, "c2")
+			says := fmt.Sprintf(says, node)
+			told := func(when string, want bool) {
+				t.Helper()
+				run := c.limitedApply(t, nil, node)
+				if run.err != nil {
+					t.Fatalf("%s: %v\n%s", when, run.err, run.out)
+				}
+				if got := strings.Count(run.out, "The nodes that were left out "); got != map[bool]int{true: 1}[want] || strings.Contains(run.out, says) != want {
+					t.Errorf("%s: want the line: %t\n%s", when, want, run.out)
+				}
+			}
+			told("the next run", tt.want)
+			told("the one after it", false)
+		})
+	}
+}
+
+// A limited run that stops at a server does not come to its end, where it says what the others do
+// not know. The next one says it.
+func TestApplyLimit_AddressAfterStoppedLimitedApply(t *testing.T) {
+	c, f := appliedThreeServers(t, threeServersPlan)
+	f.applies = true
+	c.plan.Inventory.Masters[0].ClusterAddress = "10.1.0.1"
+	c.hosts["10.0.0.2"].remove(agentConfig)
+	fails := true
+	answerFirst(c.hosts["10.0.0.2"], func(cmd string) (string, error, bool) {
+		return "", errors.New("exit status 1"), fails && strings.Contains(cmd, "systemctl restart norca |")
+	})
+	for i, want := range []bool{false, true, false} {
+		run := c.limitedApply(t, nil, "s1", "s2")
+		if fails = false; (run.err != nil) != (i == 0) {
+			t.Fatalf("apply %d: %v\n%s", i+1, run.err, run.out)
+		}
+		if strings.Contains(run.out, "The nodes that were left out can still have the old address of s1, for example in their server lists") != want ||
+			strings.Contains(run.out, "still have the old address") != want {
+			t.Errorf("apply %d: want the line: %t\n%s", i+1, want, run.out)
+		}
+	}
+}
+
+// A full apply that comes to all nodes ends the doubt of the one before.
+func TestApplyLimit_AddressAfterRepairedApply(t *testing.T) {
+	c, f := appliedThreeServers(t, threeServersPlan)
+	f.applies = true
+	readsAs(c.hosts["10.0.0.5"], "eth0", "10.0.0.77")
+	c.hosts["10.0.0.4"].remove(agentConfig)
+	fails := true
+	answerFirst(c.hosts["10.0.0.4"], func(cmd string) (string, error, bool) {
+		return "", errors.New("exit status 1"), fails && strings.Contains(cmd, "systemctl restart norca |")
+	})
+	moved := func() (keys []string) {
+		c.changeList(t, func(nodes map[string]*state.InstalledNode) {
+			for key, e := range nodes {
+				if e.Moved {
+					keys = append(keys, key)
+				}
+			}
+		})
+		return keys
+	}
+	for _, want := range [][]string{{"c2"}, nil} {
+		if run := c.limitedApply(t, nil); (run.err != nil) != fails {
+			t.Fatalf("the full apply: %v\n%s", run.err, run.out)
+		}
+		if got := moved(); !slices.Equal(got, want) {
+			t.Errorf("after an apply that fails (%t) the list has %q, want %q", fails, got, want)
+		}
+		fails = false
+	}
+}
+
 // The end of a limited run names the nodes that the others know by an old address, or not at all,
 // and says where. The others are not changed.
 func TestApplyLimit_NewToOthers(t *testing.T) {
@@ -211,14 +342,6 @@ func TestApplyLimit_NewToOthers(t *testing.T) {
 		server   = ", for example in their server lists (retry_join), in /etc/hosts and in their firewall rules."
 		old      = "The nodes that were left out still have the old address of "
 	)
-	// readsAs gives an interface of a host another address.
-	readsAs := func(h *previewHost, dev, addr string) {
-		answerFirst(h, func(cmd string) (string, error, bool) {
-			vm := strings.Contains(cmd, "eth1")
-			return "2: " + dev + "    inet " + addr + "/24 brd 10.255.255.255 scope global " + dev + "\\\n", nil,
-				strings.HasPrefix(cmd, "ip -4 -o addr show") && vm == (dev == "eth1")
-		})
-	}
 	node := func(c *readCluster, name string) *config.NodeConfig {
 		for _, n := range planNodes(c.plan) {
 			if config.NodeKey(n.NodeConfig) == name {

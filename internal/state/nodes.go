@@ -33,6 +33,9 @@ type InstalledNode struct {
 	// list of an older deployer, and when no apply looked for them.
 	ClusterAddress   string `json:"cluster_address,omitempty"`
 	MigrationAddress string `json:"migration_address,omitempty"`
+	// Moved: an apply found another address of the node than the one before, and stopped before all
+	// other nodes had it. So some of them can still have the old one, and no run has said so.
+	Moved bool `json:"moved,omitempty"`
 }
 
 // The states of an installed node.

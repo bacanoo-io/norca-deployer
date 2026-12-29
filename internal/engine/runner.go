@@ -362,9 +362,9 @@ func (r *Runner) Apply(ctx context.Context) error {
 	// A limited run changes only the nodes of its selection. It has the other servers too, to
 	// decide about the cluster. It gives no other node the addresses that it found, so they
 	// come into the list with the nodes that are done.
-	var added, moved []string
+	var news othersNews
 	if r.Selection != nil {
-		added, moved = r.notInstalled(takingPart(all)), r.movedNodes(takingPart(all))
+		news = r.newToOthers(takingPart(all))
 	} else if err := r.recordAddresses(all); err != nil {
 		return err
 	}
@@ -409,8 +409,14 @@ func (r *Runner) Apply(ctx context.Context) error {
 	}
 	r.warnLibvirtVersions(all)
 
+	var told []string
 	if r.Selection != nil {
-		r.endLimited(all, added, moved)
+		told = r.endLimited(all, news)
+	}
+	if err := r.addressesKnown(all, told); err != nil {
+		return withClientFailure(err, clientErr)
+	}
+	if r.Selection != nil {
 		if err := r.interruptedAtEnd(ctx, clientErr); err != nil {
 			return err
 		}
