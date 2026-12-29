@@ -68,6 +68,10 @@ type Runner struct {
 	// gives the nodes, nil also when the plan uses another CA (loadRotatingCA).
 	rotation *caRotation
 	caSet    *caSet
+	// caUnlock gives back the lock of the CA that an apply shares until its end (holdCA).
+	caUnlock func()
+	// caDisk are the changes of a rotation on the disk, nil for the real ones (replaced in tests).
+	caDisk caDisk
 	// certsCheckedAt is when checkCAKey looked at the certificates because
 	// the CA has no key. Zero with the key. Read-only while the nodes are
 	// prepared in parallel.
@@ -337,6 +341,10 @@ func (r *Runner) Apply(ctx context.Context) error {
 	}
 	r.store = store
 	store.Out = r.out()
+	if err := r.holdCA(ctx); err != nil {
+		return err
+	}
+	defer r.releaseCA()
 	if err := r.loadLocal(); err != nil {
 		return err
 	}

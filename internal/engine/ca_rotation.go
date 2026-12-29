@@ -222,29 +222,8 @@ func (f caRotationFiles) none() bool {
 	return noLocalFile(f.state) && noLocalFile(f.nextCert) && noLocalFile(f.nextKey)
 }
 
-// lock keeps other runs from changing the rotation. Who changes it takes the lock before it
-// reads the state. The error of a lock that another run has is errFileLocked.
-func (f caRotationFiles) lock() (unlock func(), err error) {
-	if f.readOnly {
-		return nil, state.ErrReadOnly // the lock is a file too
-	}
-	if err := os.MkdirAll(f.dir, 0o700); err != nil {
-		return nil, fmt.Errorf("failed to create %s: %w", f.dir, err)
-	}
-	path := filepath.Join(f.dir, "ca-rotation.lock")
-	unlock, err = lockFile(path)
-	switch {
-	case errors.Is(err, errFileLocked):
-		return nil, fmt.Errorf("another run works on the rotation of the cluster CA now, wait for its end: %s: %w", path, err)
-	case err != nil:
-		return nil, fmt.Errorf("the lock of the rotation of the cluster CA: %w. If the file belongs to another user, correct its rights. "+
-			"If the directory is on a network drive without locks, move it to a local disk", err)
-	}
-	return unlock, nil
-}
-
 // read reads the rotation, nil when there is none. Unless the run only reads, the caller has
-// the lock, and read finishes a change that stopped.
+// the lock alone, and read finishes a change that stopped.
 func (f caRotationFiles) read() (*caRotation, error) {
 	rot, err := f.readEnded()
 	if rot != nil && rot.ended {

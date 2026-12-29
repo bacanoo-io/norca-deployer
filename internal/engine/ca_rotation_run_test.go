@@ -222,17 +222,6 @@ func TestLoadPKI_RotationRefuses(t *testing.T) {
 			t.Errorf("%s with %s distrusted: %v", step, file, err)
 		}
 	}
-	c.plan.Security.PKI.DistrustedCAFiles = nil
-	unlock, err := c.files().lock()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := storeRunner(c.plan, nil).loadPKI(); !errors.Is(err, errFileLocked) {
-		t.Errorf("another run has the lock: %v", err)
-	}
-	unlock()
-	c.loaded(t)
-	c.loaded(t) // the first one gave the lock back
 }
 
 // The nodes get the CAs of the step, and a new certificate only when another CA signs.

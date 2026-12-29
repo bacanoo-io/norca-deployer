@@ -1348,7 +1348,7 @@ const lockHolder = "NORCA_DEPLOYER_TEST_LOCK"
 func TestLockFile_OfAKilledProcess(t *testing.T) {
 	const name = "test.lock"
 	if os.Getenv(lockHolder) != "" {
-		if _, err := lockFile(name); err != nil {
+		if _, err := lockFile(name, false); err != nil {
 			fmt.Println(err)
 			os.Exit(1)
 		}
@@ -1367,14 +1367,14 @@ func TestLockFile_OfAKilledProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	line, err := bufio.NewReader(out).ReadString('\n')
-	if _, lockErr := lockFile(path); strings.TrimSpace(line) != "locked" || err != nil || !errors.Is(lockErr, errFileLocked) {
+	if _, lockErr := lockFile(path, false); strings.TrimSpace(line) != "locked" || err != nil || !errors.Is(lockErr, errFileLocked) {
 		t.Errorf("the process says %q (%v), and the lock is %v", line, err, lockErr)
 	}
 	_ = cmd.Process.Kill()
 	_ = cmd.Wait()
 	// Windows can take a moment to free it.
 	for end := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
-		unlock, err := lockFile(path)
+		unlock, err := lockFile(path, false)
 		if err == nil {
 			unlock()
 			return

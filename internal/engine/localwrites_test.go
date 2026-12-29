@@ -47,7 +47,7 @@ var localWriters = map[string]string{
 	"linkCADirFiles.moveNewKey": "apply", "linkCADirFiles.moveNewCert": "apply", "dropNextFile": "apply",
 	// caRotationFiles has another disk when it is readOnly, see TestCARotationFiles_ReadOnly.
 	"localCADisk.write": "refuses", "localCADisk.rename": "refuses", "localCADisk.remove": "refuses",
-	"caRotationFiles.lock": "refuses", "lockFile": "refuses",
+	"caRotationFiles.takeLock": "refuses", "lockFile": "refuses",
 	// The commands pki issue-node-ca and pki issue-intermediate.
 	"IssueNodeCA": "apply", "IssueIntermediate": "apply",
 }

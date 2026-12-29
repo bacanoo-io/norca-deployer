@@ -19,21 +19,15 @@ import (
 // What a run does during a rotation of the cluster CA (caRotation).
 
 // loadRotatingCA loads the CA of a rotation into the runner. It returns false when the CA of the
-// plan is in no rotation. A run that only reads opens no key, and changes no file.
+// plan is in no rotation. An apply shares the lock now (holdCA), so the files are those of the
+// step, and nobody changes it. A run that only reads opens no key, and changes no file.
 func (r *Runner) loadRotatingCA() (bool, error) {
 	reading := r.reading != nil
-	files := newCARotationFiles(r.plan, r.secretStore(), reading)
+	files := r.caRotationFiles()
 	if files.none() {
 		return false, nil
 	}
-	if !reading {
-		unlock, err := files.lock()
-		if err != nil {
-			return false, err
-		}
-		defer unlock()
-	}
-	rot, err := files.read()
+	rot, err := files.onlyReading().read()
 	if rot == nil || err != nil {
 		return false, err
 	}
