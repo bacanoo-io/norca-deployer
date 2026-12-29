@@ -233,7 +233,7 @@ func (v *hclView) items(list *ast.ObjectList, parent string) {
 		if item.Assign.IsValid() {
 			v.reveal(item.Assign, "=")
 		}
-		plain := plainSettings[name] || parent == "client.meta" && known && !secretNameRe.MatchString(key)
+		plain := plainSettings[name]
 		switch val := item.Val.(type) {
 		case *ast.ObjectType:
 			for _, label := range item.Keys[1:] {
