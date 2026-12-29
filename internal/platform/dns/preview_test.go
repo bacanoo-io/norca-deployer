@@ -4,11 +4,14 @@
 package dns
 
 import (
+	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/shelltest"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -42,6 +45,31 @@ func TestPreviewScript(t *testing.T) {
 	name := regexp.MustCompile(`(?m)^[a-z_]+\(\) \{$`)
 	if got, want := name.FindAllString(script, -1), name.FindAllString(functions, -1); strings.Join(got, "") != strings.Join(want, "") {
 		t.Errorf("functions %q, want %q", got, want)
+	}
+}
+
+// The script puts long texts into files, as with pipefail a pipe fails when its
+// reader ends before the writer. A preview has pipes there, so what reads them
+// must read all.
+func TestPreviewScript_LongDocker0(t *testing.T) {
+	early := regexp.MustCompile(`\|\s*(head|grep( -\w+)* -\w*q|sed [^|]*q[;}]|awk [^|]*\bexit\b)`)
+	if m := early.FindString(previewScript()); m != "" {
+		t.Errorf("this ends before all of the pipe is read: %s", m)
+	}
+	bash, ok := shelltest.Shells(t)["bash"]
+	if !ok {
+		t.Skip("no bash")
+	}
+	const address = "4: docker0    inet %s scope global docker0"
+	bin := shelltest.Commands(t, map[string]string{"ip": "echo '" + fmt.Sprintf(address, "10.230.0.1/24") + "'\n" +
+		"i=0; while [ $i -lt 4096 ]; do i=$((i + 1)); echo '" + fmt.Sprintf(address, "10.231.0.1/32") + "'; done"})
+	script := strings.TrimSuffix(previewScript(), "norca_consul_dns") +
+		"ncd_docker_json() { :; }\nNCD_DOCKER=1 ncd_systemd=252 ncd_online=1\nncd_prepare_resolved && echo \"bridge $ncd_bridge\""
+	for _, options := range [][]string{nil, {"-o", "pipefail"}} {
+		out, err := shelltest.Run(t, slices.Concat(bash, options), bin, script)
+		if err != nil || out != "bridge 10.230.0.1/24\n" {
+			t.Errorf("bash %q: %v\n%s", options, err, out)
+		}
 	}
 }
 

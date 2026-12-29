@@ -49,11 +49,12 @@ var readOnly = []struct{ writes, reads string }{
 	{`if python3 -c "$ncd_py" "$ncd_dj" "$ncd_bridge_addr" "$ncd_tmp/daemon.json" 2>/dev/null; then`,
 		`if ncd_json=$(python3 -c "$ncd_py" "$ncd_dj" "$ncd_bridge_addr" /dev/stdout 2>/dev/null); then`},
 	{`ncd_put "$ncd_daemon_json" 0644 "$ncd_tmp/daemon.json"`, `ncd_put "$ncd_daemon_json" 0644 "$ncd_json"`},
-	// docker0 and the command line of dnsmasq.
+	// docker0 and the command line of dnsmasq. With pipefail a pipe fails when its
+	// reader ends early, so awk and grep read all here.
 	{`  ip -4 -o addr show dev docker0 >"$ncd_tmp/docker0" 2>/dev/null || :
-  ncd_bridge=$(awk `, `  ncd_text=$(ip -4 -o addr show dev docker0 2>/dev/null) || :
-  ncd_bridge=$(printf '%s\n' "$ncd_text" | awk `},
-	{` "$ncd_tmp/docker0") ||`, `) ||`},
+  ncd_bridge=$(awk '{ for (i = 1; i < NF; i++) if ($i == "inet") { print $(i + 1); exit } }' "$ncd_tmp/docker0") ||`,
+		`  ncd_text=$(ip -4 -o addr show dev docker0 2>/dev/null) || :
+  ncd_bridge=$(printf '%s\n' "$ncd_text" | awk '{ for (i = 1; i < NF && !n; i++) if ($i == "inet") { print $(i + 1); n = 1 } }') ||`},
 	{`  ncd_dnsmasq_cmdline >"$ncd_tmp/dnsmasq-cmdline"
   grep -Eq -- "$1" "$ncd_tmp/dnsmasq-cmdline"
 `, `  ncd_text=$(ncd_dnsmasq_cmdline) || :
