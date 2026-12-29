@@ -211,6 +211,39 @@ func TestNodeCheck_CertificateEnds(t *testing.T) {
 	}
 }
 
+// A certificate on this machine that is there and cannot be read is told, or nobody would
+// hear of its end. One that does not exist is nothing to tell.
+func TestNodeCheck_CertificateFaults(t *testing.T) {
+	c := appliedCluster(t, twoClientsPlan)
+	c.plan.Security.VerifyHTTPSClient = true // its certificate does not exist yet
+	path, _, _ := caPaths(c.plan)
+	good, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli := filepath.Join(c.plan.BaseDir(), "certs", "cli.pem")
+	for _, tt := range []struct {
+		name  string
+		set   func() error
+		ends  int
+		fault string
+	}{
+		{"not there", func() error { return nil }, 1, ""},
+		{"no certificate", func() error { return os.WriteFile(cli, []byte("half of one"), 0o600) }, 1, cli},
+		{"not to be read", func() error { return errors.Join(os.Remove(cli), os.Mkdir(cli, 0o700)) }, 1, cli},
+		{"good", func() error { return errors.Join(os.Remove(cli), os.WriteFile(cli, good, 0o600)) }, 2, ""},
+	} {
+		if err := tt.set(); err != nil {
+			t.Fatal(err)
+		}
+		res := c.check(t, c.checker(nil))
+		if len(res.Certificates) != tt.ends || (len(res.CertificateFaults) != 0) != (tt.fault != "") ||
+			tt.fault != "" && (len(res.CertificateFaults) != 1 || !strings.Contains(res.CertificateFaults[0], tt.fault)) {
+			t.Errorf("%s: %v, %q", tt.name, res.Certificates, res.CertificateFaults)
+		}
+	}
+}
+
 // addressedCluster is a cluster in which each node lets the others in by the address that
 // was read from their interface.
 func addressedCluster(t *testing.T) *readCluster {

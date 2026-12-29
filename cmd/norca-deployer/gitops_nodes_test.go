@@ -595,6 +595,30 @@ func TestNodeDifferences(t *testing.T) {
 	}
 }
 
+// What a check found beside the nodes is in the notes of the entry, the reasons for which
+// nodes are missing first: only the first notes are shown.
+func TestNodeCheckResult_Notes(t *testing.T) {
+	res := nodeCheckResult(&engine.NodeCheck{
+		Stopped:           true,
+		CertificateFaults: []string{"open certs/cli.pem: access is denied"},
+		Notes: engine.Notes{
+			Refusals:    []engine.Refusal{{Reason: "the server s1 has another CA"}},
+			NewHostKeys: []engine.NewHostKey{{Host: "10.0.0.2:22", Fingerprint: "SHA256:b"}, {Host: "10.0.0.1:22", Fingerprint: "SHA256:a"}},
+			Warnings:    []string{"the command plan shows it"},
+		},
+	})
+	want := []string{
+		"the check took too long and was stopped, so the nodes that were left are not compared",
+		"a certificate on this machine has no metric: open certs/cli.pem: access is denied",
+		"an apply would stop: the server s1 has another CA",
+		"the host key of 10.0.0.1:22 is new and was not recorded: SHA256:a",
+		"the host key of 10.0.0.2:22 is new and was not recorded: SHA256:b",
+	}
+	if !slices.Equal(res.Notes, want) {
+		t.Errorf("notes %q, want %q", res.Notes, want)
+	}
+}
+
 // A node has the class in the daemon that the command plan gives it.
 func TestCheckedNode(t *testing.T) {
 	end := time.Unix(1_800_000_000, 0)

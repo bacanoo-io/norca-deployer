@@ -36,7 +36,9 @@ type NodeCheck struct {
 	// Certificates are the ends of the certificates on this machine: cluster_ca,
 	// node_ca, libvirt_ca, link_root, and local/<file> for those of a client.
 	Certificates map[string]time.Time
-	Notes        Notes
+	// CertificateFaults say why one that is there is not in Certificates.
+	CertificateFaults []string
+	Notes             Notes
 	// Stopped: the check took too long, and the nodes that were left were not
 	// compared.
 	Stopped bool
@@ -127,8 +129,8 @@ func (c *NodeChecker) Check(ctx context.Context) (res NodeCheck, err error) {
 			installed = append(installed, t)
 		}
 	}
-	res = NodeCheck{Nodes: r.nodePlans(installed), Certificates: r.localCertificateEnds(), Notes: r.Notes()}
-	res.Stopped = limited.Err() != nil
+	res = NodeCheck{Nodes: r.nodePlans(installed), Notes: r.Notes(), Stopped: limited.Err() != nil}
+	res.Certificates, res.CertificateFaults = r.localCertificateEnds()
 	return res, nil
 }
 
@@ -250,18 +252,25 @@ func (t *target) notingEnd(certPath string) func(string) ([]byte, error) {
 }
 
 // localCertificateEnds reads the ends of the certificates on this machine. One that is not
-// there, or that nobody can read, has none.
-func (r *Runner) localCertificateEnds() map[string]time.Time {
-	res := map[string]time.Time{}
+// there has none, and one that nobody can read is in faults.
+func (r *Runner) localCertificateEnds() (ends map[string]time.Time, faults []string) {
+	ends = map[string]time.Time{}
 	add := func(kind, path string) {
 		data, err := os.ReadFile(path)
-		if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
 			return
 		}
 		var cert *x509.Certificate
-		if cert, err = parseCertificatePEM(data); err == nil {
-			res[kind] = cert.NotAfter
+		if err == nil {
+			if cert, err = parseCertificatePEM(data); err != nil {
+				err = fmt.Errorf("%s: %w", path, err)
+			}
 		}
+		if err != nil {
+			faults = append(faults, r.redactor().text(err.Error()))
+			return
+		}
+		ends[kind] = cert.NotAfter
 	}
 	for _, ca := range caFiles(r.plan) {
 		add(ca.kind, ca.path)
@@ -269,5 +278,5 @@ func (r *Runner) localCertificateEnds() map[string]time.Time {
 	for _, c := range r.localClientCerts() {
 		add("local/"+filepath.Base(c.certPath), c.certPath)
 	}
-	return res
+	return ends, faults
 }
