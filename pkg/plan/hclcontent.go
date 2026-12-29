@@ -49,8 +49,6 @@ type cutPlan struct {
 // hcl2Error is the first place of a file where it is no HCL2 syntax.
 type hcl2Error struct{ first *hcl.Diagnostic }
 
-func (e *hcl2Error) Error() string { return e.first.Error() }
-
 // start is where the error is.
 func (e *hcl2Error) start() hcl.Pos { return e.first.Subject.Start }
 

@@ -449,6 +449,9 @@ GitHub release.
 - A plan, a file of `inventory.dir` or a file of a workbook at which the parser panics is an error that names the place:
   in YAML with a merge key (`<<`) beside a key that is a list, in HCL with a text that has an escape such as `\400`.
   The program ended there, and the message showed the text.
+- An error about the syntax of a plan, of a file of `inventory.dir` or of a file of a workbook shows the place and the
+  reason, and no text of the file. A forgotten `=` in `ssh_password = "..."`, a `*` at the beginning of an unquoted value
+  in YAML, or a text where a number belongs showed the value, which can be a password.
 - `SaveToFile` of the Go package `pkg/plan` writes every text so that it loads to the same one. A text of many lines that
   begins with an empty line, a space or a tab gave a file that did not load or lost a line.
 - A client that asked `gitops daemon` or `norca-gitops` for `/metrics` and then did not read the answer could stop the

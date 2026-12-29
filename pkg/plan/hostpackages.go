@@ -909,7 +909,7 @@ func (p *DeploymentPlan) validateScripts() error {
 		}
 		for _, k := range slices.Sorted(maps.Keys(s.Env)) {
 			if !envNameRe.MatchString(k) {
-				return fmt.Errorf("%s: invalid environment variable name %q", what, k)
+				return fmt.Errorf("%s: invalid environment variable name %s", what, shownName(k))
 			}
 		}
 		if s.Timeout < 0 {

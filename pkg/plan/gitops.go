@@ -52,7 +52,7 @@ func expandLabelled(list []any, at string, t reflect.Type) ([]any, error) {
 		for _, label := range labels {
 			blocks, ok := obj[label].([]map[string]any)
 			if !ok {
-				return nil, fmt.Errorf("%s[%d]: unknown key %q", at, i, label)
+				return nil, &unknownKeyError{path: fmt.Sprintf("%s[%d]", at, i), key: label, in: t}
 			}
 			for _, block := range blocks {
 				named := map[string]any{"name": hclLabel(label)}
@@ -143,7 +143,7 @@ func (t *GitOpsTree) UnmarshalYAML(node *yaml.Node) error {
 		n = n.Alias
 	}
 	if n.Kind != yaml.MappingNode {
-		return fmt.Errorf("gitops binding workbook (line %d): workbook is a block (workbook: {} in YAML), not %q; leave it out for a stack binding", node.Line, node.Value)
+		return fmt.Errorf("gitops binding workbook (line %d): workbook is a block (workbook: {} in YAML) and has no value; leave it out for a stack binding", node.Line)
 	}
 	if err := knownKeys(node, reflect.TypeFor[GitOpsTree](), "gitops binding workbook"); err != nil {
 		return err
@@ -166,7 +166,7 @@ func (p *GitOpsPolicy) UnmarshalYAML(node *yaml.Node) error {
 func knownKeys(node *yaml.Node, t reflect.Type, what string) error {
 	for _, kv := range mappingPairs(node) {
 		if _, ok := fieldByTag(t, kv.key.Value); !ok {
-			return fmt.Errorf("%s (line %d): unknown key %q", what, kv.key.Line, kv.key.Value)
+			return unknownKey(what, kv, t)
 		}
 	}
 	return nil

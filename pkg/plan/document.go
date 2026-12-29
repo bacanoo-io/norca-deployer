@@ -65,7 +65,11 @@ func parseDocument(data []byte, format Format, filename string, t reflect.Type, 
 
 	// The decoder says what the tests of the keys do not: a wrong form of a
 	// value, a key given twice, an anchor that contains itself.
-	if err := doc.Decode(reflect.New(t).Interface()); err != nil {
+	if err := yamlError(doc.Decode(reflect.New(t).Interface()), nil); err != nil {
+		if format == FormatHCL {
+			err = withoutLines(err)
+		}
+
 		return nil, err
 	}
 
@@ -89,7 +93,7 @@ func inFile(filename string, t reflect.Type, err error) error {
 			return fmt.Errorf("%s: %sonly the plan has variables: write them there, and use them here as \"${var.name}\"", filename, line)
 		}
 
-		return fmt.Errorf("%s: %sunknown key %q (the keys of this file are %s)", filename, line, key.key, strings.Join(keysInOrder(t), ", "))
+		return fmt.Errorf("%s: %sunknown key %s (the keys of this file are %s)", filename, line, key.shown(), strings.Join(keysInOrder(t), ", "))
 	}
 
 	if strings.HasPrefix(err.Error(), filename+":") {

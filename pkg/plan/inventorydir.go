@@ -585,7 +585,7 @@ func decodeMerged(doc *yaml.Node, into any) error {
 		return nil
 	}
 
-	return doc.Decode(into)
+	return yamlError(doc.Decode(into), nil)
 }
 
 // structNode is a struct of the plan as a document, by its YAML keys. Empty

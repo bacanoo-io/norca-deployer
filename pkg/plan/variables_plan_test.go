@@ -630,7 +630,7 @@ func TestParse_VariablesWrongBlock(t *testing.T) {
 		format    Format
 		src, want string
 	}{
-		"hcl":             {FormatHCL, master + "variables {\n  a {\n  }\n}\n", "invalid HCL syntax: variables.a: the value is a block"},
+		"hcl":             {FormatHCL, master + "variables {\n  a {\n  }\n}\n", "invalid HCL syntax: variables.a (line 7): the value is a block"},
 		"hcl, name twice": {FormatHCL, master + "variables {\n  a = 1\n  a = 2\n}\n", "variables.a: given 2 times (lines 7 and 8)"},
 		"yaml":            {FormatYAML, keysPlanHead + "variables: {a: {b: 1}}\n", "invalid YAML syntax: variables.a (line 4): the value is a block"},
 		"yaml, name twice": {FormatYAML, keysPlanHead + "variables:\n  a: 1\n  a: 2\n",

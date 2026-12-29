@@ -80,7 +80,7 @@ func decodeHCL(data []byte, filename string, plan *DeploymentPlan) error {
 		return err
 	}
 
-	return yaml.Unmarshal(out, plan)
+	return withoutLines(yamlError(yaml.Unmarshal(out, plan), nil))
 }
 
 // parse reads the syntax of the HCL whose blocks of text are cut out. inPlan is
@@ -95,14 +95,14 @@ func (cut *cutPlan) parse(inPlan bool) (*ast.File, error) {
 	case errors.Is(err, errParser):
 		return nil, err
 	case !inPlan:
-		return nil, cut.syntaxError(err)
+		return nil, cut.syntaxError(hclError(err, false))
 	}
 
 	if wrong := cut.wrongReference(); wrong != nil {
 		return nil, fmt.Errorf("%w; %s: %w", wrong, needsHCL2, cut.notHCL2)
 	}
 
-	return nil, cut.syntaxError(withoutToken(err, !cut.stopsElsewhere(err)))
+	return nil, cut.syntaxError(hclError(err, !cut.stopsElsewhere(err)))
 }
 
 // parseHCL reads a file with one of the parsers of HCL v1.
@@ -170,34 +170,6 @@ func checkToken(t token.Token) error {
 	return &hclparser.PosError{Pos: t.Pos, Err: err}
 }
 
-// withoutToken takes the word that HCL does not know out of its error. It is a
-// password when only its quotes are missing, or a reference to a variable.
-// advise is true where the missing quotes are the likely reason.
-func withoutToken(err error, advise bool) error {
-	at, ok := errors.AsType[*hclparser.PosError](err)
-	if !ok {
-		return err
-	}
-
-	msg := at.Err.Error()
-
-	// The position, the type and the text of the token.
-	if token, ok := strings.CutPrefix(msg, "Unknown token: "); ok {
-		fields := strings.Fields(token)
-		if len(fields) < 2 {
-			return err
-		}
-
-		msg = "unknown token: " + fields[1]
-	}
-
-	if advise && (msg == "unknown token: IDENT" || msg == "unexpected token while parsing list: IDENT") {
-		msg = missingQuotes
-	}
-
-	return &hclparser.PosError{Pos: at.Pos, Err: errors.New(msg)}
-}
-
 // decode reads the values of what parse has read, and puts the texts back.
 func (cut *cutPlan) decode(file *ast.File) (map[string]any, error) {
 	if err := checkTokens(file); err != nil {
@@ -205,8 +177,10 @@ func (cut *cutPlan) decode(file *ast.File) (map[string]any, error) {
 	}
 
 	var raw map[string]any
-	if err := guarded(func() error { return hcl.DecodeObject(&raw, file) }); err != nil {
-		return nil, cut.syntaxError(err)
+	if err := guarded(func() error { return hcl.DecodeObject(&raw, file) }); errors.Is(err, errParser) {
+		return nil, err
+	} else if err != nil {
+		return nil, cut.syntaxError(hclError(err, false))
 	}
 
 	restoreTexts(raw, cut.texts)
@@ -307,13 +281,11 @@ func repeatedIn(list *ast.ObjectList, path string) error {
 
 	for _, item := range list.Items {
 		keys := make([]string, 0, len(item.Keys))
+		p := path
+
 		for _, k := range item.Keys {
 			keys = append(keys, strings.Trim(k.Token.Text, `"`))
-		}
-
-		p := strings.Join(keys, ".")
-		if path != "" {
-			p = path + "." + p
+			p = join(p, keys[len(keys)-1])
 		}
 
 		if item.Assign.IsValid() && len(keys) == 1 {
@@ -471,16 +443,26 @@ func scalar(v any, t reflect.Type, path string) (any, error) {
 	switch t.Kind() {
 	case reflect.String:
 		if isNumber {
-			return nil, fmt.Errorf("%s: quote the value (%v): HCL reads an unquoted number as a number, which may not be the text written", where(path), v)
+			return nil, fmt.Errorf("%s: quote the value: HCL reads an unquoted number as a number, which may not be the text written", where(path))
 		}
 	case reflect.Bool:
 		if !isBool {
-			return nil, fmt.Errorf("%s: expected true or false, not %#v", where(path), v)
+			has := "a number"
+			if isText {
+				has = "a text"
+			}
+
+			return nil, fmt.Errorf("%s: expected true or false, not %s", where(path), has)
 		}
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Float32, reflect.Float64:
 		if isText || isBool {
-			return nil, fmt.Errorf("%s: expected a number, not %#v", where(path), v)
+			has := "a text"
+			if isBool {
+				has = "true or false"
+			}
+
+			return nil, fmt.Errorf("%s: expected a number, not %s", where(path), has)
 		}
 	}
 	return v, nil
@@ -489,10 +471,26 @@ func scalar(v any, t reflect.Type, path string) (any, error) {
 // unknownKeyError is a key that the type of its place does not have. line is
 // 0 where the format does not tell it.
 type unknownKeyError struct {
-	path string
-	line int
-	key  string
-	in   reflect.Type // the struct type of the place
+	path    string
+	line    int
+	key     string
+	noValue bool
+	in      reflect.Type // the struct type of the place
+}
+
+// unknownKey is a key of YAML that the type t does not have.
+func unknownKey(path string, kv keyPair, t reflect.Type) *unknownKeyError {
+	return &unknownKeyError{path: path, line: kv.key.Line, key: kv.key.Value, noValue: isNull(kv.value), in: t}
+}
+
+// shown is the key for an error. One without a value can be the value of the
+// key before it, as in {password, abc}.
+func (e *unknownKeyError) shown() string {
+	if e.noValue {
+		return notShown
+	}
+
+	return shownName(e.key)
 }
 
 func (e *unknownKeyError) Error() string {
@@ -501,7 +499,7 @@ func (e *unknownKeyError) Error() string {
 		msg += fmt.Sprintf(" (line %d)", e.line)
 	}
 
-	msg += fmt.Sprintf(": unknown key %q", e.key)
+	msg += ": unknown key " + e.shown()
 	// Other blocks have too many keys for a message.
 	if e.in == reflect.TypeFor[InventoryConfig]() {
 		msg += fmt.Sprintf(" (the keys of %s are %s)", e.path, strings.Join(keysInOrder(e.in), ", "))
@@ -593,7 +591,13 @@ func fieldByTag(t reflect.Type, key string) (reflect.StructField, bool) {
 	return reflect.StructField{}, false
 }
 
+// join is the path of a key in an error, with ? for one that can have a value in
+// it (isPlainName).
 func join(path, key string) string {
+	if !isPlainName(key) {
+		key = "?"
+	}
+
 	if path == "" {
 		return key
 	}

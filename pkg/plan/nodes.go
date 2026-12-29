@@ -366,7 +366,7 @@ func (p *DeploymentPlan) validateNodeSettings() error {
 		}
 		for _, k := range slices.Sorted(maps.Keys(cs.Meta)) {
 			if !metaKeyRe.MatchString(k) {
-				return fmt.Errorf("%s: meta key %q must be letters, digits, '_', '.' or '-'", what, k)
+				return fmt.Errorf("%s: meta key %s must be letters, digits, '_', '.' or '-'", what, shownName(k))
 			}
 		}
 		if cs.NodeClass != "" && !nodeLabelRe.MatchString(cs.NodeClass) {
@@ -486,7 +486,7 @@ func (p *DeploymentPlan) validateNodeSettings() error {
 		seen[np.Name] = true
 		for _, k := range slices.Sorted(maps.Keys(np.Meta)) {
 			if !metaKeyRe.MatchString(k) {
-				return fmt.Errorf("%s: meta key %q is invalid", what, k)
+				return fmt.Errorf("%s: meta key %s is invalid", what, shownName(k))
 			}
 		}
 	}

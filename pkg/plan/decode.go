@@ -44,7 +44,11 @@ func DecodeInto(data []byte, format Format, target any) error {
 		return err
 	}
 
-	return decodeYAML(data, target)
+	if err = decodeYAML(data, target); format == FormatHCL {
+		err = withoutLines(err)
+	}
+
+	return err
 }
 
 // errParser is a panic of a library that reads a file.
@@ -213,7 +217,7 @@ func decodePlanYAML(data []byte, plan *DeploymentPlan) error {
 
 	plan.vars = vars
 
-	return doc.Decode(plan)
+	return yamlError(doc.Decode(plan), nil)
 }
 
 // parseYAML parses a YAML (or JSON) document, nil when the data has none.
@@ -227,7 +231,7 @@ func parseYAML(data []byte) (*yaml.Node, error) {
 			return nil, nil
 		}
 
-		return nil, err
+		return nil, yamlError(err, data)
 	}
 
 	var next yaml.Node
@@ -235,7 +239,7 @@ func parseYAML(data []byte) (*yaml.Node, error) {
 	case err == nil:
 		return nil, fmt.Errorf("line %d: a second YAML document: the file must be one YAML document", next.Line)
 	case !errors.Is(err, io.EOF):
-		return nil, err
+		return nil, yamlError(err, data)
 	}
 
 	return &doc, nil
@@ -247,7 +251,7 @@ func decodeDocument(doc *yaml.Node, target any) error {
 		return err
 	}
 
-	return doc.Decode(target)
+	return yamlError(doc.Decode(target), nil)
 }
 
 // checkDocument tests the tags and the keys of a parsed document, whose keys

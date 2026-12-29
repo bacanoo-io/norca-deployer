@@ -119,7 +119,7 @@ func (w *keyWalk) walk(n *yaml.Node, t reflect.Type, path string) error {
 				if own {
 					continue
 				}
-				return &unknownKeyError{path: path, line: kv.key.Line, key: kv.key.Value, in: t}
+				return unknownKey(path, kv, t)
 			}
 			if err := w.walk(kv.value, f.Type, join(path, kv.key.Value)); err != nil {
 				return err

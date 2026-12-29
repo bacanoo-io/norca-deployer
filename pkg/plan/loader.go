@@ -152,7 +152,7 @@ func (p *DeploymentPlan) UnmarshalYAML(node *yaml.Node) error {
 		case kv.key.Value == federationKey:
 			p.hasFederationKey = true
 		case !known:
-			return fmt.Errorf("plan (line %d): unknown key %q", kv.key.Line, kv.key.Value)
+			return unknownKey("", kv, reflect.TypeFor[DeploymentPlan]())
 		case kv.key.Value == libvirtKey && resolveNode(kv.value).ShortTag() == "!!null":
 			// Its presence turns libvirt on, but YAML reads an empty key
 			// (its keys commented out) as "no libvirt", which removes it

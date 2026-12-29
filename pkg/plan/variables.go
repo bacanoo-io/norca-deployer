@@ -165,7 +165,7 @@ func variablesOfHCL(file *ast.File) (*variables, error) {
 	for _, block := range blocks {
 		// variables "net" { ... }, and in JSON a block of blocks only.
 		if len(block.Keys) > 1 {
-			return nil, v.add(hclKey(block.Keys[1]), &yaml.Node{Kind: yaml.MappingNode}, 0)
+			return nil, v.add(hclKey(block.Keys[1]), &yaml.Node{Kind: yaml.MappingNode}, block.Pos().Line)
 		}
 	}
 
@@ -187,10 +187,10 @@ func variablesOfHCL(file *ast.File) (*variables, error) {
 		// With a label (net "x" { ... }) the value is always a block.
 		value, err := hclValue(item.Val)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", join(variablesKey, name), err)
+			return nil, fmt.Errorf("%s: %w", atLine(join(variablesKey, name), item.Pos().Line), err)
 		}
 
-		if err := v.add(name, value, 0); err != nil {
+		if err := v.add(name, value, item.Pos().Line); err != nil {
 			return nil, err
 		}
 
@@ -268,8 +268,8 @@ func hclText(t token.Token) (text string, err error) {
 // format does not tell it.
 func (v *variables) add(name string, value *yaml.Node, line int) error {
 	if !variableNameRe.MatchString(name) {
-		return fmt.Errorf("%s: %q is not the name of a variable: a name begins with a letter or _, then it has letters, digits, _ and -",
-			atLine(variablesKey, line), name)
+		return fmt.Errorf("%s: %s is not the name of a variable: a name begins with a letter or _, then it has letters, digits, _ and -",
+			atLine(variablesKey, line), shownName(name))
 	}
 
 	path := join(variablesKey, name)
