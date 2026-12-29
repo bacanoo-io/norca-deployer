@@ -257,7 +257,10 @@ func (f caRotationFiles) giveUp(rot *caRotation) (*CARotationReport, error) {
 // caOfToday is the CA that the rotation replaces, with its key unless that is lost.
 func (f caRotationFiles) caOfToday(plan *config.DeploymentPlan, lostKey bool) (*pki.CertificateAuthority, error) {
 	certPath, keyPath, _ := caPaths(plan)
-	ca, err := caOfFile(f.store, certPath)
+	ca, err := caOfFile(f.store, certPath, func(first *x509.Certificate) string {
+		return fmt.Sprintf("keep only the one that signs (%s) once no certificate of another one is in use, run an apply, and begin again",
+			describeCA(first))
+	})
 	if err != nil {
 		return nil, fmt.Errorf("the CA of the cluster %s: %w", certPath, err)
 	}
@@ -283,8 +286,8 @@ func (f caRotationFiles) caOfToday(plan *config.DeploymentPlan, lostKey bool) (*
 }
 
 // caOfFile reads the certificate of a CA. The nodes get the file as it is, so it must have
-// nothing else.
-func caOfFile(store *state.Store, path string) (*pki.CertificateAuthority, error) {
+// nothing else. keep says what a user does with a file that has more certificates.
+func caOfFile(store *state.Store, path string, keep func(first *x509.Certificate) string) (*pki.CertificateAuthority, error) {
 	data, err := store.ReadUserFile(path)
 	if err != nil {
 		return nil, err
@@ -298,7 +301,7 @@ func caOfFile(store *state.Store, path string) (*pki.CertificateAuthority, error
 	case 1:
 		return &pki.CertificateAuthority{Certificate: certs[0], CertPEM: data}, nil
 	default:
-		return nil, fmt.Errorf("it has %d certificates, and a rotation replaces one CA by one other", len(certs))
+		return nil, fmt.Errorf("it has %d certificates, and a rotation replaces one CA by one other: %s", len(certs), keep(certs[0]))
 	}
 }
 
@@ -327,7 +330,9 @@ func (f caRotationFiles) nextCAOf(plan *config.DeploymentPlan, old *pki.Certific
 		}
 		return next, nil
 	}
-	next, err := caOfFile(f.store, o.CACert)
+	next, err := caOfFile(f.store, o.CACert, func(*x509.Certificate) string {
+		return "keep only the one that --ca-key belongs to, and begin again"
+	})
 	if err != nil {
 		return nil, fmt.Errorf("--ca-cert %s: %w", o.CACert, err)
 	}

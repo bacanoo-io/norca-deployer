@@ -321,7 +321,7 @@ func TestRotateCA_Refuses(t *testing.T) {
 			[]string{"norca-ca.pem", "no certificate"}},
 		{"two CAs in the file", true, func(t *testing.T, c *rotateCase) {
 			put(t, c, ownCACert, readFile(t, filepath.Join(c.plan.BaseDir(), ownCACert))+readFile(t, c.o.CACert))
-		}, []string{"ca.pem", "2 certificates"}},
+		}, []string{"ca.pem", "2 certificates", "keep only the one that signs", "\"own/ca.pem Root CA\"", "apply", "begin again"}},
 		{"a key in the file of the old CA", true, func(t *testing.T, c *rotateCase) {
 			put(t, c, ownCACert, readFile(t, filepath.Join(c.plan.BaseDir(), ownCACert))+readFile(t, filepath.Join(c.plan.BaseDir(), ownCAKey)))
 		}, []string{"ca.pem", "private key"}},
@@ -377,7 +377,7 @@ func TestRotateCA_Refuses(t *testing.T) {
 		{"two next CAs", true, func(t *testing.T, c *rotateCase) {
 			other, _ := testCA(t, func(*x509.Certificate) {})
 			put(t, c, nextCACert, readFile(t, c.o.CACert)+other)
-		}, []string{"--ca-cert", "2 certificates"}},
+		}, []string{"--ca-cert", "2 certificates", "keep only the one", "--ca-key", "begin again"}},
 		{"a key in the file of the next CA", true, func(t *testing.T, c *rotateCase) {
 			put(t, c, nextCACert, readFile(t, c.o.CACert)+readFile(t, c.o.CAKey))
 		}, []string{"--ca-cert", "private key"}},
