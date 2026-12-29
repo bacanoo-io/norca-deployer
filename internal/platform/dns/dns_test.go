@@ -183,6 +183,37 @@ func TestApplyErrors(t *testing.T) {
 	}
 }
 
+// Only what a package or a script can bring to the node counts as missing. Each
+// text is one of the script, so that a change of it is seen here.
+func TestResult_Missing(t *testing.T) {
+	const domain = "$ncd_domain"
+	for text, want := range map[string]bool{
+		"has no docker0 bridge with an IPv4 address for consul.dns_forwarding.docker":                                          true,
+		"has no local resolver the deployer can forward the " + domain + " domain from: $(ncd_found_resolved)":                 true,
+		"has no local resolver the deployer can forward the " + domain + " domain from: $(ncd_found_dnsmasq)":                  true,
+		"cannot forward the " + domain + " domain with systemd-resolved (consul.dns_forwarding.method): $(ncd_found_resolved)": true,
+		"cannot forward the " + domain + " domain with systemd-resolved (consul.dns_forwarding.method): the node runs OpenRC":  false,
+		"for consul.dns_forwarding.docker: neither jq nor python3 is installed":                                                true,
+		"runs a dnsmasq that does not read /etc/dnsmasq.d":                                                                     false,
+		"that is not a JSON object; fix it":                                    false,
+		"cannot let containers resolve the " + domain + " domain with dnsmasq": false,
+	} {
+		if !strings.Contains(functions, strings.ReplaceAll(text, `"`, `\"`)) {
+			t.Errorf("no text of the script: %s", text)
+		}
+		text = strings.NewReplacer(domain, "consul", "$(ncd_found_resolved)", "systemd-resolved not installed", "$(ncd_found_dnsmasq)", "dnsmasq inactive").Replace(text)
+		if got := (&Result{Errors: []string{text}}).Missing(); got != want {
+			t.Errorf("%s: %t", text, got)
+		}
+		if (&Result{Errors: []string{text, "could not write /etc/x"}}).Missing() {
+			t.Errorf("%s: missing beside another error", text)
+		}
+	}
+	if (&Result{}).Missing() {
+		t.Error("missing without an error")
+	}
+}
+
 // A node that never had the forwarding gets no upload when it is off.
 func TestApplyDisabledWithoutFiles(t *testing.T) {
 	for _, f := range []*config.ConsulDNSForwarding{nil, {Enabled: false}} {

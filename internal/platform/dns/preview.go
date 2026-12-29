@@ -36,6 +36,9 @@ var readOnly = []struct{ writes, reads string }{
 	{`if ncd_out=$(rc-service "$1" restart 2>&1); then`, "if true; then"},
 	{`elif ncd_out=$(systemctl restart "$1" 2>&1); then`, "elif true; then"},
 	{`$(printf '%s' "$ncd_out" | tr '\n' ' ')`, ""},
+	// What the script says after the restart of docker.
+	{`ncd_say "warn docker was restarted to read the dns of $ncd_daemon_json: its running containers were restarted unless live-restore is on"`,
+		`ncd_say "warn docker restarts to read the dns of $ncd_daemon_json: its running containers restart too, unless live-restore is on"`},
 	// daemon.json.
 	{`  printf '{\n  "dns": ["%s"]\n}\n' "$ncd_bridge_addr" >"$ncd_tmp/daemon.json"
 `, `  ncd_json=$(printf '{\n  "dns": ["%s"]\n}\n' "$ncd_bridge_addr")

@@ -45,6 +45,18 @@ func TestPreviewScript(t *testing.T) {
 	}
 }
 
+// What the script says after a restart is news of what will happen in a preview.
+func TestPreviewScript_NothingHappened(t *testing.T) {
+	const done = "docker was restarted"
+	if !strings.Contains(functions, done) {
+		t.Fatalf("the script does not say %q: the text of this test is wrong", done)
+	}
+	script := previewScript()
+	if strings.Contains(script, done) || !strings.Contains(script, `ncd_say "warn docker restarts to read the dns of $ncd_daemon_json: `) {
+		t.Errorf("the preview says that docker was restarted, or nothing about it:\n%s", script)
+	}
+}
+
 // Over a preview the lines of the script are changes, and nothing is uploaded.
 // The script itself is one of them: it stays on the node.
 func TestApplyPreview(t *testing.T) {

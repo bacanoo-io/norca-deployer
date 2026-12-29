@@ -433,6 +433,11 @@ func (h *host) apply(f *config.ConsulDNSForwarding) (*Result, error) {
 		if len(planned.Removed) == 0 {
 			planned.Removed = nil
 		}
+		// What was done is what will be done in the preview.
+		for i, w := range planned.Warnings {
+			planned.Warnings[i] = strings.NewReplacer("docker restarts to read", "docker was restarted to read",
+				"running containers restart too, unless", "running containers were restarted unless").Replace(w)
+		}
 		if !reflect.DeepEqual(planned, res) {
 			h.t.Errorf("the preview says %+v, the script did %+v", planned, res)
 		}

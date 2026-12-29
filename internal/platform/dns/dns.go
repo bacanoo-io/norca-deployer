@@ -23,6 +23,8 @@ import (
 	"fmt"
 	"net/netip"
 	"path"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -144,6 +146,19 @@ type Result struct {
 	// Errors are the error lines of the script: each ends a sentence whose
 	// subject is the node.
 	Errors []string
+}
+
+// missingRe finds the errors of the script about something that the node does
+// not have: docker0, a resolver to forward from, or a program that edits JSON.
+var missingRe = regexp.MustCompile(`^has no docker0 bridge |^has no local resolver |` +
+	`^cannot forward the \S+ domain with \S+ \(consul\.dns_forwarding\.method\): (?:systemd-resolved|dnsmasq) |` +
+	`: neither jq nor python3 is installed`)
+
+// Missing says whether the script failed only because of something that a
+// package or a script can bring to the node. Any other error is a fault that
+// stays.
+func (r *Result) Missing() bool {
+	return len(r.Errors) > 0 && !slices.ContainsFunc(r.Errors, func(e string) bool { return !missingRe.MatchString(e) })
 }
 
 // Parse reads the output lines of the script; lines of other programs are
