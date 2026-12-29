@@ -10,6 +10,12 @@
 version = "norca.io/v1alpha1"
 kind    = "DeploymentPlan"
 
+# A value that the plan needs in many places can be a variable. A reference is
+# always in quotes, for example cluster_cidrs = ["${var.cluster_net}"] below.
+# variables {
+#   cluster_net = "10.8.0.0/24"
+# }
+
 metadata {
   name       = "norca-prod"            # Cluster name; also the CN of the generated CA.
   region     = "eu-central"            # One plan = one region.

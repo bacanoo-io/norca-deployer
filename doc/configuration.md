@@ -48,6 +48,7 @@ The body of the block is taken as it is written, one level of indentation less: 
 | `version` | `norca.io/v1alpha1` | Plan format version |
 | `kind` | `DeploymentPlan` | Document kind |
 | `metadata` | | Cluster name, region, datacenter |
+| `variables` | | Values of your own, which the plan uses as `"${var.name}"` |
 | `release` | | Norca binary to install |
 | `cni` | | CNI plugins |
 | `upgrade` | | Rolling restart settings |
@@ -88,6 +89,109 @@ The body of the block is taken as it is written, one level of indentation less: 
 | `name` | `norca-cluster` | Cluster name; the CN of a generated CA |
 | `region` | `global` | Region of every node in the plan: letters, digits, `_`, `.` and `-` (not first). With `security.region_links` only letters, digits and `-`, not first or last, at most 63 characters |
 | `datacenter` | `dc1` | Default datacenter; `inventory.*.datacenter` overrides it. Letters, digits, `_`, `.` and `-` (not first) |
+
+## variables
+
+A plan often needs one value in many places, such as the network of the nodes. Write the value once in `variables`, and use it as `"${var.name}"`:
+
+```hcl
+variables {
+  cluster_net = "10.8.0.0/24"
+  offices     = ["192.0.2.0/24", "198.51.100.0/24"]
+  zone        = "eu1"
+  api_port    = 4646
+}
+
+network {
+  ports {
+    http = "${var.api_port}"
+  }
+}
+
+tuning {
+  apply_firewall_rules = true
+  firewall {
+    cluster_cidrs = ["${var.cluster_net}"]
+    api_cidrs     = "${var.offices}"
+  }
+}
+
+inventory {
+  masters {
+    hostname = "${var.zone}-server-1"
+    host     = "10.8.0.11"
+  }
+}
+```
+
+The same in YAML:
+
+```yaml
+variables:
+  cluster_net: 10.8.0.0/24
+  offices: [192.0.2.0/24, 198.51.100.0/24]
+  zone: eu1
+  api_port: 4646
+
+network:
+  ports: {http: "${var.api_port}"}
+
+tuning:
+  apply_firewall_rules: true
+  firewall:
+    cluster_cidrs: ["${var.cluster_net}"]
+    api_cidrs: "${var.offices}"
+
+inventory:
+  masters:
+    - hostname: "${var.zone}-server-1"
+      host: 10.8.0.11
+```
+
+In JSON the block is `"variables": {"cluster_net": "10.8.0.0/24"}`, and the reference is `"${var.cluster_net}"` too.
+
+- **A variable** is a text, a number, `true`, `false`, or a list of these. Its name has letters, digits, `_` and `-`, and begins with a letter or `_`.
+- **The quotes belong to the reference** in every format, also for a number.
+- **A text that is only a reference** takes the value with its type. So it can stand for a number, or for a whole list. A list cannot be an item of another list.
+- **In a longer text**, such as `"${var.zone}-server-1"`, the value must be a text or a number. A number stays as it is written: `0755` gives `0755`.
+- **A variable holds a plain value.** It cannot use another variable. There are no expressions and no functions, and no value comes from the environment or from the command line.
+- **`$${var.name}` gives the text `${var.name}`.** Every other `${...}` stays as it is, for example `${region}`, or `${HOME}` in a script.
+
+A reference to a variable that the plan does not have is an error, which lists the names that it has. A value that does not fit the key is an error too. `norca-deployer validate` warns about a variable that nothing uses.
+
+### Where references work
+
+They work in the values of the plan and in the files of its [inventory directory](inventory.md#variables), which use the variables of the plan. They do not work in these places:
+
+| Place | What to do there |
+| --- | --- |
+| The [content keys](#content-and-reference-keys) `rigger.stack`, `extra` and `rules` | `${var.name}` stays as it is, because the text is in a language of its own: in a stack, `var.` is a word of Rigger. For a stack, use `stack_dir` with `rigger.vars`. In `extra` and `rules`, write the value itself |
+| The files that the plan names: scripts, policies, stacks and values files | Give a script a value with `env`, and the stack of `stack_dir` with `rigger.vars` |
+| The names of keys, and the labels of HCL blocks such as `binding "web"` | Write the name itself. In place of the label, a block can have the key `name`, which takes a reference |
+
+```hcl
+rigger {
+  stack_dir = "stack"
+  vars {
+    cluster_net = "${var.cluster_net}"
+  }
+}
+
+scripts {
+  name  = "prepare"
+  phase = "pre_install"
+  path  = "scripts/prepare.sh"
+  env {
+    CLUSTER_NET = "${var.cluster_net}"
+  }
+}
+```
+
+A script in the plan (`scripts[].inline`) is an ordinary value, so `${var.name}` is replaced there. A variable of the shell, such as `${name}`, stays.
+
+### Secrets in variables
+
+A variable can hold an `!enc:` value, which needs quotes in YAML. It stays encrypted until the key with the reference is read. A secret without encryption is hidden in the outputs of the deployer where the key that uses it is a secret. The errors about variables show names and no values.
 
 ## release
 

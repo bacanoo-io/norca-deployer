@@ -23,6 +23,13 @@ GitHub release.
   what waits for it ends with an error. A bastion that is gone from the inventory stops the decommission of its nodes
   before anything is changed, and so do two leaving nodes that are reached in the same way. See
   [bastions](doc/configuration.md#bastions).
+- `variables`: values that a plan needs in many places, such as the network of the nodes, are written once and used as
+  `"${var.name}"`, in HCL, YAML and JSON. A variable is a text, a number, `true`, `false`, or a list of these. The
+  files of `inventory.dir` use the variables of the plan, so a file that all regions share can have a value of each
+  region. The texts of another language (`rigger.stack`, `extra`, `rules`) stay as they are, and `$${var.name}` gives
+  the text `${var.name}`. A reference to a variable that is not there and a value that does not fit its key are errors
+  that show no value, and `validate` warns about a variable that nothing uses. See
+  [variables](doc/configuration.md#variables).
 - `programs`: programs that are one file, from an `https` URL or from the operator machine, also out of a `.tar.gz` or
   `.zip`. The deployer downloads each one once, compares its digest and places it in `programs_dir` of the node, a new
   key of `paths` (`/opt/norca/programs`, on Windows `C:\norca-programs`). Only an administrator of the node can write

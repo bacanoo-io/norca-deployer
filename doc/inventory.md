@@ -133,6 +133,48 @@ The deployer then fills what is still empty with its built-in defaults.
 
 Defaults do not reach the entries of `decommission`. Such an entry takes what it leaves out from the [list of installed nodes](adding-and-removing-nodes.md#the-list-of-installed-nodes).
 
+## Variables
+
+The files of the directory can use the [variables](configuration.md#variables) of the plan. So a file that all regions share can have a value that is different in each region:
+
+```hcl
+# inventory/defaults.hcl
+node {
+  connection {
+    ssh_user = "${var.login}"
+  }
+}
+
+clients {
+  client_settings {
+    meta {
+      domain = "${var.domain}"
+    }
+  }
+}
+```
+
+```hcl
+# us-east/cluster.hcl
+variables {
+  login  = "deploy"
+  domain = "us-east.example.com"
+}
+```
+
+```hcl
+# eu-west/cluster.hcl
+variables {
+  login  = "admin"
+  domain = "eu-west.example.com"
+}
+```
+
+- Only the plan has the block `variables`. In a file of the directory it is an error.
+- Each plan that reads a file must have the variables of the file. A missing one is an error that names the file and the key.
+- `norca-deployer validate` warns about a variable that is used neither in the plan nor in the files of its region.
+- A relative path in a variable is relative to the file with the reference, as [every path](#paths-and-secrets) there.
+
 ## Bastions
 
 A [bastion](configuration.md#bastions) is a machine through which the deployer reaches the nodes. Its block can be in any file of the region, or in the `defaults` of the region or of the directory. The nodes of a region mostly share one, so write its name into the defaults of the nodes:
