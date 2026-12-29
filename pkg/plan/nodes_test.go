@@ -265,3 +265,22 @@ func TestNodeScalingClientValidation(t *testing.T) {
 		})
 	}
 }
+
+// The extra of the client is read by the agent, whose HCL takes a number that
+// Go has no type for into a text, such as the meta of the client.
+func TestParse_LargeNumberInExtra(t *testing.T) {
+	for _, number := range []string{"12345678901234567890", "1e999"} {
+		extra := "meta {\n  id = " + number + "\n}\n"
+		for format, src := range map[Format]string{
+			FormatYAML: "inventory: {masters: [{host: 10.0.0.1, client_settings: {extra: \"meta { id = " + number + " }\"}}]}\n",
+			FormatHCL:  "inventory {\n  masters {\n    host = \"10.0.0.1\"\n    client_settings {\n      extra {\n" + extra + "      }\n    }\n  }\n}\n",
+		} {
+			p, err := Parse([]byte(src), format, "")
+			if err != nil {
+				t.Errorf("%s, %s: %v", format, number, err)
+			} else if got := p.Inventory.Masters[0].ClientSettings.Extra; !strings.Contains(got, number) {
+				t.Errorf("%s: the extra is %q", format, got)
+			}
+		}
+	}
+}

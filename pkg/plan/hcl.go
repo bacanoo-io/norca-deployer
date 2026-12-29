@@ -119,9 +119,17 @@ func parseHCL(data []byte, parse func([]byte) (*ast.File, error)) (file *ast.Fil
 
 // checkTokens finds the texts and the numbers of a file that the parser of HCL
 // v1 lets through and nothing can read: its decoder panics at an escape such as
-// \400, and its error for a number has no place.
-func checkTokens(file *ast.File) error {
+// \400, and its error for a number has no place. numbers is false for a file
+// that the agent reads: a number that is too large for the deployer can be a
+// text there.
+func checkTokens(file *ast.File, numbers bool) error {
 	var err error
+
+	check := func(t token.Token) {
+		if numbers || t.Type != token.NUMBER && t.Type != token.FLOAT {
+			err = checkToken(t)
+		}
+	}
 
 	ast.Walk(file, func(n ast.Node) (ast.Node, bool) {
 		if err != nil {
@@ -130,9 +138,9 @@ func checkTokens(file *ast.File) error {
 
 		switch n := n.(type) {
 		case *ast.ObjectKey:
-			err = checkToken(n.Token)
+			check(n.Token)
 		case *ast.LiteralType:
-			err = checkToken(n.Token)
+			check(n.Token)
 		}
 
 		return n, true
@@ -172,7 +180,7 @@ func checkToken(t token.Token) error {
 
 // decode reads the values of what parse has read, and puts the texts back.
 func (cut *cutPlan) decode(file *ast.File) (map[string]any, error) {
-	if err := checkTokens(file); err != nil {
+	if err := checkTokens(file, true); err != nil {
 		return nil, err
 	}
 

@@ -289,7 +289,7 @@ func checkExtraOptions(what string, cs *ClientSettings) error {
 	if err != nil {
 		return nil //nolint:nilerr // the agent names the syntax error
 	}
-	if err := checkTokens(file); err != nil {
+	if err := checkTokens(file, false); err != nil {
 		return fmt.Errorf("%s: extra: %w", what, err)
 	}
 	list, ok := file.Node.(*ast.ObjectList)
