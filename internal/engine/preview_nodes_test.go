@@ -746,8 +746,19 @@ func TestPreviewNodes_NoServerReplacement(t *testing.T) {
 	if _, err := c.previewWith(t, r); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.Notes().Refusals; len(got) != 1 || !strings.Contains(got[0].Reason, "no server of the plan runs") {
-		t.Errorf("refusals %q", got)
+	got := r.Notes().Refusals
+	if len(got) != 1 || !strings.Contains(got[0].Reason, "no server of the plan runs") {
+		t.Fatalf("refusals %q", got)
+	}
+	// The apply stops with these words before it changes a node.
+	run := c.limitedApply(t, nil)
+	if run.err == nil || run.err.Error() != got[0].Reason {
+		t.Errorf("the plan refuses %q, and the apply says %v", got[0].Reason, run.err)
+	}
+	for host, l := range run.logs {
+		if got := l.changes(); len(got) > 0 {
+			t.Errorf("%s was changed: %q", host, got)
+		}
 	}
 }
 

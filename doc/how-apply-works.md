@@ -48,7 +48,7 @@ The deployer records for each node whether the binary, a certificate, `norca.hcl
 
 ### 3. Server restarts
 
-- **New cluster** (no server agent running yet): all servers start at once. A single server cannot elect a leader before `bootstrap_expect` servers have joined. If an earlier `apply` installed servers of the plan, the cluster is not new but stopped, and `apply` stops before it starts an agent (see [A cluster whose servers all stopped](#a-cluster-whose-servers-all-stopped)).
+- **New cluster** (no server agent running yet): all servers start at once. A single server cannot elect a leader before `bootstrap_expect` servers have joined. If an earlier `apply` installed servers of the plan, the cluster is not new but stopped, and `apply` stops before its first change (see [A cluster whose servers all stopped](#a-cluster-whose-servers-all-stopped)).
 - **Existing cluster:** a server whose agent is not running (a server added to the plan) is started first and joins the running ones. Then only changed servers restart, **one at a time**. After each restart the deployer waits until:
   - `/v1/agent/health?type=server` is OK,
   - a leader is elected (`/v1/status/leader`),
@@ -356,7 +356,7 @@ To compare the versions, `plan --limit` and `apply --limit` ask the servers that
 
 ## A cluster whose servers all stopped
 
-If the list of installed nodes names servers of the plan and none of them runs, `apply` cannot know what happened. The machines can be switched off for maintenance, or somebody set them up anew. In the second case a start would make a new, empty cluster. So `apply` writes the files of the servers and then stops before it starts an agent. `plan` shows this under `An apply stops:`.
+If the list of installed nodes names servers of the plan and none of them runs, `apply` cannot know what happened. The machines can be switched off for maintenance, or somebody set them up anew. In the second case a start would make a new, empty cluster. So `apply` stops before its first change. `plan` shows this under `An apply stops:`.
 
 If the cluster was only stopped, start it:
 

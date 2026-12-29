@@ -246,12 +246,6 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 		}
 	}
 	r.warnLibvirtVersions(all)
-	// checkLimited says it for a limited run.
-	if r.Selection == nil && ctx.Err() == nil && collect(masters) == nil && !slices.ContainsFunc(masters, func(t *target) bool { return t.wasRunning }) {
-		if err := cmp.Or(r.checkNoServerReplacement(), r.checkStoppedCluster(masters)); err != nil {
-			r.reading.refuse(err)
-		}
-	}
 	return masters, clients, nil
 }
 

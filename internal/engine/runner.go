@@ -519,6 +519,7 @@ func (r *Runner) checksBeforeChange(masters, all []*target) []func() error {
 		func() error { return r.checkClusterCA(all) },
 		func() error { return r.checkCAKey(all) },
 		func() error { return r.checkLibvirtCA(all) },
+		func() error { return r.checkFullStart(all) },
 		func() error {
 			if err := r.resolveArtifacts(all); err != nil {
 				return fmt.Errorf("artifacts (nothing was changed): %w", err)
@@ -1051,10 +1052,7 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 		if r.Selection != nil {
 			return errNoServerRuns
 		}
-		if err := r.checkNoServerReplacement(); err != nil {
-			return err
-		}
-		if err := r.checkStoppedCluster(masters); err != nil {
+		if err := r.refuseNewCluster(masters, "no agent was started"); err != nil {
 			return err
 		}
 		// What was written to an earlier cluster is set aside before the
@@ -1163,7 +1161,7 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 // decommission would then uninstall the servers of the cluster that holds the
 // state (for the new cluster they are no Raft peers). A server marked
 // unreachable is gone for good and has nothing left to lose.
-func (r *Runner) checkNoServerReplacement() error {
+func (r *Runner) checkNoServerReplacement(until string) error {
 	var leaving []string
 	for _, d := range r.decom {
 		if d.Role == config.RoleMaster && !d.Unreachable {
@@ -1174,10 +1172,10 @@ func (r *Runner) checkNoServerReplacement() error {
 		return nil
 	}
 	return fmt.Errorf("no server of the plan runs, and inventory.decommission has the servers %s: the servers of the plan would start a new, empty cluster, "+
-		"and the decommission would then uninstall the servers of the existing one (nothing was started).\n"+
+		"and the decommission would then uninstall the servers of the existing one (%s).\n"+
 		"  Replace servers in two applies: add the new servers to masters while the old ones are still there and apply (they join the running cluster), "+
 		"then move the old ones to inventory.decommission and apply again. Old servers that are gone for good get unreachable: true",
-		strings.Join(leaving, ", "))
+		strings.Join(leaving, ", "), until)
 }
 
 // restartClients restarts changed clients in batches of max_parallel_clients.

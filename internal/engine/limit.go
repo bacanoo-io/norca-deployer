@@ -433,16 +433,8 @@ func (r *Runner) checkLimited(all []*target) error {
 			servers = append(servers, t)
 		}
 	}
-	unknown := make([]error, len(servers))
-	r.eachNode(servers, func(t *target) {
-		if t.wasRunning = t.serviceManager().IsRunning(t.conn); !t.wasRunning {
-			unknown[slices.Index(servers, t)] = connector.Answers(t.conn)
-		}
-	})
-	for i, err := range unknown {
-		if err != nil {
-			return fmt.Errorf("cannot tell whether the server %s runs (nothing was changed): %w", config.NodeKey(servers[i].node), err)
-		}
+	if err := r.askRunning(servers); err != nil {
+		return err
 	}
 	if err := r.checkServersInstalled(all, servers); err != nil {
 		return err
@@ -454,6 +446,49 @@ func (r *Runner) checkLimited(all []*target) error {
 		return errNoServerRuns
 	}
 	return r.checkClientRelease(all)
+}
+
+// askRunning asks servers whether their agents run, before the first change.
+func (r *Runner) askRunning(servers []*target) error {
+	unknown := make([]error, len(servers))
+	r.eachNode(servers, func(t *target) {
+		if t.wasRunning = t.serviceManager().IsRunning(t.conn); !t.wasRunning {
+			unknown[slices.Index(servers, t)] = connector.Answers(t.conn)
+		}
+	})
+	for i, err := range unknown {
+		if err != nil {
+			return fmt.Errorf("cannot tell whether the server %s runs (nothing was changed): %w", config.NodeKey(servers[i].node), err)
+		}
+	}
+	return nil
+}
+
+// checkFullStart stops an apply of the whole plan before its first change when it would start a
+// new cluster in place of one that exists. restartMasters checks it again before the start. all
+// has every server.
+func (r *Runner) checkFullStart(all []*target) error {
+	servers := slices.DeleteFunc(slices.Clone(all), func(t *target) bool { return !t.isMaster })
+	if r.Selection != nil || slices.ContainsFunc(servers, func(t *target) bool { return t.err != nil }) {
+		return nil // checkLimited does it, and a plan has said the errors of the servers
+	}
+	refusal := r.refuseNewCluster(servers, "nothing was changed")
+	if refusal == nil {
+		return nil
+	}
+	if err := r.askRunning(servers); err != nil {
+		return err
+	}
+	if slices.ContainsFunc(servers, func(t *target) bool { return t.wasRunning }) {
+		return nil
+	}
+	return refusal
+}
+
+// refuseNewCluster says why no new cluster may start, for servers of which none runs. until is
+// what the run did not do until now.
+func (r *Runner) refuseNewCluster(masters []*target, until string) error {
+	return cmp.Or(r.checkNoServerReplacement(until), r.checkStoppedCluster(masters, until))
 }
 
 // checkServersInstalled refuses a plan with a server that no apply has installed, except one that
@@ -614,15 +649,15 @@ func (r *Runner) warnServerReleases(masters []*target) {
 // checkStoppedCluster refuses to start the servers of a full apply when all of them stopped that
 // an earlier apply installed. They can be a cluster that was shut down, or rebuilt machines, on
 // which a new and empty one would start.
-func (r *Runner) checkStoppedCluster(masters []*target) error {
+func (r *Runner) checkStoppedCluster(masters []*target, until string) error {
 	stopped := r.stoppedServers(masters)
 	if len(stopped) == 0 || r.StartStoppedCluster {
 		return nil
 	}
-	return fmt.Errorf("no server of the plan runs, and an earlier apply installed %s (no agent was started).\n"+
+	return fmt.Errorf("no server of the plan runs, and an earlier apply installed %s (%s).\n"+
 		"  If the cluster was only stopped, run apply with --start-stopped-cluster: it starts the servers and keeps the records of the cluster.\n"+
 		"  If the machines were set up anew and the state of the cluster is lost, move %s away and apply again: that starts a new, empty cluster",
-		strings.Join(stopped, ", "), r.store.Path("nodes-"+r.plan.Metadata.Region+".json"))
+		strings.Join(stopped, ", "), until, r.store.Path("nodes-"+r.plan.Metadata.Region+".json"))
 }
 
 // stoppedServers are the servers that an earlier apply installed, for a run that found none

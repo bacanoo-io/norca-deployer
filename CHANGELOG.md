@@ -292,7 +292,7 @@ GitHub release.
   that cannot reach the nodes, use `plan --offline`: it connects to nothing and prints what `plan` printed until now.
   Without `--offline` the output no longer has the values of `meta`, only their names, because a value can be a
   secret.
-- `apply` stops before it starts an agent when the list of installed nodes names servers of the plan and none of them
+- `apply` stops before its first change when the list of installed nodes names servers of the plan and none of them
   runs. Until now it took them for a new cluster. `apply --start-stopped-cluster` starts the servers of a cluster that
   was only stopped, and keeps the records of what was written to it. See
   [A cluster whose servers all stopped](doc/how-apply-works.md#a-cluster-whose-servers-all-stopped).

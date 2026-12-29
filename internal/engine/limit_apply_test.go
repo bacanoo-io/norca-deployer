@@ -629,14 +629,14 @@ func TestApply_InstalledServersAllStopped(t *testing.T) {
 	}
 
 	run := c.limitedApply(t, nil)
-	for _, want := range []string{"no server of the plan runs", "s1, s2, s3", "--start-stopped-cluster", "it starts the servers and keeps the records of the cluster", "nodes-eu.json"} {
+	for _, want := range []string{"no server of the plan runs", "s1, s2, s3 (nothing was changed)", "--start-stopped-cluster", "it starts the servers and keeps the records of the cluster", "nodes-eu.json"} {
 		if run.err == nil || !strings.Contains(run.err.Error(), want) {
 			t.Fatalf("err %v, want %q", run.err, want)
 		}
 	}
 	for host, l := range run.logs {
-		if l.restarts() > 0 {
-			t.Errorf("%s was started", host)
+		if got := l.changes(); len(got) > 0 { // also no service that starts with the machine
+			t.Errorf("%s was changed: %q", host, got)
 		}
 	}
 
@@ -654,6 +654,29 @@ func TestApply_InstalledServersAllStopped(t *testing.T) {
 	}
 	if strings.Contains(run.out, "New cluster") {
 		t.Errorf("printed\n%s", run.out)
+	}
+}
+
+// The servers stop between the check and the start: the apply starts none of them then either.
+func TestApply_ServersStopDuringTheRun(t *testing.T) {
+	r, masters, _, cluster := testRunner(t, 3, 0)
+	r.installed = &state.Installed{Nodes: map[string]*state.InstalledNode{"10.0.0.1": {State: state.StateInstalled}}}
+	r.store = state.New(r.plan, nil)
+	err := r.restartMasters(t.Context(), masters)
+	if err == nil || !strings.Contains(err.Error(), "no server of the plan runs, and an earlier apply installed 10.0.0.1 (no agent was started)") || len(cluster.events) > 0 {
+		t.Errorf("err %v, events %q", err, cluster.events)
+	}
+}
+
+// A server that does not answer is not one that stopped.
+func TestApply_ServerHangs(t *testing.T) {
+	c, _ := appliedThreeServers(t, threeServersPlan)
+	c.wrap = func(host string, conn connector.Connector) connector.Connector {
+		return &dyingConn{Connector: conn, at: func(q string) bool { return strings.HasPrefix(q, "systemctl is-active") }}
+	}
+	run := c.limitedApply(t, nil)
+	if run.err == nil || !strings.Contains(run.err.Error(), "cannot tell whether the server s1 runs (nothing was changed)") {
+		t.Errorf("err %v", run.err)
 	}
 }
 
