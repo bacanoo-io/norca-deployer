@@ -542,6 +542,62 @@ func TestApplyLimit_ServersOfTwoReleases(t *testing.T) {
 	}
 }
 
+// An apply replaced the programs of all servers and failed at the first restart. The run that
+// repairs this server changes no program, and the others still run the older release.
+func TestApplyLimit_ServersOfTwoReleasesAfterFailure(t *testing.T) {
+	c, _ := appliedThreeServers(t, threeServersPlan)
+	c.downloads(t)
+	c.plan.Release.Version = "v0.3.0"
+	for _, h := range c.hosts {
+		h.files["/usr/local/bin/norca"] = []byte("the program of v0.2.0")
+	}
+	fails := true
+	answerFirst(c.hosts["10.0.0.1"], func(cmd string) (string, error, bool) {
+		return "", errors.New("exit status 1"), fails && strings.Contains(cmd, "systemctl restart norca |")
+	})
+	if run := c.limitedApply(t, nil); run.err == nil {
+		t.Fatalf("the first apply did not fail\n%s", run.out)
+	}
+	fails = false
+	const want = "s1 gets another release than s2, s3 have"
+	_, notes, _ := c.limitedPreview(t, "s1")
+	if !slices.ContainsFunc(notes.Warnings, func(w string) bool { return strings.HasPrefix(w, want) }) {
+		t.Errorf("the plan warns %q", notes.Warnings)
+	}
+	run := c.limitedApply(t, nil, "s1")
+	if run.err != nil || !strings.Contains(run.out, want) {
+		t.Errorf("err %v, printed\n%s\nwant the warning %q", run.err, run.out, want)
+	}
+}
+
+// What a server says about the release that it runs counts more than the list.
+func TestApplyLimit_ReleaseThatServersTell(t *testing.T) {
+	for _, tt := range []struct{ name, told, list, want string }{
+		{"the list is older", "0.3.0", "v0.2.0", ""},
+		{"the server is newer", "0.4.0", "v0.3.0", "s1 gets another release than s2, s3 have"},
+		{"a build of the same release", "0.3.0+build7", "v0.3.0", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := appliedThreeServers(t, threeServersPlan)
+			c.downloads(t)
+			c.plan.Release.Version = "v0.3.0"
+			c.changeList(t, func(nodes map[string]*state.InstalledNode) {
+				nodes["s2"].Release, nodes["s3"].Release = tt.list, tt.list
+			})
+			for _, host := range []string{"10.0.0.1", "10.0.0.2", "10.0.0.3"} {
+				runVersion(c.hosts[host], tt.told)
+			}
+			run := c.limitedApply(t, nil, "s1", "c1")
+			if run.err != nil {
+				t.Fatalf("%v\n%s", run.err, run.out)
+			}
+			if got := strings.Contains(run.out, "another release than"); got != (tt.want != "") || !strings.Contains(run.out, tt.want) {
+				t.Errorf("printed\n%s\nwant the warning %q", run.out, tt.want)
+			}
+		})
+	}
+}
+
 // A limited run ends after its nodes. What an apply does in the cluster is left for the next one
 // without a limit, and so is a node that leaves.
 func TestApplyLimit_NoLastStage(t *testing.T) {

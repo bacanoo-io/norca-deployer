@@ -602,6 +602,7 @@ func (r *Runner) checkClientRelease(all []*target) error {
 	} else {
 		versions, errs := r.serverVersions(servers)
 		for i, t := range servers {
+			t.saysRelease = versions[i]
 			newer, ok := newerRelease(release, versions[i])
 			key := config.NodeKey(t.node)
 			switch {
@@ -671,6 +672,8 @@ func (r *Runner) serverVersions(servers []*target) ([]string, []error) {
 }
 
 // warnServerReleases says that the servers have different releases after a run about some of them.
+// The program of a server of the run can be the new one already, from an apply that failed before
+// the restarts. So the releases are compared, if they have a version.
 func (r *Runner) warnServerReleases(masters []*target) {
 	if r.Selection == nil {
 		return
@@ -681,9 +684,9 @@ func (r *Runner) warnServerReleases(masters []*target) {
 	for _, t := range masters {
 		key := config.NodeKey(t.node)
 		switch {
-		case t.leftOut && (noVersion || r.recorded(t.node).Release != r.plan.Release.Version):
+		case t.leftOut && (noVersion || !sameRelease(cmp.Or(t.saysRelease, r.recorded(t.node).Release), r.plan.Release.Version)):
 			others = append(others, key)
-		case !t.leftOut && slices.Contains(t.reasons, reasonProgram):
+		case !t.leftOut && (!noVersion || slices.Contains(t.reasons, reasonProgram)):
 			gets = append(gets, key)
 		}
 	}
@@ -790,6 +793,12 @@ func newerRelease(a, b string) (newer, ok bool) {
 		return c > 0, true
 	}
 	return comparePrerelease(va.pre, vb.pre) > 0, true
+}
+
+func sameRelease(a, b string) bool {
+	newer, ok := newerRelease(a, b)
+	older, _ := newerRelease(b, a)
+	return a == b || ok && !newer && !older
 }
 
 type releaseVersion struct {

@@ -241,6 +241,9 @@ type target struct {
 	silent bool
 	// unknownRelease: checkClientRelease counted it as such a server.
 	unknownRelease bool
+	// saysRelease is the release that the agent of a server which is left out says it runs, ""
+	// when the run did not ask it.
+	saysRelease string
 	// lost: the connection broke while a run that only reads compared the node.
 	lost bool
 	// compared: such a run is done with the node.
