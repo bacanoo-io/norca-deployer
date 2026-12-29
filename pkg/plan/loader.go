@@ -606,7 +606,7 @@ func (p *DeploymentPlan) Validate() error {
 		switch m.ServerSettings.Role {
 		case "", ServerRoleVoter, ServerRoleStandby, ServerRoleObserver:
 		default:
-			return fmt.Errorf("%s: role %q must be %s, %s or %s", placeOf(&m, "master["+m.Host+"]"), m.ServerSettings.Role,
+			return fmt.Errorf("%s: role %s must be %s, %s or %s", placeOf(&m, "master["+m.Host+"]"), shownName(m.ServerSettings.Role),
 				ServerRoleVoter, ServerRoleStandby, ServerRoleObserver)
 		}
 		if m.ServerSettings.BootstrapExpect != voterCount {

@@ -120,7 +120,7 @@ func (p *DeploymentPlan) validateRigger() error {
 	case r.StackDir != "" && r.Stack != "":
 		return errors.New("rigger: stack and stack_dir exclude each other")
 	case looksLikeDirectory(r.Stack):
-		return fmt.Errorf("rigger: stack is the text of a stack.hcl, and %q looks like a directory: a directory is stack_dir", r.Stack)
+		return fmt.Errorf("rigger: stack is the text of a stack.hcl, and %s looks like a directory: a directory is stack_dir", shownName(r.Stack))
 	// A stack declares its variables in variables.hcl, which a stack
 	// written in the plan (its stack.hcl alone) has not: Rigger would refuse
 	// every value of it as an undeclared variable.
@@ -132,7 +132,7 @@ func (p *DeploymentPlan) validateRigger() error {
 
 	for _, name := range slices.Sorted(maps.Keys(r.Vars)) {
 		if !riggerVarName.MatchString(name) {
-			return fmt.Errorf("rigger: %q is not the name of a variable", name)
+			return fmt.Errorf("rigger: %s is not the name of a variable", shownKey(name, r.Vars[name]))
 		}
 	}
 
@@ -142,7 +142,7 @@ func (p *DeploymentPlan) validateRigger() error {
 
 	for i, name := range r.SyncRegistries {
 		if !riggerRegistryName.MatchString(name) {
-			return fmt.Errorf("rigger: sync_registries: %q is not the name of a registry", name)
+			return fmt.Errorf("rigger: sync_registries: %s is not the name of a registry", shownName(name))
 		}
 
 		if slices.Contains(r.SyncRegistries[:i], name) {

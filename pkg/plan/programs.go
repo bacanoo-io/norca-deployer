@@ -13,6 +13,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -351,7 +352,7 @@ func (p *DeploymentPlan) validatePrograms() error {
 	for i := range p.Scripts {
 		for _, name := range p.Scripts[i].Programs {
 			if !slices.ContainsFunc(p.Programs, func(c ProgramConfig) bool { return c.Name == name }) {
-				return fmt.Errorf("scripts[%d] (%s): programs: %q is no program of the plan", i, p.Scripts[i].Name, name)
+				return fmt.Errorf("scripts[%d] (%s): programs: %s is no program of the plan", i, p.Scripts[i].Name, shownName(name))
 			}
 		}
 	}
@@ -366,7 +367,12 @@ func (c *ProgramConfig) validateSource() error {
 	}
 	location := c.Location("linux", "amd64", false)
 	if ph := placeholderRe.FindString(location); ph != "" {
-		return fmt.Errorf("%s: %q is no placeholder (there are {os}, {arch} and {musl})", what, ph)
+		ph = strconv.Quote(ph)
+		if c.URL != "" && !plainURLRe.MatchString(c.URL) {
+			ph = "a part of url in braces" // it can be one of a password
+		}
+
+		return fmt.Errorf("%s: %s is no placeholder (there are {os}, {arch} and {musl})", what, ph)
 	}
 	file := location
 	if c.URL != "" {

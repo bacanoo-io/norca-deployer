@@ -36,7 +36,7 @@ func validateChecksums(setting, one string, perPlatform map[string]string, keyRe
 	}
 	for _, k := range slices.Sorted(maps.Keys(perPlatform)) {
 		if !keyRe.MatchString(k) {
-			return fmt.Errorf("%s.checksums_sha256: %q is no platform (keys like %s)", setting, k, example)
+			return fmt.Errorf("%s.checksums_sha256: %s is no platform (keys like %s)", setting, shownKey(k, perPlatform[k]), example)
 		}
 		if !sha256Re.MatchString(strings.ToLower(perPlatform[k])) {
 			return fmt.Errorf("%s.checksums_sha256.%s must be 64 hex characters", setting, k)

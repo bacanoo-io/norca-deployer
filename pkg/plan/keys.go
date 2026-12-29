@@ -11,7 +11,22 @@ import (
 )
 
 // keyPair is a key of a YAML mapping and its value.
-type keyPair struct{ key, value *yaml.Node }
+type keyPair struct {
+	key, value *yaml.Node
+	// leftOut is true for a key in braces that has no colon behind it. An error
+	// does not show such a key: it can be the value of the key before it, as in
+	// {password, abc}, or a part of it, as in {password: a, bc}.
+	leftOut bool
+}
+
+// shown is the key for an error.
+func (kv keyPair) shown() string {
+	if kv.leftOut {
+		return notShown
+	}
+
+	return shownName(kv.key.Value)
+}
 
 // mergeTag is the tag of the merge key <<.
 const mergeTag = "!!merge"
@@ -52,7 +67,8 @@ func mappingPairs(node *yaml.Node) []keyPair {
 				merged = append(merged, v)
 				continue
 			}
-			res = append(res, keyPair{key: k, value: v})
+			leftOut := n.Style&yaml.FlowStyle != 0 && v.Kind == yaml.ScalarNode && v.ShortTag() == "!!null" && v.Value == ""
+			res = append(res, keyPair{key: k, value: v, leftOut: leftOut})
 		}
 		for _, v := range merged {
 			if v = resolveNode(v); v != nil && v.Kind == yaml.SequenceNode {

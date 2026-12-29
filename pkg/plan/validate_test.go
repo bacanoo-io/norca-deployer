@@ -68,7 +68,7 @@ func TestReleaseAndCNISources(t *testing.T) {
 		{"release custom-url without url", "release: {source: custom-url}\n", "release.download_base_url is required for source custom-url"},
 		{"release custom-url", "release: {source: custom-url, download_base_url: https://mirror.example/norca}\n", ""},
 		{"cni custom-url without url", "cni: {source: custom-url}\n", "cni.download_base_url is required for source custom-url"},
-		{"cni url", "cni: {source: custom-url, download_base_url: not a url}\n", `cni.download_base_url "not a url" must be an http(s) URL`},
+		{"cni url", "cni: {source: custom-url, download_base_url: not-a-url}\n", `cni.download_base_url "not-a-url" must be an http(s) URL`},
 		{"cni custom-url", "cni: {source: custom-url, download_base_url: https://mirror.example/cni}\n", ""},
 	}
 	for _, tt := range tests {
@@ -164,9 +164,9 @@ func TestFieldsThatWereNotChecked(t *testing.T) {
 		{"host volume", func(p *DeploymentPlan) {
 			p.Inventory.Masters[0].ClientSettings = &ClientSettings{CustomHostVolumes: []HostVolumeConfig{{Name: "data", Path: "/data"}}}
 		}, ""},
-		{"script hosts", func(p *DeploymentPlan) { p.Scripts[0].Hosts = []string{"nope"} }, `scripts[0]: hosts: "nope"`},
+		{"script hosts", func(p *DeploymentPlan) { p.Scripts[0].Hosts = []string{"nope"} }, `scripts[0]: hosts[0]: "nope"`},
 		{"script hosts of the plan", func(p *DeploymentPlan) { p.Scripts[0].Hosts = []string{"10.0.0.1"} }, ""},
-		{"package hosts", func(p *DeploymentPlan) { p.HostPackages.Apt.Install[0].Hosts = []string{"nope"} }, `host_packages.apt.install[0]: hosts: "nope"`},
+		{"package hosts", func(p *DeploymentPlan) { p.HostPackages.Apt.Install[0].Hosts = []string{"nope"} }, `host_packages.apt.install[0]: hosts[0]: "nope"`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -136,7 +136,7 @@ func (p *DeploymentPlan) validateSecrets() error {
 		for _, k := range slices.Sorted(maps.Keys(b.Items)) {
 			v := b.Items[k]
 			if !itemNameRe.MatchString(k) {
-				return fmt.Errorf("%s: invalid item name %q", what, k)
+				return fmt.Errorf("%s: invalid item name %s", what, shownKey(k, v))
 			}
 			if err := p.checkValue(what+" item "+k, v, true); err != nil {
 				return err
@@ -156,7 +156,7 @@ func (p *DeploymentPlan) validateACLPolicies() error {
 	}
 	seen := map[string]bool{}
 	for i, pol := range a.Policies {
-		what := fmt.Sprintf("security.acl.policies[%d] (%s)", i, pol.Name)
+		what := withName(fmt.Sprintf("security.acl.policies[%d]", i), pol.Name)
 		if !namespaceRe.MatchString(pol.Name) {
 			return fmt.Errorf("%s: name must be letters, digits and '-'", what)
 		}
@@ -302,7 +302,7 @@ func validateJoinDownload(d *JoinDownload, arch string) error {
 			return fmt.Errorf("%s: version and download_base_url are for source official; source url takes url and checksum_sha256", what)
 		}
 		if u, err := url.Parse(d.URL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-			return fmt.Errorf("%s.url %q must be an http(s) URL", what, d.URL)
+			return fmt.Errorf("%s.url %s must be an http(s) URL", what, shownURL(d.URL))
 		}
 		if !sha256Re.MatchString(strings.ToLower(d.ChecksumSHA256)) {
 			return fmt.Errorf("%s.checksum_sha256 must be 64 hex characters", what)
@@ -316,7 +316,7 @@ func validateJoinDownload(d *JoinDownload, arch string) error {
 			return fmt.Errorf("%s.version %q must look like v0.1.0", what, d.Version)
 		}
 		if u, err := url.Parse(d.DownloadBaseURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-			return fmt.Errorf("%s.download_base_url %q must be an http(s) URL", what, d.DownloadBaseURL)
+			return fmt.Errorf("%s.download_base_url %s must be an http(s) URL", what, shownURL(d.DownloadBaseURL))
 		}
 		if arch != "" && !slices.Contains(JoinReleaseArchs, arch) {
 			return fmt.Errorf("%s: the releases of norca-platform have norca-join for %s, not for the arch %s of the machines; "+

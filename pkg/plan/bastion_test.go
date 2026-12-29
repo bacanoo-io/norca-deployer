@@ -108,7 +108,7 @@ func TestBastions_Formats(t *testing.T) {
 
 			unknown := "asia"
 			if b, err := p.BastionOf(&ConnectionConfig{Bastion: &unknown}); err == nil || b != nil ||
-				!strings.Contains(err.Error(), `"asia"`) || !strings.Contains(err.Error(), "us-east, eu") {
+				!strings.Contains(err.Error(), `"asia"`) || !strings.Contains(err.Error(), `"us-east", "eu"`) {
 				t.Errorf("an unknown bastion: %v, %v", b, err)
 			}
 

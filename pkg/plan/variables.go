@@ -104,7 +104,7 @@ func variablesOf(doc *yaml.Node) (*variables, error) {
 			continue
 		}
 
-		if err := v.add(name, kv.value, kv.key.Line); err != nil {
+		if err := v.add(name, kv.shown(), kv.value, kv.key.Line); err != nil {
 			return nil, err
 		}
 	}
@@ -166,7 +166,9 @@ func variablesOfHCL(file *ast.File) (*variables, error) {
 	for _, block := range blocks {
 		// variables "net" { ... }, and in JSON a block of blocks only.
 		if len(block.Keys) > 1 {
-			return nil, v.add(hclKey(block.Keys[1]), &yaml.Node{Kind: yaml.MappingNode}, block.Pos().Line)
+			name := hclKey(block.Keys[1])
+
+			return nil, v.add(name, shownName(name), &yaml.Node{Kind: yaml.MappingNode}, block.Pos().Line)
 		}
 	}
 
@@ -191,7 +193,7 @@ func variablesOfHCL(file *ast.File) (*variables, error) {
 			return nil, fmt.Errorf("%s: %w", atLine(join(variablesKey, name), item.Pos().Line), err)
 		}
 
-		if err := v.add(name, value, item.Pos().Line); err != nil {
+		if err := v.add(name, shownName(name), value, item.Pos().Line); err != nil {
 			return nil, err
 		}
 
@@ -265,16 +267,16 @@ func hclText(t token.Token) (text string, err error) {
 	return text, nil
 }
 
-// add tests a variable and keeps it. line is where its name is, 0 where the
-// format does not tell it.
-func (v *variables) add(name string, value *yaml.Node, line int) error {
+// add tests a variable and keeps it. shown is its name for an error, and line is
+// where the name is, 0 where the format does not tell it.
+func (v *variables) add(name, shown string, value *yaml.Node, line int) error {
 	if !variableNameRe.MatchString(name) {
 		return fmt.Errorf("%s: %s is not the name of a variable: a name begins with a letter or _, then it has letters, digits, _ and -",
-			atLine(variablesKey, line), shownName(name))
+			atLine(variablesKey, line), shown)
 	}
 
 	path := join(variablesKey, name)
-	if isLeftOut(value) {
+	if shown == notShown {
 		path = join(variablesKey, "")
 	}
 

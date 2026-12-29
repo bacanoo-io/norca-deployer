@@ -99,7 +99,7 @@ func (p *DeploymentPlan) validateAdmission() error {
 func (w *AdmissionWebhook) validate() error {
 	u, err := url.Parse(w.URL)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		return fmt.Errorf("url %q must be an absolute http(s) URL", w.URL)
+		return fmt.Errorf("url %s must be an absolute http(s) URL", shownURL(w.URL))
 	}
 	// The items are the decrypted secrets of the Variables.
 	if w.IncludeVariableItems && u.Scheme != "https" && !isLoopbackHost(u.Hostname()) {

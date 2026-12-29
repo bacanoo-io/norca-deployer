@@ -474,18 +474,18 @@ type unknownKeyError struct {
 	path    string
 	line    int
 	key     string
-	noValue bool
+	leftOut bool         // see keyPair
 	in      reflect.Type // the struct type of the place
 }
 
 // unknownKey is a key of YAML that the type t does not have.
 func unknownKey(path string, kv keyPair, t reflect.Type) *unknownKeyError {
-	return &unknownKeyError{path: path, line: kv.key.Line, key: kv.key.Value, noValue: isLeftOut(kv.value), in: t}
+	return &unknownKeyError{path: path, line: kv.key.Line, key: kv.key.Value, leftOut: kv.leftOut, in: t}
 }
 
 // shown is the key for an error.
 func (e *unknownKeyError) shown() string {
-	if e.noValue {
+	if e.leftOut {
 		return notShown
 	}
 

@@ -71,7 +71,7 @@ func (p *DeploymentPlan) BastionOf(c *ConnectionConfig) (*BastionConfig, error) 
 			return b, nil
 		}
 
-		names = append(names, b.Name)
+		names = append(names, shownName(b.Name))
 	}
 
 	has := "none"
@@ -79,7 +79,7 @@ func (p *DeploymentPlan) BastionOf(c *ConnectionConfig) (*BastionConfig, error) 
 		has = strings.Join(names, ", ")
 	}
 
-	return nil, fmt.Errorf("connection.bastion %q is not in inventory.bastions (it has %s)", *c.Bastion, has)
+	return nil, fmt.Errorf("connection.bastion %s is not in inventory.bastions (it has %s)", shownName(*c.Bastion), has)
 }
 
 // ForwardedAddr is the address that a bastion forwards to the node of a
@@ -254,7 +254,7 @@ func (p *DeploymentPlan) validateBastions() error {
 			return fmt.Errorf("%s: 'name' field is required", place)
 		}
 
-		what := place + " (" + b.Name + ")"
+		what := withName(place, b.Name)
 
 		if prev, ok := seen[b.Name]; ok {
 			return fmt.Errorf("%s: the name is given twice, also by %s", what, prev)
@@ -273,7 +273,7 @@ func (p *DeploymentPlan) validateBastions() error {
 		switch b.HostKeyChecking {
 		case HostKeyTOFU, HostKeyStrict, HostKeyOff:
 		default:
-			return fmt.Errorf("%s: host_key_checking %q must be tofu, strict or off", what, b.HostKeyChecking)
+			return fmt.Errorf("%s: host_key_checking %s must be tofu, strict or off", what, shownName(b.HostKeyChecking))
 		}
 	}
 

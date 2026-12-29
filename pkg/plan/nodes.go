@@ -252,7 +252,7 @@ func checkMaxKillTimeout(what string, cs *ClientSettings) error {
 		return nil
 	}
 	if _, err := time.ParseDuration(cs.MaxKillTimeout); err != nil {
-		return fmt.Errorf("%s: max_kill_timeout: %w", what, err)
+		return fmt.Errorf("%s: max_kill_timeout %s is not a duration such as \"30s\"", what, shownName(cs.MaxKillTimeout))
 	}
 	if extraSetsAttribute(cs.Extra, "max_kill_timeout") {
 		return fmt.Errorf("%s: max_kill_timeout is set and its extra sets max_kill_timeout too: "+
@@ -366,14 +366,14 @@ func (p *DeploymentPlan) validateNodeSettings() error {
 		}
 		for _, k := range slices.Sorted(maps.Keys(cs.Meta)) {
 			if !metaKeyRe.MatchString(k) {
-				return fmt.Errorf("%s: meta key %s must be letters, digits, '_', '.' or '-'", what, shownName(k))
+				return fmt.Errorf("%s: meta key %s must be letters, digits, '_', '.' or '-'", what, shownKey(k, cs.Meta[k]))
 			}
 		}
 		if cs.NodeClass != "" && !nodeLabelRe.MatchString(cs.NodeClass) {
-			return fmt.Errorf("%s: node_class %q must be letters, digits, '_' or '-'", what, cs.NodeClass)
+			return fmt.Errorf("%s: node_class %s must be letters, digits, '_' or '-'", what, shownName(cs.NodeClass))
 		}
 		if cs.NodePool != "" && (!nodeLabelRe.MatchString(cs.NodePool) || cs.NodePool == "all") {
-			return fmt.Errorf("%s: node_pool %q must be letters, digits, '_' or '-', and not \"all\"", what, cs.NodePool)
+			return fmt.Errorf("%s: node_pool %s must be letters, digits, '_' or '-', and not \"all\"", what, shownName(cs.NodePool))
 		}
 		names := map[string]bool{}
 		for _, hn := range cs.HostNetworks {
@@ -420,7 +420,7 @@ func (p *DeploymentPlan) validateNodeSettings() error {
 		}
 		for _, d := range cs.Drivers {
 			if !driverNameRe.MatchString(d) {
-				return fmt.Errorf("%s: drivers: %q is not the name of a driver", what, d)
+				return fmt.Errorf("%s: drivers: %s is not the name of a driver", what, shownName(d))
 			}
 		}
 		for i, hv := range cs.CustomHostVolumes {
@@ -486,7 +486,7 @@ func (p *DeploymentPlan) validateNodeSettings() error {
 		seen[np.Name] = true
 		for _, k := range slices.Sorted(maps.Keys(np.Meta)) {
 			if !metaKeyRe.MatchString(k) {
-				return fmt.Errorf("%s: meta key %s is invalid", what, shownName(k))
+				return fmt.Errorf("%s: meta key %s is invalid", what, shownKey(k, np.Meta[k]))
 			}
 		}
 	}

@@ -212,12 +212,12 @@ func yamlReason(msg string, data []byte) string {
 
 		msg = fmt.Sprintf("cannot unmarshal %s into %s", at[1], at[2])
 	} else if at := yamlTwiceRe.FindStringSubmatch(msg); at != nil {
-		name, err := strconv.Unquote(at[1])
-		if err != nil {
-			name = ""
+		shown := notShown
+		if name, err := strconv.Unquote(at[1]); err == nil {
+			shown = shownName(name)
 		}
 
-		msg = fmt.Sprintf("mapping key %s already defined at %s", shownName(name), at[2])
+		msg = fmt.Sprintf("mapping key %s already defined at %s", shown, at[2])
 	} else if !slices.ContainsFunc(yamlReasons, func(reason string) bool { return strings.HasPrefix(msg, reason) }) {
 		msg = unknownReason
 	}
@@ -248,18 +248,46 @@ func isPlainName(name string) bool {
 	return name != "" && len(name) <= 64
 }
 
-// isLeftOut reports whether a key of YAML has no value behind it, not even a
-// null. An error does not show such a key: it can be the value of the key before
-// it, as in {password, abc}, or a part of it, as in {password: a, bc}.
-func isLeftOut(value *yaml.Node) bool {
-	return value != nil && value.Kind == yaml.ScalarNode && value.ShortTag() == "!!null" && value.Value == ""
-}
-
-// shownName is a name that the user gave, for an error.
+// shownName is a name that the user gave, for an error: a key, or the value of a
+// key that has a text of many lines beside it (phase and inline). Without the
+// line of the second key, YAML reads its text as a part of the value.
 func shownName(name string) string {
-	if !isPlainName(name) {
+	if name != "" && !isPlainName(name) {
 		return notShown
 	}
 
 	return strconv.Quote(name)
+}
+
+// shownKey is a key of a map, for an error. A key without a value can be the
+// value of the key before it (keyPair.leftOut).
+func shownKey(key, value string) string {
+	if value == "" {
+		return notShown
+	}
+
+	return shownName(key)
+}
+
+// withName is a place of the plan with the name of what is there, for an error.
+func withName(place, name string) string {
+	if !isPlainName(name) {
+		return place
+	}
+
+	return place + " (" + name + ")"
+}
+
+// plainURLRe is a URL, or what somebody wrote for one, without a sign that a
+// login, a query or an escape needs.
+var plainURLRe = regexp.MustCompile(`^([A-Za-z]+:/{1,3})?[A-Za-z0-9._~{}-]*(:[0-9]+)?(/[A-Za-z0-9._~+{}/-]*)?$`)
+
+// shownURL is a URL that the user gave, for an error. The check that refuses a
+// login in a URL comes later than the one that the URL can be read.
+func shownURL(raw string) string {
+	if !plainURLRe.MatchString(raw) {
+		return "(not shown: it can have a login in it)"
+	}
+
+	return strconv.Quote(raw)
 }

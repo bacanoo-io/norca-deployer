@@ -61,7 +61,7 @@ func TestVariables_LimitFitsRegion(t *testing.T) {
 	for range items {
 		list.Content = append(list.Content, textNode(strings.Repeat("a", 50)))
 	}
-	if err := v.add("l", list, 1); err != nil {
+	if err := v.add("l", "", list, 1); err != nil {
 		t.Fatal(err)
 	}
 	for i := range clients {
@@ -204,7 +204,7 @@ func TestVariables_LimitUsesNoMemory(t *testing.T) {
 	for name, f := range map[string]func(v *variables) error{
 		"list":        func(v *variables) error { _, _, err := v.replace("${var.list}", "k", false); return err },
 		"text":        func(v *variables) error { _, _, err := v.replace("a ${var.text}", "k", false); return err },
-		"list, block": func(v *variables) error { return v.add("a", list, 1) },
+		"list, block": func(v *variables) error { return v.add("a", "", list, 1) },
 	} {
 		v := &variables{values: map[string]*yaml.Node{"list": list, "text": text}, used: map[string]bool{}}
 		var err error

@@ -84,12 +84,12 @@ func (p *DeploymentPlan) validateCluster() error {
 		switch n.Connection.Mode {
 		case "local", "ssh":
 		default:
-			return fmt.Errorf("%s: connection.mode %q must be local or ssh", what, n.Connection.Mode)
+			return fmt.Errorf("%s: connection.mode %s must be local or ssh", what, shownName(n.Connection.Mode))
 		}
 		switch n.Connection.HostKeyChecking {
 		case HostKeyTOFU, HostKeyStrict, HostKeyOff:
 		default:
-			return fmt.Errorf("%s: connection.host_key_checking %q must be tofu, strict or off", what, n.Connection.HostKeyChecking)
+			return fmt.Errorf("%s: connection.host_key_checking %s must be tofu, strict or off", what, shownName(n.Connection.HostKeyChecking))
 		}
 		if n.Platform == "windows" && n.Connection.Become {
 			return fmt.Errorf("%s: become is not supported on Windows nodes (connect as an administrator)", what)
@@ -343,7 +343,7 @@ func checkDownloadBaseURL(what, source, raw string) error {
 		return fmt.Errorf("%s.download_base_url is required for source custom-url", what)
 	}
 	if u, err := url.Parse(raw); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		return fmt.Errorf("%s.download_base_url %q must be an http(s) URL", what, raw)
+		return fmt.Errorf("%s.download_base_url %s must be an http(s) URL", what, shownURL(raw))
 	}
 	return nil
 }
@@ -430,7 +430,7 @@ func validateBecome(c *ConnectionConfig) error {
 			return fmt.Errorf("connection.become_method %s needs become: true", c.BecomeMethod)
 		}
 	default:
-		return fmt.Errorf("connection.become_method %q must be sudo or doas", c.BecomeMethod)
+		return fmt.Errorf("connection.become_method %s must be sudo or doas", shownName(c.BecomeMethod))
 	}
 	if c.BecomeMethod == BecomeDoas && c.BecomePassword != "" {
 		return fmt.Errorf("connection.become_password cannot be used with become_method doas: doas does not read a password; allow the user without one (permit nopass) or use sudo")
@@ -480,12 +480,12 @@ func validateServerSettings(s *ServerSettings) error {
 		return fmt.Errorf("server_settings.raft_multiplier %d must be 1 to 10", s.RaftMultiplier)
 	}
 	if s.LogLevel != "" && !slices.Contains(agentLogLevels, strings.ToUpper(s.LogLevel)) {
-		return fmt.Errorf("server_settings.log_level %q must be one of %s", s.LogLevel, strings.Join(agentLogLevels, ", "))
+		return fmt.Errorf("server_settings.log_level %s must be one of %s", shownName(s.LogLevel), strings.Join(agentLogLevels, ", "))
 	}
 	if s.WorkerShutdownTimeout != "" {
 		d, err := time.ParseDuration(s.WorkerShutdownTimeout)
 		if err != nil {
-			return fmt.Errorf("server_settings.worker_shutdown_timeout %q is not a duration such as \"30s\"", s.WorkerShutdownTimeout)
+			return fmt.Errorf("server_settings.worker_shutdown_timeout %s is not a duration such as \"30s\"", shownName(s.WorkerShutdownTimeout))
 		}
 		if d < 0 {
 			return fmt.Errorf("server_settings.worker_shutdown_timeout %q must not be negative", s.WorkerShutdownTimeout)

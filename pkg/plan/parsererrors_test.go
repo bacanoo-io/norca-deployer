@@ -167,7 +167,7 @@ func TestParserErrors_UnknownReason(t *testing.T) {
 
 func TestShownName(t *testing.T) {
 	for name, want := range map[string]string{
-		"ssh_password": `"ssh_password"`, "a/b.c-1": `"a/b.c-1"`, "<<": `"<<"`, "": notShown, "a b": notShown, "a:b": notShown, "é": notShown,
+		"ssh_password": `"ssh_password"`, "a/b.c-1": `"a/b.c-1"`, "<<": `"<<"`, "": `""`, "a b": notShown, "a:b": notShown, "é": notShown,
 		strings.Repeat("a", 64): `"` + strings.Repeat("a", 64) + `"`, strings.Repeat("a", 65): notShown,
 	} {
 		if got := shownName(name); got != want {

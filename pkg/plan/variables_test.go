@@ -421,7 +421,7 @@ func TestVariablesOf_Errors(t *testing.T) {
 		{"list in a list, yaml", FormatYAML, "variables:\n  net:\n    - a\n    - [b]\n", []string{"variables.net[1] (line 4): ", "a list in a list"}},
 		{"alias of a list in a list, yaml", FormatYAML, "variables:\n  a: &a [1]\n  net: [*a]\n", []string{"variables.net[0] (line 3): ", "a list in a list"}},
 		{"block in a list, yaml", FormatYAML, "variables:\n  net: [{a: 1}]\n", []string{"variables.net[0] (line 2): ", "a block"}},
-		{"null, yaml", FormatYAML, "variables:\n  net:\n", []string{"variables.? (line 2): ", "no value"}},
+		{"null, yaml", FormatYAML, "variables:\n  net:\n", []string{"variables.net (line 2): ", "no value"}},
 		{"written null, yaml", FormatYAML, "variables:\n  net: ~\n", []string{"variables.net (line 2): ", "no value"}},
 		{"null in a list, yaml", FormatYAML, "variables:\n  net: [a, null]\n", []string{"variables.net[1] (line 2): ", "no value"}},
 		{"null, json", FormatJSON, `{"variables": {"net": null}}`, []string{"variables.net (line 1): ", "no value"}},

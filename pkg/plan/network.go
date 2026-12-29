@@ -174,7 +174,7 @@ func (p *DeploymentPlan) validateMigrateCIDRs(fw *FirewallConfig) error {
 	}
 	for _, dc := range slices.Sorted(maps.Keys(fw.MigrateCIDRs)) {
 		if !dcs[dc] {
-			return fmt.Errorf("tuning.firewall.migrate_cidrs: %q is no datacenter of the plan", dc)
+			return fmt.Errorf("tuning.firewall.migrate_cidrs: %s is no datacenter of the plan", shownKey(dc, strings.Join(fw.MigrateCIDRs[dc], "")))
 		}
 		for _, c := range fw.MigrateCIDRs[dc] {
 			if _, _, err := net.ParseCIDR(c); err != nil && net.ParseIP(c) == nil {

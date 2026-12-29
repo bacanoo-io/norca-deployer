@@ -383,7 +383,7 @@ func (p *DeploymentPlan) ScriptBody(s *ScriptConfig) (string, error) {
 func validateRoles(what string, roles []string) error {
 	for _, r := range roles {
 		if r != RoleMaster && r != RoleClient {
-			return fmt.Errorf("%s: unknown role %q (allowed: %s, %s)", what, r, RoleMaster, RoleClient)
+			return fmt.Errorf("%s: unknown role %s (allowed: %s, %s)", what, shownName(r), RoleMaster, RoleClient)
 		}
 	}
 	return nil
@@ -452,7 +452,7 @@ func checkKeys(node *yaml.Node, what string, own repositoryKeys, others ...repos
 				return fmt.Errorf("line %d: %s is a key of the repositories of %s, not of %s", k.Line, k.Value, o.manager, what)
 			}
 		}
-		return fmt.Errorf("line %d: unknown key %q in %s", k.Line, k.Value, what)
+		return fmt.Errorf("line %d: unknown key %s in %s", k.Line, kv.shown(), what)
 	}
 	return nil
 }
@@ -533,7 +533,7 @@ func (p *DeploymentPlan) validateAptPackages(apt *AptPackages) error {
 
 		u, err := url.Parse(r.URI)
 		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-			return fmt.Errorf("%s: uri %q must be an http(s) URL", what, r.URI)
+			return fmt.Errorf("%s: uri %s must be an http(s) URL", what, shownURL(r.URI))
 		}
 		if u.User != nil {
 			return fmt.Errorf("%s: put credentials into auth, not into the uri (the source file is world-readable)", what)
@@ -599,7 +599,7 @@ func (p *DeploymentPlan) validateAptPackages(apt *AptPackages) error {
 			// Basic auth over http would travel in clear text (and apt
 			// sends credentials without a scheme to https only).
 			if u.Scheme != "https" {
-				return fmt.Errorf("%s: credentials need an https repository (uri %q)", what, r.URI)
+				return fmt.Errorf("%s: credentials need an https repository (uri %s)", what, shownURL(r.URI))
 			}
 		}
 		if err := validateRoles(what, r.Roles); err != nil {
@@ -680,13 +680,13 @@ func (p *DeploymentPlan) validatePackageList(list []HostPackage, rules packageRu
 // validateHosts refuses a hosts entry that is no host or hostname of a node
 // of the plan: it would select no node without a word.
 func (p *DeploymentPlan) validateHosts(what string, hosts []string) error {
-	for _, h := range hosts {
+	for i, h := range hosts {
 		known := false
 		for _, n := range slices.Concat(p.Inventory.Masters, p.Inventory.Clients) {
 			known = known || h == n.Host || h == n.Hostname && h != ""
 		}
 		if !known {
-			return fmt.Errorf("%s: hosts: %q is no host or hostname of a node of the plan", what, h)
+			return fmt.Errorf("%s: hosts[%d]: %s is no host or hostname of a node of the plan", what, i, shownName(h))
 		}
 	}
 	return nil
@@ -718,7 +718,7 @@ func (p *DeploymentPlan) validateDnfPackages(dnf *DnfPackages) error {
 			}
 			u, err := url.Parse(v)
 			if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-				return fmt.Errorf("%s: %s %q must be an http(s) URL", what, key, v)
+				return fmt.Errorf("%s: %s %s must be an http(s) URL", what, key, shownURL(v))
 			}
 			if u.User != nil {
 				return fmt.Errorf("%s: put credentials into auth, not into the %s", what, key)
@@ -760,7 +760,7 @@ func (p *DeploymentPlan) validateDnfPackages(dnf *DnfPackages) error {
 			// Basic auth over http would travel in clear text.
 			for key, v := range map[string]string{"baseurl": r.BaseURL, "metalink": r.Metalink} {
 				if v != "" && !strings.HasPrefix(strings.ToLower(v), "https://") {
-					return fmt.Errorf("%s: credentials need an https repository (%s %q)", what, key, v)
+					return fmt.Errorf("%s: credentials need an https repository (%s %s)", what, key, shownURL(v))
 				}
 			}
 		}
@@ -801,7 +801,7 @@ func (p *DeploymentPlan) validateApkPackages(apk *ApkPackages) error {
 		}
 		u, err := url.Parse(r.URL)
 		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-			return fmt.Errorf("%s: url %q must be an http(s) URL", what, r.URL)
+			return fmt.Errorf("%s: url %s must be an http(s) URL", what, shownURL(r.URL))
 		}
 		if u.User != nil {
 			return fmt.Errorf("%s: the url takes no credentials: apk keeps them in /etc/apk/repositories, which every user can read; %s", what, private)
@@ -885,7 +885,7 @@ func (p *DeploymentPlan) validateScripts() error {
 		s := &p.Scripts[i]
 		what := fmt.Sprintf("scripts[%d]", i)
 		if !scriptNameRe.MatchString(s.Name) {
-			return fmt.Errorf("%s: name %q must be letters, digits, '_', '.' or '-'", what, s.Name)
+			return fmt.Errorf("%s: name %s must be letters, digits, '_', '.' or '-'", what, shownName(s.Name))
 		}
 		if names[s.Name] {
 			return fmt.Errorf("%s: duplicate script name %q", what, s.Name)
@@ -895,7 +895,7 @@ func (p *DeploymentPlan) validateScripts() error {
 		switch s.Phase {
 		case PhasePreInstall, PhasePostPackages, PhasePostInstall:
 		default:
-			return fmt.Errorf("%s: phase %q must be one of %s, %s, %s", what, s.Phase,
+			return fmt.Errorf("%s: phase %s must be one of %s, %s, %s", what, shownName(s.Phase),
 				PhasePreInstall, PhasePostPackages, PhasePostInstall)
 		}
 		if err := p.validateScriptPlatform(what, s); err != nil {
@@ -909,7 +909,7 @@ func (p *DeploymentPlan) validateScripts() error {
 		}
 		for _, k := range slices.Sorted(maps.Keys(s.Env)) {
 			if !envNameRe.MatchString(k) {
-				return fmt.Errorf("%s: invalid environment variable name %s", what, shownName(k))
+				return fmt.Errorf("%s: invalid environment variable name %s", what, shownKey(k, s.Env[k]))
 			}
 		}
 		if s.Timeout < 0 {
@@ -933,7 +933,7 @@ func (p *DeploymentPlan) validateScriptPlatform(what string, s *ScriptConfig) er
 	switch s.Interpreter {
 	case "", InterpreterBash, InterpreterSh, InterpreterPowerShell:
 	default:
-		return fmt.Errorf("%s: interpreter %q must be bash, sh or powershell", what, s.Interpreter)
+		return fmt.Errorf("%s: interpreter %s must be bash, sh or powershell", what, shownName(s.Interpreter))
 	}
 	var linuxFamily string
 	var windowsFamily bool
@@ -946,7 +946,7 @@ func (p *DeploymentPlan) validateScriptPlatform(what string, s *ScriptConfig) er
 		case FamilyWindows:
 			windowsFamily = true
 		default:
-			return fmt.Errorf("%s: family %q must be debian, rhel, alpine or windows", what, f)
+			return fmt.Errorf("%s: family %s must be debian, rhel, alpine or windows", what, shownName(f))
 		}
 	}
 	switch {
