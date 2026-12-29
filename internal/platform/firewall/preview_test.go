@@ -139,8 +139,9 @@ func (n *simNode) run(cmd string) (string, bool) {
 		n.table = table
 		return "", true
 	case cmd == "nft list table "+NFTTable:
-		// A list has other words than the file in some places.
-		return strings.NewReplacer("priority filter", "priority 0", "/32", "").Replace(n.table), n.table != ""
+		// A list has other words than the file in some places, but not in a
+		// comment.
+		return strings.NewReplacer("priority filter", "priority 0", "/32 ", " ").Replace(n.table), n.table != ""
 	case cmd == "echo 'norca none'":
 		return "norca none\n", true
 	}
@@ -430,6 +431,20 @@ func TestPreview_Firewalld(t *testing.T) {
 	n.wantPreview("a range that has one of them", s, "create: firewall: 4647/tcp from any source")
 	n.apply(s)
 
+	// A narrower range: the old one goes, and the new one is not open before,
+	// although the old one has it.
+	wide := s
+	wide.OpenEphemeral, wide.DynamicMin, wide.DynamicMax = true, 20000, 32000
+	narrow := wide
+	narrow.DynamicMax = 25000
+	n.apply(wide)
+	n.wantPreview("a narrower range", narrow,
+		"create: firewall: 20000-25000/tcp from any source", "create: firewall: 20000-25000/udp from any source",
+		"delete: firewall: the port 20000-32000/tcp", "delete: firewall: the port 20000-32000/udp")
+	n.apply(narrow)
+	n.wantPreview("after the apply of it", narrow)
+	n.apply(s)
+
 	n.masquerade = true
 	n.permanent.interfaces = append(n.permanent.interfaces, "cni0")
 	n.wantPreview("the settings of an earlier version", s,
@@ -447,16 +462,28 @@ func TestPreview_IPTablesLegacy(t *testing.T) {
 	n.wantPreview("after the apply", s)
 }
 
-// The table is compared by its chains, their policies and the marks of the
-// rules: a node lists it in other words than the file.
+// The table is compared by its chains, their policies, and the values of each
+// rule: a node lists it in other words than the file.
 func TestPreview_NFTablesLoaded(t *testing.T) {
 	deny := previewSpec
 	deny.DefaultDeny = true
 	const again = "run: firewall: the nftables table inet norca is loaded again, as it is not the one of its file"
+	replace := func(old, now string) func(string) string {
+		return func(s string) string { return strings.Replace(s, old, now, 1) }
+	}
 	for name, change := range map[string]func(table string) string{
-		"no table":              func(string) string { return "" },
-		"another policy":        func(s string) string { return strings.Replace(s, "policy drop", "policy accept", 1) },
-		"a rule without a mark": func(s string) string { return strings.Replace(s, "\t\tct state invalid drop\n", "", 1) },
+		"a rule without its source":     replace("ip saddr 10.1.0.0/16 tcp dport 4646", "tcp dport 4646"),
+		"a rule from more addresses":    replace("ip saddr 10.1.0.0/16 tcp dport 4646", "ip saddr 10.0.0.0/8 tcp dport 4646"),
+		"another port":                  replace("tcp dport 4647 accept", "tcp dport 1-4647 accept"),
+		"another protocol":              replace("tcp dport 4647 accept", "udp dport 4647 accept"),
+		"another interface":             replace(`iifname "lo" accept`, `iifname "eth0" accept`),
+		"every state":                   replace("ct state established,related accept", "ct state established,related,new accept"),
+		"more protocols":                replace("{ icmp, ipv6-icmp }", "{ icmp, tcp, ipv6-icmp }"),
+		"a chain that filters nothing":  replace("hook input", "hook output"),
+		"another place among the rules": replace("\t\tct state invalid drop\n\t\tmeta l4proto { icmp, ipv6-icmp } accept\n", "\t\tmeta l4proto { icmp, ipv6-icmp } accept\n\t\tct state invalid drop\n"),
+		"no table":                      func(string) string { return "" },
+		"another policy":                func(s string) string { return strings.Replace(s, "policy drop", "policy accept", 1) },
+		"a rule without a mark":         func(s string) string { return strings.Replace(s, "\t\tct state invalid drop\n", "", 1) },
 		"a rule by hand": func(s string) string {
 			return strings.Replace(s, "\t\tiifname", "\t\ttcp dport 9 accept\n\t\tiifname", 1)
 		},
@@ -472,6 +499,89 @@ func TestPreview_NFTablesLoaded(t *testing.T) {
 			}
 			n.wantPreview("another table", deny, again)
 		})
+	}
+}
+
+// The words that nft can list for those of the file are no change.
+func TestPreview_NFTablesOtherWords(t *testing.T) {
+	s := previewSpec
+	s.DefaultDeny = true
+	s.ClusterCIDRs = []string{"10.7.8.9/16", "10.9.0.4/32", "fd00:0::5/128", "FD01::1/64"}
+	s.Extra = []Extra{{Port: "4222:4223", Proto: "tcp", Sources: []string{"10.3.0.0/16"}}, {Port: "8080:8080", Proto: "udp"}}
+	n := newSimNode(t, "nft")
+	n.apply(s)
+	was := n.table
+	for name, words := range map[string][]string{
+		"addresses": {"10.7.8.9/16", "10.7.0.0/16", "10.9.0.4/32", "10.9.0.4", "fd00:0::5/128", "fd00::5", "FD01::1/64", "fd01::/64"},
+		"numbers":   {"priority filter", "priority 0", "{ icmp, ipv6-icmp }", "{ 1, 58 }", "l4proto tcp", "l4proto 6", "8080-8080", "8080"},
+		"sets": {"{ icmp, ipv6-icmp }", "{ icmpv6, icmp }", "established,related", "related,established", "ct state new drop",
+			"ct state { new } drop"},
+		"no quotes": {`iifname "lo"`, "iifname lo", `oifname "nomad"`, "oifname nomad"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n.t = t
+			// The mark of a rule stays as it was given.
+			var lines []string
+			for line := range strings.SplitSeq(was, "\n") {
+				rule, mark, marked := strings.Cut(line, " comment ")
+				if rule = strings.NewReplacer(words...).Replace(rule); marked {
+					rule += " comment " + mark
+				}
+				lines = append(lines, rule)
+			}
+			if n.table = strings.Join(lines, "\n"); n.table == was {
+				t.Fatalf("the test changed nothing in:\n%s", was)
+			}
+			n.wantPreview("the same rules", s)
+		})
+	}
+}
+
+// A line that the deployer cannot read says so: it is never "no change".
+func TestPreview_NFTablesUnreadable(t *testing.T) {
+	deny := previewSpec
+	deny.DefaultDeny = true
+	for name, words := range map[string][3]string{
+		"a service name":      {"tcp dport 4647 accept", "tcp dport ssh accept", `tcp dport ssh accept comment "norca:4647/tcp:any"`},
+		"a counter":           {"ct state invalid drop", "ct state invalid counter packets 0 bytes 0 drop", "ct state invalid counter packets 0 bytes 0 drop"},
+		"not an interface":    {`iifname "lo" accept`, `iifname != "lo" accept`, `iifname != "lo" accept`},
+		"another chain":       {`iifname "lo" accept`, "jump other", "jump other"},
+		"a table that is off": {"\tchain input {", "\tflags dormant\n\tchain input {", "flags dormant"},
+		"no end of a set":     {"{ icmp, ipv6-icmp } accept", "{ icmp, ipv6-icmp accept", "meta l4proto { icmp, ipv6-icmp accept"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := newSimNode(t, "nft")
+			n.apply(deny)
+			was := n.table
+			if n.table = strings.Replace(n.table, words[0], words[1], 1); n.table == was {
+				t.Fatalf("the test changed nothing in:\n%s", was)
+			}
+			n.wantPreview("a line with another form", deny, "run: firewall: the nftables table inet norca is loaded again, "+
+				"as its loaded rules cannot be compared with its file: unknown form of the line: "+words[2])
+		})
+	}
+}
+
+// Every ruleset of the deployer has only lines that it can read again.
+func TestNFTRules_OwnRulesets(t *testing.T) {
+	s := previewSpec
+	s.HostDNSSources = []string{"172.17.0.0/16"}
+	s.ClusterCIDRs = []string{"fd00::/8", "10.0.0.1"}
+	s.Extra = []Extra{{Port: "4222:4223", Proto: "tcp", Sources: s.ClusterCIDRs}, {Port: "53", Proto: "udp"}}
+	for _, s.DefaultDeny = range []bool{false, true} {
+		for _, render := range []func(Spec) (string, error){RenderNFTables, RenderNFTablesBridgeFilter} {
+			text, err := render(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines, unread := nftRules(text)
+			if unread != "" {
+				t.Errorf("not read: %s", unread)
+			}
+			if want := strings.Count(text, " accept") + strings.Count(text, " drop") + strings.Count(text, "chain "); len(lines) != want {
+				t.Errorf("%d lines, want %d:\n%s\n%q", len(lines), want, text, lines)
+			}
+		}
 	}
 }
 
@@ -515,6 +625,11 @@ func TestConfigure_NoProgram(t *testing.T) {
 	s.DefaultDeny = true
 	if _, err := Configure(connector.Preview(n), s); !errors.Is(err, ErrNoProgram) {
 		t.Errorf("err %v", err)
+	}
+	// A node that does not answer is not one without a program.
+	n.Handler = func(string) (string, error, bool) { return "", errors.New("the connection broke"), true }
+	if _, err := Configure(connector.Preview(n), s); err == nil || errors.Is(err, ErrNoProgram) || !strings.Contains(err.Error(), "connection broke") {
+		t.Errorf("a dead node: err %v", err)
 	}
 }
 

@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"net/netip"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -260,14 +261,18 @@ func Configure(conn connector.Connector, s Spec) (*Result, error) {
 	detected, warning := detectSSHPorts(conn)
 	s.SSHPorts = mergePorts(s.SSHPorts, detected)
 	res, err := configure(conn, s)
-	if _, ok := conn.(*connector.PreviewConn); ok && err == nil {
+	if _, ok := conn.(*connector.PreviewConn); ok && (err == nil || errors.Is(err, ErrNoProgram)) {
 		// Some questions above take a node that does not answer for one that
-		// has no program, which would be no change.
-		if err = res.err; err == nil {
-			_, err = connector.Holds(conn, ":")
+		// has no program, which would be no change or the wrong error.
+		var broken error
+		if res != nil {
+			broken = res.err
 		}
-		if err != nil {
-			return nil, fmt.Errorf("the firewall rules of the node could not be read: %w", err)
+		if broken == nil {
+			_, broken = connector.Holds(conn, ":")
+		}
+		if broken != nil {
+			return nil, fmt.Errorf("the firewall rules of the node could not be read: %w", broken)
 		}
 	}
 	if res != nil && warning != "" {
@@ -720,7 +725,27 @@ func configureFirewalld(conn connector.Connector, s Spec) (*Result, error) {
 		managed[strings.Replace(e.Port, ":", "-", 1)] = true
 	}
 
-	has := listFirewalld(conn, res, "firewall-cmd --permanent ")
+	firewalldPort := func(r Rule) string { return strings.Replace(r.Port, ":", "-", 1) + "/" + r.Proto }
+	for _, r := range s.Rules() {
+		if !r.Forward && r.Source == "" {
+			wantPorts[firewalldPort(r)] = true
+		}
+	}
+	// goes says whether a port of the node is removed: a port of the plan or one
+	// that the deployer recorded earlier (an old extra port, an old HTTP port, a
+	// replaced range) that the plan no longer asks for, never an SSH port
+	// (firewalld denies by default).
+	goes := func(p string, recorded map[string]bool) bool {
+		port, _, _ := strings.Cut(p, "/")
+		ssh := slices.ContainsFunc(s.SSHPorts, func(n int) bool { return p == strconv.Itoa(n)+"/tcp" })
+		return (managed[port] || recorded[p]) && !wantPorts[p] && !ssh
+	}
+
+	var has firewalldRules
+	if _, ok := conn.(*connector.PreviewConn); ok {
+		recorded, _ := readFirewalldRecord(conn)
+		has = listFirewalld(conn, res, "firewall-cmd --permanent ", func(p string) bool { return goes(p, recorded) })
+	}
 	for _, r := range s.Rules() {
 		if r.Forward {
 			// firewalld filters forwarding to the trusted zone of the
@@ -728,8 +753,7 @@ func configureFirewalld(conn connector.Connector, s Spec) (*Result, error) {
 			continue
 		}
 		if r.Source == "" {
-			p := strings.Replace(r.Port, ":", "-", 1) + "/" + r.Proto
-			wantPorts[p] = true
+			p := firewalldPort(r)
 			res.run(conn, added(r.String(), !has.port(p)), "firewall-cmd --permanent --add-port="+p)
 		} else {
 			rich := firewalldRich(r)
@@ -757,19 +781,11 @@ func configureFirewalld(conn connector.Connector, s Spec) (*Result, error) {
 		}
 	}
 
-	// Remove Norca ports and rich rules the plan no longer asks for: the
-	// ports of the plan and those the deployer recorded earlier (an old
-	// extra port, an old HTTP port, a replaced range), never an SSH port
-	// (firewalld denies by default).
+	// Remove Norca ports and rich rules the plan no longer asks for.
 	recPorts, recRich := readFirewalldRecord(conn)
-	keep := map[string]bool{}
-	for _, p := range s.SSHPorts {
-		keep[strconv.Itoa(p)+"/tcp"] = true
-	}
 	out := res.list(conn, "firewall-cmd --permanent --list-ports")
 	for p := range strings.FieldsSeq(out) {
-		port, _, _ := strings.Cut(p, "/")
-		if (managed[port] || recPorts[p]) && !wantPorts[p] && !keep[p] {
+		if goes(p, recPorts) {
 			res.run(conn, gone("the port "+p), "firewall-cmd --permanent --remove-port="+p)
 		}
 	}
@@ -794,7 +810,7 @@ func configureFirewalld(conn connector.Connector, s Spec) (*Result, error) {
 	// A changed rule says already that the rules are loaded; the running ones
 	// can be others all the same (a port that was closed by hand).
 	res.run(conn, change{what: "firewalld loads its rules again, as the running ones are others", needed: func() (bool, error) {
-		return !res.changed && !has.same(listFirewalld(conn, res, "firewall-cmd ")), nil
+		return !res.changed && !has.same(listFirewalld(conn, res, "firewall-cmd ", nil)), nil
 	}}, "firewall-cmd --reload")
 	return res, nil
 }

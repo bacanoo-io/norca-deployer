@@ -311,14 +311,9 @@ func installNFTables(conn connector.Connector, res *Result, ruleset, nft string)
 	// restart of nftables.service) since the file was written.
 	if _, ok := conn.(*connector.PreviewConn); ok {
 		// The changed file says already that the table is loaded.
-		res.run(conn, change{what: "the nftables table " + NFTTable + " is loaded again, as it is not the one of its file",
-			needed: func() (bool, error) {
-				if written {
-					return false, nil
-				}
-				same, err := nftLoaded(conn, ruleset)
-				return !same, err
-			}}, "")
+		if !written {
+			res.reloadNFTables(conn, ruleset)
+		}
 	} else if out, err := connector.Change(conn, "the nftables table "+NFTTable+" is loaded", "nft -f "+NFTRulesetPath); err != nil {
 		return &nftLoadError{msg: fmt.Sprintf("nft -f %s failed: %s", NFTRulesetPath, strings.TrimSpace(out))}
 	}

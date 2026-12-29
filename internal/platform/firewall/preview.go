@@ -7,7 +7,6 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -75,6 +74,21 @@ func (res *Result) list(conn connector.Connector, cmd string) string {
 	return out
 }
 
+// reloadNFTables records in a preview that the table is loaded again, when the
+// loaded one is not that of the ruleset or cannot be compared with it.
+func (res *Result) reloadNFTables(conn connector.Connector, ruleset string) {
+	same, unread, err := nftLoaded(conn, ruleset)
+	if err != nil {
+		res.fail(err)
+		return
+	}
+	why := "as it is not the one of its file"
+	if unread != "" {
+		why = "as its loaded rules cannot be compared with its file: unknown form of the line: " + unread
+	}
+	res.run(conn, change{what: "the nftables table " + NFTTable + " is loaded again, " + why, needed: known(!same)}, "")
+}
+
 // fail keeps the first error of a preview.
 func (res *Result) fail(err error) {
 	if res.err == nil {
@@ -89,15 +103,13 @@ type firewalldRules struct {
 }
 
 // listFirewalld lists the rules in a preview: those of the files with
-// "firewall-cmd --permanent ", the running ones with "firewall-cmd ". An apply
-// needs no list and asks for none.
-func listFirewalld(conn connector.Connector, res *Result, cmd string) firewalldRules {
+// "firewall-cmd --permanent ", the running ones with "firewall-cmd ". The ports
+// that goes finds are left out, as the same run removes them; nil finds none. An
+// apply does not need the list.
+func listFirewalld(conn connector.Connector, res *Result, cmd string, goes func(port string) bool) firewalldRules {
 	r := firewalldRules{ports: map[string][][2]int{}, rich: map[string]bool{}}
-	if _, ok := conn.(*connector.PreviewConn); !ok {
-		return r
-	}
 	for p := range strings.FieldsSeq(res.list(conn, cmd+"--list-ports")) {
-		if proto, rng, ok := portRange(p); ok {
+		if proto, rng, ok := portRange(p); ok && (goes == nil || !goes(p)) {
 			r.ports[proto] = append(r.ports[proto], rng)
 		}
 	}
@@ -143,53 +155,4 @@ func (r firewalldRules) port(p string) bool {
 
 func (r firewalldRules) same(o firewalldRules) bool {
 	return maps.Equal(r.rich, o.rich) && maps.EqualFunc(r.ports, o.ports, slices.Equal[[][2]int])
-}
-
-var (
-	nftPolicyRe  = regexp.MustCompile(`\bpolicy (\w+)`)
-	nftVerdictRe = regexp.MustCompile(`(\w+)(?: comment "([^"]*)")?$`)
-)
-
-// nftLoaded says whether the loaded table is the one of a ruleset. A node lists
-// a table in its own words (the priority as a number, an address without /32),
-// which differ between versions of nft. So the chains, their policies, and the
-// verdict and the comment of each rule in their order are compared. The comment
-// names the port, the protocol and the source.
-func nftLoaded(conn connector.Connector, ruleset string) (bool, error) {
-	const none = "norca none"
-	cmd := "nft list table " + NFTTable
-	out, err := connector.Query(conn, cmd+" 2>/dev/null || echo '"+none+"'")
-	if err != nil {
-		return false, fmt.Errorf("%s: %w (output: %s)", cmd, err, strings.TrimSpace(out))
-	}
-	return !strings.Contains(out, none) && slices.Equal(nftOutline(out), nftOutline(ruleset)), nil
-}
-
-// nftOutline is what nftLoaded compares, one line for each chain and rule.
-func nftOutline(table string) []string {
-	var res []string
-	chain := false
-	for line := range strings.SplitSeq(table, "\n") {
-		line = strings.TrimSpace(line)
-		switch {
-		case strings.HasPrefix(line, "chain "):
-			chain = true
-			res = append(res, strings.TrimSuffix(line, " {"))
-		case line == "}":
-			chain = false
-		case line == "" || !chain:
-		case strings.HasPrefix(line, "type "):
-			policy := "accept"
-			if m := nftPolicyRe.FindStringSubmatch(line); m != nil {
-				policy = m[1]
-			}
-			res = append(res, "policy "+policy)
-		default:
-			if m := nftVerdictRe.FindStringSubmatch(line); m != nil {
-				line = m[1] + " " + m[2]
-			}
-			res = append(res, line)
-		}
-	}
-	return res
 }
