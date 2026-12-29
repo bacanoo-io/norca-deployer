@@ -46,7 +46,9 @@ var readLimit = 3 * time.Minute
 // issuedByApply stands for a certificate and its key that an apply issues.
 const issuedByApply = "<issued by the apply>"
 
-// Refusal is why an apply would stop before its first change.
+// Refusal is why an apply would stop: before its first change, at the preparation of a
+// server, when files of nodes can be written but no agent was restarted, or at the script
+// of a server after the restart.
 type Refusal struct{ Reason string }
 
 // Pending is a value of the local state that no apply made yet: the CA, the
@@ -159,6 +161,9 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 			t.compared = ctx.Err() == nil
 		}
 	})
+	if ctx.Err() == nil {
+		r.refuseServers(mustAnswer)
+	}
 	r.warnLibvirtVersions(all)
 	if ctx.Err() == nil && collect(masters) == nil && !slices.ContainsFunc(masters, func(t *target) bool { return t.wasRunning }) {
 		if err := r.checkNoServerReplacement(); err != nil {
@@ -166,6 +171,33 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 		}
 	}
 	return masters, clients, nil
+}
+
+// refuseServers notes the errors of the servers with which an apply stops too: those of the
+// preparation, or else those of the scripts after a restart. A client does not stop it.
+// An apply that a check stops does not come this far, and often for the same reason, so
+// the error is only at the node then.
+func (r *Runner) refuseServers(masters []*target) {
+	if r.reading.refused() {
+		return
+	}
+	var before, after []*target
+	for _, t := range masters {
+		switch {
+		case t.err == nil || !t.compared || t.lost || connector.OfReading(t.err):
+		case t.prepared:
+			after = append(after, t)
+		default:
+			before = append(before, t)
+		}
+	}
+	if err := collect(before); err != nil {
+		r.reading.refuse(serversNotPrepared(err))
+		return
+	}
+	for _, t := range after {
+		r.reading.refuse(fmt.Errorf("node [%s]: %w", t.node.Host, t.err))
+	}
 }
 
 // askAhead asks a node what checksBeforeChange will ask it, and drops the answers. A
@@ -198,7 +230,7 @@ func (r *Runner) askAhead(t *target) {
 // must not look like a node that lacks everything.
 func (r *Runner) readNode(t *target) error {
 	err := r.prepareNode(t)
-	if err == nil {
+	if t.prepared = err == nil; t.prepared {
 		err = scripts.Run(t.conn, r.plan, config.PhasePostInstall, t.scriptTarget(r.out()), r.resolveSecret)
 	}
 	if lost := connector.Answers(t.conn); lost != nil {
@@ -256,11 +288,17 @@ func (r *Runner) Notes() Notes {
 	return res
 }
 
-// refuse notes an error that stops an apply before its first change.
+// refuse notes an error that stops an apply.
 func (rd *reading) refuse(err error) {
 	rd.mu.Lock()
 	defer rd.mu.Unlock()
 	rd.notes.Refusals = append(rd.notes.Refusals, Refusal{err.Error()})
+}
+
+func (rd *reading) refused() bool {
+	rd.mu.Lock()
+	defer rd.mu.Unlock()
+	return len(rd.notes.Refusals) > 0
 }
 
 func (rd *reading) pending(what string) {

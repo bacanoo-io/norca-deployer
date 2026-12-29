@@ -138,8 +138,8 @@ type readResult struct {
 
 	Nodes          []readNode      `json:"nodes"`
 	ClusterChanges []clusterChange `json:"cluster_changes"`
-	// Refusals are the reasons for which an apply stops, before its first change or in
-	// the cluster.
+	// Refusals are the reasons for which an apply stops: before its first change, at the
+	// preparation of a server or in the cluster.
 	Refusals    []string  `json:"refusals"`
 	Pending     []string  `json:"pending,omitempty"` // made by the first apply
 	NewHostKeys []hostKey `json:"new_host_keys,omitempty"`
@@ -325,7 +325,7 @@ func (p planText) write(r *planReading) {
 	p.nodes(r.Nodes)
 	p.cluster(r)
 	if refused := r.notes.Refusals; len(refused) > 0 {
-		p.printf("\nAn apply stops before its first change:\n")
+		p.printf("\nAn apply stops:\n")
 		for _, f := range refused {
 			p.printf("  ! %s\n", indented(f.Reason, "    "))
 		}

@@ -247,15 +247,20 @@ func TestPlan_ExitCodes(t *testing.T) {
 		{"a server that is not reached", func(t *testing.T, c *fakeCluster) {
 			c.nodes["c1"].edit(t, unitOf, "[Unit]", "[Unit]\n#")
 			c.nodes["s1"].Stop()
-		}, exitBlocked, "\nAn apply stops before its first change:\n  ! master node provisioning failed (nothing was changed): \n"},
+		}, exitBlocked, "\nAn apply stops:\n  ! master node provisioning failed (nothing was changed): \n"},
+		{"a server that an apply cannot prepare", func(_ *testing.T, c *fakeCluster) {
+			c.nodes["s1"].set(func(cmd string) (string, uint32, bool) {
+				return "broken", 1, strings.HasPrefix(cmd, "# check: norca service")
+			})
+		}, exitBlocked, "\nAn apply stops:\n  ! master node provisioning failed (no agent was restarted): \n"},
 		{"another CA", func(t *testing.T, c *fakeCluster) {
 			const ca = "/etc/norca.d/tls/ca.pem"
 			c.nodes["c1"].put(ca, appliedPlan(t, 0).nodes["s1"].content(ca))
-		}, exitBlocked, "An apply stops before its first change:\n"},
-		{"a node that the plan lost", func(_ *testing.T, c *fakeCluster) { c.changePlan("hostname: c1", "hostname: c9") }, exitBlocked, "An apply stops before its first change:\n"},
+		}, exitBlocked, "An apply stops:\n"},
+		{"a node that the plan lost", func(_ *testing.T, c *fakeCluster) { c.changePlan("hostname: c1", "hostname: c9") }, exitBlocked, "An apply stops:\n"},
 		{"an entry that fits no node", func(_ *testing.T, c *fakeCluster) {
 			c.changePlan("  clients:\n", "  decommission:\n    - {host: 127.0.0.9, hostname: c9, connection: {ssh_user: root}}\n  clients:\n")
-		}, exitBlocked, "An apply stops before its first change:\n"},
+		}, exitBlocked, "An apply stops:\n"},
 		{"an apply that stops in the cluster", func(_ *testing.T, c *fakeCluster) {
 			c.changePlan("node_pools:\n", "secrets:\n  bootstrap:\n    - {path: db/app, items: {password: \"!enc:v1:aes-gcm:xx\"}}\nnode_pools:\n")
 		}, exitBlocked, "\n  ! secret default/db/app   an apply stops here: "},

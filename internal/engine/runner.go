@@ -220,7 +220,10 @@ type target struct {
 	compared bool
 	// certEnd is the end of the certificate of the agent, when such a run read it.
 	certEnd time.Time
-	err     error
+	// prepared: such a run had no error up to the point where an apply restarts the
+	// agent.
+	prepared bool
+	err      error
 
 	// programs are the programs of the node (resolvePrograms).
 	programs []programs.Program
@@ -324,7 +327,7 @@ func (r *Runner) Apply(ctx context.Context) error {
 	r.printf("==> [2/5] Provisioning Master (Server) nodes (%d nodes)...\n", len(masters))
 	r.prepareAll(ctx, masters)
 	if err := collect(masters); err != nil {
-		return fmt.Errorf("master node provisioning failed (no agent was restarted): %w", err)
+		return serversNotPrepared(err)
 	}
 
 	if ctx.Err() != nil {
@@ -555,6 +558,10 @@ func collect(ts []*target) error {
 		return &nodeErrors{msg: fmt.Sprintf("\n - %s", strings.Join(lines, "\n - ")), errs: errs}
 	}
 	return nil
+}
+
+func serversNotPrepared(err error) error {
+	return fmt.Errorf("master node provisioning failed (no agent was restarted): %w", err)
 }
 
 // reasonProgram is why an agent with another program restarts.
