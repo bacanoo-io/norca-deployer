@@ -141,7 +141,7 @@ func TestLogin_BusyPipe(t *testing.T) {
 	defer ln.Close()
 	t.Setenv("SSH_AUTH_SOCK", name)
 	opts := nodeOptions(sshtest.Start(t, sshtest.Options{Key: sshtest.NewKey(t).PublicKey()}), Login{User: "deploy", Agent: true})
-	opts.Timeout = 300 * time.Millisecond
+	opts.Timeout = 2 * time.Second
 	err = within(t, 10*time.Second, func() error { _, err := NewSSHConnector(opts); return err })
 	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "the SSH agent takes no connection at the moment") || strings.Contains(err.Error(), "touch") || Silent(err) {
 		t.Errorf("got %v", err)

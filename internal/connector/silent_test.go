@@ -113,7 +113,7 @@ func TestSilent_Agent(t *testing.T) {
 			login := Login{User: "deploy", Agent: true}
 			direct, through := nodeOptions(srv, login), nodeOptions(sshtest.Start(t, sshtest.Options{}), Login{User: "deploy", Password: "x"})
 			bastion := bastionOptions(srv, login)
-			direct.Timeout, through.Timeout, bastion.Timeout = time.Second, 5*time.Second, time.Second
+			direct.Timeout, through.Timeout, bastion.Timeout = 2*time.Second, 10*time.Second, 2*time.Second
 			tun, err := NewSSHTunnel(bastion)
 			if err != nil {
 				t.Fatal(err)

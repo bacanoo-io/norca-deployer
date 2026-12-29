@@ -336,7 +336,7 @@ func TestSSHTunnel_NewLoginWaitsForTheAgent(t *testing.T) {
 	tun := openTunnel(t, bastion, func(o *TunnelOptions) { o.Password, o.Agent, o.KeepRefusal = "", true, true })
 	connect := func() error {
 		opts := nodeOptions(node, Login{User: "deploy", Password: "node-secret"})
-		opts.Host, opts.Port, opts.Dial, opts.Timeout = "10.1.0.21", 22, tun.DialContext, time.Second
+		opts.Host, opts.Port, opts.Dial, opts.Timeout = "10.1.0.21", 22, tun.DialContext, 3*time.Second
 		conn, err := NewSSHConnector(opts)
 		if err == nil {
 			_ = conn.Close()

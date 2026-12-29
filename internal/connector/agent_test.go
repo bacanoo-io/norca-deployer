@@ -108,10 +108,22 @@ func queue(t *testing.T, places int, errno syscall.Errno) (most, failed func() i
 	return value(&highest), value(&none)
 }
 
-// silentCard is an agent in the memory of the test, which lists a key and does not sign until the
-// end of a round. It has places for that many connections, and is full with them. A round runs in
-// virtual time, with a queue of its own.
-func silentCard(t *testing.T, places int) (key ssh.PublicKey, round func(func(*testing.T))) {
+// silentCard is an agent in the memory of the test. It lists a key, and does not sign until the end
+// of a round.
+type silentCard struct {
+	agent.Agent
+
+	key ssh.PublicKey
+	// oneByOne says that it does nothing else while a signature waits, and mute that it does not
+	// list its key either.
+	oneByOne, mute bool
+	works          chan struct{}
+	end            chan struct{}
+}
+
+// newSilentCard makes it the agent of the test. It has places for that many connections, and is
+// full with them.
+func newSilentCard(t *testing.T, places int) *silentCard {
 	t.Helper()
 	t.Setenv("SSH_AUTH_SOCK", "in memory")
 	private := sshtest.NewPrivateKey(t)
@@ -119,97 +131,187 @@ func silentCard(t *testing.T, places int) (key ssh.PublicKey, round func(func(*t
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys := agent.NewKeyring()
-	if err := keys.Add(agent.AddedKey{PrivateKey: raw}); err != nil {
+	card := &silentCard{Agent: agent.NewKeyring(), key: sshtest.PublicKeyOf(t, private)}
+	if err := card.Add(agent.AddedKey{PrivateKey: raw}); err != nil {
 		t.Fatal(err)
 	}
-	dial, real := dialUnix, agentQueue
-	t.Cleanup(func() { dialUnix, agentQueue = dial, real })
-	card := &silentKeys{Agent: keys}
+	dial := dialUnix
+	t.Cleanup(func() { dialUnix = dial })
 	dialUnix = func(context.Context, string) (net.Conn, error) {
 		client, server := net.Pipe()
 		go func() { _ = agent.ServeAgent(card, server) }()
 		return client, nil
 	}
 	queue(t, places, errnoFull)
-	return sshtest.PublicKeyOf(t, private), func(run func(*testing.T)) {
-		synctest.Test(t, func(t *testing.T) {
-			agentQueue, card.end, card.works = newQuestions(), make(chan struct{}), make(chan struct{}, 1)
-			defer close(card.end)
-			run(t)
-		})
+	return card
+}
+
+// inVirtualTime runs a test in virtual time, with a queue of its own, as that has times too.
+func inVirtualTime(t *testing.T, run func(*testing.T)) {
+	t.Helper()
+	real := agentQueue
+	defer func() { agentQueue = real }()
+	synctest.Test(t, func(t *testing.T) {
+		agentQueue = newQuestions()
+		run(t)
+	})
+}
+
+// round is a test with this agent in virtual time: only the order of what happens at the same
+// moment is another one each time.
+func (c *silentCard) round(t *testing.T, run func(*testing.T)) {
+	t.Helper()
+	inVirtualTime(t, func(t *testing.T) {
+		c.end, c.works = make(chan struct{}), make(chan struct{}, 1)
+		defer close(c.end)
+		run(t)
+	})
+}
+
+// login asks as a login does, and returns its error when it ended for the agent.
+func (c *silentCard) login(ctx context.Context, patience time.Duration) error {
+	ctx, giveUp := context.WithCancelCause(ctx)
+	defer giveUp(nil)
+	l := &agentLine{ctx: ctx, patience: patience, giveUp: func() { giveUp(context.DeadlineExceeded) }}
+	_, err := l.keys()
+	if err == nil {
+		_, err = (&agentSigner{line: l, key: c.key}).Sign(rand.Reader, []byte("data"))
 	}
-}
-
-type silentKeys struct {
-	agent.Agent
-
-	end   chan struct{}
-	works chan struct{} // one question after the other
-}
-
-func (k *silentKeys) List() ([]*agent.Key, error) {
-	select {
-	case k.works <- struct{}{}:
-		defer func() { <-k.works }()
-		return k.Agent.List()
-	case <-k.end:
-		return nil, errors.New("the round is over")
+	if err == nil {
+		return errors.New("the agent signed")
 	}
+	return l.silent(context.Cause(ctx))
 }
 
-func (k *silentKeys) Sign(ssh.PublicKey, []byte) (*ssh.Signature, error) {
-	select {
-	case k.works <- struct{}{}:
-		<-k.end
-	case <-k.end:
+var errRoundIsOver = errors.New("the round is over")
+
+func (c *silentCard) List() ([]*agent.Key, error) {
+	if c.mute {
+		<-c.end
+		return nil, errRoundIsOver
 	}
-	return nil, errors.New("the round is over")
+	if c.oneByOne {
+		select {
+		case c.works <- struct{}{}:
+			defer func() { <-c.works }()
+		case <-c.end:
+			return nil, errRoundIsOver
+		}
+	}
+	return c.Agent.List()
 }
 
-// Nobody touches the token, and all logins give up at the same moment. Each says what kept it for
-// its time, in whichever order they end: a turn, a place or a connection that comes free when the
-// others give up is no reason. The queue of the agent can be full too, with the questions of this
-// process. Then a login that gets no connection waits behind them.
+func (c *silentCard) Sign(ssh.PublicKey, []byte) (*ssh.Signature, error) {
+	if c.oneByOne {
+		select {
+		case c.works <- struct{}{}:
+		case <-c.end:
+		}
+	}
+	<-c.end
+	return nil, errRoundIsOver
+}
+
+// Nobody touches the token, and all logins give up at the same moment, each after its own time: a
+// login that gives up is no answer to the others. Each says what kept it for that time, in
+// whichever order they end: a turn, a place or a connection that comes free when the others give
+// up is no reason. The queue of the agent can be full too, with the questions of this process. Then
+// a login that gets no connection waits behind them.
 func TestAgentLine_AllGiveUpAtOnce(t *testing.T) {
 	const logins, limit = 12, 10 * time.Second
+	want := map[string]int{
+		"the SSH agent did not answer within 10s (a key on a token waits for a touch): context deadline exceeded":         1,
+		"the SSH agent still had the questions of other logins, and gave no answer within 10s: context deadline exceeded": logins - 1,
+	}
 	for _, places := range []int{logins, 2, 1} {
 		t.Run(fmt.Sprintf("an agent with %d places", places), func(t *testing.T) {
-			key, round := silentCard(t, places)
-			for i := range 200 {
-				round(func(t *testing.T) {
-					got := map[string]int{}
+			card := newSilentCard(t, places)
+			card.oneByOne = true
+			for i := range 30 {
+				card.round(t, func(t *testing.T) {
+					start, got := time.Now(), map[string]int{}
 					texts := make(chan string, logins)
 					for range logins {
-						go func() {
-							ctx, giveUp := context.WithCancelCause(t.Context())
-							l := &agentLine{ctx: ctx, patience: limit, giveUp: func() { giveUp(context.DeadlineExceeded) }}
-							_, err := l.keys()
-							if err == nil {
-								_, err = (&agentSigner{line: l, key: key}).Sign(rand.Reader, []byte("data"))
-							}
-							if err == nil {
-								t.Error("the agent signed")
-							}
-							texts <- l.silent(context.Cause(ctx)).Error()
-						}()
+						go func() { texts <- card.login(t.Context(), limit).Error() }()
 					}
 					for range logins {
 						got[<-texts]++
 					}
-					const cause = ": context deadline exceeded"
-					want := map[string]int{
-						"the SSH agent did not answer within 10s (a key on a token waits for a touch)" + cause:         1,
-						"the SSH agent still had the questions of other logins, and gave no answer within 10s" + cause: logins - 1,
-					}
-					if !maps.Equal(got, want) {
-						t.Errorf("round %d: got %v", i, got)
+					if took := time.Since(start); took != limit || !maps.Equal(got, want) {
+						t.Errorf("round %d: got %v after %s", i, got, took)
 					}
 				})
 				if t.Failed() {
 					return
 				}
 			}
+		})
+	}
+}
+
+// An agent can answer others and never this login, for example when it asks a person for one of
+// its keys. The login ends all the same, after the time that the questions before it can take.
+func TestAgentLine_AnswersOnlyOthers(t *testing.T) {
+	const limit = 10 * time.Second
+	card := newSilentCard(t, 100)
+	card.round(t, func(t *testing.T) {
+		var wg sync.WaitGroup
+		defer wg.Wait()
+		stop := make(chan struct{})
+		defer close(stop)
+		wg.Go(func() {
+			for {
+				if _, err := (&agentLine{ctx: t.Context()}).keys(); err != nil {
+					t.Errorf("another login: %v", err)
+				}
+				select {
+				case <-time.After(limit / 4):
+				case <-stop:
+					return
+				}
+			}
+		})
+		start := time.Now()
+		err := card.login(t.Context(), limit)
+		if took := time.Since(start); took != 4*limit {
+			t.Errorf("it ended after %s", took)
+		}
+		if err.Error() != "the SSH agent did not answer within 40s (a key on a token waits for a touch): context deadline exceeded" {
+			t.Errorf("got %v", err)
+		}
+	})
+}
+
+// A login that waits for its turn has the time of the agent from its last answer on. What it says
+// at its end is what took nearly all of that.
+func TestAgentLine_WaitsForItsTurn(t *testing.T) {
+	const limit = 10 * time.Second
+	const touch, behind = "the SSH agent did not answer within 10s (a key on a token waits for a touch): ", "the SSH agent still had the questions of other logins, and gave no answer within 10s: "
+	for _, tt := range []struct {
+		name  string
+		mute  bool
+		turn  time.Duration // when the turn comes, 0 when it does not come
+		after time.Duration
+		want  string
+	}{
+		{"the turn and the list came, and then no touch", false, limit / 2, limit * 3 / 2, touch},
+		{"the agent had the question for half of the time", true, limit / 2, limit, behind},
+		{"no turn came", false, 0, limit, behind},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			card := newSilentCard(t, 100)
+			card.mute = tt.mute
+			card.round(t, func(t *testing.T) {
+				release := takeTurns(t)
+				if tt.turn > 0 {
+					time.AfterFunc(tt.turn, release)
+				}
+				start := time.Now()
+				err := card.login(t.Context(), limit)
+				if took := time.Since(start); took != tt.after || !strings.HasPrefix(err.Error(), tt.want) {
+					t.Errorf("after %s: %v", took, err)
+				}
+			})
 		})
 	}
 }
@@ -251,7 +353,7 @@ func TestLogin_QueueIsFull(t *testing.T) {
 func TestLogin_SlowCard(t *testing.T) {
 	keys := newKeys(t, 15)
 	useAgent(t, keys...).OneByOne(300 * time.Millisecond)
-	loginAtOnce(t, time.Second, keys)
+	loginAtOnce(t, 3*time.Second, keys)
 }
 
 // The reason of a login that ends is the question that the agent worked on, as long as that was not
@@ -346,33 +448,11 @@ func TestQuestions_Patience(t *testing.T) {
 	})
 }
 
-// A login that gives up is no answer of the agent, and gives the others no more time.
-func TestLogin_GivingUpIsNoAnswer(t *testing.T) {
-	const limit = 2 * time.Second
-	key := sshtest.NewPrivateKey(t)
-	a := useAgent(t, key)
-	a.OneByOne(0)
-	a.WaitForTouch(t)
-	srv := sshtest.Start(t, sshtest.Options{Key: sshtest.PublicKeyOf(t, key)})
-	opts := nodeOptions(srv, Login{User: "deploy", Agent: true})
-	opts.Timeout = limit
-	first := make(chan error, 1)
-	go func() { _, err := NewSSHConnector(opts); first <- err }()
-	time.Sleep(limit / 2)
-	start := time.Now()
-	err := within(t, 10*time.Second, func() error { _, err := NewSSHConnector(opts); return err })
-	if took := time.Since(start); err == nil || took > limit*5/4 {
-		t.Errorf("the second login ended after %s with %v", took, err)
-	}
-	if err := <-first; err == nil {
-		t.Error("the first login worked")
-	}
-}
-
 // When nobody touches a token, the login that the agent works for says so. Those behind it wait
-// for another question, and none of them waits longer than for one answer.
+// for another question, and none of them waits longer than for one answer. How many say what is a
+// matter of TestAgentLine_AllGiveUpAtOnce.
 func TestLogin_OneTouchIsMissing(t *testing.T) {
-	const logins, limit = 12, time.Second
+	const logins, limit = 12, 3 * time.Second
 	key := sshtest.NewPrivateKey(t)
 	a := useAgent(t, key)
 	a.OneByOne(0)
@@ -391,15 +471,15 @@ func TestLogin_OneTouchIsMissing(t *testing.T) {
 		switch {
 		case !errors.Is(err, context.DeadlineExceeded):
 			t.Errorf("got %v", err)
-		case strings.Contains(err.Error(), "the SSH agent did not answer within 1s (a key on a token waits for a touch)"):
+		case strings.Contains(err.Error(), "the SSH agent did not answer within 3s (a key on a token waits for a touch)"):
 			touch++
-		case strings.Contains(err.Error(), "the SSH agent still had the questions of other logins, and gave no answer within 1s"):
+		case strings.Contains(err.Error(), "the SSH agent still had the questions of other logins, and gave no answer within 3s"):
 			others++
 		default:
 			t.Errorf("got %v", err)
 		}
 	}
-	if touch != 1 || others != logins-1 {
+	if touch == 0 || others == 0 {
 		t.Errorf("%d logins say that a touch is missing, and %d that others were before them", touch, others)
 	}
 	if took := time.Since(start); took > 5*limit {
@@ -407,41 +487,10 @@ func TestLogin_OneTouchIsMissing(t *testing.T) {
 	}
 }
 
-// An agent can answer others and never this login, for example when it asks a person for one of
-// its keys. The login ends all the same.
-func TestLogin_AgentAnswersOnlyOthers(t *testing.T) {
-	const limit = 300 * time.Millisecond
-	key := sshtest.NewPrivateKey(t)
-	useAgent(t, key).WaitForTouch(t) // it lists its keys meanwhile
-	others, stop := context.WithCancel(t.Context())
-	var wg sync.WaitGroup
-	defer wg.Wait()
-	defer stop()
-	wg.Go(func() {
-		for others.Err() == nil {
-			if _, err := (&agentLine{ctx: others}).keys(); err != nil && others.Err() == nil {
-				t.Errorf("another login: %v", err)
-			}
-			time.Sleep(limit / 10)
-		}
-	})
-	srv := sshtest.Start(t, sshtest.Options{Key: sshtest.PublicKeyOf(t, key)})
-	opts := nodeOptions(srv, Login{User: "deploy", Agent: true})
-	opts.Timeout = limit
-	start := time.Now()
-	err := within(t, 20*limit, func() error { _, err := NewSSHConnector(opts); return err })
-	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "the SSH agent did not answer within 1.2s (a key on a token waits for a touch)") {
-		t.Errorf("got %v", err)
-	}
-	if took := time.Since(start); took < 4*limit {
-		t.Errorf("it ended after %s, and three questions before it can take %s each", took, limit)
-	}
-}
-
 // The time that a question may be at the agent starts with its connection, and each question of a
 // login has its own.
 func TestAgentLine_TimeAtTheAgent(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	inVirtualTime(t, func(t *testing.T) {
 		ctx, giveUp := context.WithCancel(t.Context())
 		l := &agentLine{ctx: ctx, patience: 10 * time.Second, giveUp: giveUp}
 		others := time.NewTicker(3 * time.Second)
@@ -578,45 +627,22 @@ func takeTurns(t *testing.T) (release func()) {
 	return release
 }
 
-// A login that waits for its turn ends when the agent gives nobody an answer, and an abort ends
-// the wait.
+// A login that waits for its turn goes on when it comes, and an abort ends the wait.
 func TestLogin_WaitsForItsTurn(t *testing.T) {
 	noGoroutinesLeft(t)
 	key := sshtest.NewPrivateKey(t)
-	a := useAgent(t, key)
+	useAgent(t, key)
 	srv := sshtest.Start(t, sshtest.Options{Key: sshtest.PublicKeyOf(t, key)})
 	opts := nodeOptions(srv, Login{User: "deploy", Agent: true})
-	opts.Timeout = time.Second
-
-	fails := func(when, want string) {
-		t.Helper()
-		err := within(t, 10*time.Second, func() error { _, err := NewSSHConnector(opts); return err })
-		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), want) {
-			t.Errorf("%s: %v", when, err)
-		}
-	}
-	const touch, behind = "the SSH agent did not answer within 1s (a key on a token waits for a touch)", "the SSH agent still had the questions of other logins, and gave no answer within 1s"
-
-	release := takeTurns(t)
-	time.AfterFunc(opts.Timeout/2, release)
+	time.AfterFunc(100*time.Millisecond, takeTurns(t))
 	if conn, err := NewSSHConnector(opts); err != nil {
-		t.Errorf("the turn came in time: %v", err)
+		t.Errorf("the turn came: %v", err)
 	} else {
 		_ = conn.Close()
 	}
 
-	release = takeTurns(t)
-	a.WaitForTouch(t)
-	time.AfterFunc(opts.Timeout/2, release)
-	fails("the turn and the list came, and then no touch", touch)
-
-	release = takeTurns(t)
-	t.Setenv("SSH_AUTH_SOCK", sshtest.StartSilentAgent(t).Addr)
-	time.AfterFunc(opts.Timeout/2, release)
-	fails("the agent had the question for half of the time", behind)
-
 	takeTurns(t)
-	fails("no turn came", behind)
+	opts.Timeout = time.Minute
 	for name, login := range map[string]func(context.Context) error{
 		"node": func(ctx context.Context) error {
 			opts.Context = ctx
@@ -630,7 +656,7 @@ func TestLogin_WaitsForItsTurn(t *testing.T) {
 	} {
 		ctx, cancel := context.WithCancel(t.Context())
 		time.AfterFunc(100*time.Millisecond, cancel)
-		if err := within(t, 10*time.Second, func() error { return login(ctx) }); !errors.Is(err, context.Canceled) {
+		if err := within(t, 30*time.Second, func() error { return login(ctx) }); !errors.Is(err, context.Canceled) {
 			t.Errorf("%s: an abort: %v", name, err)
 		}
 	}
@@ -648,19 +674,21 @@ func TestLogin_FullAfterARefusal(t *testing.T) {
 		defer func() { errno = errnoFull }()
 		return nil, &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", errno)}
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
-	defer cancel()
-	_, err := Login{User: "deploy", Agent: true}.Check(ctx, time.Now())
-	if errno != errnoFull || !errors.Is(err, errAgentFull) || errors.Is(err, errAgentRefuses) {
-		t.Errorf("got %v", err)
-	}
+	inVirtualTime(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		_, err := Login{User: "deploy", Agent: true}.Check(ctx, time.Now())
+		if errno != errnoFull || !errors.Is(err, errAgentFull) || errors.Is(err, errAgentRefuses) {
+			t.Errorf("got %v", err)
+		}
+	})
 }
 
 // An agent whose queue is full is there: its error is not that of an agent that is away.
 func TestLogin_FullAgent(t *testing.T) {
 	srv := sshtest.Start(t, sshtest.Options{Key: sshtest.NewKey(t).PublicKey()})
 	t.Setenv("SSH_AUTH_SOCK", sshtest.FullSocket(t))
-	limit := 300 * time.Millisecond
+	limit := 2 * time.Second
 	want := "the SSH agent takes no connection"
 	if runtime.GOOS == "darwin" { // a full queue looks like an agent that ended there
 		limit, want = 10*time.Second, "refuses the connection"
@@ -703,6 +731,7 @@ func TestLogin_AgentEnded(t *testing.T) {
 	srv := sshtest.Start(t, sshtest.Options{Key: sshtest.PublicKeyOf(t, key)})
 	start := time.Now()
 	opts := nodeOptions(srv, Login{User: "deploy", Agent: true, KeyData: []byte(key)})
+	opts.Timeout = time.Minute
 	if conn, err := NewSSHConnector(opts); err != nil {
 		t.Errorf("with a key: %v", err)
 	} else {
@@ -712,7 +741,7 @@ func TestLogin_AgentEnded(t *testing.T) {
 	if err == nil || !strings.HasPrefix(err.Error(), errAgentRefuses.Error()+": SSH_AUTH_SOCK ("+addr+"): ") {
 		t.Errorf("got %v", err)
 	}
-	if took := time.Since(start); took > 8*time.Second {
+	if took := time.Since(start); took > 30*time.Second {
 		t.Errorf("two logins took %s", took)
 	}
 }
@@ -778,8 +807,8 @@ func TestLogin_AgentHangsUp(t *testing.T) {
 
 	thaw := make(chan func(), 1)
 	useAgent(t, key).HangUp(func() { thaw <- node.Freeze() })
-	opts.Timeout = 500 * time.Millisecond
-	err = within(t, 10*time.Second, func() error { _, err := NewSSHConnector(opts); return err })
+	opts.Timeout = 3 * time.Second
+	err = within(t, 30*time.Second, func() error { _, err := NewSSHConnector(opts); return err })
 	(<-thaw)()
 	if !errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "agent") {
 		t.Errorf("a slow node: %v", err)

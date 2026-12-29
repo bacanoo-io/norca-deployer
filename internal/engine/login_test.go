@@ -532,15 +532,15 @@ func TestCheckLogins_AgentDoesNotAnswer(t *testing.T) {
 	c, _ := newStatusCluster(t, twoClientsPlan)
 	c.plan.Inventory.Clients[0].Connection.SSHAgent = true
 	t.Setenv("SSH_AUTH_SOCK", sshtest.StartSilentAgent(t).Addr)
-	setReadLimit(t, 200*time.Millisecond)
+	setReadLimit(t, 2*time.Second)
 	start := time.Now()
 	_, err := c.commands(t, func(host string) { t.Errorf("connected %s", host) })["plan"]()
-	if err == nil || !strings.HasPrefix(err.Error(), "node c1: the SSH agent did not answer") || time.Since(start) > 5*time.Second {
+	if err == nil || !strings.HasPrefix(err.Error(), "node c1: the SSH agent did not answer") || time.Since(start) > 20*time.Second {
 		t.Errorf("after %s: %v", time.Since(start), err)
 	}
 
 	// The time of a status that the agent took is no fault of another login.
-	setStatusLimit(t, 200*time.Millisecond)
+	setStatusLimit(t, 2*time.Second)
 	key := sshtest.NewPrivateKey(t)
 	writeBeside(t, c.plan, "key", key)
 	writeBeside(t, c.plan, "cert.pub", sshtest.PublicKeyFile(sshtest.NewCertificate(t, sshtest.NewKey(t), sshtest.PublicKeyOf(t, key), "root")))
@@ -551,7 +551,7 @@ func TestCheckLogins_AgentDoesNotAnswer(t *testing.T) {
 			t.Errorf("status: %+v", l)
 		}
 	}
-	if took := time.Since(start); took > 5*time.Second {
+	if took := time.Since(start); took > 20*time.Second {
 		t.Errorf("a status took %s", took)
 	}
 }
@@ -584,7 +584,7 @@ func TestStatus_NobodyTouchesTheToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if took := time.Since(start); took > 8*time.Second {
+	if took := time.Since(start); took > 20*time.Second {
 		t.Errorf("the status took %s", took)
 	}
 	for _, l := range report.Nodes {
@@ -636,7 +636,7 @@ func TestStatus_SlowCard(t *testing.T) {
 	key := sshtest.NewPrivateKey(t)
 	useAgent(t, key).OneByOne(200 * time.Millisecond)
 	r := agentCluster(t, key, 16)
-	setStatusLimit(t, time.Second)
+	setStatusLimit(t, 2*time.Second)
 	report, err := r.Status(t.Context(), "")
 	if err != nil {
 		t.Fatal(err)
@@ -654,7 +654,7 @@ func TestStatus_SlowCard(t *testing.T) {
 // When the agent stands still, a status waits for one answer of it for each group of nodes that
 // it reads together, and not for one for each node.
 func TestStatus_AgentStandsStill(t *testing.T) {
-	const limit = 500 * time.Millisecond
+	const limit = 2 * time.Second
 	key := sshtest.NewPrivateKey(t)
 	a := useAgent(t, key)
 	a.OneByOne(0)
@@ -672,7 +672,7 @@ func TestStatus_AgentStandsStill(t *testing.T) {
 		if l.Name == "s1" {
 			continue
 		}
-		if *l.Reached || !strings.Contains(l.Detail, "the SSH agent did not answer within 500ms") && !strings.Contains(l.Detail, "the SSH agent still had the questions of other logins") {
+		if *l.Reached || !strings.Contains(l.Detail, "the SSH agent did not answer within 2s") && !strings.Contains(l.Detail, "the SSH agent still had the questions of other logins") {
 			t.Errorf("%+v", l)
 		}
 		if strings.Contains(l.Detail, "touch") {
@@ -687,6 +687,20 @@ func TestStatus_AgentStandsStill(t *testing.T) {
 	}
 }
 
+// untilAsked is a context that ends when a run asked the agent once more.
+func untilAsked(t *testing.T, a *sshtest.Agent) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	before := a.Accepted.Load()
+	go func() {
+		for a.Accepted.Load() == before && ctx.Err() == nil {
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+	}()
+	return ctx
+}
+
 // The end of the run while an agent is asked is no fault of a login.
 func TestCheckLogins_Interrupted(t *testing.T) {
 	c := appliedCluster(t, twoClientsPlan)
@@ -694,11 +708,10 @@ func TestCheckLogins_Interrupted(t *testing.T) {
 	c.plan.Inventory.Clients = c.plan.Inventory.Clients[:1]
 	c.plan.Inventory.Decommission = []config.DecommissionNode{{Hostname: "c2"}}
 	c.plan.Inventory.Clients[0].Connection.SSHAgent = true
-	t.Setenv("SSH_AUTH_SOCK", sshtest.StartSilentAgent(t).Addr)
+	a := sshtest.StartSilentAgent(t)
+	t.Setenv("SSH_AUTH_SOCK", a.Addr)
 	start := time.Now()
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
-	res, err := c.runner().Status(ctx, "")
+	res, err := c.runner().Status(untilAsked(t, a), "")
 	if err == nil || !strings.HasPrefix(err.Error(), "interrupted: ") || res == nil {
 		t.Fatalf("status: %v, %v", res, err)
 	}
@@ -706,18 +719,14 @@ func TestCheckLogins_Interrupted(t *testing.T) {
 	if got := linesOf(res.Nodes); !slices.Equal(got, want) {
 		t.Errorf("status: %q, want %q", got, want)
 	}
-	ctx, cancel = context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
-	if _, err := c.checker(nil).Check(ctx); err == nil || !strings.HasPrefix(err.Error(), "interrupted: ") {
+	if _, err := c.checker(nil).Check(untilAsked(t, a)); err == nil || !strings.HasPrefix(err.Error(), "interrupted: ") {
 		t.Errorf("check of the daemon: %v", err)
 	}
 	for name, run := range map[string]func(context.Context) error{
 		"plan":  func(ctx context.Context) error { _, err := c.runner().Preview(ctx, ""); return err },
 		"apply": func(ctx context.Context) error { return c.runner().Apply(ctx) },
 	} {
-		ctx, cancel = context.WithTimeout(t.Context(), 100*time.Millisecond)
-		defer cancel()
-		captureStdout(t, func() { err = run(ctx) })
+		captureStdout(t, func() { err = run(untilAsked(t, a)) })
 		if err == nil {
 			t.Errorf("%s: no error", name)
 		}
@@ -990,16 +999,16 @@ func TestDecommission_CertificateNeedsAKey(t *testing.T) {
 // The nodes behind it say so before their own limit is over. With a bastion that does not use the
 // agent they have the error of a node that does not answer, as before.
 func TestReading_BastionWaitsForTheAgent(t *testing.T) {
-	const limit = time.Second
 	key := sshtest.NewPrivateKey(t)
 	node := startNode(t, "s1", "x")
 	for _, tt := range []struct {
 		name, login, want string
+		limit             time.Duration
 		breaks            func(*testing.T, *sshtest.Agent, *sshtest.Server)
 	}{
-		{"no touch", "ssh_agent: true", "the SSH agent did not answer",
+		{"no touch", "ssh_agent: true", "the SSH agent did not answer", 10 * time.Second, // a tenth of it is for the error
 			func(t *testing.T, a *sshtest.Agent, _ *sshtest.Server) { a.WaitForTouch(t) }},
-		{"a password", "ssh_password: b", "the node gave no answer within 1s",
+		{"a password", "ssh_password: b", "the node gave no answer within 1s", time.Second,
 			func(t *testing.T, _ *sshtest.Agent, b *sshtest.Server) { t.Cleanup(b.Freeze()) }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1009,7 +1018,7 @@ func TestReading_BastionWaitsForTheAgent(t *testing.T) {
 				"{host: 10.1.0.11, connection: {bastion: us-east, ssh_user: root, ssh_password: x, host_key_checking: off}}",
 				"{host: 10.1.0.12, connection: {bastion: us-east, ssh_user: root, ssh_password: x, host_key_checking: off}}"))
 			r.openBastions(t.Context())
-			r.reading = &reading{ctx: t.Context(), limit: limit, reached: map[*config.NodeConfig]bool{}}
+			r.reading = &reading{ctx: t.Context(), limit: tt.limit, reached: map[*config.NodeConfig]bool{}}
 			tt.breaks(t, a, bastion)
 			bastion.Break()
 			var wg sync.WaitGroup

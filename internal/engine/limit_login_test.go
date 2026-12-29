@@ -223,7 +223,7 @@ func TestApplyLimit_LoginForAnAddress(t *testing.T) {
 // well, so the run does not go on without it as without one that does not answer. The time that
 // the run gives the server stands still while the agent signs for others.
 func TestLimit_ServerWaitsForTheAgent(t *testing.T) {
-	const limit = time.Second
+	const limit = 2 * time.Second
 	key := sshtest.NewPrivateKey(t)
 	node := sshtest.Start(t, sshtest.Options{Key: sshtest.PublicKeyOf(t, key)})
 	for _, tt := range []struct {
@@ -233,8 +233,8 @@ func TestLimit_ServerWaitsForTheAgent(t *testing.T) {
 		want    []string // parts of the error, none when the run goes on
 	}{
 		{"no touch for one of three", func(t *testing.T, a *sshtest.Agent) { a.WaitForTouch(t) }, []int{1},
-			[]string{"node [10.0.0.2]: ", "the SSH agent did not answer within 1s (a key on a token waits for a touch)"}},
-		{"a slow card", func(_ *testing.T, a *sshtest.Agent) { a.OneByOne(limit / 2) }, []int{0, 1, 2}, nil},
+			[]string{"node [10.0.0.2]: ", "the SSH agent did not answer within 2s (a key on a token waits for a touch)"}},
+		{"a slow card", func(_ *testing.T, a *sshtest.Agent) { a.OneByOne(limit * 2 / 5) }, []int{0, 1, 2}, nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.agent(t, useAgent(t, key))

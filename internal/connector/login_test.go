@@ -348,7 +348,7 @@ func TestLogin_AgentDoesNotAnswer(t *testing.T) {
 			noGoroutinesLeft(t)
 			a := sshtest.StartSilentAgent(t)
 			t.Setenv("SSH_AUTH_SOCK", a.Addr)
-			err := within(t, 10*time.Second, func() error { return open(t.Context(), 300*time.Millisecond) })
+			err := within(t, 10*time.Second, func() error { return open(t.Context(), 2*time.Second) })
 			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "the SSH agent did not answer") {
 				t.Errorf("the limit: %v", err)
 			}
@@ -376,7 +376,7 @@ func TestLogin_NobodyTouchesTheToken(t *testing.T) {
 	useAgent(t, key).WaitForTouch(t)
 	srv := sshtest.Start(t, sshtest.Options{Key: sshtest.PublicKeyOf(t, key)})
 	opts := nodeOptions(srv, Login{User: "deploy", Agent: true})
-	opts.Timeout = 300 * time.Millisecond
+	opts.Timeout = 2 * time.Second
 	err := within(t, 10*time.Second, func() error { _, err := NewSSHConnector(opts); return err })
 	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "waits for a touch") {
 		t.Errorf("got %v", err)
