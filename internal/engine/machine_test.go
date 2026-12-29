@@ -809,7 +809,8 @@ func TestInstallScriptRHEL(t *testing.T) {
 		"if [ \"$os_family\" = rhel ] && command -v getenforce >/dev/null 2>&1 && [ \"$(getenforce)\" = Enforcing ]; then\n  warn \"SELinux is enforcing",
 		"put_file '/etc/yum.repos.d/norca-docker.repo' 0644",
 		"includepkgs=containerd.io docker-ce docker-ce-cli\n",
-		"dnf -y -q --setopt=install_weak_deps=False --refresh install 'containerd.io-1.7.27-3.1.el9' 'jq'",
+		"  rpm_has \"$dnf_p\" '' || dnf_added=\"$dnf_added $dnf_p\"\n", // an installed one is not named
+		"dnf -y -q --setopt=install_weak_deps=False --refresh install 'containerd.io-1.7.27-3.1.el9' $dnf_added\n",
 		"dnf_lock 'containerd.io'",
 		"dnf_expect 'containerd.io' '1.7.27-3.1.el9'",
 		"# SELinux labels\nif {\n[ \"$changed\" = 1 ] && command -v getenforce >/dev/null 2>&1 && [ \"$(getenforce)\" != Disabled ]\n}; then",

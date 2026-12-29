@@ -44,7 +44,8 @@ func TestPrepareNodeRHEL(t *testing.T) {
 		"> write /etc/yum.repos.d/norca-docker.repo 0644",
 		"> write /etc/pki/rpm-gpg/norca-docker.asc 0644",
 		"dnf -q makecache --repo='norca-docker'",
-		"dnf -y -q --setopt=install_weak_deps=False --refresh install 'jq'",
+		"  rpm_has \"$dnf_p\" '' || dnf_added=\"$dnf_added $dnf_p\"\n", // an installed one is not named
+		"[ -z \"$dnf_added\" ] || dnf -y -q --setopt=install_weak_deps=False --refresh install $dnf_added\n",
 		"dnf_lock 'jq'",
 		"# apply: SELinux labels",
 		"restorecon -R \"$p\"",
