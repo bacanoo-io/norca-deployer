@@ -45,14 +45,17 @@ type SSHConnector struct {
 
 // SSHOptions provides connection parameters for SSH.
 type SSHOptions struct {
-	Host           string
-	Port           int
-	User           string
-	Password       string
-	KeyPath        string
-	KeyPassphrase  string
-	PrivateKeyData []byte
-	Timeout        time.Duration
+	Host string
+	Port int
+	// User to CertificatePath are the login, see Login. PrivateKeyData is its KeyData.
+	User            string
+	Password        string
+	KeyPath         string
+	KeyPassphrase   string
+	PrivateKeyData  []byte
+	Agent           bool
+	CertificatePath string
+	Timeout         time.Duration
 
 	// Become runs commands and privileged file writes through sudo or doas
 	// (BecomeMethod, default sudo; SetEscalation changes it) when the SSH
@@ -96,6 +99,11 @@ type SSHOptions struct {
 	MaxAnswer int64
 }
 
+func (o *SSHOptions) login() Login {
+	return Login{User: o.User, KeyPath: o.KeyPath, KeyData: o.PrivateKeyData, KeyPassphrase: o.KeyPassphrase,
+		CertificatePath: o.CertificatePath, Agent: o.Agent, Password: o.Password}
+}
+
 // NewSSHConnector establishes an SSH and SFTP session to the remote target.
 // The dial and the SSH handshake have Timeout each.
 func NewSSHConnector(opts SSHOptions) (*SSHConnector, error) {
@@ -126,34 +134,9 @@ func newSSHConnector(opts SSHOptions) (*SSHConnector, error) {
 		opts.Keepalive = DefaultTunnelKeepalive
 	}
 
-	var authMethods []ssh.AuthMethod
-
-	// 1. Private key authentication
-	if len(opts.PrivateKeyData) > 0 {
-		signer, err := parseSigner(opts.PrivateKeyData, opts.KeyPassphrase)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse private key data: %w", err)
-		}
-		authMethods = append(authMethods, ssh.PublicKeys(signer))
-	} else if opts.KeyPath != "" {
-		keyBytes, err := os.ReadFile(ExpandHome(opts.KeyPath))
-		if err != nil {
-			return nil, fmt.Errorf("failed to read private key file (%s): %w", opts.KeyPath, err)
-		}
-		signer, err := parseSigner(keyBytes, opts.KeyPassphrase)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse private key (%s): %w", opts.KeyPath, err)
-		}
-		authMethods = append(authMethods, ssh.PublicKeys(signer))
-	}
-
-	// 2. Password authentication
-	if opts.Password != "" {
-		authMethods = append(authMethods, ssh.Password(opts.Password))
-	}
-
-	if len(authMethods) == 0 {
-		return nil, fmt.Errorf("no valid authentication method provided for SSH target (%s@%s)", opts.User, opts.Host)
+	login, err := opts.login().read()
+	if err != nil {
+		return nil, fmt.Errorf("SSH target (%s@%s): %w", opts.User, opts.Host, err)
 	}
 
 	// Fail closed: a connection without a host key check is an explicit choice
@@ -164,7 +147,6 @@ func newSSHConnector(opts SSHOptions) (*SSHConnector, error) {
 	}
 	config := &ssh.ClientConfig{
 		User:            opts.User,
-		Auth:            authMethods,
 		HostKeyCallback: hostKeyCallback,
 		Timeout:         opts.Timeout,
 	}
@@ -189,7 +171,7 @@ func newSSHConnector(opts SSHOptions) (*SSHConnector, error) {
 		way = newWayConn(conn)
 		conn = way
 	}
-	client, err := handshake(opts.Context, conn, addr, config, opts.Timeout)
+	client, err := handshake(opts.Context, conn, addr, config, login.attempt(), opts.Timeout)
 	if err != nil {
 		return nil, fmt.Errorf("failed to dial SSH target (%s): %w", addr, err)
 	}
@@ -245,10 +227,17 @@ func dialSSH(opts SSHOptions, addr string) (net.Conn, error) {
 }
 
 // handshake makes an SSH client of a connection, which it closes when it
-// fails. It ends after the timeout, and when ctx does.
-func handshake(ctx context.Context, conn net.Conn, addr string, config *ssh.ClientConfig, timeout time.Duration) (*ssh.Client, error) {
+// fails. It ends after the timeout, and when ctx does, and with it the
+// connection to the SSH agent. login is nil when no login is tried.
+func handshake(ctx context.Context, conn net.Conn, addr string, config *ssh.ClientConfig, login *attempt, timeout time.Duration) (*ssh.Client, error) {
 	limited, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+
+	if login != nil {
+		with := *config
+		with.Auth = login.methods(limited)
+		config = &with
+	}
 
 	client, err := openOn(limited, conn, func() (*ssh.Client, error) {
 		c, chans, reqs, err := ssh.NewClientConn(conn, addr, config)
@@ -264,7 +253,12 @@ func handshake(ctx context.Context, conn net.Conn, addr string, config *ssh.Clie
 	case ctx.Err() != nil:
 		return nil, fmt.Errorf("the SSH handshake was aborted: %w", err)
 	case limited.Err() != nil:
+		if login != nil && login.waits.Load() {
+			err = fmt.Errorf("%w (a key on a token waits for a touch): %w", errAgentWaits, err)
+		}
 		return nil, fmt.Errorf("the SSH handshake did not finish within %s: %w", timeout, err)
+	case login != nil:
+		return nil, login.explain(err)
 	}
 	return nil, err
 }

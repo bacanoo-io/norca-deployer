@@ -1,0 +1,664 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package connector
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/bacanoo-io/norca-deployer/internal/sshtest"
+)
+
+// eachMachine runs a test for the login to a node and for the login to a bastion. login logs
+// in once, and again with the same login after the first one.
+func eachMachine(t *testing.T, test func(t *testing.T, login func(*sshtest.Server, Login) error)) {
+	t.Run("node", func(t *testing.T) {
+		test(t, func(srv *sshtest.Server, l Login) error {
+			conn, err := NewSSHConnector(nodeOptions(srv, l))
+			if err == nil {
+				_ = conn.Close()
+			}
+			return err
+		})
+	})
+	t.Run("bastion", func(t *testing.T) {
+		var tun *SSHTunnel
+		test(t, func(srv *sshtest.Server, l Login) error {
+			if tun == nil || tun.opts.Port != srv.Port {
+				var err error
+				if tun, err = NewSSHTunnel(bastionOptions(srv, l)); err != nil {
+					return err
+				}
+				t.Cleanup(func() { _ = tun.Close() })
+			}
+			err := tun.Open(t.Context())
+			tun.drop(tun.current()) // the next login is a new one
+			return err
+		})
+	})
+}
+
+func nodeOptions(srv *sshtest.Server, l Login) SSHOptions {
+	return SSHOptions{Host: srv.Host, Port: srv.Port, User: l.User, Password: l.Password, KeyPath: l.KeyPath, KeyPassphrase: l.KeyPassphrase,
+		PrivateKeyData: l.KeyData, Agent: l.Agent, CertificatePath: l.CertificatePath,
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 10 * time.Second}
+}
+
+func bastionOptions(srv *sshtest.Server, l Login) TunnelOptions {
+	return TunnelOptions{Name: "us-east", Host: srv.Host, Port: srv.Port, User: l.User, Password: l.Password, KeyPath: l.KeyPath, KeyPassphrase: l.KeyPassphrase,
+		PrivateKeyData: l.KeyData, Agent: l.Agent, CertificatePath: l.CertificatePath,
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 10 * time.Second}
+}
+
+// testFile writes a file for a login and returns its path.
+func testFile(t *testing.T, text string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// useAgent starts an agent with the keys, and it is the one of this machine for the test.
+func useAgent(t *testing.T, privateKeys ...string) *sshtest.Agent {
+	t.Helper()
+	a := sshtest.StartAgent(t, privateKeys...)
+	t.Setenv("SSH_AUTH_SOCK", a.Addr)
+	return a
+}
+
+// newKeys makes private keys.
+func newKeys(t *testing.T, count int) []string {
+	t.Helper()
+	keys := make([]string, 0, count)
+	for range count {
+		keys = append(keys, sshtest.NewPrivateKey(t))
+	}
+	return keys
+}
+
+func newRSAKey(t *testing.T) string {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(block))
+}
+
+func TestLogin_KeysAndCertificates(t *testing.T) {
+	eachMachine(t, func(t *testing.T, login func(*sshtest.Server, Login) error) {
+		ca := sshtest.NewKey(t)
+		for _, kind := range []struct {
+			name string
+			key  string
+		}{{"ed25519", sshtest.NewPrivateKey(t)}, {"rsa", newRSAKey(t)}} {
+			key, public := kind.key, sshtest.PublicKeyOf(t, kind.key)
+			cert := sshtest.NewCertificate(t, ca, public, "deploy")
+			keyFile, publicFile, certFile := testFile(t, key), testFile(t, sshtest.PublicKeyFile(public)), testFile(t, sshtest.PublicKeyFile(cert))
+			for _, tt := range []struct {
+				name     string
+				certOnly bool // the server takes only certificates
+				agent    func(*sshtest.Agent)
+				login    Login
+			}{
+				{"a key of the agent", false, func(a *sshtest.Agent) { a.Add(t, key, nil) }, Login{Agent: true}},
+				{"a selected key of the agent", false, func(a *sshtest.Agent) { a.Add(t, key, nil) }, Login{Agent: true, KeyPath: publicFile}},
+				{"a certificate of a key file", true, nil, Login{KeyPath: keyFile, CertificatePath: certFile}},
+				{"a certificate of a key in the plan", true, nil, Login{KeyData: []byte(key), CertificatePath: certFile}},
+				{"a certificate of a key of the agent", true, func(a *sshtest.Agent) { a.Add(t, key, nil) }, Login{Agent: true, CertificatePath: certFile}},
+				{"a certificate of a selected key", true, func(a *sshtest.Agent) { a.Add(t, key, nil) }, Login{Agent: true, KeyPath: publicFile, CertificatePath: certFile}},
+				{"a certificate in the agent", true, func(a *sshtest.Agent) { a.Add(t, key, cert) }, Login{Agent: true}},
+				{"a certificate in the agent, by its key", true, func(a *sshtest.Agent) { a.Add(t, key, cert) }, Login{Agent: true, KeyPath: publicFile}},
+			} {
+				t.Run(kind.name+": "+tt.name, func(t *testing.T) {
+					noGoroutinesLeft(t)
+					t.Setenv("SSH_AUTH_SOCK", filepath.Join(t.TempDir(), "none"))
+					if tt.agent != nil {
+						tt.agent(useAgent(t))
+					}
+					opts := sshtest.Options{Key: public}
+					if tt.certOnly {
+						opts = sshtest.Options{UserCA: ca.PublicKey()}
+					}
+					tt.login.User = "deploy"
+					if warnings, err := tt.login.Check(t.Context(), time.Now()); err != nil || len(warnings) != 0 {
+						t.Errorf("Check: %q, %v", warnings, err)
+					}
+					if err := login(sshtest.Start(t, opts), tt.login); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+		}
+	})
+}
+
+// The order of the methods, and which keys of the agent are tried.
+func TestLogin_Order(t *testing.T) {
+	eachMachine(t, func(t *testing.T, login func(*sshtest.Server, Login) error) {
+		ca := sshtest.NewKey(t)
+		keys := newKeys(t, 11)
+		own, inAgent := keys[0], keys[1:]
+		cert := sshtest.NewCertificate(t, ca, sshtest.PublicKeyOf(t, own), "deploy")
+		agentCert := sshtest.NewCertificate(t, ca, sshtest.PublicKeyOf(t, inAgent[7]), "deploy")
+		useAgent(t, inAgent...).Add(t, inAgent[7], agentCert)
+
+		id := func(k ssh.PublicKey) string { return ssh.FingerprintSHA256(k) }
+		var all []string
+		for _, k := range inAgent {
+			all = append(all, id(sshtest.PublicKeyOf(t, k)))
+		}
+		all = append(all, id(agentCert))
+		ownID := id(sshtest.PublicKeyOf(t, own))
+		public := func(k string) string { return testFile(t, sshtest.PublicKeyFile(sshtest.PublicKeyOf(t, k))) }
+
+		for _, tt := range []struct {
+			name  string
+			login Login
+			want  []string
+		}{
+			{"everything", Login{KeyPath: testFile(t, own), CertificatePath: testFile(t, sshtest.PublicKeyFile(cert)), Agent: true},
+				slices.Concat([]string{id(cert), ownID}, all)},
+			{"all keys of the agent", Login{Agent: true}, all},
+			{"one key of the agent", Login{KeyPath: public(inAgent[3]), Agent: true}, all[3:4]},
+			{"one key of the agent with its certificate there", Login{KeyPath: public(inAgent[7]), Agent: true}, []string{all[7], id(agentCert)}},
+			{"a key in the plan, and one of the agent", Login{KeyData: []byte(own), KeyPath: public(inAgent[3]), Agent: true}, []string{ownID, all[3]}},
+			{"a key in the plan wins over a private key in a file", Login{KeyData: []byte(own), KeyPath: testFile(t, inAgent[3]), Agent: true}, slices.Concat([]string{ownID}, all)},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				noGoroutinesLeft(t)
+				srv := sshtest.Start(t, sshtest.Options{Key: sshtest.NewKey(t).PublicKey(), Password: "the-password", MaxAuthTries: 50})
+				tt.login.User, tt.login.Password = "deploy", "the-password"
+				if err := login(srv, tt.login); err != nil {
+					t.Fatal(err)
+				}
+				if want := append(slices.Clone(tt.want), "password"); !slices.Equal(srv.Tried(), want) {
+					t.Errorf("tried\n%q\nwant\n%q", srv.Tried(), want)
+				}
+			})
+		}
+	})
+}
+
+// A server ends the connection after some wrong keys, so an agent with many of them needs a
+// selection. The error says so.
+func TestLogin_TooManyKeys(t *testing.T) {
+	eachMachine(t, func(t *testing.T, login func(*sshtest.Server, Login) error) {
+		keys := newKeys(t, 11)
+		right := keys[10]
+		useAgent(t, keys...)
+		options := sshtest.Options{Key: sshtest.PublicKeyOf(t, right), MaxAuthTries: 3} // six wrong keys
+		if err := login(sshtest.Start(t, options), Login{User: "deploy", KeyPath: testFile(t, sshtest.PublicKeyFile(sshtest.PublicKeyOf(t, right))), Agent: true}); err != nil {
+			t.Errorf("the right key is selected: %v", err)
+		}
+		err := login(sshtest.Start(t, options), Login{User: "deploy", Agent: true})
+		if err == nil || !strings.Contains(err.Error(), "6 of the 11 keys of the SSH agent were tried") || !strings.Contains(err.Error(), "ssh_key_path") {
+			t.Errorf("without a selection: %v", err)
+		}
+		useAgent(t, right)
+		options.MaxAuthTries, options.Key = 0, sshtest.NewKey(t).PublicKey()
+		err = login(sshtest.Start(t, options), Login{User: "deploy", Agent: true})
+		if err == nil || !strings.Contains(err.Error(), "the only key of the SSH agent was tried") || strings.Contains(err.Error(), "ssh_key_path") {
+			t.Errorf("an agent with one key: %v", err)
+		}
+		err = login(sshtest.Start(t, options), Login{User: "deploy", KeyPath: testFile(t, sshtest.PublicKeyFile(sshtest.PublicKeyOf(t, right))), Agent: true})
+		if err == nil || strings.Contains(err.Error(), "were tried") {
+			t.Errorf("a selected key that is wrong: %v", err)
+		}
+	})
+}
+
+// The certificate is read again at each login, and the error of a login that failed says what
+// is wrong with it.
+func TestLogin_RenewedCertificate(t *testing.T) {
+	eachMachine(t, func(t *testing.T, login func(*sshtest.Server, Login) error) {
+		noGoroutinesLeft(t)
+		ca, key := sshtest.NewKey(t), sshtest.NewPrivateKey(t)
+		public := sshtest.PublicKeyOf(t, key)
+		srv := sshtest.Start(t, sshtest.Options{UserCA: ca.PublicKey()})
+		path := testFile(t, "")
+		l := Login{User: "deploy", KeyPath: testFile(t, key), CertificatePath: path}
+		write := func(text string) {
+			t.Helper()
+			if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		valid := sshtest.PublicKeyFile(sshtest.NewCertificate(t, ca, public, "deploy"))
+		ended := time.Now().Add(-time.Minute)
+
+		write(valid)
+		if err := login(srv, l); err != nil {
+			t.Fatal(err)
+		}
+		for _, tt := range []struct{ name, text, want string }{
+			{"ended", sshtest.PublicKeyFile(sshtest.NewCertificate(t, ca, public, "deploy", sshtest.ValidFor(ended.Add(-time.Hour), ended))),
+				"it ended at " + ended.UTC().Format(time.RFC3339)},
+			{"of another user", sshtest.PublicKeyFile(sshtest.NewCertificate(t, ca, public, "root")), `not the ssh_user "deploy"`},
+			{"half a file", valid[:40], "no certificate"},
+			{"of another key", sshtest.PublicKeyFile(sshtest.NewCertificate(t, ca, sshtest.NewKey(t).PublicKey(), "deploy")), "it belongs to the key SHA256:"},
+		} {
+			write(tt.text)
+			if err := login(srv, l); err == nil || !strings.Contains(err.Error(), "ssh_certificate_path ("+path+")") || !strings.Contains(err.Error(), tt.want) ||
+				strings.Count(err.Error(), "ssh_certificate_path") != 1 {
+				t.Errorf("%s: %v", tt.name, err)
+			}
+		}
+		write(valid)
+		if err := login(srv, l); err != nil {
+			t.Errorf("renewed: %v", err)
+		}
+	})
+}
+
+// A certificate that ended in the agent is named too.
+func TestLogin_EndedCertificateInTheAgent(t *testing.T) {
+	eachMachine(t, func(t *testing.T, login func(*sshtest.Server, Login) error) {
+		ca, key := sshtest.NewKey(t), sshtest.NewPrivateKey(t)
+		ended := time.Now().Add(-time.Minute)
+		cert := sshtest.NewCertificate(t, ca, sshtest.PublicKeyOf(t, key), "deploy", sshtest.ValidFor(ended.Add(-time.Hour), ended),
+			func(c *ssh.Certificate) { c.KeyId = "deploy\nlaptop" })
+		useAgent(t).Add(t, key, cert)
+		err := login(sshtest.Start(t, sshtest.Options{UserCA: ca.PublicKey()}), Login{User: "deploy", Agent: true})
+		if want := `the certificate "deploy\nlaptop" in the SSH agent: it ended at ` + ended.UTC().Format(time.RFC3339); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("got %v, want %q", err, want)
+		}
+	})
+}
+
+// What was asked for and is not there at the login does not stop another method, and the error
+// names it when none is left.
+func TestLogin_AgentIsGone(t *testing.T) {
+	eachMachine(t, func(t *testing.T, login func(*sshtest.Server, Login) error) {
+		noGoroutinesLeft(t)
+		none := filepath.Join(t.TempDir(), "none")
+		t.Setenv("SSH_AUTH_SOCK", none)
+		key := sshtest.NewPrivateKey(t)
+		if err := login(sshtest.Start(t, sshtest.Options{Key: sshtest.PublicKeyOf(t, key)}), Login{User: "deploy", KeyPath: testFile(t, key), Agent: true}); err != nil {
+			t.Errorf("a key: %v", err)
+		}
+		if err := login(sshtest.Start(t, sshtest.Options{Password: "right"}), Login{User: "deploy", Agent: true, Password: "right"}); err != nil {
+			t.Errorf("a password: %v", err)
+		}
+		for name, l := range map[string]Login{"nothing": {}, "a wrong password": {Password: "wrong-secret"}, "a wrong key": {KeyData: []byte(sshtest.NewPrivateKey(t))}} {
+			l.User, l.Agent = "deploy", true
+			err := login(sshtest.Start(t, sshtest.Options{Key: sshtest.PublicKeyOf(t, key), Password: "right"}), l)
+			if err == nil || strings.Count(err.Error(), "SSH_AUTH_SOCK") != 1 || !strings.Contains(err.Error(), none) || strings.Contains(err.Error(), "wrong-secret") {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+
+		useAgent(t)
+		err := login(sshtest.Start(t, sshtest.Options{Key: sshtest.PublicKeyOf(t, key)}), Login{User: "deploy", Agent: true})
+		if err == nil || !strings.Contains(err.Error(), "the SSH agent has no key") {
+			t.Errorf("an empty agent: %v", err)
+		}
+	})
+}
+
+// An agent that does not answer, or a token that waits for a touch, holds a login no longer
+// than its time limit, and an abort ends it at once.
+func TestLogin_AgentDoesNotAnswer(t *testing.T) {
+	srv := sshtest.Start(t, sshtest.Options{Key: sshtest.NewKey(t).PublicKey()})
+	for name, open := range map[string]func(context.Context, time.Duration) error{
+		"node": func(ctx context.Context, limit time.Duration) error {
+			opts := nodeOptions(srv, Login{User: "deploy", Agent: true, Password: "x"})
+			opts.Context, opts.Timeout = ctx, limit
+			_, err := NewSSHConnector(opts)
+			return err
+		},
+		"bastion": func(ctx context.Context, limit time.Duration) error {
+			opts := bastionOptions(srv, Login{User: "deploy", Agent: true, Password: "x"})
+			opts.Timeout = limit
+			tun, err := NewSSHTunnel(opts)
+			if err != nil {
+				return err
+			}
+			defer tun.Close()
+			return tun.Open(ctx)
+		},
+		"check": func(ctx context.Context, limit time.Duration) error {
+			ctx, cancel := context.WithTimeout(ctx, limit)
+			defer cancel()
+			_, err := Login{User: "deploy", Agent: true}.Check(ctx, time.Now())
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			noGoroutinesLeft(t)
+			a := sshtest.StartSilentAgent(t)
+			t.Setenv("SSH_AUTH_SOCK", a.Addr)
+			err := within(t, 10*time.Second, func() error { return open(t.Context(), 300*time.Millisecond) })
+			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "the SSH agent did not answer") {
+				t.Errorf("the limit: %v", err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			before := a.Accepted.Load()
+			go func() {
+				for a.Accepted.Load() == before {
+					time.Sleep(time.Millisecond)
+				}
+				cancel()
+			}()
+			if err := within(t, 10*time.Second, func() error { return open(ctx, time.Minute) }); !errors.Is(err, context.Canceled) {
+				t.Errorf("an abort: %v", err)
+			}
+			waitClosed(t, a)
+		})
+	}
+}
+
+// A signature that waits for a touch ends with the time limit of the login too, and the error
+// says what the login waited for.
+func TestLogin_NobodyTouchesTheToken(t *testing.T) {
+	noGoroutinesLeft(t)
+	key := sshtest.NewPrivateKey(t)
+	useAgent(t, key).WaitForTouch(t)
+	srv := sshtest.Start(t, sshtest.Options{Key: sshtest.PublicKeyOf(t, key)})
+	opts := nodeOptions(srv, Login{User: "deploy", Agent: true})
+	opts.Timeout = 300 * time.Millisecond
+	err := within(t, 10*time.Second, func() error { _, err := NewSSHConnector(opts); return err })
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "waits for a touch") {
+		t.Errorf("got %v", err)
+	}
+	// A node that is slow itself is no fault of the agent.
+	opts = nodeOptions(srv, Login{User: "deploy", Agent: true, KeyData: []byte(key)})
+	opts.Timeout = 300 * time.Millisecond
+	opts.HostKeyCallback = func(string, net.Addr, ssh.PublicKey) error { time.Sleep(time.Second); return nil }
+	err = within(t, 10*time.Second, func() error { _, err := NewSSHConnector(opts); return err })
+	if !errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "agent") {
+		t.Errorf("a slow node: %v", err)
+	}
+}
+
+// An agent that does not sign is named, and the login goes on with the password.
+func TestLogin_AgentRefusesToSign(t *testing.T) {
+	eachMachine(t, func(t *testing.T, login func(*sshtest.Server, Login) error) {
+		noGoroutinesLeft(t)
+		ca, key := sshtest.NewKey(t), sshtest.NewPrivateKey(t)
+		public := sshtest.PublicKeyOf(t, key)
+		useAgent(t, key).RefuseToSign()
+		cert := testFile(t, sshtest.PublicKeyFile(sshtest.NewCertificate(t, ca, public, "deploy")))
+		for name, tt := range map[string]struct {
+			server sshtest.Options
+			login  Login
+		}{
+			"a key":         {sshtest.Options{Key: public}, Login{User: "deploy", Agent: true}},
+			"a certificate": {sshtest.Options{UserCA: ca.PublicKey()}, Login{User: "deploy", Agent: true, CertificatePath: cert}},
+		} {
+			if err := login(sshtest.Start(t, tt.server), tt.login); err == nil || !strings.Contains(err.Error(), "the SSH agent did not sign") {
+				t.Errorf("%s: %v", name, err)
+			}
+			tt.server.Password, tt.login.Password = "right", "right"
+			if err := login(sshtest.Start(t, tt.server), tt.login); err != nil {
+				t.Errorf("%s, and a password: %v", name, err)
+			}
+		}
+	})
+}
+
+func waitClosed(t *testing.T, a *sshtest.Agent) {
+	t.Helper()
+	for range 500 {
+		if a.Open.Load() == 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Errorf("%d connections to the agent are open", a.Open.Load())
+}
+
+// Many logins at the same time each get the answers of the agent that are theirs, and leave no
+// connection to it behind.
+func TestLogin_ManyAtOnce(t *testing.T) {
+	noGoroutinesLeft(t)
+	keys := newKeys(t, 50)
+	a := useAgent(t, keys...)
+	var wg sync.WaitGroup
+	errs := make([]error, len(keys))
+	conns := make([]*SSHConnector, len(keys))
+	for i, key := range keys {
+		public := sshtest.PublicKeyOf(t, key)
+		srv := sshtest.Start(t, sshtest.Options{Key: public, Exec: func(string, []byte) (string, string, uint32) { return fmt.Sprint(i), "", 0 }})
+		opts := nodeOptions(srv, Login{User: "deploy", KeyPath: testFile(t, sshtest.PublicKeyFile(public)), Agent: true})
+		opts.Timeout = time.Minute
+		wg.Go(func() {
+			if conns[i], errs[i] = NewSSHConnector(opts); errs[i] != nil {
+				return
+			}
+			if out, err := conns[i].ExecuteCommand("id"); err != nil || out != fmt.Sprint(i) {
+				errs[i] = fmt.Errorf("answer %q: %w", out, err)
+			}
+		})
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("%d: %v", i, err)
+		}
+	}
+	// The sessions of the nodes are open.
+	waitClosed(t, a)
+	if n := a.Accepted.Load(); n != 50 {
+		t.Errorf("%d connections to the agent, want one for each login", n)
+	}
+	for _, c := range conns {
+		if c != nil {
+			_ = c.Close()
+		}
+	}
+}
+
+// A bastion that refused a certificate is not asked again in the run, and the error says what
+// to do. What failed on this machine is no refusal.
+func TestSSHTunnel_RefusedCertificate(t *testing.T) {
+	const again = "a new certificate needs a new run"
+	ca, key := sshtest.NewKey(t), sshtest.NewPrivateKey(t)
+	public := sshtest.PublicKeyOf(t, key)
+	ended := time.Now().Add(-time.Minute)
+	old := sshtest.NewCertificate(t, ca, public, "deploy", sshtest.ValidFor(ended.Add(-time.Hour), ended))
+	valid := sshtest.PublicKeyFile(sshtest.NewCertificate(t, ca, public, "deploy"))
+	open := func(t *testing.T, srv *sshtest.Server, l Login, keep bool) (func() error, *SSHTunnel) {
+		t.Helper()
+		l.User = "deploy"
+		opts := bastionOptions(srv, l)
+		opts.KeepRefusal = keep
+		tun, err := NewSSHTunnel(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tun.Close() })
+		return func() error { return tun.Open(t.Context()) }, tun
+	}
+
+	t.Run("a certificate from a file", func(t *testing.T) {
+		srv := sshtest.Start(t, sshtest.Options{UserCA: ca.PublicKey()})
+		path := testFile(t, sshtest.PublicKeyFile(old))
+		login, _ := open(t, srv, Login{KeyData: []byte(key), CertificatePath: path}, true)
+		first := login()
+		if first == nil || !strings.Contains(first.Error(), again) || !strings.Contains(first.Error(), "it ended at") {
+			t.Fatalf("got %v", first)
+		}
+		if err := os.WriteFile(path, []byte(valid), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		tries := srv.Logins.Load()
+		if err := login(); err == nil || err.Error() != first.Error() || srv.Logins.Load() != tries {
+			t.Errorf("the bastion was asked again: %v", err)
+		}
+	})
+	t.Run("a certificate in the agent", func(t *testing.T) {
+		useAgent(t).Add(t, key, old)
+		login, _ := open(t, sshtest.Start(t, sshtest.Options{UserCA: ca.PublicKey()}), Login{Agent: true}, true)
+		if err := login(); err == nil || !strings.Contains(err.Error(), again) {
+			t.Errorf("got %v", err)
+		}
+	})
+	t.Run("a login that can be tried again", func(t *testing.T) {
+		login, _ := open(t, sshtest.Start(t, sshtest.Options{UserCA: ca.PublicKey()}),
+			Login{KeyData: []byte(key), CertificatePath: testFile(t, sshtest.PublicKeyFile(old))}, false)
+		if err := login(); err == nil || strings.Contains(err.Error(), again) {
+			t.Errorf("got %v", err)
+		}
+	})
+	t.Run("no certificate", func(t *testing.T) {
+		login, _ := open(t, sshtest.Start(t, sshtest.Options{UserCA: ca.PublicKey()}), Login{KeyData: []byte(key)}, true)
+		if err := login(); err == nil || strings.Contains(err.Error(), "certificate") {
+			t.Errorf("got %v", err)
+		}
+	})
+	t.Run("the agent was away", func(t *testing.T) {
+		srv := sshtest.Start(t, sshtest.Options{Key: public})
+		t.Setenv("SSH_AUTH_SOCK", filepath.Join(t.TempDir(), "none"))
+		login, _ := open(t, srv, Login{Agent: true}, true)
+		if err := login(); err == nil {
+			t.Fatal("logged in without a key")
+		}
+		useAgent(t, key)
+		if err := login(); err != nil {
+			t.Errorf("the agent is back: %v", err)
+		}
+	})
+	t.Run("the certificate was being written", func(t *testing.T) {
+		path := testFile(t, "")
+		useAgent(t, key)
+		login, _ := open(t, sshtest.Start(t, sshtest.Options{UserCA: ca.PublicKey()}), Login{Agent: true, KeyPath: testFile(t, sshtest.PublicKeyFile(public)), CertificatePath: path}, true)
+		if err := login(); err == nil || !strings.Contains(err.Error(), again) {
+			t.Errorf("the key alone was refused: %v", err) // the bastion saw a key, and counts it
+		}
+	})
+}
+
+// Each fault has a message of its own, before any connection.
+func TestLogin_Check(t *testing.T) {
+	now := time.Now()
+	ca := sshtest.NewKey(t)
+	keys := newKeys(t, 3)
+	key, other := keys[0], keys[1]
+	public := sshtest.PublicKeyOf(t, key)
+	keyFile, publicFile := testFile(t, key), testFile(t, sshtest.PublicKeyFile(public))
+	none := filepath.Join(t.TempDir(), "none")
+	certificate := func(change ...func(*ssh.Certificate)) string {
+		t.Helper()
+		return testFile(t, sshtest.PublicKeyFile(sshtest.NewCertificate(t, ca, public, "deploy", change...)))
+	}
+	hostCert := certificate(func(c *ssh.Certificate) { c.CertType = ssh.HostCert })
+	ended, starts := now.Add(-time.Minute), now.Add(time.Minute)
+	endedCert, futureCert := certificate(sshtest.ValidFor(ended.Add(-time.Hour), ended)), certificate(sshtest.ValidFor(starts, starts.Add(time.Hour)))
+	rootCert := certificate(func(c *ssh.Certificate) { c.ValidPrincipals = []string{"root", "admin"} })
+	endless := certificate(func(c *ssh.Certificate) { c.ValidAfter, c.ValidBefore = 0, ssh.CertTimeInfinity })
+	soon := now.Add(9 * time.Minute)
+	endsSoon, endsLater := certificate(sshtest.ValidFor(ended, soon)), certificate(sshtest.ValidFor(ended, now.Add(11*time.Minute)))
+	anybody := sshtest.NewCertificate(t, ca, public, "deploy")
+	anybody.ValidPrincipals = nil // the library signs no such certificate, and other CAs do
+	anybodyCert := testFile(t, sshtest.PublicKeyFile(anybody))
+	locked := testFile(t, encryptedKey(t, "the-passphrase"))
+
+	for _, tt := range []struct {
+		name  string
+		keys  []string // of the agent; nil without an agent
+		login Login
+		want  string // of the error, "" for none
+		warn  string
+	}{
+		{"a password", nil, Login{Password: "x"}, "", ""},
+		{"nothing", nil, Login{}, "no valid authentication method", ""},
+		{"no key file", nil, Login{KeyPath: none}, "failed to read private key file (" + none + ")", ""},
+		{"no key in the file", nil, Login{KeyPath: testFile(t, "a-secret-text")}, "failed to parse private key (", ""},
+		{"no key in the plan", nil, Login{KeyData: []byte("a-secret-text")}, "failed to parse private key: ", ""},
+		{"a passphrase that does not fit", nil, Login{KeyPath: locked, KeyPassphrase: "a-secret-text"}, "failed to parse private key (" + locked + ")", ""},
+		{"no passphrase", nil, Login{KeyPath: locked}, "failed to parse private key (" + locked + ")", ""},
+		{"no passphrase, and the agent may have the key", keys, Login{KeyPath: locked, Agent: true}, "set ssh_key_passphrase, or name the file of its public key", ""},
+		{"a public key without the agent", nil, Login{KeyPath: publicFile}, "ssh_key_path (" + publicFile + ") is a public key: name the private key, or set ssh_agent", ""},
+		{"a certificate as the key", keys, Login{KeyPath: endless, Agent: true}, "ssh_key_path (" + endless + ") is a certificate: name it in ssh_certificate_path", ""},
+		{"no file of the selected key", keys, Login{KeyPath: none, Agent: true}, "failed to read key file (" + none + ")", ""},
+
+		{"no agent", nil, Login{Agent: true}, "SSH_AUTH_SOCK", ""},
+		{"no agent, with a key", nil, Login{Agent: true, KeyPath: keyFile}, "SSH_AUTH_SOCK", ""},
+		{"an agent without a key", []string{}, Login{Agent: true}, "the SSH agent has no key, or it is locked", ""},
+		{"an agent without a key, and a password", []string{}, Login{Agent: true, Password: "x"}, "", ""},
+		{"the selected key is not in the agent", []string{other}, Login{Agent: true, KeyPath: publicFile},
+			"the SSH agent does not have the key of ssh_key_path (" + publicFile + ", " + ssh.FingerprintSHA256(public) + ")", ""},
+
+		{"a certificate without a key", nil, Login{CertificatePath: endless, Password: "x"}, "ssh_certificate_path needs the key of the certificate", ""},
+		{"no file of the certificate", nil, Login{KeyPath: keyFile, CertificatePath: none}, "ssh_certificate_path (" + none + "): ", ""},
+		{"no certificate in the file", nil, Login{KeyPath: keyFile, CertificatePath: publicFile}, "it is a public key, and no certificate", ""},
+		{"a private key as the certificate", nil, Login{KeyPath: keyFile, CertificatePath: keyFile}, "it is no certificate", ""},
+		{"a certificate of another key", nil, Login{KeyData: []byte(other), CertificatePath: endless},
+			"it belongs to the key " + ssh.FingerprintSHA256(public) + ", which this login does not have", ""},
+		{"a certificate of a key that the agent does not have", []string{other}, Login{Agent: true, CertificatePath: endless},
+			"it belongs to the key " + ssh.FingerprintSHA256(public) + ", which this login does not have", ""},
+		{"a certificate of another key than the selected one", keys, Login{Agent: true, KeyPath: testFile(t, sshtest.PublicKeyFile(sshtest.PublicKeyOf(t, other))), CertificatePath: endless},
+			"it belongs to the key " + ssh.FingerprintSHA256(public), ""},
+		{"a host certificate", nil, Login{KeyPath: keyFile, CertificatePath: hostCert}, "it is a host certificate, and a login needs a user certificate", ""},
+		{"not valid yet", nil, Login{KeyPath: keyFile, CertificatePath: futureCert}, "it is not valid before " + starts.UTC().Format(time.RFC3339), ""},
+		{"ended", nil, Login{KeyPath: keyFile, CertificatePath: endedCert}, "it ended at " + ended.UTC().Format(time.RFC3339), ""},
+		{"ended, with a key of the agent", keys, Login{Agent: true, CertificatePath: endedCert}, "it ended at ", ""},
+		{"another principal", nil, Login{KeyPath: keyFile, CertificatePath: rootCert}, `it is for "root", "admin", and not the ssh_user "deploy"`, ""},
+		{"no principal: the server decides", nil, Login{KeyPath: keyFile, CertificatePath: anybodyCert}, "", ""},
+		{"a certificate without an end", nil, Login{KeyPath: keyFile, CertificatePath: endless}, "", ""},
+		{"it ends soon", nil, Login{KeyPath: keyFile, CertificatePath: endsSoon}, "", "ssh_certificate_path (" + endsSoon + "): it ends at " + soon.UTC().Format(time.RFC3339)},
+		{"it ends later", nil, Login{KeyPath: keyFile, CertificatePath: endsLater}, "", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			noGoroutinesLeft(t)
+			t.Setenv("SSH_AUTH_SOCK", none)
+			if tt.keys != nil {
+				useAgent(t, tt.keys...)
+			}
+			tt.login.User = "deploy"
+			warnings, err := tt.login.Check(t.Context(), now)
+			if tt.want == "" && err != nil || tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
+				t.Errorf("got %v, want %q", err, tt.want)
+			}
+			if err != nil && (strings.Contains(err.Error(), "a-secret-text") || strings.Contains(err.Error(), "PRIVATE KEY") || strings.Contains(err.Error(), "\n")) {
+				t.Errorf("the error has a secret, or more than a line: %v", err)
+			}
+			if tt.warn == "" && len(warnings) != 0 || tt.warn != "" && (len(warnings) != 1 || !strings.Contains(warnings[0], tt.warn)) {
+				t.Errorf("warnings %q, want %q", warnings, tt.warn)
+			}
+		})
+	}
+
+	t.Run("a locked agent", func(t *testing.T) {
+		useAgent(t, key).Lock(t)
+		if _, err := (Login{User: "deploy", Agent: true}).Check(t.Context(), now); err == nil || !strings.Contains(err.Error(), "or it is locked") {
+			t.Errorf("got %v", err)
+		}
+	})
+}
+
+// encryptedKey makes a private key with a passphrase.
+func encryptedKey(t *testing.T, passphrase string) string {
+	t.Helper()
+	key, err := ssh.ParseRawPrivateKey([]byte(sshtest.NewPrivateKey(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKeyWithPassphrase(key, "", []byte(passphrase))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(block))
+}

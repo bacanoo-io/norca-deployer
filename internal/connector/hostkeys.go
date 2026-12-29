@@ -376,7 +376,7 @@ func checkOtherKeys(opts SSHOptions, addr string, types [][]string) error {
 
 				return errKeySeen
 			},
-		}, opts.Timeout)
+		}, nil, opts.Timeout)
 
 		_, noSuchKey := errors.AsType[*ssh.AlgorithmNegotiationError](err)
 		if !noSuchKey && !errors.Is(err, errKeySeen) {

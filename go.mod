@@ -25,6 +25,7 @@ replace (
 )
 
 require (
+	github.com/Microsoft/go-winio v0.6.4
 	github.com/ProtonMail/go-crypto v1.5.2
 	github.com/bacanoo-io/norca-pki v0.3.2
 	github.com/bacanoo-io/norca/norca/api v0.0.0-20230103221135-ce00d683f9be
@@ -49,7 +50,6 @@ require (
 
 require (
 	dario.cat/mergo v1.0.0 // indirect
-	github.com/Microsoft/go-winio v0.6.4 // indirect
 	github.com/agext/levenshtein v1.2.1 // indirect
 	github.com/apparentlymart/go-textseg/v15 v15.0.0 // indirect
 	github.com/apparentlymart/go-textseg/v17 v17.0.1 // indirect

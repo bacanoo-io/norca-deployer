@@ -8,6 +8,7 @@
 package sshtest
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -15,6 +16,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -29,10 +31,16 @@ type Options struct {
 	// Host is the address of this machine on which it listens, for a test with
 	// nodes of different addresses. Without it that is 127.0.0.1.
 	Host string
-	// Password is the password it takes, Key the public key. With neither it
-	// takes every password.
+	// Password is the password it takes, Key the public key. With neither, and
+	// without UserCA, it takes every password.
 	Password string
 	Key      ssh.PublicKey
+	// UserCA is a CA for logins: the server takes a user certificate that it signed,
+	// that is valid now, and that names the user of the login.
+	UserCA ssh.PublicKey
+	// MaxAuthTries is that of ssh.ServerConfig. A client can offer twice as many wrong
+	// keys before the server ends the connection.
+	MaxAuthTries int
 	// HostKeys are the keys it shows. Without them it makes one.
 	HostKeys []ssh.Signer
 	// Exec answers a command.
@@ -65,6 +73,7 @@ type Server struct {
 
 	mu       sync.Mutex
 	password string
+	tried    []string
 	conns    map[*gate]struct{}
 	frozen   chan struct{} // closed when the server goes on; nil: it runs
 	closed   bool
@@ -144,6 +153,24 @@ func (s *Server) SetPassword(password string) {
 	defer s.mu.Unlock()
 
 	s.password = password
+}
+
+// Tried are the logins that were tried, in their order: "password", or the fingerprint of
+// the key or of the certificate (ssh.FingerprintSHA256).
+func (s *Server) Tried() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return slices.Clone(s.tried)
+}
+
+func (s *Server) try(what string) {
+	s.Logins.Add(1)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.tried = append(s.tried, what)
 }
 
 // Open is the number of connections that are open now.
@@ -250,6 +277,7 @@ func (g *gate) Close() error {
 
 func (s *Server) config() *ssh.ServerConfig {
 	cfg := &ssh.ServerConfig{
+		MaxAuthTries: s.opts.MaxAuthTries,
 		// This runs before the server tells the client that it is logged in. A
 		// count after the handshake can come later than what the client does next.
 		AuthLogCallback: func(_ ssh.ConnMetadata, _ string, err error) {
@@ -258,9 +286,9 @@ func (s *Server) config() *ssh.ServerConfig {
 			}
 		},
 	}
-	if s.opts.Password != "" || s.opts.Key == nil {
+	if s.opts.Password != "" || s.opts.Key == nil && s.opts.UserCA == nil {
 		cfg.PasswordCallback = func(_ ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
-			s.Logins.Add(1)
+			s.try("password")
 
 			s.mu.Lock()
 			want := s.password
@@ -274,15 +302,21 @@ func (s *Server) config() *ssh.ServerConfig {
 		}
 	}
 
-	if s.opts.Key != nil {
-		cfg.PublicKeyCallback = func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			s.Logins.Add(1)
+	if s.opts.Key != nil || s.opts.UserCA != nil {
+		certificates := ssh.CertChecker{
+			IsUserAuthority: func(ca ssh.PublicKey) bool { return s.opts.UserCA != nil && sameKey(ca, s.opts.UserCA) },
+			UserKeyFallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+				if s.opts.Key == nil || !sameKey(key, s.opts.Key) {
+					return nil, errors.New("unknown key")
+				}
 
-			if string(key.Marshal()) != string(s.opts.Key.Marshal()) {
-				return nil, errors.New("unknown key")
-			}
+				return &ssh.Permissions{}, nil
+			},
+		}
+		cfg.PublicKeyCallback = func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			s.try(ssh.FingerprintSHA256(key))
 
-			return &ssh.Permissions{}, nil
+			return certificates.Authenticate(conn, key)
 		}
 	}
 
@@ -292,6 +326,8 @@ func (s *Server) config() *ssh.ServerConfig {
 
 	return cfg
 }
+
+func sameKey(a, b ssh.PublicKey) bool { return bytes.Equal(a.Marshal(), b.Marshal()) }
 
 func (s *Server) serve(c *gate) {
 	defer s.remove(c)

@@ -185,7 +185,7 @@ func (r *Runner) checkLogins() error {
 		seen[id] = true
 		err := r.resolveSecrets(values...)
 		if err == nil {
-			err = connector.CheckLogin(r.localFile(path), []byte(key), passphrase, password)
+			_, err = connector.Login{KeyPath: r.localFile(path), KeyData: []byte(key), KeyPassphrase: passphrase, Password: password}.Check(context.Background(), time.Now())
 		}
 		if err != nil {
 			return fmt.Errorf("%s: %w", name, err)

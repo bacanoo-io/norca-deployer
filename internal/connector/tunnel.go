@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -30,15 +29,17 @@ const keepaliveWait = 3
 // TunnelOptions are the settings of an SSH tunnel through a bastion.
 type TunnelOptions struct {
 	// Name is the name of the bastion in the errors, if it has one.
-	Name          string
-	Host          string
-	Port          int
-	User          string
-	KeyPath       string
-	KeyPassphrase string
-	// PrivateKeyData is the key itself, which wins over KeyPath.
-	PrivateKeyData []byte
-	Password       string
+	Name string
+	Host string
+	Port int
+	// User to Password are the login, see Login. PrivateKeyData is its KeyData.
+	User            string
+	KeyPath         string
+	KeyPassphrase   string
+	PrivateKeyData  []byte
+	Agent           bool
+	CertificatePath string
+	Password        string
 	// HostKeyCallback checks the key of the bastion; it is required, as in
 	// SSHOptions.
 	HostKeyCallback ssh.HostKeyCallback
@@ -60,8 +61,9 @@ type TunnelOptions struct {
 // is a direct-tcpip channel of one SSH session, opened by Open or at the
 // first dial, and again after it broke. It needs no SFTP on the bastion.
 type SSHTunnel struct {
-	opts   TunnelOptions
-	config *ssh.ClientConfig
+	opts        TunnelOptions
+	config      *ssh.ClientConfig
+	credentials *credentials
 
 	// opening has an item while a session is opened. Who waits for that
 	// can stop waiting with its own context, which a lock does not allow.
@@ -100,7 +102,9 @@ func NewSSHTunnel(opts TunnelOptions) (*SSHTunnel, error) {
 	}
 
 	t := &SSHTunnel{opts: opts, opening: make(chan struct{}, 1)}
-	auth, err := authMethods(opts.KeyPath, opts.PrivateKeyData, opts.KeyPassphrase, opts.Password)
+	login := Login{User: opts.User, KeyPath: opts.KeyPath, KeyData: opts.PrivateKeyData, KeyPassphrase: opts.KeyPassphrase,
+		CertificatePath: opts.CertificatePath, Agent: opts.Agent, Password: opts.Password}
+	credentials, err := login.read()
 	if err != nil {
 		if opts.Name != "" {
 			return nil, fmt.Errorf("%s: %w", t.name(), err)
@@ -108,7 +112,8 @@ func NewSSHTunnel(opts TunnelOptions) (*SSHTunnel, error) {
 		return nil, fmt.Errorf("the bastion %s@%s: %w", opts.User, opts.Host, err)
 	}
 
-	t.config = &ssh.ClientConfig{User: opts.User, Auth: auth, HostKeyCallback: opts.HostKeyCallback, Timeout: opts.Timeout}
+	t.credentials = credentials
+	t.config = &ssh.ClientConfig{User: opts.User, HostKeyCallback: opts.HostKeyCallback, Timeout: opts.Timeout}
 	t.life, t.end = context.WithCancel(context.Background())
 	return t, nil
 }
@@ -121,41 +126,6 @@ func (t *SSHTunnel) name() string {
 		return "the bastion " + t.addr()
 	}
 	return "bastion " + t.opts.Name + " (" + t.addr() + ")"
-}
-
-// CheckLogin says why a login with a key (a file or its bytes) or a password cannot be
-// tried at all: a file that is not there, a passphrase that does not fit.
-func CheckLogin(keyPath string, keyData []byte, passphrase, password string) error {
-	_, err := authMethods(keyPath, keyData, passphrase, password)
-	return err
-}
-
-// authMethods are the SSH authentications of a key (a file or its bytes)
-// and a password.
-func authMethods(keyPath string, keyData []byte, passphrase, password string) ([]ssh.AuthMethod, error) {
-	var out []ssh.AuthMethod
-
-	if len(keyData) == 0 && keyPath != "" {
-		data, err := os.ReadFile(ExpandHome(keyPath))
-		if err != nil {
-			return nil, fmt.Errorf("failed to read private key file (%s): %w", keyPath, err)
-		}
-		keyData = data
-	}
-	if len(keyData) > 0 {
-		signer, err := parseSigner(keyData, passphrase)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse private key: %w", err)
-		}
-		out = append(out, ssh.PublicKeys(signer))
-	}
-	if password != "" {
-		out = append(out, ssh.Password(password))
-	}
-	if len(out) == 0 {
-		return nil, errors.New("no valid authentication method: a key or a password")
-	}
-	return out, nil
 }
 
 // DialContext opens a connection to addr as the bastion's network sees it.
@@ -255,7 +225,8 @@ func (t *SSHTunnel) current() *ssh.Client {
 
 // login connects to the bastion. It ends with ctx and with Close. refused
 // says that a new try has the same answer: the bastion refused the login, or
-// its host key was refused. A connection that failed or broke is neither.
+// its host key was refused. A connection that failed or broke is neither, and
+// so is a login that had nothing to offer, as with an agent that is not there.
 func (t *SSHTunnel) login(ctx context.Context) (client *ssh.Client, refused bool, err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -277,8 +248,13 @@ func (t *SSHTunnel) login(ctx context.Context) (client *ssh.Client, refused bool
 		checked.Store(true)
 		return err
 	}
-	client, err = handshake(ctx, conn, addr, &config, t.opts.Timeout)
-	return client, err != nil && checked.Load() && !isNetworkFault(err), err
+	attempt := t.credentials.attempt()
+	client, err = handshake(ctx, conn, addr, &config, attempt, t.opts.Timeout)
+	refused = err != nil && checked.Load() && !isNetworkFault(err) && !attempt.offeredNothing()
+	if refused && t.opts.KeepRefusal && attempt.hasCertificate() {
+		err = fmt.Errorf("%w; it is not asked again in this run, and a new certificate needs a new run", err)
+	}
+	return client, refused, err
 }
 
 // isNetworkFault tells a connection that failed or broke, or took too long,

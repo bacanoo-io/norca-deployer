@@ -1,0 +1,364 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package connector
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// Login is how the deployer logs in to a machine. The methods are tried in this order: the
+// certificate, the private key, the keys of the SSH agent, the password.
+type Login struct {
+	User string
+	// KeyPath is the file of a private key. With Agent it can be the file of a public key,
+	// which selects the key of the agent.
+	KeyPath string
+	// KeyData is a private key itself. It wins over a private key in KeyPath.
+	KeyData       []byte
+	KeyPassphrase string
+	// CertificatePath is the file of a user certificate for the private key, or for a key of
+	// the agent.
+	CertificatePath string
+	// Agent signs with the keys of the SSH agent of this machine.
+	Agent    bool
+	Password string
+}
+
+var errNoLogin = errors.New("no valid authentication method: a key, an SSH agent or a password")
+
+// Check says why the login cannot work, before any connection to the machine: a file is not
+// there, a passphrase does not fit, the agent does not have the key, the certificate ended.
+// It asks the agent, and ctx is the limit for that. A warning is about a certificate that
+// ends soon.
+func (l Login) Check(ctx context.Context, now time.Time) (warnings []string, err error) {
+	c, err := l.read()
+	if err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var inAgent []*agentKey
+
+	if l.Agent {
+		inAgent, err = c.agentKeys(ctx, new(atomic.Bool))
+		if errors.Is(err, errNoAgentKey) && (c.key != nil || l.Password != "") {
+			err = nil // the login works without the agent
+		}
+
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if l.CertificatePath == "" {
+		return nil, nil
+	}
+
+	cert, _, err := c.certificate(inAgent)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := certificateFault(cert, l.User, now); err != nil {
+		return nil, c.aboutCertificate(err)
+	}
+
+	if endsSoon(cert, now) {
+		warnings = append(warnings, fmt.Sprintf("ssh_certificate_path (%s): it ends at %s, and the machines refuse a login after that",
+			l.CertificatePath, certificateTime(cert.ValidBefore)))
+	}
+
+	return warnings, nil
+}
+
+// credentials are a login whose key was read. The agent and the file of the certificate are
+// asked at each login, as a tool can renew a certificate during a run.
+type credentials struct {
+	Login
+
+	// key is the private key, or nil.
+	key ssh.Signer
+	// selected is the public key in KeyPath, or nil.
+	selected ssh.PublicKey
+}
+
+// read reads the key of a login, and says what cannot be a login at all.
+func (l Login) read() (*credentials, error) {
+	c := &credentials{Login: l}
+
+	if len(l.KeyData) > 0 {
+		key, err := parseSigner(l.KeyData, l.KeyPassphrase)
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse private key: %w", err)
+		}
+
+		c.key = key
+	}
+
+	// Beside a private key of the plan, the file can still select a key of the agent.
+	if l.KeyPath != "" && (c.key == nil || l.Agent) {
+		if err := c.readKeyFile(); err != nil {
+			return nil, err
+		}
+	}
+
+	switch {
+	case l.CertificatePath != "" && c.key == nil && !l.Agent:
+		return nil, errors.New("ssh_certificate_path needs the key of the certificate: set ssh_key_path, ssh_private_key or ssh_agent")
+	case c.key == nil && !l.Agent && l.Password == "":
+		return nil, errNoLogin
+	}
+
+	return c, nil
+}
+
+func (c *credentials) readKeyFile() error {
+	data, err := os.ReadFile(ExpandHome(c.KeyPath))
+	if err != nil {
+		what := "private key file"
+		if c.Agent {
+			what = "key file" // it can be that of a public key
+		}
+
+		return fmt.Errorf("failed to read %s (%s): %w", what, c.KeyPath, err)
+	}
+
+	if public, _, _, _, err := ssh.ParseAuthorizedKey(data); err == nil {
+		if _, ok := public.(*ssh.Certificate); ok {
+			return fmt.Errorf("ssh_key_path (%s) is a certificate: name it in ssh_certificate_path", c.KeyPath)
+		}
+
+		if !c.Agent {
+			return fmt.Errorf("ssh_key_path (%s) is a public key: name the private key, or set ssh_agent = true to use the key of the SSH agent", c.KeyPath)
+		}
+
+		c.selected = public
+
+		return nil
+	}
+
+	if c.key != nil {
+		return nil // the private key of the plan wins
+	}
+
+	key, err := parseSigner(data, c.KeyPassphrase)
+	if _, locked := errors.AsType[*ssh.PassphraseMissingError](err); locked && c.Agent {
+		return fmt.Errorf("failed to parse private key (%s): %w: set ssh_key_passphrase, or name the file of its public key to use the SSH agent", c.KeyPath, err)
+	}
+
+	if err != nil {
+		return fmt.Errorf("failed to parse private key (%s): %w", c.KeyPath, err)
+	}
+
+	c.key = key
+
+	return nil
+}
+
+// attempt is one login with the credentials. It keeps what is worth to know when the login
+// fails.
+type attempt struct {
+	*credentials
+
+	// waits says that the agent has a question without an answer.
+	waits atomic.Bool
+
+	// The library asks for the signers in a goroutine that can be behind when the login ends.
+	mu           sync.Mutex
+	faults       []error
+	inAgent      []*agentKey
+	certificates []offeredCertificate
+	// empty says that there was no signer at all.
+	empty bool
+}
+
+// offeredCertificate is a certificate of an attempt, with its name for an error.
+type offeredCertificate struct {
+	name string
+	cert *ssh.Certificate
+}
+
+func (c *credentials) attempt() *attempt { return &attempt{credentials: c} }
+
+// methods are the SSH authentications. The library tries each method only once, and
+// certificates and keys are all the method "publickey", so one callback has all of them. The
+// connection to the agent ends with ctx.
+func (a *attempt) methods(ctx context.Context) []ssh.AuthMethod {
+	var out []ssh.AuthMethod
+	if a.key != nil || a.Agent {
+		out = append(out, ssh.PublicKeysCallback(func() ([]ssh.Signer, error) { return a.signers(ctx) }))
+	}
+
+	if a.Password != "" {
+		out = append(out, ssh.Password(a.Password))
+	}
+
+	return out
+}
+
+// signers are the certificate, the private key and the keys of the agent. One that is not
+// there does not stop the login while there is another.
+func (a *attempt) signers(ctx context.Context) ([]ssh.Signer, error) {
+	var (
+		signers      []ssh.Signer
+		faults       []error
+		inAgent      []*agentKey
+		certificates []offeredCertificate
+	)
+
+	if a.Agent {
+		var err error
+		if inAgent, err = a.agentKeys(ctx, &a.waits); err != nil {
+			faults = append(faults, err)
+		}
+	}
+
+	if a.CertificatePath != "" {
+		cert, signer, err := a.certificate(inAgent)
+		if err != nil {
+			faults = append(faults, err)
+		} else {
+			signers = append(signers, signer)
+			certificates = append(certificates, offeredCertificate{"ssh_certificate_path (" + a.CertificatePath + ")", cert})
+		}
+	}
+
+	if a.key != nil {
+		signers = append(signers, a.key)
+	}
+
+	for _, k := range inAgent {
+		signers = append(signers, k)
+
+		if k.cert != nil {
+			certificates = append(certificates, offeredCertificate{fmt.Sprintf("the certificate %q in the SSH agent", k.cert.KeyId), k.cert})
+		}
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.faults, a.inAgent, a.certificates, a.empty = faults, inAgent, certificates, len(signers) == 0
+
+	if len(signers) == 0 {
+		return nil, joinFaults(faults)
+	}
+
+	return signers, nil
+}
+
+// joinFaults makes one error of some, in one line.
+func joinFaults(faults []error) error {
+	var out error
+
+	for _, f := range faults {
+		if out == nil {
+			out = f
+		} else {
+			out = fmt.Errorf("%w; %w", out, f)
+		}
+	}
+
+	return out
+}
+
+// explain adds to the error of a login what on this side can be its cause.
+func (a *attempt) explain(err error) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	var notes []string
+
+	for _, f := range a.faults {
+		if !errors.Is(err, f) {
+			notes = append(notes, f.Error())
+		}
+	}
+
+	for _, c := range a.certificates {
+		if fault := certificateFault(c.cert, a.User, time.Now()); fault != nil {
+			notes = append(notes, c.name+": "+fault.Error())
+		}
+	}
+
+	// A server takes only some wrong keys before it ends the connection.
+	tried := 0
+
+	for _, k := range a.inAgent {
+		if k.tried.Load() {
+			tried++
+		}
+	}
+
+	switch {
+	case a.selected != nil || tried == 0:
+	case len(a.inAgent) == 1:
+		notes = append(notes, "the only key of the SSH agent was tried")
+	default:
+		notes = append(notes, fmt.Sprintf("%d of the %d keys of the SSH agent were tried, and ssh_key_path with the file of a public key selects one", tried, len(a.inAgent)))
+	}
+
+	if len(notes) == 0 {
+		return err
+	}
+
+	return fmt.Errorf("%w (%s)", err, strings.Join(notes, "; "))
+}
+
+// offeredNothing tells a login that failed on this machine: the other side saw no key and no
+// password.
+func (a *attempt) offeredNothing() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	return a.empty && a.Password == ""
+}
+
+// hasCertificate tells whether a new certificate can change the answer of the other side.
+func (a *attempt) hasCertificate() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	return a.CertificatePath != "" || len(a.certificates) > 0
+}
+
+func sameKey(a, b ssh.PublicKey) bool { return bytes.Equal(a.Marshal(), b.Marshal()) }
+
+// selects tells whether a key of the agent is one to use: each of them without a selection,
+// and otherwise the selected key, and the certificates for it.
+func (c *credentials) selects(k *agentKey) bool {
+	return c.selected == nil || sameKey(k.public(), c.selected) || k.cert != nil && sameKey(k.cert.Key, c.selected)
+}
+
+// agentKeys asks the agent for the keys to use. The connection to it ends with ctx.
+func (c *credentials) agentKeys(ctx context.Context, waits *atomic.Bool) ([]*agentKey, error) {
+	all, err := askAgent(ctx, waits)
+	if err != nil {
+		return nil, err
+	}
+
+	keys := slices.DeleteFunc(all, func(k *agentKey) bool { return !c.selects(k) })
+
+	switch {
+	case len(keys) > 0:
+		return keys, nil
+	case len(all) > 0:
+		return nil, fmt.Errorf("the SSH agent does not have the key of ssh_key_path (%s, %s)", c.KeyPath, ssh.FingerprintSHA256(c.selected))
+	default:
+		return nil, errNoAgentKey
+	}
+}
