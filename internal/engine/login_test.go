@@ -812,6 +812,24 @@ func TestNodeChecker_ReadyAgentAndCertificate(t *testing.T) {
 	}
 }
 
+// The log of the daemon has the warnings of its start, so they have no secret, even one that a
+// path repeats.
+func TestNodeChecker_ReadyHidesSecrets(t *testing.T) {
+	const secret = "Zq7-login-secret"
+	noAgent(t)
+	key, ended := sshtest.NewPrivateKey(t), time.Now().Add(-time.Minute)
+	c := appliedCluster(t, twoClientsPlan)
+	writeBeside(t, c.plan, "key", key)
+	writeBeside(t, c.plan, secret, sshtest.PublicKeyFile(sshtest.NewCertificate(t, sshtest.NewKey(t), sshtest.PublicKeyOf(t, key), "root", sshtest.ValidFor(ended.Add(-time.Hour), ended))))
+	c.plan.Inventory.Masters[0].Connection = config.ConnectionConfig{SSHUser: "root", SSHPassword: "x"}
+	c.plan.Inventory.Clients[1].Connection = config.ConnectionConfig{SSHUser: "root", SSHPassword: "x"}
+	c.plan.Inventory.Clients[0].Connection = config.ConnectionConfig{SSHUser: "root", SSHPassword: secret, SSHKeyPath: "key", SSHCertificatePath: secret}
+	warnings, err := c.checker(nil).Ready()
+	if err != nil || len(warnings) != 1 || !strings.Contains(warnings[0], "it ended at") || strings.Contains(warnings[0], secret) {
+		t.Errorf("%q, %v", warnings, err)
+	}
+}
+
 // The next check of the daemon reaches a node again when a tool has renewed its certificate.
 func TestNodeChecker_RenewedCertificate(t *testing.T) {
 	ca, key := sshtest.NewKey(t), sshtest.NewPrivateKey(t)

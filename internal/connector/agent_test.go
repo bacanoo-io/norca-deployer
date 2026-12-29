@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -246,6 +247,20 @@ func TestLogin_OneTouchIsMissing(t *testing.T) {
 	}
 	if took := time.Since(start); took > 5*limit {
 		t.Errorf("%d logins with an agent that stands still took %s", logins, took)
+	}
+}
+
+// A connection to the agent that failed takes no turn from the logins after it.
+func TestLogin_FailedConnectionGivesItsTurnBack(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", filepath.Join(t.TempDir(), "none"))
+	for range agentQuestions + 1 {
+		err := within(t, 10*time.Second, func() error {
+			_, err := Login{User: "deploy", Agent: true}.Check(t.Context(), time.Now())
+			return err
+		})
+		if err == nil || !strings.HasPrefix(err.Error(), "no SSH agent at SSH_AUTH_SOCK (") {
+			t.Fatalf("got %v", err)
+		}
 	}
 }
 
