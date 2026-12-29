@@ -368,7 +368,7 @@ func (p planText) write(r *planReading) {
 }
 
 // serverStops says once what an error at a server means for an apply.
-const serverStops = "  An apply stops at a server with an error, before it restarts an agent, unless a step before it repairs the reason."
+const serverStops = "  An apply can stop at a server with an error."
 
 // inOneLine says that a node has nothing of its own to tell: no change, or the reading
 // ended before it. Many such nodes get one line with their number.

@@ -716,7 +716,15 @@ func TestPlanText_Notes(t *testing.T) {
 }
 
 // The text says once what an error at a server means, and nothing when no apply meets it.
+// It says no more than what is certain: some errors are only of the reading, and one of a
+// script after the installation comes after the restart.
 func TestPlanText_ServerWithAnError(t *testing.T) {
+	if want := "  An apply can stop at a server with an error."; serverStops != want {
+		t.Errorf("got %q, want %q", serverStops, want)
+	}
+	if long := newPlanCmd().Long; !strings.Contains(long, "An apply can stop there too.") || strings.Contains(long, "unless a step") {
+		t.Errorf("the help says\n%s", long)
+	}
 	const failed, server, client = "not compared: x", config.RoleMaster, config.RoleClient
 	for name, tt := range map[string]struct {
 		nodes []engine.NodePlan

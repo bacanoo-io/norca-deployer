@@ -83,8 +83,7 @@ Exit codes with --detailed-exitcode:
      line that plan cannot use, which prints an error
   3  an apply would stop at one of its checks, for example because a server was not
      reached, or at an object of the cluster
-An error at a server that was reached counts as not compared. An apply stops there too,
-unless a step before it repairs the reason.
+An error at a server that was reached counts as not compared. An apply can stop there too.
 
 Without the flag, a plan that ran to its end has the exit code 0. An interrupt prints
 the nodes that were compared until then and ends with 130. The nodes are compared after
