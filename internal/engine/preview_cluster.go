@@ -679,11 +679,12 @@ func (c *clusterRead) stack() error {
 }
 
 // before names what an apply does before the stack and the servers know nothing of yet: on
-// the nodes and in the cluster, also what of both was not compared.
+// the nodes and in the cluster, also what of both was not compared. A step at which it stops
+// changes nothing.
 func (c *clusterRead) before() []string {
 	res := slices.Clone(c.reading.before)
 	for _, ch := range c.changes {
-		if ch.Kind != string(connector.ChangeRun) {
+		if ch.Kind != string(connector.ChangeRun) && ch.Kind != ClusterRefused {
 			res = append(res, ch.Name)
 		}
 	}
@@ -741,7 +742,9 @@ func (c *clusterRead) compareStack(name string, stack *riggerStack) error {
 		return err
 	}
 	refusal, fault, doubts := run.Refusal(plan), plan.ServersError(), c.doubts()
-	if fault != nil && len(doubts) == 0 {
+	// Whoever repairs a step at which an apply stops before this one can repair the fault
+	// with it.
+	if fault != nil && len(doubts) == 0 && c.stopped == "" {
 		refusal = fault
 	}
 	if refusal != nil {
@@ -749,7 +752,7 @@ func (c *clusterRead) compareStack(name string, stack *riggerStack) error {
 		return nil
 	}
 	if fault != nil {
-		return fmt.Errorf("%w; %s", fault, strings.Join(doubts, "; "))
+		return errors.New(strings.Join(append([]string{fault.Error()}, doubts...), "; "))
 	}
 	switch what := plan.Summary(run.Prune); what {
 	case "":

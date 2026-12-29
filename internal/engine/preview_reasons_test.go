@@ -146,6 +146,36 @@ func TestPreviewCluster_ServersErrorAfterAChange(t *testing.T) {
 	}
 }
 
+// A step at which an apply stops repairs nothing, and it is not named as one that can. Who
+// repairs that step can repair the error of the servers with it, so this is no refusal.
+func TestPreviewCluster_ServersErrorAfterARefusal(t *testing.T) {
+	const (
+		pool   = "  - {name: gpu, description: with a GPU}"
+		policy = "refused ACL policy ops: an apply stops here: "
+		says   = "unknown Rigger stack platform: not compared: the servers refuse the Job web of the release platform/cache: no such policy"
+		stops  = "; an apply stops before it, at ACL policy ops"
+	)
+	for name, tt := range map[string]struct {
+		pools string
+		want  []string
+	}{
+		"alone":                {pool, []string{policy, says + stops}},
+		"and a change with it": {pool + "\n  - {name: big}", []string{policy, "create node pool big: ", says + "; an apply writes this before it, which can repair that: node pool big" + stops}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, f := appliedClusterRead(t, clusterPlan)
+			changePlan(t, c, pool, tt.pools)
+			if err := os.Remove(filepath.Join(c.plan.BaseDir(), "ops.hcl")); err != nil {
+				t.Fatal(err)
+			}
+			f.answers[stackCheckCall] = stackAnswer("send", "values")
+			f.answers[stackPlanCall] = answer200 + `{"Plan":{"stack":"platform","region":"eu","outputs":[],"releases":[{"release":{"namespace":"platform","name":"cache"},` +
+				`"action":"upgrade","changes":[{"kind":"Job","name":"web","action":"update","error":"no such policy"}]}]}}`
+			samePrefixes(t, clusterOf(t, c, c.planStacks(), ""), tt.want)
+		})
+	}
+}
+
 // An apply asks with the management token that it stored. What the servers say to another
 // token can be a right that this one lacks, and only the management token has all of them.
 func TestPreviewCluster_ServersErrorForAGivenToken(t *testing.T) {
