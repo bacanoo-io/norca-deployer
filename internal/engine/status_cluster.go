@@ -111,7 +111,9 @@ type backupRecord struct {
 }
 
 type backupSchedule struct {
-	LastSuccess                time.Time
+	Enabled                    bool
+	LastSuccess, LastAttempt   time.Time
+	LastError, DatedAheadID    string
 	Overdue, SigningKeyMissing bool
 	MissingKeys                []json.RawMessage
 }
@@ -955,16 +957,25 @@ func (s *statusRun) backupLines() []StatusLine {
 		return append(res, d.line())
 	}
 	c := &s.cluster
-	schedule := &c.backups.Schedule
-	i := slices.IndexFunc(c.backups.Backups, func(b backupRecord) bool { return b.Status != "deleting" })
-	switch {
-	case c.backupsErr != nil:
+	if c.backupsErr != nil {
 		d.say(levelOf(c.backupsErr), "%v", c.backupsErr)
 		return append(res, d.line())
-	case i < 0:
+	}
+	schedule := &c.backups.Schedule
+	last, ahead := s.lastBackup()
+	if !schedule.Enabled {
+		d.say(LevelWarn, "the servers have the backups of the schedule off, the plan has them on")
+	}
+	if last == nil {
 		d.say(LevelWarn, "there is no backup yet")
-	default:
-		s.sayBackup(&d, &c.backups.Backups[i], schedule)
+	} else {
+		s.sayBackup(&d, last, schedule)
+	}
+	switch {
+	case ahead == 1:
+		d.say(LevelOK, "one that is dated ahead is left out")
+	case ahead > 1:
+		d.say(LevelOK, "%d that are dated ahead are left out", ahead)
 	}
 	if schedule.Overdue {
 		d.say(LevelWarn, "the next one is overdue")
@@ -973,6 +984,31 @@ func (s *statusRun) backupLines() []StatusLine {
 		d.say(LevelWarn, "the servers have no key to sign backups, and signed them before")
 	}
 	return append(res, d.line())
+}
+
+// lastBackup is the newest backup, nil without one, and how many are left out because a clock
+// that was ahead dated them: their time says nothing about which one is the newest. When all
+// of them look so and the servers do not say it, the clock of this machine is behind.
+func (s *statusRun) lastBackup() (last *backupRecord, ahead int) {
+	named := s.cluster.backups.Schedule.DatedAheadID
+	var first *backupRecord
+	for i := range s.cluster.backups.Backups {
+		b := &s.cluster.backups.Backups[i]
+		switch {
+		case b.Status == "deleting":
+		case b.ID == named, b.StartedAt.After(s.now.Add(clockLimit)):
+			ahead++
+			if first == nil {
+				first = b
+			}
+		case last == nil:
+			last = b
+		}
+	}
+	if last == nil && named == "" && first != nil {
+		return first, 0
+	}
+	return last, ahead
 }
 
 func (s *statusRun) sayBackup(d *lineDraft, b *backupRecord, schedule *backupSchedule) {
@@ -997,12 +1033,15 @@ func (s *statusRun) sayBackup(d *lineDraft, b *backupRecord, schedule *backupSch
 	if len(schedule.MissingKeys) > 0 {
 		d.say(LevelWarn, "it lacks keys that its state needs")
 	}
-	if level != LevelOK {
-		if last := schedule.LastSuccess; last.IsZero() {
-			d.say(level, "no backup of the schedule was good until now")
-		} else {
-			d.say(level, "the last good one is from %s", ago(s.now.Sub(last)))
-		}
+	never := schedule.LastSuccess.IsZero()
+	switch {
+	case never && schedule.Enabled:
+		d.say(worse(level, LevelWarn), "no backup of the schedule was good until now")
+	case !never && level != LevelOK:
+		d.say(level, "the last good one of the schedule is from %s", ago(s.now.Sub(schedule.LastSuccess)))
+	}
+	if schedule.LastError != "" && !schedule.LastAttempt.Equal(b.StartedAt) {
+		d.say(LevelWarn, "the last one of the schedule was not good, %s: %s", ago(s.now.Sub(schedule.LastAttempt)), s.foreign(schedule.LastError))
 	}
 }
 

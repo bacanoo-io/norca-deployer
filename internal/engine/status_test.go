@@ -1316,16 +1316,51 @@ func TestStatus_PlanAndInstalled(t *testing.T) {
 func TestStatus_Backup(t *testing.T) {
 	c, f := newStatusCluster(t, threeServers)
 	c.plan.Backup = &config.BackupConfig{Enabled: true}
-	at := func(d time.Duration) string { return time.Now().Add(-d).UTC().Format(time.RFC3339) }
+	now := time.Now()
+	at := func(d time.Duration) string { return now.Add(-d).UTC().Format(time.RFC3339) }
+	backup := func(id, status string, ago time.Duration, more string) string {
+		return `{"ID":"` + id + `","Status":"` + status + `","StartedAt":"` + at(ago+time.Second) + `","CompletedAt":"` + at(ago) + `"` + more + `}`
+	}
+	// answer is an answer with a schedule that is on and was good two hours ago.
+	answer := func(backups, schedule string) string {
+		if !strings.Contains(schedule, "LastSuccess") {
+			schedule += `,"LastSuccess":"` + at(2*time.Hour) + `"`
+		}
+		return `{"Backups":[` + backups + `],"Schedule":{"Enabled":true` + schedule + `}}`
+	}
+	good := backup("b", "complete", 61*time.Minute, "")
+	const never = `,"LastSuccess":"0001-01-01T00:00:00Z"`
 	for _, tt := range []struct{ answer, want string }{
-		{`{"Backups":[{"ID":"d","Status":"deleting"},{"ID":"b","Status":"complete","CompletedAt":"` + at(61*time.Minute) + `"}]}`, "ok last backup: complete, 1 hour ago"},
-		{`{"Backups":[{"ID":"b","Status":"complete","CompletedAt":"` + at(3*day) + `"}],"Schedule":{"Overdue":true}}`, "warn last backup: the next one is overdue; complete, 3 days ago"},
-		{`{"Backups":[{"ID":"b","Status":"partial","StatusDescription":"one file","StartedAt":"` + at(10*time.Second) + `"}],"Schedule":{"LastSuccess":"` + at(2*time.Hour) + `"}}`,
-			"warn last backup: partial, less than a minute ago: one file; the last good one is from 2 hours ago"},
-		{`{"Backups":[{"ID":"b","Status":"failed","CompletedAt":"` + at(5*time.Minute) + `"}]}`, "error last backup: failed, 5 minutes ago; no backup of the schedule was good until now"},
-		{`{"Backups":[{"ID":"b","Status":"complete","CompletedAt":"` + at(5*time.Minute) + `"}],"Schedule":{"MissingKeys":[{}],"SigningKeyMissing":true}}`,
+		{answer(`{"ID":"d","Status":"deleting"},`+good, ""), "ok last backup: complete, 1 hour ago"},
+		{answer(backup("b", "complete", 3*day, ""), `,"Overdue":true`), "warn last backup: the next one is overdue; complete, 3 days ago"},
+		{answer(`{"ID":"b","Status":"partial","StatusDescription":"one file","StartedAt":"`+at(10*time.Second)+`"}`, ""),
+			"warn last backup: partial, less than a minute ago: one file; the last good one of the schedule is from 2 hours ago"},
+		{answer(backup("b", "failed", 5*time.Minute, ""), never), "error last backup: failed, 5 minutes ago; no backup of the schedule was good until now"},
+		{answer(backup("b", "complete", 5*time.Minute, ""), `,"MissingKeys":[{}],"SigningKeyMissing":true`),
 			"warn last backup: it lacks keys that its state needs; the servers have no key to sign backups, and signed them before; complete, 5 minutes ago"},
-		{`{}`, "warn last backup: there is no backup yet"},
+		{answer("", never), "warn last backup: there is no backup yet"},
+
+		// The plan has the backups on, and the servers do not make them.
+		{`{"Backups":[` + backup("b", "complete", 300*day, "") + `],"Schedule":{"Enabled":false,"LastSuccess":"` + at(300*day) + `"}}`,
+			"warn last backup: the servers have the backups of the schedule off, the plan has them on; complete, 300 days ago"},
+		{`{"Backups":[],"Schedule":null}`, "warn last backup: the servers have the backups of the schedule off, the plan has them on; there is no backup yet"},
+		// Somebody made one by hand, and the schedule never had a good one.
+		{answer(good, never), "warn last backup: no backup of the schedule was good until now; complete, 1 hour ago"},
+		{answer(good, `,"LastError":"disk full","LastAttempt":"`+at(3*time.Hour)+`"`), "warn last backup: the last one of the schedule was not good, 3 hours ago: disk full; complete, 1 hour ago"},
+		// The one that failed is the last one: that is said once.
+		{answer(backup("b", "failed", 0, `,"StatusDescription":"disk full"`), `,"LastError":"disk full","LastAttempt":"`+at(time.Second)+`"`),
+			"error last backup: failed, less than a minute ago: disk full; the last good one of the schedule is from 2 hours ago"},
+		// The clock of a server was ahead once.
+		{answer(backup("ahead", "complete", -30*day, "")+","+backup("b", "failed", 5*time.Minute, ""), `,"DatedAheadID":"ahead"`),
+			"error last backup: failed, 5 minutes ago; the last good one of the schedule is from 2 hours ago; one that is dated ahead is left out"},
+		{answer(backup("ahead", "complete", -30*day, "")+","+backup("ahead2", "complete", -29*day, "")+","+good, `,"DatedAheadID":"ahead"`),
+			"ok last backup: complete, 1 hour ago, 2 that are dated ahead are left out"},
+		{answer(backup("ahead", "complete", -30*day, ""), never+`,"DatedAheadID":"ahead"`), "warn last backup: there is no backup yet; one that is dated ahead is left out"},
+		// One that was made by hand then, which the servers do not name.
+		{answer(backup("ahead", "complete", -30*day, "")+","+backup("b", "failed", 5*time.Minute, ""), ""),
+			"error last backup: failed, 5 minutes ago; the last good one of the schedule is from 2 hours ago; one that is dated ahead is left out"},
+		// The clock of this machine is behind: the servers call none of them dated ahead.
+		{answer(backup("b", "complete", -60*day, ""), ""), "ok last backup: complete, less than a minute ago"},
 	} {
 		f.answers[backupsPath] = tt.answer
 		sameLines(t, linesOf(c.status(t, c.runner()).Backup), []string{tt.want})
