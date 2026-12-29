@@ -137,9 +137,6 @@ func (w *keyWalk) walk(n *yaml.Node, t reflect.Type, path string) error {
 				}
 				return unknownKey(path, kv, t)
 			}
-			if err := checkEmptyCard(kv.key.Value, kv.value, path); err != nil {
-				return err
-			}
 			if err := w.walk(kv.value, f.Type, join(path, kv.key.Value)); err != nil {
 				return err
 			}

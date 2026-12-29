@@ -6,6 +6,7 @@ package plan
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -259,5 +260,128 @@ func TestClusterInterface_NameInHost(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The name of a card can come from a variable of the plan, also in the defaults of an inventory
+// directory. The rules for the name are those of a name in the plan.
+func TestClusterInterface_Variable(t *testing.T) {
+	const card = `"${var.card}"`
+	yamlPlan := func(value string) string {
+		return "variables: {card: " + value + "}\ninventory:\n  masters: [{host: 10.0.0.1, hostname: s1, cluster_interface: " + card + "}]\n" +
+			"  clients: [{host: 10.0.0.2, hostname: c1, platform: windows, cluster_interface: \"Ethernet ${var.card}\"}]\n"
+	}
+	hclPlan := func(value string) string {
+		return "variables {\n  card = " + value + "\n}\ninventory {\n  masters {\n    host = \"10.0.0.1\"\n    hostname = \"s1\"\n    cluster_interface = " + card + "\n  }\n" +
+			"  clients {\n    host = \"10.0.0.2\"\n    hostname = \"c1\"\n    platform = \"windows\"\n    cluster_interface = \"Ethernet ${var.card}\"\n  }\n}\n"
+	}
+	names := func(p *DeploymentPlan) []string {
+		var res []string
+		for _, n := range slices.Concat(p.Inventory.Masters, p.Inventory.Clients) {
+			c, _ := p.AddressCard(&n)
+			res = append(res, fmt.Sprintf("%s %t", c, c.Required))
+		}
+		return res
+	}
+	for format, plan := range map[Format]func(string) string{FormatYAML: yamlPlan, FormatHCL: hclPlan} {
+		for value, want := range map[string][]string{`"wg0"`: {"wg0 true", "Ethernet wg0 true"}, "2": {"2 true", "Ethernet 2 true"}} {
+			if got := names(mustParse(t, format, plan(value))); !slices.Equal(got, want) {
+				t.Errorf("%s, the variable %s: %q, want %q", format, value, got, want)
+			}
+		}
+		for value, want := range map[string]string{
+			`""`: "cluster_interface: is empty: name a network card", `"wg/0"`: "must be the exact name of a network card", `["wg0"]`: "cluster_interface",
+		} {
+			if _, err := Parse([]byte(plan(value)), format, ""); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s, the variable %s: error %v, want %q", format, value, err, want)
+			}
+		}
+	}
+
+	for _, defaults := range []map[string]string{
+		{"inventory/defaults.yaml": "node: {cluster_interface: " + card + "}\nclients: {cluster_interface: \"${var.card}-c\"}\n"},
+		{"inventory/defaults.hcl": "node {\n  cluster_interface = " + card + "\n}\nclients {\n  cluster_interface = \"${var.card}-c\"\n}\n"},
+	} {
+		load := func(value string) (*DeploymentPlan, error) {
+			files := map[string]string{
+				"us-east/cluster.hcl":          "variables {\n  card = " + value + "\n}\n" + dirPlan,
+				"inventory/us-east/nodes.yaml": "masters: [{host: 10.0.0.1, hostname: s1}]\nclients: [{host: 10.0.0.2, hostname: c1}]\n",
+			}
+			maps.Copy(files, defaults)
+			return loadDir(t, files)
+		}
+		plan, err := load(`"wg0"`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := names(plan), []string{"wg0 true", "wg0-c true"}; !slices.Equal(got, want) {
+			t.Errorf("defaults: %q, want %q", got, want)
+		}
+		if _, err := load(`""`); err == nil || !strings.Contains(err.Error(), "cluster_interface: is empty") || !strings.Contains(err.Error(), "defaults.") {
+			t.Errorf("defaults with an empty variable: %v", err)
+		}
+	}
+}
+
+// An empty name is refused in each format, also without a variable. null is no value, as for all
+// other keys.
+func TestClusterInterface_EmptyInEachFormat(t *testing.T) {
+	const is = "inventory.masters[0].cluster_interface: is empty"
+	for _, tt := range []struct {
+		format Format
+		plan   string
+		empty  bool
+	}{
+		{FormatYAML, "inventory: {masters: [{host: 10.0.0.1, cluster_interface: ''}]}\n", true},
+		{FormatYAML, "inventory: {masters: [{host: 10.0.0.1, cluster_interface: null}]}\n", false},
+		{FormatYAML, "inventory:\n  masters:\n    - host: 10.0.0.1\n      cluster_interface:\n", false},
+		{FormatYAML, "inventory: {masters: [{host: 10.0.0.1, <<: {cluster_interface: ''}}]}\n", true},
+		{FormatYAML, "metadata: {name: &no ''}\ninventory: {masters: [{host: 10.0.0.1, cluster_interface: *no}]}\n", true},
+		{FormatJSON, `{"inventory": {"masters": [{"host": "10.0.0.1", "cluster_interface": ""}]}}`, true},
+		{FormatHCL, "inventory {\n  masters {\n    host = \"10.0.0.1\"\n    cluster_interface = \"\"\n  }\n}\n", true},
+	} {
+		_, err := Parse([]byte(tt.plan), tt.format, "")
+		if tt.empty != (err != nil) || err != nil && !strings.Contains(err.Error(), is) {
+			t.Errorf("%s: error %v in\n%s", tt.format, err, tt.plan)
+		}
+	}
+}
+
+// The address that a run reads is no key of a plan, and no variable gives it.
+func TestFoundAddress_NoKeyOfPlan(t *testing.T) {
+	for _, key := range []string{"found_address", "FoundAddress", "foundaddress", "-"} {
+		for format, plan := range map[Format]string{
+			FormatYAML: "variables: {FoundAddress: 10.8.0.9}\ninventory: {masters: [{host: 10.0.0.1, hostname: s1, \"" + key + "\": \"${var.FoundAddress}\"}]}\n",
+			FormatHCL: "variables {\n  FoundAddress = \"10.8.0.9\"\n}\ninventory {\n  masters {\n    host = \"10.0.0.1\"\n    hostname = \"s1\"\n    \"" + key +
+				"\" = \"${var.FoundAddress}\"\n  }\n}\n",
+		} {
+			if _, err := Parse([]byte(plan), format, ""); err == nil || !strings.Contains(err.Error(), "unknown key") {
+				t.Errorf("%s, %s: error %v", format, key, err)
+			}
+		}
+		files := map[string]string{"inventory/us-east/defaults.yaml": "node: {\"" + key + "\": 10.8.0.9}\n",
+			"inventory/us-east/nodes.yaml": "masters: [{host: 10.0.0.1, hostname: s1}]\n"}
+		if _, err := loadDir(t, files); err == nil || !strings.Contains(err.Error(), "unknown key") {
+			t.Errorf("%s in the defaults: error %v", key, err)
+		}
+	}
+	p := mustParse(t, FormatYAML, "variables: {FoundAddress: 10.8.0.9, found_address: 10.8.0.9}\ninventory: {masters: [{host: 10.0.0.1, hostname: s1, cluster_interface: wg0}]}\n")
+	if n := p.Inventory.Masters[0]; n.FoundAddress != "" || n.Address() != "10.0.0.1" {
+		t.Errorf("the node has the address %q", n.FoundAddress)
+	}
+}
+
+// Without the line of the next key, YAML reads its text as a part of the name. So the error shows
+// a name only when it has the signs of one.
+func TestClusterInterface_ErrorShowsNoOtherText(t *testing.T) {
+	for _, tt := range []struct{ value, shown string }{
+		{"wg0\n        ssh_password Zq7", notShown}, {`"wg0 Zq7"`, notShown}, {`"Zq7!/x"`, notShown}, {`"eth0/1"`, `"eth0/1"`},
+	} {
+		for _, key := range []string{"cluster_interface", `"cluster_interface"`} {
+			_, err := Parse([]byte("inventory:\n  masters:\n    - host: 10.0.0.1\n      "+key+": "+tt.value+"\n"), FormatYAML, "")
+			if err == nil || strings.Contains(err.Error(), "Zq7") || !strings.Contains(err.Error(), "cluster_interface "+tt.shown+" must be") {
+				t.Errorf("%q: error %v", tt.value, err)
+			}
+		}
 	}
 }

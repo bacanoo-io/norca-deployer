@@ -96,17 +96,24 @@ func validateClusterInterface(n *NodeConfig) error {
 		return r == '/' || unicode.IsControl(r) || unicode.IsSpace(r) && (r != ' ' || !windows)
 	}
 	if strings.TrimSpace(name) != name || strings.ContainsFunc(name, bad) {
-		return fmt.Errorf("%s %q must be the exact name of a network card, such as wg0: "+
-			"without '/', a line break or a control character, and with a space only inside a name on Windows", clusterInterfaceKey, name)
+		return fmt.Errorf("%s %s must be the exact name of a network card, such as wg0: "+
+			"without '/', a line break or a control character, and with a space only inside a name on Windows", clusterInterfaceKey, shownName(name))
 	}
 	return nil
 }
 
 // checkEmptyCard refuses a cluster_interface that is written and empty: the node would take
-// another address without a word.
-func checkEmptyCard(key string, value *yaml.Node, path string) error {
-	if value = resolveNode(value); key != clusterInterfaceKey || isNull(value) || value.Kind != yaml.ScalarNode || value.Value != "" {
+// another address without a word. A decoded plan does not show that, so the readers of YAML and
+// HCL ask here, with the value that a variable gave. at is the place of the key.
+func checkEmptyCard(key string, value any, at string) error {
+	if n, ok := value.(*yaml.Node); ok {
+		if n = resolveNode(n); isNull(n) || n.Kind != yaml.ScalarNode {
+			return nil
+		}
+		value = n.Value
+	}
+	if key != clusterInterfaceKey || value != "" {
 		return nil
 	}
-	return fmt.Errorf("%s: is empty: name a network card, or leave the key out", join(path, key))
+	return fmt.Errorf("%s: is empty: name a network card, or leave the key out", at)
 }
