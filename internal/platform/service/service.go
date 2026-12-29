@@ -41,6 +41,12 @@ type Manager interface {
 	Stop(conn connector.Connector) error
 }
 
+// What Restart and Stop do, for a preview.
+const (
+	restarts = "the norca service restarts"
+	stops    = "the norca service stops"
+)
+
 // Unit is what the service of the agent of one node is rendered with.
 type Unit struct {
 	// FDLimit is the limit of open files of the agent; 0 is 65536.
@@ -220,7 +226,7 @@ func removePreview(files ...string) string {
 // Restart implements Manager: the flag makes the stop send SIGTERM, which
 // does not drain the node.
 func (Systemd) Restart(conn connector.Connector, _ *storage.ResolvedPaths) error {
-	out, err := conn.ExecuteCommand(withoutDrain(NoDrainFlag, "systemctl restart "+Name))
+	out, err := connector.Change(conn, restarts, withoutDrain(NoDrainFlag, "systemctl restart "+Name))
 	if err != nil {
 		return fmt.Errorf("systemctl restart norca failed: %w (output: %s)", err, out)
 	}
@@ -230,7 +236,7 @@ func (Systemd) Restart(conn connector.Connector, _ *storage.ResolvedPaths) error
 // Stop implements Manager: the unit stops the agent with SIGINT (ExecStop)
 // and waits until it exited.
 func (Systemd) Stop(conn connector.Connector) error {
-	out, err := conn.ExecuteCommand("systemctl stop " + Name)
+	out, err := connector.Change(conn, stops, "systemctl stop "+Name)
 	if err != nil {
 		return fmt.Errorf("systemctl stop norca failed: %w (output: %s)", err, out)
 	}
@@ -241,7 +247,7 @@ func (Systemd) Stop(conn connector.Connector) error {
 func (Systemd) IsRunning(conn connector.Connector) bool {
 	// The exit status, not the output: a warning of sudo on standard
 	// error would make "active" another text.
-	_, err := conn.ExecuteCommand("systemctl is-active --quiet " + Name)
+	_, err := connector.Query(conn, "systemctl is-active --quiet "+Name)
 	return err == nil
 }
 
@@ -312,7 +318,7 @@ func (Windows) Restart(conn connector.Connector, paths *storage.ResolvedPaths) e
 (Get-Service -Name norca).WaitForStatus('Stopped', '00:01:00')
 if (Test-Path -LiteralPath ` + connector.PSQuote(staged) + `) { Move-Item -Force -LiteralPath ` + connector.PSQuote(staged) + ` -Destination ` + connector.PSQuote(exe) + ` }
 Start-Service -Name norca`
-	if out, err := conn.ExecuteCommand(script); err != nil {
+	if out, err := connector.Change(conn, restarts, script); err != nil {
 		return fmt.Errorf("failed to restart the Windows service: %w (output: %s)", err, out)
 	}
 	return nil
@@ -323,7 +329,7 @@ Start-Service -Name norca`
 func (Windows) Stop(conn connector.Connector) error {
 	script := `Stop-Service -Name norca -ErrorAction Stop
 (Get-Service -Name norca).WaitForStatus('Stopped', '00:01:00')`
-	if out, err := conn.ExecuteCommand(script); err != nil {
+	if out, err := connector.Change(conn, stops, script); err != nil {
 		return fmt.Errorf("failed to stop the Windows service: %w (output: %s)", err, out)
 	}
 	return nil
@@ -331,7 +337,7 @@ func (Windows) Stop(conn connector.Connector) error {
 
 // IsRunning implements Manager.
 func (Windows) IsRunning(conn connector.Connector) bool {
-	out, err := conn.ExecuteCommand("(Get-Service -Name norca -ErrorAction SilentlyContinue).Status")
+	out, err := connector.Query(conn, "(Get-Service -Name norca -ErrorAction SilentlyContinue).Status")
 	return err == nil && strings.TrimSpace(out) == "Running"
 }
 

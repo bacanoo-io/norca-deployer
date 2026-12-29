@@ -251,6 +251,10 @@ func Run(conn connector.Connector, plan *config.DeploymentPlan, phase string, t 
 		return nil
 	}
 	windows := t.isWindows()
+	preview, _ := conn.(*connector.PreviewConn)
+	if preview != nil {
+		preview.Unlist(StateDir) // the deployer's own
+	}
 
 	if windows {
 		// Only the Administrators and SYSTEM can open the directory, and a
@@ -272,14 +276,16 @@ func Run(conn connector.Connector, plan *config.DeploymentPlan, phase string, t 
 
 		if !s.Always {
 			if prev, err := conn.ReadFile(f.marker); err == nil && strings.TrimSpace(string(prev)) == p.Digest {
-				fmt.Printf("    -> [%s] Script %s unchanged (skipped)\n", node.Host, s.Name)
+				if preview == nil {
+					fmt.Printf("    -> [%s] Script %s unchanged (skipped)\n", node.Host, s.Name)
+				}
 				continue
 			}
 		}
 
 		body, envBody := p.Body, RenderEnvFile(p.Env)
 		command := Command(p, f.env)
-		cleanup := "rm -f " + connector.ShellQuote(f.env)
+		cleanup, removed := "rm -f "+connector.ShellQuote(f.env), f.env+" is removed"
 		if windows {
 			body, envBody = withBOM(body), utf8BOM+RenderPowerShellEnvFile(p.Env)
 			command = WindowsCommand(p, f.script, f.env)
@@ -289,19 +295,26 @@ func Run(conn connector.Connector, plan *config.DeploymentPlan, phase string, t 
 		if err := conn.CopyFile(bytes.NewReader([]byte(body)), f.script, 0700); err != nil {
 			return fmt.Errorf("script %q: upload failed: %w", s.Name, err)
 		}
+		runs := "script " + s.Name + " runs"
+		if preview != nil {
+			// Nobody can say what the script does. The environment can hold
+			// secrets, and the marker says only that the script ran.
+			preview.Record(connector.NodeChange{Kind: connector.ChangeRun, What: runs, EveryTime: s.Always})
+			continue
+		}
 		if err := conn.CopyFile(bytes.NewReader([]byte(envBody)), f.env, 0600); err != nil {
 			return fmt.Errorf("script %q: env upload failed: %w", s.Name, err)
 		}
 		if windows {
 			if err := windowsdir.OwnFiles(conn, f.script, f.env); err != nil {
-				_, _ = conn.ExecuteCommand(cleanup)
+				_, _ = connector.Change(conn, removed, cleanup)
 				return fmt.Errorf("script %q: %w", s.Name, err)
 			}
 		}
 
 		fmt.Printf("    -> [%s] Running script %s (%s)...\n", node.Host, s.Name, phase)
-		out, runErr := conn.ExecuteCommand(command)
-		_, _ = conn.ExecuteCommand(cleanup)
+		out, runErr := connector.Change(conn, runs, command)
+		_, _ = connector.Change(conn, removed, cleanup)
 		if runErr != nil {
 			return fmt.Errorf("script %q failed: %w", s.Name, runErr)
 		}

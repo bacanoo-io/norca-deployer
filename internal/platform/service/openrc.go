@@ -157,7 +157,7 @@ func (OpenRC) RemoveSteps(*storage.ResolvedPaths) []step.Step {
 // Restart implements Manager: rc-service restart starts a stopped service
 // too. The flag makes the stop send SIGTERM, which does not drain the node.
 func (OpenRC) Restart(conn connector.Connector, _ *storage.ResolvedPaths) error {
-	out, err := conn.ExecuteCommand(withoutDrain(NoDrainFlag, "rc-service "+Name+" restart"))
+	out, err := connector.Change(conn, restarts, withoutDrain(NoDrainFlag, "rc-service "+Name+" restart"))
 	if err != nil {
 		return fmt.Errorf("rc-service norca restart failed: %w (output: %s)", err, out)
 	}
@@ -167,7 +167,7 @@ func (OpenRC) Restart(conn connector.Connector, _ *storage.ResolvedPaths) error 
 // Stop implements Manager: SIGINT, SIGKILL after the stop timeout (retry of
 // the script).
 func (OpenRC) Stop(conn connector.Connector) error {
-	out, err := conn.ExecuteCommand("rc-service " + Name + " stop")
+	out, err := connector.Change(conn, stops, "rc-service "+Name+" stop")
 	if err != nil {
 		return fmt.Errorf("rc-service norca stop failed: %w (output: %s)", err, out)
 	}
@@ -177,6 +177,6 @@ func (OpenRC) Stop(conn connector.Connector) error {
 // IsRunning implements Manager: the status is 0 when the service is
 // started (3 stopped, 32 crashed, 8 starting).
 func (OpenRC) IsRunning(conn connector.Connector) bool {
-	_, err := conn.ExecuteCommand("rc-service " + Name + " status >/dev/null 2>&1")
+	_, err := connector.Query(conn, "rc-service "+Name+" status >/dev/null 2>&1")
 	return err == nil
 }

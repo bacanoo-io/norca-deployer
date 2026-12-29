@@ -6,9 +6,11 @@ package service
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
 	"github.com/bacanoo-io/norca-deployer/internal/shelltest"
@@ -82,5 +84,36 @@ sc.exe failure norca reset= 86400 actions= restart/5000/restart/10000// | Out-Nu
 	}
 	if s.Preview+"\n" != preview.String() {
 		t.Errorf("preview:\n%s\nwant:\n%s", s.Preview, preview.String())
+	}
+}
+
+// A preview asks whether the agent runs, and tells of a restart and a stop
+// without a command on the node.
+func TestManagerPreview(t *testing.T) {
+	for name, m := range map[string]Manager{"systemd": Systemd{}, "openrc": OpenRC{}, "windows": Windows{}} {
+		t.Run(name, func(t *testing.T) {
+			n := connector.NewFakeConnector()
+			n.Responses["(Get-Service"] = "Running"
+			p := connector.Preview(n)
+			if !m.IsRunning(p) || len(n.Commands) != 1 {
+				t.Fatalf("a running agent looks stopped: %q", n.Commands)
+			}
+			if err := m.Restart(p, &storage.ResolvedPaths{BinDir: "/opt/norca/bin"}); err != nil {
+				t.Error(err)
+			}
+			if err := m.Stop(p); err != nil {
+				t.Error(err)
+			}
+			if len(n.Commands) != 1 {
+				t.Errorf("the preview ran %q", n.Commands[1:])
+			}
+			var got []string
+			for _, c := range p.Changes() {
+				got = append(got, string(c.Kind)+": "+c.What)
+			}
+			if want := []string{"run: the norca service restarts", "run: the norca service stops"}; !slices.Equal(got, want) {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
 	}
 }
