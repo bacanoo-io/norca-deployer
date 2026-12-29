@@ -55,12 +55,12 @@ client_defaults: &client
   {network_interface: eth0, drivers: [docker], raw_exec_allowed_devices: [/dev/fuse], max_kill_timeout: 30s,
    node_class: c, node_pool: pool, meta: {a: b}, extra: "a = 1"}
 inventory:
-  bastions: [{name: b, host: 10.0.0.9, ssh_user: u, ssh_key_path: k, ssh_private_key: k, ssh_key_passphrase: p, ssh_password: p, host_key_checking: strict, known_hosts_file: f}]
+  bastions: [{name: b, host: 10.0.0.9, ssh_user: u, ssh_key_path: k, ssh_private_key: k, ssh_key_passphrase: p, ssh_password: p, ssh_agent: true, ssh_certificate_path: c, host_key_checking: strict, known_hosts_file: f}]
   masters: [{host: 10.0.0.1}, {host: 10.0.0.3, server_settings: {role: voter, bootstrap_expect: 2, log_level: INFO, worker_shutdown_timeout: 30s, extra: "a = 1"}}]
   clients:
     - host: 10.0.0.2
       client_settings: *client
-      connection: {mode: ssh, ssh_user: u, ssh_password: p, ssh_key_path: k, ssh_key_passphrase: p, ssh_private_key: k, become: true, become_method: sudo, become_password: p,
+      connection: {mode: ssh, ssh_user: u, ssh_password: p, ssh_key_path: k, ssh_key_passphrase: p, ssh_private_key: k, ssh_agent: true, ssh_certificate_path: c, become: true, become_method: sudo, become_password: p,
         host_key_checking: strict, known_hosts_file: f, bastion: b}
 `, `
 rigger: {stack: "a = 1"}

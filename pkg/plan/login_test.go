@@ -54,6 +54,78 @@ inventory:
 	}
 }
 
+// Each key of a login can come from a variable, in a node and in a bastion.
+func TestLogin_Variables(t *testing.T) {
+	const hcl = `
+variables {
+  agent = true
+  cert  = "certs/deploy-cert.pub"
+  key   = "keys/deploy.pub"
+}
+inventory {
+  bastions "jump" {
+    host                 = "192.0.2.1"
+    ssh_user             = "jump"
+    ssh_agent            = "${var.agent}"
+    ssh_certificate_path = "${var.cert}"
+    ssh_key_path         = "${var.key}"
+  }
+  masters {
+    host = "10.1.0.11"
+    connection {
+      ssh_agent            = "${var.agent}"
+      ssh_certificate_path = "${var.cert}"
+      ssh_key_path         = "/etc/${var.key}"
+      bastion              = "jump"
+    }
+  }
+}
+`
+	const yaml = `
+variables: {agent: true, cert: certs/deploy-cert.pub, key: keys/deploy.pub}
+inventory:
+  bastions: [{name: jump, host: 192.0.2.1, ssh_user: jump, ssh_agent: "${var.agent}", ssh_certificate_path: "${var.cert}", ssh_key_path: "${var.key}"}]
+  masters: [{host: 10.1.0.11, connection: {ssh_agent: "${var.agent}", ssh_certificate_path: "${var.cert}", ssh_key_path: "/etc/${var.key}", bastion: jump}}]
+`
+	const json = `{"variables": {"agent": true, "cert": "certs/deploy-cert.pub", "key": "keys/deploy.pub"}, "inventory": {
+  "bastions": [{"name": "jump", "host": "192.0.2.1", "ssh_user": "jump", "ssh_agent": "${var.agent}", "ssh_certificate_path": "${var.cert}", "ssh_key_path": "${var.key}"}],
+  "masters": [{"host": "10.1.0.11", "connection": {"ssh_agent": "${var.agent}", "ssh_certificate_path": "${var.cert}", "ssh_key_path": "/etc/${var.key}", "bastion": "jump"}}]}}`
+	for format, src := range map[Format]string{FormatHCL: hcl, FormatYAML: yaml, FormatJSON: json} {
+		p := mustParse(t, format, src)
+		if c := p.Inventory.Masters[0].Connection; !c.SSHAgent || c.SSHCertificatePath != "certs/deploy-cert.pub" || c.SSHKeyPath != "/etc/keys/deploy.pub" {
+			t.Errorf("%s: the node has %+v", format, c)
+		}
+		if b := p.Inventory.Bastions[0]; !b.SSHAgent || b.SSHCertificatePath != "certs/deploy-cert.pub" || b.SSHKeyPath != "keys/deploy.pub" {
+			t.Errorf("%s: the bastion has %+v", format, b)
+		}
+		if w := p.Warnings(); len(w) != 0 {
+			t.Errorf("%s: warnings %q", format, w)
+		}
+	}
+}
+
+// The rules of a login count for the values of the variables, and an error shows none of them.
+func TestLogin_VariablesErrors(t *testing.T) {
+	const vars = "variables: {no: false, text: Zq7, empty: '', cert: Zq7}\n"
+	node := func(login string) string {
+		return "inventory: {masters: [{host: 10.1.0.11, connection: {" + login + "}}]}\n"
+	}
+	bastion := func(login string) string {
+		return "inventory: {bastions: [{name: jump, host: 192.0.2.1, ssh_user: u, " + login + "}], masters: [{host: 10.1.0.11, connection: {bastion: jump}}]}\n"
+	}
+	for _, tt := range []struct{ name, plan, want string }{
+		{"node: a text for ssh_agent", node(`ssh_agent: "${var.text}"`), `inventory.masters[0].connection.ssh_agent`},
+		{"bastion: a text for ssh_agent", bastion(`ssh_agent: "${var.text}"`), `inventory.bastions[0].ssh_agent`},
+		{"node: the agent is off", node(`ssh_agent: "${var.no}", ssh_certificate_path: "${var.cert}"`), "connection.ssh_certificate_path needs the key"},
+		{"bastion: the key is empty", bastion(`ssh_key_path: "${var.empty}", ssh_certificate_path: "${var.cert}"`), "ssh_certificate_path needs the key"},
+		{"node: no such variable", node(`ssh_agent: true, ssh_certificate_path: "${var.certs}"`), `no variable "certs"`},
+	} {
+		if _, err := Parse([]byte(vars+tt.plan), FormatYAML, ""); err == nil || !strings.Contains(err.Error(), tt.want) || strings.Contains(err.Error(), secretMark) {
+			t.Errorf("%s: %v", tt.name, err)
+		}
+	}
+}
+
 // A certificate is of no use without its key. The files are not opened, as a CI job has none
 // of them.
 func TestLogin_CertificateNeedsAKey(t *testing.T) {

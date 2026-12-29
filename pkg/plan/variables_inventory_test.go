@@ -36,6 +36,8 @@ variables {
   dir     = "../inventory"
   user    = "deploy"
   key     = "keys/id"
+  cert    = "certs/id"
+  agent   = true
   net     = "10.8.0.0/24"
   port    = 2222
   drivers = ["exec", "docker"]
@@ -49,11 +51,11 @@ inventory {
 }
 `,
 		"inventory/defaults.yaml": `
-node: {connection: {ssh_user: "${var.user}", ssh_key_path: "${var.key}", become: "${var.become}"}}
+node: {connection: {ssh_user: "${var.user}", ssh_key_path: "${var.key}", ssh_certificate_path: "${var.cert}", ssh_agent: "${var.agent}", become: "${var.become}"}}
 clients: {client_settings: {drivers: "${var.drivers}", meta: {text: "$${var.net} ${region}"}}}
 `,
 		"inventory/us-east/defaults.yaml": `
-clients: {connection: {ssh_key_path: "${var.key}"}, client_settings: {meta: {net: "${var.net}"}}}
+clients: {connection: {ssh_key_path: "${var.key}", ssh_certificate_path: "${var.cert}"}, client_settings: {meta: {net: "${var.net}"}}}
 `,
 		"inventory/us-east/a.yaml": `
 masters: [{host: 10.8.0.1, hostname: "${var.region}-s1", connection: {ssh_port: "${var.port}"}}]
@@ -63,16 +65,18 @@ decommission: [{hostname: "${var.region}-c9"}]
 	},
 	FormatHCL: {
 		"us-east/cluster.yaml": `
-variables: {region: us-east, dir: ../inventory, user: deploy, key: keys/id, net: 10.8.0.0/24, port: 2222, drivers: [exec, docker], become: true}
+variables: {region: us-east, dir: ../inventory, user: deploy, key: keys/id, cert: certs/id, agent: true, net: 10.8.0.0/24, port: 2222, drivers: [exec, docker], become: true}
 metadata: {region: "${var.region}"}
 inventory: {dir: "${var.dir}"}
 `,
 		"inventory/defaults.hcl": `
 node {
   connection {
-    ssh_user     = "${var.user}"
-    ssh_key_path = "${var.key}"
-    become       = "${var.become}"
+    ssh_user             = "${var.user}"
+    ssh_key_path         = "${var.key}"
+    ssh_certificate_path = "${var.cert}"
+    ssh_agent            = "${var.agent}"
+    become               = "${var.become}"
   }
 }
 clients {
@@ -87,7 +91,8 @@ clients {
 		"inventory/us-east/defaults.hcl": `
 clients {
   connection {
-    ssh_key_path = "${var.key}"
+    ssh_key_path         = "${var.key}"
+    ssh_certificate_path = "${var.cert}"
   }
   client_settings {
     meta {
@@ -149,6 +154,9 @@ func TestLoadFromFile_VariablesInInventory(t *testing.T) {
 			if s1.Connection.SSHKeyPath != "../inventory/keys/id" || c1.Connection.SSHKeyPath != "../inventory/us-east/keys/id" {
 				t.Errorf("the keys are %q and %q", s1.Connection.SSHKeyPath, c1.Connection.SSHKeyPath)
 			}
+			if s1.Connection.SSHCertificatePath != "../inventory/certs/id" || c1.Connection.SSHCertificatePath != "../inventory/us-east/certs/id" || !c1.Connection.SSHAgent {
+				t.Errorf("the certificates are %q and %q, the agent %t", s1.Connection.SSHCertificatePath, c1.Connection.SSHCertificatePath, c1.Connection.SSHAgent)
+			}
 			if text := c1.ClientSettings.Meta["text"]; text != "${var.net} ${region}" {
 				t.Errorf("the escaped text is %q", text)
 			}
@@ -163,11 +171,11 @@ func TestLoadFromFile_VariablesInInventory(t *testing.T) {
 var inventoryWithout = map[Format]map[string]string{
 	FormatYAML: {
 		"defaults": `
-node: {connection: {ssh_user: deploy, ssh_key_path: keys/id, become: true}}
+node: {connection: {ssh_user: deploy, ssh_key_path: keys/id, ssh_certificate_path: certs/id, ssh_agent: true, become: true}}
 clients: {client_settings: {drivers: [exec, docker], meta: {text: "$${var.net} ${region}"}}}
 `,
 		"us-east/defaults": `
-clients: {connection: {ssh_key_path: keys/id}, client_settings: {meta: {net: 10.8.0.0/24}}}
+clients: {connection: {ssh_key_path: keys/id, ssh_certificate_path: certs/id}, client_settings: {meta: {net: 10.8.0.0/24}}}
 `,
 		"us-east/a": `
 masters: [{host: 10.8.0.1, hostname: us-east-s1, connection: {ssh_port: 2222}}]
@@ -179,9 +187,11 @@ decommission: [{hostname: us-east-c9}]
 		"defaults": `
 node {
   connection {
-    ssh_user     = "deploy"
-    ssh_key_path = "keys/id"
-    become       = true
+    ssh_user             = "deploy"
+    ssh_key_path         = "keys/id"
+    ssh_certificate_path = "certs/id"
+    ssh_agent            = true
+    become               = true
   }
 }
 clients {
@@ -196,7 +206,8 @@ clients {
 		"us-east/defaults": `
 clients {
   connection {
-    ssh_key_path = "keys/id"
+    ssh_key_path         = "keys/id"
+    ssh_certificate_path = "certs/id"
   }
   client_settings {
     meta {
