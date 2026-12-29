@@ -6,6 +6,7 @@ package engine
 import (
 	"encoding/base64"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -290,5 +291,41 @@ func TestRedactor_Base64ShortLines(t *testing.T) {
 	const words = "error\nnorca\nis\nnot there"
 	if got := out.text(words); got != words {
 		t.Errorf("got %q", got)
+	}
+}
+
+// A Variable has settings beside secrets. What says nothing there, or stands in the
+// clear elsewhere in the plan, does not go from every other line. In a secret all is
+// secret.
+func TestPlanSecrets_ItemsOfAVariable(t *testing.T) {
+	items := map[string]string{
+		"config_dir": "/etc/norca", "windows": `C:\norca\Data`, "consul": "10.0.0.1:4647", "ip": "fd00::1", "net": "10.0.0.0/8", "host": "db.example:5432",
+		"engine": "docker", "node": "opal-1",
+		"password": "beryl", "dsn": "app:garnet@db", "url": "https://a.example/hook/x1", "odd": "/aB3dEf9h", "elsewhere": "topaz", "short": "onyx:1",
+	}
+	plan := func(kind string) *config.DeploymentPlan {
+		p := &config.DeploymentPlan{Secrets: &config.SecretsConfig{Bootstrap: []config.BootstrapSecret{
+			{Type: kind, Path: "a", Items: items},
+			{Type: config.SecretTypeVariable, Path: "topaz/b", Items: map[string]string{"x": "beryl"}},
+		}}}
+		p.Inventory.Masters = []config.NodeConfig{{Hostname: "opal-1"}}
+		p.Inventory.Clients = []config.NodeConfig{{ClientSettings: &config.ClientSettings{Drivers: []string{"docker"}}}}
+		p.Scripts = []config.ScriptConfig{{Env: map[string]string{"A": "topaz", "API_TOKEN": "beryl"}}}
+		return p
+	}
+	sorted := func(p *config.DeploymentPlan) []string {
+		got := planSecrets(p)
+		slices.Sort(got)
+		return slices.Compact(got)
+	}
+	want := []string{"/aB3dEf9h", "app:garnet@db", "beryl", "https://a.example/hook/x1", "onyx:1", "topaz"}
+	if got := sorted(plan(config.SecretTypeVariable)); !slices.Equal(got, want) {
+		t.Errorf("a Variable\n got %q\nwant %q", got, want)
+	}
+	all := slices.Sorted(maps.Values(items))
+	for _, kind := range []string{config.SecretTypeSecret, ""} {
+		if got := sorted(plan(kind)); !slices.Equal(got, all) {
+			t.Errorf("a secret\n got %q\nwant %q", got, all)
+		}
 	}
 }

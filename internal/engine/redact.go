@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"net/netip"
 	"net/url"
 	"reflect"
 	"regexp"
@@ -291,6 +292,7 @@ func planSecrets(v any) []string {
 			res = append(res, s)
 		}
 	}
+	clear := sync.OnceValue(func() map[string]bool { return clearWords(v) })
 	var walk func(v reflect.Value, key string)
 	walk = func(v reflect.Value, key string) {
 		switch v.Kind() {
@@ -314,12 +316,66 @@ func planSecrets(v any) []string {
 			}
 		case reflect.Map:
 			for it := v.MapRange(); it.Next(); {
-				// The items of a secret are secrets. The environment of a script has
+				// The items of a secret are secrets (of a Variable: below). The environment of a script has
 				// names that the user gives.
 				if key == "items" || key == "env" && secretNameRe.MatchString(it.Key().String()) {
 					add(it.Value().String())
 				}
 				walk(it.Value(), "")
+			}
+		case reflect.Struct:
+			if b, ok := v.Interface().(config.BootstrapSecret); ok && b.Type == config.SecretTypeVariable {
+				for _, item := range b.Items {
+					if !harmlessItem(item) && !clear()[item] {
+						add(item)
+					}
+				}
+				return
+			}
+			for i := range v.NumField() {
+				if f := v.Type().Field(i); f.IsExported() {
+					walk(v.Field(i), yamlKey(f))
+				}
+			}
+		}
+	}
+	walk(reflect.ValueOf(v), "")
+	return res
+}
+
+// harmlessItem says whether the value of an item of a Variable is an address or a
+// path. A Variable has settings too, and without them the output of a plan has gaps
+// everywhere.
+func harmlessItem(s string) bool {
+	_, errPort := netip.ParseAddrPort(s)
+	return errPort == nil || harmlessWord(s) || hostPortRe.MatchString(s) || itemPathRe.MatchString(s)
+}
+
+var (
+	hostPortRe = regexp.MustCompile(`^[a-z0-9-]+(?:\.[a-z0-9-]+)+:[0-9]{1,5}$`)
+	itemPathRe = regexp.MustCompile(`^(?:[A-Za-z]:\\[\w.\\-]*|(?:/[a-z0-9_.-]+){2,}/?)$`)
+	clearRe    = regexp.MustCompile(`^[A-Za-z][\w.-]*$`)
+)
+
+// clearWords are the words that a plan has in the clear: the values of its settings
+// that are no secret by their name. What a user names himself (the keys of a map) can
+// be one, so no value of a map is here.
+func clearWords(v any) map[string]bool {
+	res := map[string]bool{}
+	var walk func(v reflect.Value, key string)
+	walk = func(v reflect.Value, key string) {
+		switch v.Kind() {
+		case reflect.String:
+			if s := v.String(); clearRe.MatchString(s) && !secretNameRe.MatchString(key) {
+				res[s] = true
+			}
+		case reflect.Pointer:
+			if !v.IsNil() {
+				walk(v.Elem(), key)
+			}
+		case reflect.Slice, reflect.Array:
+			for i := range v.Len() {
+				walk(v.Index(i), key)
 			}
 		case reflect.Struct:
 			for i := range v.NumField() {
