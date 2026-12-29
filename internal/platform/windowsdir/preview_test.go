@@ -12,10 +12,70 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 )
 
-// writerRe finds what changes a node: the methods and the commands of
-// PowerShell that write, and the functions that call them. An access list in
-// the memory may change (SetOwner, SetAccessRuleProtection).
-var writerRe = regexp.MustCompile(`(?i)SetAccessControl\(|CreateDirectory|Move\(|Delete\(|Write[A-Za-z]*\(\$p|\b(?:Remove|New|Set|Move|Copy|Rename|Clear|Add|Start|Stop|Restart|Invoke)-(?:Item|Content|Acl|Service|Expression|Process)|\bdiscard \$|\bown_file\b|\bset_owner\b|\bicacls\b|\btakeown\b`)
+// What a preview may do. Anything else counts as a change of the node, so a new
+// way to write needs no name here. An access list in the memory may change.
+var (
+	readMethods = []string{
+		".GetAccessControl", ".GetAccessRules", ".GetOwner", ".GetSecurityDescriptorSddlForm", ".Translate", ".Split",
+		".AddAccessRule", ".SetAccessRuleProtection", ".SetSecurityDescriptorSddlForm",
+		"$sid::new", "[Security.AccessControl.FileSystemAccessRule]::new", "[Security.Principal.WindowsIdentity]::GetCurrent",
+		"[IO.Path]::Combine", "[IO.Path]::GetDirectoryName", "[IO.Path]::GetFullPath",
+	}
+	readCommands = []string{"Get-Item", "Get-ChildItem", "New-Object"}
+	keywords     = []string{"function", "if", "elseif", "else", "foreach", "while", "try", "catch", "return", "exit", "in"}
+
+	quotedRe = regexp.MustCompile(`'(?:[^']|\'\')*'|"[^"]*"`)
+	insideRe = regexp.MustCompile(`\$\([^()]*\)`)
+	methodRe = regexp.MustCompile(`((?:\[[\w.]+\]|\$\w+)::|\.)([A-Za-z]\w*)\(`)
+	// commandRe finds a word where a command can stand.
+	commandRe = regexp.MustCompile(`(?:^|[;{}|(=\n])\s*([A-Za-z_][\w.-]*)`)
+	afterRe   = regexp.MustCompile(`\b(?:return|in)\s+([A-Za-z_][\w.-]*)`)
+	verbRe    = regexp.MustCompile(`\b[A-Za-z]+-[A-Za-z]+\b`)
+	// otherRe finds a redirection, the call operator, a call by the name of a
+	// file, and a value that a property gets.
+	otherRe = regexp.MustCompile(`>|&|(?:^|[;{}|(=\n]\s*)\.\s|(?:\.|::)[A-Za-z]\w*\s*[-+*/%]?=`)
+)
+
+// notRead are the things in a script that a preview may not do, with the
+// functions of the package that do such a thing.
+func notRead(script string) []string {
+	return notReadBut(script, func(f Function) bool {
+		return len(notReadBut(f.Text, func(Function) bool { return true })) == 0
+	})
+}
+
+// notReadBut is notRead for a caller that knows which functions only read.
+func notReadBut(script string, reads func(Function) bool) []string {
+	// Two calls have a part that is no name: the output, and a question to the
+	// directory of the accounts.
+	script = strings.NewReplacer("[Console]::Out.WriteLine(", "(", ".Invoke('Members')", "").Replace(script)
+	// Only what a text calculates counts of it.
+	script = quotedRe.ReplaceAllStringFunc(script, func(s string) string {
+		if s[0] == '"' {
+			return strings.Join(insideRe.FindAllString(s, -1), "")
+		}
+		return ""
+	})
+	var res []string
+	for _, m := range methodRe.FindAllStringSubmatch(script, -1) {
+		if name := m[1] + m[2]; !slices.Contains(readMethods, name) {
+			res = append(res, name)
+		}
+	}
+	command := func(name string) {
+		own := slices.ContainsFunc(previewFunctions, func(f Function) bool { return f.Name == name && reads(f) })
+		if !own && !slices.Contains(readCommands, name) && !slices.Contains(keywords, name) {
+			res = append(res, name)
+		}
+	}
+	for _, m := range slices.Concat(commandRe.FindAllStringSubmatch(script, -1), afterRe.FindAllStringSubmatch(script, -1)) {
+		command(m[1])
+	}
+	for _, name := range verbRe.FindAllString(script, -1) {
+		command(name)
+	}
+	return append(res, otherRe.FindAllString(script, -1)...)
+}
 
 // previewsOf are all commands of the previews for directories with every kind
 // of call.
@@ -37,11 +97,22 @@ func previewsOf(t *testing.T) []string {
 
 func TestPreviews_OnlyRead(t *testing.T) {
 	for _, cmd := range previewsOf(t) {
-		if m := writerRe.FindString(cmd); m != "" {
-			t.Errorf("a preview has %q: %s", m, cmd)
+		if found := notRead(cmd); len(found) != 0 {
+			t.Errorf("a preview has %q: %s", found, cmd)
 		}
 	}
-	// The pattern finds the writers of the apply.
+	for _, line := range []string{
+		"'x' | Out-File $p", "'x' > $p", "'x'>>$p", "$i.MoveTo($p)", "[void][IO.File]::Create($p)", "[IO.File]::Copy($p, $d)",
+		"[IO.File]::WriteAllText(\"$d\\x\", 'x')", "$i.CreateSubdirectory('x')", "$i.Attributes = 'Hidden'", "$i.LastWriteTime=0",
+		"sc.exe stop norca", "if ($i) { icacls $p }", "$o = takeown /f $p", "ri $p", "& $p", ". $p", "$p | % { del $_ }",
+		"([ADSI]$n).Invoke('Add', $s)", "(item $p).SetAccessControl($a)", "\"$(Remove-Item $p)\"", "return ni $p", "iex $p",
+		"$i.Delete()", "Set-Content $p 'x'", "[Environment]::CurrentDirectory = $p", "$k = [Microsoft.Win32.Registry]::SetValue($p, 'x', 1)",
+	} {
+		if len(notRead("function f($p) { "+line+" }")) == 0 {
+			t.Errorf("not found: %s", line)
+		}
+	}
+	// The writers of the apply are found.
 	cmds, err := NorcaCommands(defaultDirs())
 	if err != nil {
 		t.Fatal(err)
@@ -57,8 +128,8 @@ func TestPreviews_OnlyRead(t *testing.T) {
 			t.Fatalf("no function %s", f)
 		}
 		text, _, _ = strings.Cut(text, "\nfunction ")
-		if !writerRe.MatchString(text) {
-			t.Errorf("the pattern does not find the writer in %s: %s", f, text)
+		if len(notRead(text)) == 0 {
+			t.Errorf("the writer in %s is not found: %s", f, text)
 		}
 	}
 }
