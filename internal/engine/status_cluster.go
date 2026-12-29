@@ -127,6 +127,8 @@ type clusterState struct {
 	noServer, noToken error
 	// tokenErr is what is wrong with the token that there is.
 	tokenErr error
+	// seesAll: the servers leave nothing out of a list because of a missing right.
+	seesAll bool
 	// tokenDoubt is what is wrong with the token if every request is refused.
 	tokenDoubt   error
 	tokenExpired bool
@@ -186,6 +188,7 @@ func (s *statusRun) askCluster(token string) {
 	if c.noServer != nil {
 		c.noToken = c.noServer
 	}
+	c.seesAll = c.noToken == nil && token == ""
 	c.peersErr = s.get(peersPath, "", "", &c.peers)
 	if c.noToken == nil && token != "" {
 		s.checkToken()
@@ -247,13 +250,17 @@ func (s *statusRun) requestToken(token string) (string, error) {
 // left to the requests that follow.
 func (s *statusRun) checkToken() {
 	c := &s.cluster
-	var self struct{ ExpirationTime *time.Time }
+	var self struct {
+		Type           string
+		ExpirationTime *time.Time
+	}
 	err := s.get(selfPath, "", "", &self)
 	if _, ok := errors.AsType[*rightError](err); ok {
 		c.tokenErr = errors.New("the cluster does not accept it")
 		c.noToken = &levelError{LevelUnknown, "the cluster does not accept the ACL token"}
 		return
 	}
+	c.seesAll = err == nil && self.Type == "management"
 	switch end := self.ExpirationTime; {
 	case errors.Is(err, errNotFound):
 		// The token of a workload is no ACL token, and has rights all the same.

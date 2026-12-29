@@ -868,8 +868,8 @@ func TestStatus_Scaled(t *testing.T) {
 		"warn scaled machine ends: ends on DATE, in 4 days",
 		"warn scaled machine none: the machine does not say when its certificate ends",
 		"ok scaled machine join: norca-join renewed the certificate 2 days ago",
-		"unknown scaled machine lost-join: no join record, or the token has no right to list the Variables of the namespace norca-system",
-		"unknown scaled machine old-join: norca-join renewed the certificate 8 days ago, and it lives 7 days unless the operator was told otherwise",
+		"warn scaled machine lost-join: no join record, so norca-join cannot renew the certificate",
+		"unknown scaled machine old-join: norca-join renewed the certificate 8 days ago. It lives 7 days, or as long as -join-validity of the operator says, which the plan does not have. A machine whose certificate ended is a client that is down",
 	})
 	if l := res.Certificates[8]; l.End == nil || l.ID != "id-ends" {
 		t.Errorf("got %+v", l)
@@ -924,6 +924,48 @@ func TestStatus_ScaledInMotion(t *testing.T) {
 	hand.SchedulingEligibility = "ineligible"
 	f.clients = append(f.clients[:1], hand)
 	sameLines(t, linesOf(c.status(t, c.runner()).OtherNodes), []string{"warn hand: joined by hand, ready, ineligible"})
+}
+
+// A certificate of norca-join that ended: how long it lives is not in the plan, but its
+// machine cannot reach the servers any more, and that needs attention.
+func TestStatus_JoinEnded(t *testing.T) {
+	c, f := newStatusCluster(t, threeServers)
+	join := scaledClient("join", 0)
+	delete(join.meta, "norca.cert_expires")
+	join.meta["norca.identity"] = "join"
+	f.clients = append(f.clients, join)
+	f.records["join"] = time.Now().Add(-30 * day)
+	res := c.status(t, c.runner())
+	if l := res.Certificates[len(res.Certificates)-1]; res.Level != LevelUnknown || l.Kind != "join_record" || l.Level != LevelUnknown || l.Time == nil || !strings.HasPrefix(l.Detail, "norca-join renewed the certificate 30 days ago. ") {
+		t.Errorf("level %s, got %+v", res.Level, l)
+	}
+	f.clients[1].Status = "down"
+	res = c.status(t, c.runner())
+	sameLines(t, linesOf(res.OtherNodes), []string{"warn join: node scaling, down, eligible"})
+	if res.Level != LevelWarn {
+		t.Errorf("level %s", res.Level)
+	}
+}
+
+// Without a join record a token that may see everything tells for sure. Of another one the
+// servers leave out what it may not list, without a word.
+func TestStatus_NoJoinRecord(t *testing.T) {
+	c, f := newStatusCluster(t, threeServers)
+	c.plan.Security.ACL = &config.ACLConfig{Enabled: true}
+	join := scaledClient("join", 0)
+	join.meta["norca.identity"] = "join"
+	f.clients = append(f.clients, join)
+	for self, want := range map[string]string{
+		`{"Type":"management"}`: "warn scaled machine join: no join record, so norca-join cannot renew the certificate",
+		`{"Type":"client"}`:     "unknown scaled machine join: no join record, or the token has no right to list the Variables of the namespace norca-system",
+	} {
+		f.answers[selfPath] = self
+		res, err := c.runner().Status(t.Context(), "the-token")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sameLines(t, linesOf(res.Certificates)[5:], []string{want})
+	}
 }
 
 func TestScaledLimit(t *testing.T) {

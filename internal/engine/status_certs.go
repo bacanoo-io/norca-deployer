@@ -24,7 +24,7 @@ const (
 	// plan gives none (node_scaling.validity).
 	scaledValidity = 60 * 24 * time.Hour
 	// joinValidity is that of a machine with norca-join, unless its operator was
-	// given another one, which the deployer does not know.
+	// given another one. The plan does not have that, and there is no largest one.
 	joinValidity = 7 * 24 * time.Hour
 	// scaledDetails is of how many scaled machines a status asks the end of the
 	// certificate, one request each. More of them at their end have one cause.
@@ -292,6 +292,8 @@ func (s *statusRun) joinRecords() []StatusLine {
 		switch {
 		case err != nil:
 			d.say(levelOf(err), "%v", err)
+		case !ok && c.seesAll:
+			d.say(LevelWarn, "no join record, so norca-join cannot renew the certificate")
 		case !ok:
 			// The servers leave out what the token may not list.
 			d.say(LevelUnknown, "no join record, or the token has no right to list the Variables of the namespace %s", namespace)
@@ -299,7 +301,8 @@ func (s *statusRun) joinRecords() []StatusLine {
 			d.Time = &at
 			text := "norca-join renewed the certificate " + ago(s.now.Sub(at))
 			if s.now.Sub(at) > joinValidity {
-				d.say(LevelUnknown, "%s, and it lives 7 days unless the operator was told otherwise", text)
+				d.say(LevelUnknown, "%s. It lives 7 days, or as long as -join-validity of the operator says, which the plan does not have. "+
+					"A machine whose certificate ended is a client that is down", text)
 			} else {
 				d.say(LevelOK, "%s", text)
 			}
