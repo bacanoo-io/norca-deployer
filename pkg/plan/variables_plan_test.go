@@ -362,6 +362,44 @@ func TestParse_VariablesContentKeysAnchor(t *testing.T) {
 	}
 }
 
+// The same for a mapping with the key extra: in the settings of an agent it is
+// a text of another language, and in the environment of a script a name.
+func TestParse_VariablesAnchorOfTwoTypes(t *testing.T) {
+	const master = "inventory: {masters: [{host: 10.0.0.1, server_settings: %s}]}\n"
+	const script = "scripts: [{name: a, phase: post_install, inline: \"true\", env: %s}]\n"
+	const vars, anchor = "variables: {x: one}\n", `&m {extra: "a = ${var.x}"}`
+	for name, src := range map[string]string{
+		"settings first": vars + fmt.Sprintf(master, anchor) + fmt.Sprintf(script, "*m"),
+		"script first":   vars + fmt.Sprintf(script, anchor) + fmt.Sprintf(master, "*m"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := mustParse(t, FormatYAML, src)
+			if got := p.Inventory.Masters[0].ServerSettings.Extra; got != "a = ${var.x}" {
+				t.Errorf("extra is %q", got)
+			}
+			if got := p.Scripts[0].Env["extra"]; got != "a = one" {
+				t.Errorf("the environment has %q", got)
+			}
+		})
+	}
+}
+
+// A block that is given many times in the free values of a binding is a list of
+// blocks, which the shaper gets in a form of its own.
+func TestParse_VariablesRepeatedFreeBlocks(t *testing.T) {
+	const block = "      b {\n        c = %q\n        l = [%q]\n      }\n"
+	src := func(vars, value string) string {
+		return vars + planHeadHCL + "gitops {\n  enabled = true\n  binding \"w\" {\n    forgejo {\n      url = \"https://git.example.com/w.git\"\n    }\n    values {\n" +
+			strings.Repeat(fmt.Sprintf(block, value, value), 2) + "    }\n  }\n}\n"
+	}
+	got := mustParse(t, FormatHCL, src("variables {\n  x = \"one\"\n}\n", "${var.x}"))
+	samePlan(t, got, mustParse(t, FormatHCL, src("", "one")))
+	item := map[string]any{"c": "one", "l": []any{"one"}}
+	if b := got.GitOps.Binding[0].Values["b"]; !reflect.DeepEqual(b, []any{item, item}) {
+		t.Errorf("the values are %#v", b)
+	}
+}
+
 func TestParse_VariablesAnchors(t *testing.T) {
 	const head = "variables: {x: one, l: [a, b], net: &net 10.8.0.0/24}\n" + keysPlanHead
 	values := func(body string) string {
