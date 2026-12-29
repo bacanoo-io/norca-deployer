@@ -1,36 +1,32 @@
 # The GitOps operator
 
-<!-- description: norca-gitops runs the GitOps controller inside the cluster as the operator of the Binding objects: a Binding names a repository, a workbook or a published stack and the secrets of its credentials and tokens. Install, the Binding, secrets and allowed_urls, the webhook, high availability and the CLI. -->
+<!-- description: norca-gitops runs the GitOps controller inside the cluster as the operator of the Binding objects. A Binding names a repository, a workbook or a published stack, and the secrets of its credentials and tokens. The page describes the install, the Binding, the secrets and allowed_urls, the webhook, high availability and the CLI. -->
 
-`norca-gitops` is the [GitOps](gitops.md) controller **run in the cluster**. It is a job of Norca, installed by the
-Rigger module `norca-gitops`, and it is the operator of the objects of the kind `gitops.norca.io/Binding`: a
-**Binding** is a binding of the GitOps daemon written as an object of the cluster, with the names of secrets in
-place of its credentials. The operator fetches, verifies, plans, applies, heals, tests, rolls back and notifies as
-`gitops daemon` does, with the same engine and the same [policy](gitops.md#policy); what it adds is that the
-bindings live in the cluster, are changed with `norca object apply`, and keep their status in their own object.
+`norca-gitops` is the [GitOps](gitops.md) controller that runs in the cluster. It is a job of Norca, and the Rigger module `norca-gitops` installs it. On this page, "the operator" always means this job.
 
-**When to use which:**
+The operator serves the objects of the kind `gitops.norca.io/Binding`. A binding of the GitOps daemon ties a stack of a repository to a namespace and a region. A Binding, with a capital letter, is such a binding written as an object of the cluster, with the names of secrets in place of its credentials. A stack Binding applies one stack into its own namespace. A workbook Binding applies a workbook, which is a directory of files, and writes into many namespaces.
+
+The operator fetches a source, checks its signature, plans, applies, heals, tests, rolls back and notifies as `gitops daemon` does. It has the same engine and the same [policy](gitops.md#policy). The difference is that the bindings live in the cluster: you change them with `norca object apply`, and each one keeps its status in its own object.
+
+This table compares the operator with the daemon (`gitops daemon`) and the watcher (`workbook watch`):
 
 | | `gitops daemon` / `workbook watch` | `norca-gitops` |
 | --- | --- | --- |
-| Runs | on a machine you keep, outside the cluster, or as a job you set up | as a job of the cluster, from a module |
+| Runs | on a machine that you keep outside the cluster, or as a job that you set up | as a job of the cluster, from a module |
 | Bindings | in a plan or a startup configuration file | objects, in the namespace of the team |
-| Credentials | in the file, `!env:`, `@file`, `!enc:` | in the secrets of the namespace, read at every run |
+| Credentials | in the file, or with `!env:`, `@file` or `!enc:` | in the secrets of the namespace, which the operator reads at every run |
 | Status | the Variable `gitops/<binding>/status` | the object of the Binding (`status`), and its events |
-| High availability | none; one process | `count = 2` or more, one leader |
-| Works when the cluster is down | yes | no: it is part of the cluster |
-| Regions | any, one block per region | the region of the agent it runs on |
+| High availability | none, because it is one process | `count = 2` or more, with one leader |
+| Works when the cluster is down | yes | no, because it is part of the cluster |
+| Regions | any, with one block per region | the region of the agent on which it runs |
 
-Use the daemon or the watcher to **bring a cluster up** and to keep a platform that must be repaired even when the
-cluster is down. Use the operator when the teams of a running cluster should connect their own repositories
-**without a deployer machine**, each with the secrets and tokens of its own namespace. Both can run side by side;
-they must not claim the same release or object.
+To bring a cluster up, use the daemon or the watcher. If a platform must be repaired even when the cluster is down, use one of these two for it as well. If the teams of a running cluster want to connect their own repositories without a machine for the deployer, use the operator. Each team then uses the secrets and tokens of its own namespace. Both can run side by side, but they must not claim the same release or object.
 
 ## Install
 
-The operator is the module `norca/norca-gitops` of the global registry. It registers the object kind, binds an ACL
-policy to its job and runs one instance, or several with leader election. The module needs the namespace
-`norca-system` (the namespace of the operator modules), which it does not create:
+The operator is the module `norca/norca-gitops` of the global registry. The module registers the kind of the objects, binds an ACL policy to its job and runs one instance, or several with leader election.
+
+The module needs the namespace `norca-system`, which is the namespace of the operator modules. It does not create this namespace, so the first of these commands creates it once:
 
 ```shell
 norca namespace apply -description "Norca operators" norca-system   # once
@@ -41,45 +37,65 @@ EOF
 norca rigger release status norca-gitops -namespace norca-system
 ```
 
-- **The binary** `norca-gitops` must be on the nodes (`/usr/local/bin/norca-gitops` by default), built in a checkout
-  of this repository with `go build -o norca-gitops ./cmd/norca-gitops` (Go 1.27.4), or the job runs an image with
-  `driver = "docker"`. **The build needs [bacanoo-io/norca](https://github.com/bacanoo-io/norca) checked out beside
-  this repository** (`../norca`): `go.mod` takes the Norca API client and the controller SDK from there. The
-  variables of the module are `binary` (the path on the nodes), `image` (the container image, with the binary as
-  its entrypoint) and `driver` (`exec`, `raw_exec`, `docker`).
-- **High availability:** `count = 2` (up to 5) runs the instances on different nodes with `-leader-election`. They
-  share a lease, the Variable `controller-lease/norca-gitops` in the lease namespace (`norca-system`), and only the
-  holder of the lease runs the Bindings; a standby takes it over when the leader stops renewing it. A run the old
-  leader could not finish is no failure: it writes no status and sends no `failed` or `degraded` notification. Its
-  Binding stays `Applying` until the new leader, which polls every Binding at once, takes that for an interrupted
-  run and runs the Binding again, also at the commit it already applied. The lease is not a resource of the
-  release, so uninstalling leaves it.
-- **One operator serves one region**, the region of the agent it runs on. A Binding's `spec.region` is empty or that
-  region.
-- The flags `-namespace` (`*`, every namespace, by default), `-workbook-namespace` (`norca-system`),
-  `-lease-namespace`, `-workers`, `-resync` and `-listen` are the variables `namespace`, `workbook_namespace`,
-  `lease_namespace`, `workers`, `resync` and `port` of the module. With one `namespace` that is not the workbook
-  namespace, set `workbook_namespace` to it too, or workbook Bindings are not served.
-- **The sources of the stacks** are fetched into `rigger-sources/` of the data directory, which stays from one run to
-  the next: `-data-dir`, by default `data/` of the allocation directory (`NORCA_ALLOC_DIR/data`), kept across
-  restarts of the task. Without a task environment and without the flag, each pack fetches into a temporary
-  directory. Only the credentials and the CA of a Binding's repository are used, for the sources at its origin
-  (scheme, host and port). A source on the operator's node (`file://`, a local path, such as the copy of another
-  Binding's repository in that directory) is refused unless the operator runs with `-allow-file-urls`.
-- **A repository on the operator's node** (a `file://` URL or a local path) is refused: such a Binding is `Degraded`.
-  `-allow-file-urls` (the variable `allow_file_urls`) takes them, for a lab only: every author of a Binding may then
-  read the Git repositories of the node, all of the node under `raw_exec`.
+### The binary
 
-The module's README in the registry lists the variables and the ACL policy it binds. **The operator's own identity
-never applies**: with it the operator reads, and writes only the status, the events and the finalizers of the
-Binding objects (the capabilities `write-status`, `write-events` and `manage-finalizers` of its policy) and its
-lease; the API client it reads with refuses every request that is not a GET. Everything else that changes the
-cluster, the plans, applies, heals and the markers of the image updates, goes with the tokens of the Binding
-(below). There is no status Variable: the status is in the object.
+The job runs the binary `norca-gitops` from the nodes, or an image with `driver = "docker"`. If you use the binary, it must be on the nodes, by default at `/usr/local/bin/norca-gitops`.
+
+To build it, run `go build -o norca-gitops ./cmd/norca-gitops` in a checkout of this repository (Go 1.27.4). The build needs [bacanoo-io/norca](https://github.com/bacanoo-io/norca) checked out beside this repository (`../norca`), because `go.mod` takes the Norca API client and the controller SDK from there.
+
+The module has these variables for it:
+
+- `binary` is the path on the nodes.
+- `image` is the container image, with the binary as its entrypoint.
+- `driver` is `exec`, `raw_exec` or `docker`.
+
+### High availability
+
+With `count = 2` (up to 5), the instances run on different nodes with `-leader-election`. They share a lease, which is the Variable `controller-lease/norca-gitops` in the lease namespace (`norca-system`). Only the instance that holds the lease runs the Bindings. This instance is the leader, and the others are standbys. When the leader stops renewing the lease, a standby takes it over.
+
+If the old leader could not finish a run, this is no failure. The old leader writes no status and sends no `failed` or `degraded` notification for it, and the Binding stays `Applying`. The new leader polls every Binding at once. It takes such a Binding for an interrupted run and runs it again, also at a commit that was already applied.
+
+If you uninstall the release, the lease stays, because it is not a resource of the release.
+
+### The region and the flags
+
+One operator serves one region, which is the region of the agent on which it runs. The `spec.region` of a Binding is empty or that region.
+
+These flags of the operator are variables of the module:
+
+- `-namespace` is the variable `namespace`. The default is `*`, which means every namespace.
+- `-workbook-namespace` is the variable `workbook_namespace`. The default is `norca-system`.
+- `-lease-namespace` is the variable `lease_namespace`.
+- `-workers` is the variable `workers`.
+- `-resync` is the variable `resync`.
+- `-listen` is the variable `port`.
+
+If you set `namespace` to one namespace that is not the workbook namespace, set `workbook_namespace` to it too. If you do not, the operator does not serve workbook Bindings.
+
+### Sources and repositories
+
+The operator fetches the sources of the stacks into `rigger-sources/` of its data directory, which stays from one run to the next. The flag `-data-dir` sets the data directory. By default it is `data/` of the allocation directory (`NORCA_ALLOC_DIR/data`), which a restart of the task keeps. Without a task environment and without the flag, each pack fetches into a temporary directory.
+
+For the sources, the operator uses only the credentials and the CA of the repository of the Binding, and only for sources at the origin of that repository (scheme, host and port).
+
+A source can be on the node of the operator. It is then a `file://` URL or a local path, for example the copy of the repository of another Binding in the data directory. The operator refuses such a source, unless it runs with `-allow-file-urls`.
+
+The operator also refuses a Binding whose repository is on its node (a `file://` URL or a local path). Such a Binding is `Degraded`. Use `-allow-file-urls` (the variable `allow_file_urls`) only in a lab. With this flag the operator takes these repositories, so every author of a Binding can read the Git repositories of the node. Under `raw_exec`, these are the repositories of the whole node.
+
+### The identity of the operator
+
+The operator never applies with its own identity. With this identity it reads, and it writes only two things:
+
+- the status, the events and the finalizers of the Binding objects, with the capabilities `write-status`, `write-events` and `manage-finalizers` of its policy
+- its lease
+
+The API client with which it reads refuses every request that is not a GET. Everything else that changes the cluster goes with the tokens of the Binding: the plans, the applies, the heals and the markers of the pending image updates. The part "Secrets and tokens" of this page describes these tokens. There is no status Variable, because the status is in the object.
+
+The README of the module in the registry lists the variables and the ACL policy that the module binds.
 
 ## A Binding
 
-A Binding has **exactly one source**, `repository` or `published`, and is written like any object:
+A Binding has exactly one source, `repository` or `published`. You write it like any object:
 
 ```hcl
 kind      = "gitops.norca.io/Binding"
@@ -124,12 +140,9 @@ norca object apply shop.binding.hcl
 norca object list gitops.norca.io/Binding -namespace apps
 ```
 
-The binding of this example is a **stack binding**: it applies the stack at `stack/` of the repository into the
-namespace of the Binding (`apps`), with the token named in `tokens.default`.
+The Binding of this example is a stack Binding. It applies the stack at `stack/` of the repository into the namespace of the Binding (`apps`), with the token that `tokens.default` names.
 
-A **workbook Binding** has `workbook {}`: its `subpath` is the root of a [platform workbook](workbook.md), and it
-writes into the namespaces of the workbook's stacks. It is allowed **only in the workbook namespace**
-(`norca-system` by default), since it writes into many namespaces:
+A workbook Binding has `workbook {}`. Its `subpath` is the root of a [platform workbook](workbook.md), and it writes into the namespaces of the stacks of the workbook. Because these are many namespaces, a workbook Binding is allowed only in the workbook namespace (`norca-system` by default):
 
 ```hcl
 kind      = "gitops.norca.io/Binding"
@@ -172,36 +185,35 @@ spec {
 
 | Field | Meaning |
 | --- | --- |
-| `repository` | The Git repository: `url`, `branch` or `ref`, `subpath`, `provider` (`forgejo`, `gitea`, `github`, `gitlab`; guessed from the host when empty), `api_url` (GitHub Enterprise, GitLab), `project_path` (GitLab), `known_hosts`, `ca_cert_pem`, and `auth_secret`, the secret of its credential. `${region}` in the `subpath` is the region of the operator, as [in the daemon](gitops.md#one-repository-for-several-regions) |
-| `published` | A published stack of a registry instead of a repository: `source`, `version`, `registry`, as [a published stack](gitops.md#a-published-stack) |
-| `workbook` | `{}` makes the Binding a workbook Binding (the workbook namespace only) |
-| `region` | Empty or the region of the operator; another one is refused |
+| `repository` | The Git repository: `url`, `branch` or `ref`, `subpath`, `provider`, `api_url` (GitHub Enterprise, GitLab), `project_path` (GitLab), `known_hosts`, `ca_cert_pem` and `auth_secret`. The `provider` is the forge, that is, the kind of the Git host: `forgejo`, `gitea`, `github` or `gitlab`. If it is empty, the operator guesses it from the host. `auth_secret` is the secret of the credential of the repository. `${region}` in the `subpath` is the region of the operator, as [in the daemon](gitops.md#one-repository-for-several-regions) |
+| `published` | A published stack of a registry instead of a repository: `source`, `version` and `registry`, as in [a published stack](gitops.md#a-published-stack) |
+| `workbook` | `{}` makes the Binding a workbook Binding (only in the workbook namespace) |
+| `region` | Empty, or the region of the operator. Another region is refused |
 | `values` | Plain values of the variables of the stack or workbook |
-| `values_secret` | A secret whose every item is a value too (for sensitive ones); an item that is also in `values` is refused |
+| `values_secret` | A secret of which every item is a value too, for sensitive values. An item that is also in `values` is refused |
 | `key_secret` | The secret with the master key of the `!enc:` values |
-| `values_files` | Values files (`*.vars.hcl`) of the `subpath`, merged in their order below `values`; `${region}` is the region of the operator and a trailing `?` makes a file optional, as [in the daemon](gitops.md#registries-values-files-outputs-and-cancel); not of a workbook or published Binding |
-| `tokens.default` | The secret with the Norca token every run applies with |
-| `tokens.scoped[]` | A workbook Binding: `name`, `secret` and the `stacks` (names or patterns) the token is used for |
-| `tokens.plan` | A workbook Binding: the token of the plans and reads (a read-only token) |
-| `verify` | `public_keys`: the armored PGP keys; a commit or tag must be signed by one of them |
-| `webhook` | `secret` (the secret with the key of the forge's signatures), `events`, `filter_branches`, `filter_tags` |
-| `policy` | The `policy` block of a binding of the daemon (`mode`, `prune`, `prune_data`, `poll_interval`, `drift`, `max_failures`, `window`, and so on); a key it does not have is refused. Without `prune_data` a run never deletes the secrets of a namespace: it fails at the plan and names them ([GitOps](gitops.md#policy)) |
-| `limits` | A workbook Binding: the `limits` block of the workbook's startup configuration (`max_changes`, `prune`, `kinds`, `on_failure`, `rollback_scope`, `test`) |
-| `sync_registries` | The registries the servers sync before the plan, in this order |
-| `notifications[]` | `name`, `url_secret`, `format` (`json`, `slack`, `mattermost`) and `events`: outgoing webhooks of the Binding's events |
-| `paused`, `pause_reason` | Stop the runs, and say why: [below](#the-cli) |
-| `sync_request`, `resume_request` | A new value runs the Binding once, or clears its failures: the CLI sets them to the time |
+| `values_files` | Values files (`*.vars.hcl`) of the `subpath`, merged in their order below `values`. `${region}` is the region of the operator, and a `?` at the end makes a file optional, as [in the daemon](gitops.md#registries-values-files-outputs-and-cancel). A workbook Binding and a Binding with a published stack cannot have them |
+| `tokens.default` | The secret with the Norca token with which every run applies |
+| `tokens.scoped[]` | In a workbook Binding: `name`, `secret` and the `stacks` (names or patterns) for which the token is used |
+| `tokens.plan` | In a workbook Binding: the token of the plans and reads (a read-only token) |
+| `verify` | `public_keys` holds the armored PGP keys. One of them must sign the commit or the tag |
+| `webhook` | `secret` (the secret with the key of the signatures of the forge), `events`, `filter_branches` and `filter_tags` |
+| `policy` | The `policy` block of a binding of the daemon (`mode`, `prune`, `prune_data`, `poll_interval`, `drift`, `max_failures`, `window`, and so on). A key that this block does not have is refused. Without `prune_data`, a run never deletes the secrets of a namespace: it fails at the plan and names the namespaces ([GitOps](gitops.md#policy)) |
+| `limits` | In a workbook Binding: the `limits` block of the startup configuration of the workbook (`max_changes`, `prune`, `kinds`, `on_failure`, `rollback_scope`, `test`) |
+| `sync_registries` | The registries that the servers sync before the plan, in this order |
+| `notifications[]` | Outgoing webhooks of the events of the Binding: `name`, `url_secret`, `format` (`json`, `slack`, `mattermost`) and `events` |
+| `paused`, `pause_reason` | Stop the runs, and say why. See [The CLI](#the-cli) |
+| `sync_request`, `resume_request` | A new value of `sync_request` runs the Binding once. A new value of `resume_request` clears its failures. The CLI sets them to the time |
 
-**The schema and the rules of the kind refuse a bad spec when it is written** (a secret outside its prefix, two
-sources); the operator checks it again and shows a spec it cannot run as `Degraded` in the status of the object.
+If you write a bad spec, the schema and the rules of the kind refuse it. Examples are a secret outside its prefix, or two sources. The operator checks the spec again. If it cannot run the spec, the status of the object says `Degraded`.
 
 ### One repository for several regions
 
-Each region runs its own `norca-gitops`, and a Binding is an object of its region: the same Binding, applied in
-every region, serves them all from one repository. Rigger already reads `regions/<region>.vars.hcl` of the stack
-by itself, below the values of the run; `${region}` in `values_files` is for files kept outside that convention,
-or to lift the region file over the entries before it. In an HCL object file `${` starts an expression, so it is
-written `$${region}`; a JSON spec has `${region}` as it is:
+Each region runs its own `norca-gitops`, and a Binding is an object of its region. If you apply the same Binding in every region, one repository serves all of them.
+
+Rigger itself reads `regions/<region>.vars.hcl` of the stack, below the values of the run. Use `${region}` in `values_files` for files that you keep outside that convention, or to lift the region file over the entries before it.
+
+In a JSON spec, write `${region}` as it is. In an HCL object file, `${` starts an expression, so write `$${region}`:
 
 ```hcl
 spec {
@@ -212,22 +224,25 @@ spec {
 
 ## Secrets and tokens
 
-A Binding never holds a credential. It names **secrets of its own namespace**, and the operator reads each one at
-every run and keeps none, so a rotated or revoked secret counts from the next run on. The paths are only:
+A Binding never holds a credential. It names secrets of its own namespace. The operator reads each secret at every run and keeps none, so a rotated or revoked secret counts from the next run on.
 
-- `gitops/<name of the Binding>/...`, the secrets of this Binding, and
-- `gitops/shared/...`, secrets the namespace shares between its Bindings (a chat webhook, say).
+A Binding can name only secrets with these paths:
 
-Any other path, and a `.` or `..` segment, is refused by the schema and by the operator. The items it reads:
+- `gitops/<name of the Binding>/...` is for the secrets of this Binding.
+- `gitops/shared/...` is for secrets that the Bindings of the namespace share, for example a chat webhook.
+
+The schema and the operator refuse any other path, and also a `.` or `..` segment. The operator reads these items of the secrets:
 
 | Secret of the Binding | Items |
 | --- | --- |
 | `tokens.default`, `tokens.plan`, `tokens.scoped[].secret` | `token`: a Norca token |
-| `repository.auth_secret` | `token` (an HTTP token of the repository) **or** `ssh_private_key`, and `allowed_urls` |
+| `repository.auth_secret` | `token` (an HTTP token of the repository) or `ssh_private_key`, and `allowed_urls` |
 | `notifications[].url_secret` | `url` and `allowed_urls` |
-| `webhook.secret` | `key`: the key of the signatures of the forge's webhook |
+| `webhook.secret` | `key`: the key of the signatures of the webhook of the forge |
 | `key_secret` | `key`: the master key of the `!enc:` values |
-| `values_secret` | every item is the value of a variable of the same name. In a workbook Binding the items are value forms, as the values of a workbook: a leading `@`, `!env:`, `!generate:` or `!enc:` changes what the item means (`@` and `!env:` are refused), and there is no escape |
+| `values_secret` | Every item is the value of the variable with the same name. In a workbook Binding the items are value forms, as the values of a workbook are. A leading `@`, `!env:`, `!generate:` or `!enc:` changes what the item means, and there is no escape. `@` and `!env:` are refused |
+
+For example, these commands write secrets for the first Binding of this page:
 
 ```shell
 norca secret put -namespace apps gitops/shop/repo \
@@ -240,101 +255,86 @@ norca secret put -namespace apps gitops/shared/chat \
 
 ### allowed_urls
 
-A repository secret and a notification secret have the item **`allowed_urls`**: URL prefixes, one per line. **A
-credential is sent only to a URL that has one of them as its prefix**: the same scheme and host, and a path that is
-equal or below at a segment boundary.
+A repository secret and a notification secret have the item `allowed_urls`, which holds URL prefixes, one per line. The operator sends a credential only to a URL that has one of these prefixes. The URL must have the same scheme and host as the prefix. Its path must be equal to the path of the prefix, or below it at a segment boundary:
 
 | `allowed_urls` | The URL | Sent? |
 | --- | --- | --- |
 | `https://git.example.com/apps` | `https://git.example.com/apps/shop.git` | yes |
-| `https://git.example.com/apps` | `https://git.example.com/apps-evil/x.git` | no, not at a path boundary |
-| `https://git.example.com/apps` | `http://git.example.com/apps/shop.git` | no, another scheme |
+| `https://git.example.com/apps` | `https://git.example.com/apps-evil/x.git` | no, because it is not at a path boundary |
+| `https://git.example.com/apps` | `http://git.example.com/apps/shop.git` | no, because it has another scheme |
 
-**A secret without `allowed_urls` is not used.** A Binding whose URL is not covered fails with an error that names
-the secret, and nothing is sent to that host. The error of a repository names the URL it refused too (with
-credentials removed); the error of a notification names the host only.
+The operator does not use a secret without `allowed_urls`. If no prefix covers the URL of a Binding, the Binding fails with an error that names the secret, and the operator sends nothing to that host. For a repository, the error also names the URL that was refused, without the credentials in it. For a notification, the error names only the host.
 
-**For an HTTP token the forge API URL must be covered too**, not only the repository URL: the operator sends the
-token to the API of the forge to read the head and fetch the archive. For Forgejo and Gitea that is
-`<base>/api/v1/repos/<owner>/<repo>` (`https://git.example.com/api/v1/repos/apps/shop`), for github.com
-`https://api.github.com/...`, and the `api_url` of a GitHub Enterprise or GitLab Binding. So the secret of the
-example above needs two prefixes, which is why the command writes two lines:
+If the secret holds an HTTP token, the prefixes must also cover the URL of the API of the forge, and not only the URL of the repository. The operator sends the token to this API to read the head and to fetch the archive. The URL of the API depends on the forge:
+
+- For Forgejo and Gitea, it is `<base>/api/v1/repos/<owner>/<repo>`, for example `https://git.example.com/api/v1/repos/apps/shop`.
+- For github.com, it is `https://api.github.com/...`.
+- For a GitHub Enterprise or GitLab Binding, it is the `api_url`.
+
+So the secret of the example above needs two prefixes, and the command writes two lines:
 
 ```text
 https://git.example.com/apps
 https://git.example.com/api/v1/repos/apps
 ```
 
-An error `repository.auth_secret <path>: the API of the forge: ...` means the second one is missing. A repository
-read with an **SSH key** (`ssh_private_key`, no `token`) uses no API: its secret needs only the prefix of the
-repository URL, for example `ssh://git@git.example.com/apps`.
+The error `repository.auth_secret <path>: the API of the forge: ...` means that the second prefix is missing.
+
+If the operator reads a repository with an SSH key (`ssh_private_key`, no `token`), it uses no API. The secret then needs only the prefix of the URL of the repository, for example `ssh://git@git.example.com/apps`.
 
 ### The security rule
 
-**The right to write a Binding in a namespace is the right to use that namespace's GitOps secrets**, each of them
-only towards its `allowed_urls`: whoever writes a Binding can make the operator read `gitops/<name>/...` and
-`gitops/shared/...` of the namespace and send them to the URLs the secret's owner allowed, and to nowhere else.
-Everything follows from that:
+The right to write a Binding in a namespace is the right to use the GitOps secrets of that namespace, each of them only towards its `allowed_urls`. A person who writes a Binding can make the operator read `gitops/<name>/...` and `gitops/shared/...` of the namespace. This person can make the operator send them to the URLs that the owner of the secret allowed, and to no other place.
 
-- **The operator's own identity never applies.** It reads the Bindings and the named secrets, and writes only the
-  status, the events and the finalizers of the objects. A stack Binding without `tokens.default` is `Degraded` with
-  "no token for stack <namespace>/<name>". A stack of a workbook Binding that no token covers (no scoped token
-  names it and there is no `tokens.default`) blocks the run: nothing is applied, and the Binding is `Failed` with
-  "no token for stack <name>", not retried. Neither is **ever** applied with the operator's identity. What a
-  Binding may change is what its token may.
-- **In a workbook Binding each stack goes with its own token**: the scoped token that names it, else
-  `tokens.default`. That holds for everything done to the stack, not only its plans and applies: a heal that sets a
-  release back to its deployed revision, the cancel of its running operations and the reads of what it runs when
-  the image updates are settled. A stack that no token covers is left alone ("no token for stack <name>": a heal
-  that would touch it heals nothing). The marker of the image updates is the Binding's, not a stack's: it goes with
-  `tokens.default`, and without one the image updates are not settled (a warning in the log).
-- **A repository on the operator's node** (`file://`, a local path), a Binding's or a source of its stacks, is
-  refused unless the operator runs with `-allow-file-urls`, which lets every author of a Binding read the Git
-  repositories of that node, the copies of the other Bindings' sources in its data directory among them.
-- **A secret reference is a path in the Binding's own namespace**, below its own prefix or `gitops/shared/`. A
-  Binding naming `gitops/other/token` is `Degraded` and reads nothing.
-- **A workbook Binding is only in the workbook namespace**, which only operators of the platform write to.
-- **The ACL policy of the operator** grants `read-secret` on `gitops/*` of the served namespaces on the path rule
-  only, never on a whole namespace. Serve one namespace with `namespace = "apps"` when the operator should not see
-  the others.
-- Rotate by writing the secret again; revoke by deleting it, or the token.
+Everything else follows from this rule:
+
+- The operator never applies with its own identity. It reads the Bindings and the secrets that they name, and it writes only the status, the events and the finalizers of the objects. So a Binding can change only what its token may change.
+- A stack Binding without `tokens.default` is `Degraded` with "no token for stack \<namespace>/\<name>".
+- If no token covers a stack of a workbook Binding, that is, if no scoped token names it and there is no `tokens.default`, the run is blocked. Nothing is applied, the Binding is `Failed` with "no token for stack \<name>", and the operator does not retry it.
+- In a workbook Binding, each stack goes with its own token. This is the scoped token that names the stack, or else `tokens.default`. The operator uses it for everything that it does to the stack, and not only for its plans and applies. With this token it also sets a release back to its deployed revision (a heal), cancels the running operations of the stack, and reads what the stack runs to settle the image updates. If no token covers the stack, the operator does none of this and leaves the stack alone ("no token for stack \<name>"), so a heal that includes this stack heals nothing.
+- The marker of the image updates belongs to the Binding and not to a stack, so it goes with `tokens.default`. Without this token, the operator does not settle the image updates and writes a warning to the log.
+- The operator refuses a repository on its node (`file://`, a local path), as the repository of a Binding and as a source of its stacks, unless it runs with `-allow-file-urls`. With this flag, every author of a Binding can read the Git repositories of that node. The copies of the sources of the other Bindings in the data directory of the operator are among them.
+- A reference to a secret is a path in the namespace of the Binding, below the prefix of the Binding or `gitops/shared/`. A Binding that names `gitops/other/token` is `Degraded`, and the operator reads nothing.
+- A workbook Binding is allowed only in the workbook namespace, to which only the people who run the platform write.
+- The ACL policy of the operator grants `read-secret` on `gitops/*` of the served namespaces. It grants this only on the path rule, and never on a whole namespace. If the operator must not see the other namespaces, serve one namespace with `namespace = "apps"`.
+- To rotate a secret, write it again. To revoke it, delete the secret, or delete the token.
 
 ## The webhook and the leader
 
-The operator listens on the port `http` of its job, with the service `norca-gitops`. A forge's webhook goes to
+The operator listens on the port `http` of its job, with the service `norca-gitops`. The webhook of a forge goes to this address:
 
 ```text
 http://<address of the service>/webhook?binding=<namespace>.<name>
 ```
 
-for example `?binding=apps.shop`. It is signed with the `key` of the Binding's `webhook.secret`, as the
-[daemon's webhook](gitops.md#gitops-daemon), and runs the Binding on a matching push or release; an unknown
-Binding, one without a webhook and a wrong signature are all answered with the same 401.
+For the first Binding of this page, the query is `?binding=apps.shop`.
 
-- **Only the leader takes a webhook.** The service check is `/healthz/leader`, which only the leader passes, so a
-  route that follows the healthy instances of the service reaches the leader. A push that reaches a standby is
-  answered with 503, and the next poll of the leader (`policy.poll_interval`) catches it up. The standbys fail the
-  check by design.
-- `GET /healthz` says the process is alive, `GET /metrics` serves the series of the operator and of the
-  [daemon's metrics](gitops.md#metrics).
+The forge signs the webhook with the `key` of the `webhook.secret` of the Binding, as it does for the [webhook of the daemon](gitops.md#gitops-daemon). A push or a release that matches runs the Binding. An unknown Binding, a Binding without a webhook and a wrong signature all get the same answer, 401.
+
+Only the leader takes a webhook. The check of the service is `/healthz/leader`, which only the leader passes, so a route that follows the healthy instances of the service reaches the leader. The standbys fail this check by design. If a push reaches a standby, the answer is 503, and the next poll of the leader (`policy.poll_interval`) finds the change.
+
+`GET /healthz` says that the process is alive. `GET /metrics` serves the series of the operator and the [metrics of the daemon](gitops.md#metrics).
 
 ## The CLI
 
-`gitops status`, `pause`, `resume`, `sync` and `destroy`, and `workbook status`, `pause`, `resume` and `sync`, take
-**`--object <namespace>/<name>`** for a Binding object instead of a binding name, over the HTTP API of the cluster;
-the token of the CLI needs `write` on the object, and for `destroy` also `write-status`, the right to write its
-status, beside what the destroy of the stacks needs.
+These commands take `--object <namespace>/<name>` for a Binding object, in place of the name of a binding:
 
-- **`gitops ... --object`** reaches the API with the cluster flags (`--server`, `--norca-token-env`, the CA and the
-  client certificate, or `NORCA_ADDR`, `NORCA_TOKEN`, ...), directly: run it where the API is reachable.
-- **`workbook ... --object`** reaches the API as the other workbook commands do: through the region block of the
-  [startup configuration](workbook.md#the-startup-configuration) (`--config`, `--region`), with its address, token
-  and CA, and its **placement and proxy**, so it works from a laptop through the bastion of the configuration. The
-  flags `--server`, `--norca-token-env`, `--norca-ca-cert`, `--placement` and `--proxy` win over the region block;
-  without one, the flags and `NORCA_ADDR`, `NORCA_TOKEN` and `NORCA_CACERT` are used.
-- `gitops sync` and `workbook sync` without `--object` ask the running daemon or watcher (`--addr`): a flag that
-  reaches the API (`--server`, `--norca-*`) is refused there, and with `--object` so are `--addr` and
-  `--api-token-env`.
+- `gitops status`, `pause`, `resume`, `sync` and `destroy`
+- `workbook status`, `pause`, `resume` and `sync`
+
+They use the HTTP API of the cluster. The token of the CLI needs `write` on the object. For `destroy` it also needs `write-status`, which is the right to write the status of the object, and the rights that the destroy of the stacks needs.
+
+The commands change the object with a check-and-set. If a person writes the spec at the same moment, the command ends with a conflict and says so. A change of `paused` or of a request does not restart the Binding.
+
+`gitops rollback --object` is refused. To roll back, make a revert commit in the repository. The operator then applies the new head.
+
+### How the commands reach the API
+
+`gitops ... --object` reaches the API directly. It uses the cluster flags (`--server`, `--norca-token-env`, the CA and the client certificate), or `NORCA_ADDR`, `NORCA_TOKEN`, and so on. Run it where the API is reachable.
+
+`workbook ... --object` reaches the API as the other workbook commands do, through the region block of the [startup configuration](workbook.md#the-startup-configuration) (`--config`, `--region`). It uses the address, the token and the CA of this block, and also its placement and proxy, so it works from a laptop through the bastion of the configuration. The flags `--server`, `--norca-token-env`, `--norca-ca-cert`, `--placement` and `--proxy` win over the region block. If there is no region block, the command uses the flags and `NORCA_ADDR`, `NORCA_TOKEN` and `NORCA_CACERT`.
+
+Without `--object`, `gitops sync` and `workbook sync` ask the running daemon or watcher (`--addr`), and refuse a flag that reaches the API (`--server`, `--norca-*`). With `--object`, they refuse `--addr` and `--api-token-env`.
 
 ```shell
 norca-deployer gitops status --object apps/shop
@@ -347,98 +347,82 @@ norca-deployer workbook pause  --object norca-system/platform --config norca-wor
 norca-deployer workbook resume --object norca-system/platform --config norca-workbook.hcl
 ```
 
-- `status` prints the status of the object as `gitops status` prints that of a binding. `workbook status --object
-  ... --format json` prints it as one JSON object: the keys of the [status](#status) (`phase`, `lastAppliedCommit`,
-  `consecutiveFailures`, `stacks`, ...), `binding` (`<namespace>.<name>`, the name the operator gives it),
-  `object` (`<namespace>/<name>`), and `spec_paused` and `spec_pause_reason`, the pause of the spec, which the
-  operator may not have seen yet (the status says `paused` once it has).
-- `pause` sets `spec.paused` and `spec.pause_reason`: the Binding goes `Paused`, and neither a push nor a poll runs
-  it. `resume` ends the pause **and clears the failures**, so a Binding that stopped at `max_failures` runs again.
-  A spec changed while the Binding is paused (its values, its policy) runs when the pause ends.
-- `sync` sets a new `spec.sync_request`, which has the operator run the Binding once. **A paused Binding does not
-  run** on it: `resume` first.
-- **A sync request stays pending until a run ended it.** The operator records it in the status
-  (`syncRequestPending`) before it starts a run, and every run of the Binding carries it: the retry of a run that
-  failed and is retried (servers that could not be reached), the run of a new leader, the run of a restarted
-  operator. The request is served (`syncRequestServed`) when a run succeeded, and when a run failed and is not
-  retried (a plan the servers refuse, a Binding that became `Degraded`): fix the cause and ask again. A pause ends
-  the pending request too. A request the operator cannot record starts no run; its reconcile is made again. A
-  request that is pending while only a heal runs gets a run of its own after the heal.
-- **A request you take back is dropped.** Removing `sync_request` from the spec, or setting it back to the served
-  value, while it is pending drops it from the status: it is not served, and the retries and later runs do not
-  carry it. A run that already started with it is not stopped.
-- `destroy` uninstalls the releases of the Binding's stacks through the servers' stack destroy. It runs in the CLI,
-  with the token of the CLI; no token of the Binding is read. Its steps, each refusing before the next:
-  1. It reads the object and tries the write of its status as a dry run. That write comes last and needs
-     `write-status`: a token without it is refused here, before anything is paused or destroyed. A Binding that has
-     not run has no stack to destroy; one whose phase is `Applying` is refused (wait for the end of the run); a
-     stack the status names outside the namespace of the object is refused unless the Binding is a workbook
-     Binding, the only kind the operator lets write elsewhere.
-  2. It lists the stacks, each as `<namespace>/<name>`, and the releases they own, and asks (or `--yes`).
-  3. It sets `spec.paused` and `spec.pause_reason`, so the operator does not install the stack again. From here on
-     the object stays paused whatever fails; `gitops resume --object` ends the pause.
-  4. It waits, up to 30 seconds, until the status says the operator took the pause and no run is under way, and
-     reads the object again. When the operator does not answer, when a run started before it saw the pause, or
-     when the stacks or their releases are not the ones that were listed, nothing is destroyed: run the command
-     again.
-  5. It destroys the stacks. Stacks that own no release any more are not sent to the servers.
-  6. It writes the status of a destroyed binding (`paused`, no `lastGoodCommit`, so the run after `resume` installs
-     the stack again) and leaves the other fields of the status as they are. When this write fails (it is tried
-     five times against other writers), the error says that the stacks are destroyed, the object is paused and the
-     status is not written: **run the command again**, which uninstalls nothing more and writes it. Without that
-     status a `resume` would not install the stacks again.
-- **A rollback is a revert commit** in the repository: `gitops rollback --object` is refused. The operator applies
-  the new head.
+### Show the status
 
-All of them change the object with a check-and-set; they conflict, and say so, with someone who writes the spec at
-the same moment. Changing `paused` or a request does not restart the Binding.
+`status` prints the status of the object as `gitops status` prints the status of a binding. `workbook status --object ... --format json` prints it as one JSON object with these keys:
+
+- The keys of the [status](#status) are `phase`, `lastAppliedCommit`, `consecutiveFailures`, `stacks`, and so on.
+- `binding` is the name that the operator gives to the Binding (`<namespace>.<name>`).
+- `object` is `<namespace>/<name>`.
+- `spec_paused` and `spec_pause_reason` are the pause of the spec. It is possible that the operator did not see this pause yet. After it saw the pause, the status says `paused`.
+
+### Pause, resume and sync
+
+`pause` sets `spec.paused` and `spec.pause_reason`. The Binding goes to `Paused`, and neither a push nor a poll runs it.
+
+`resume` ends the pause and also clears the failures, so a Binding that stopped at `max_failures` runs again. If you change the spec while the Binding is paused, for example its values or its policy, the Binding runs when the pause ends.
+
+`sync` sets a new `spec.sync_request`, so that the operator runs the Binding once. A paused Binding does not run on this request, so `resume` it first.
+
+A sync request stays pending until a run ended it. The operator records the request in the status (`syncRequestPending`) before it starts a run, and every run of the Binding carries it. This includes the retry of a run that failed and is retried (because servers could not be reached), the run of a new leader, and the run of a restarted operator. If the operator cannot record a request, it starts no run and makes the reconcile again. If a request is pending while only a heal runs, the request gets a run of its own after the heal.
+
+If a run succeeded, the request is served (`syncRequestServed`). If a run failed and is not retried, the request is served too, for example because the servers refuse the plan or because the Binding became `Degraded`. In this case, correct the cause and ask again. A pause also ends the pending request.
+
+You can take a pending request back: remove `sync_request` from the spec, or set it back to the served value. The operator then drops the request from the status. The request is not served, and the retries and later runs do not carry it. A run that already started with the request does not stop.
+
+### Destroy
+
+`destroy` uninstalls the releases of the stacks of the Binding through the stack destroy of the servers. It runs in the CLI with the token of the CLI, and it reads no token of the Binding. Each of its steps can refuse before the next one starts:
+
+1. It reads the object and tries the write of its status as a dry run. The real write comes last and needs `write-status`, so a token without this right is refused here, before anything is paused or destroyed. The command also refuses these Bindings:
+   - a Binding that did not run yet, because it has no stack to destroy
+   - a Binding whose phase is `Applying`: wait for the end of the run
+   - a Binding whose status names a stack outside the namespace of the object, unless it is a workbook Binding, the only kind that the operator lets write to other namespaces
+2. It lists the stacks, each as `<namespace>/<name>`, and the releases that they own. Then it asks you, unless you give `--yes`.
+3. It sets `spec.paused` and `spec.pause_reason`, so that the operator does not install the stack again. From here on the object stays paused, whatever fails. `gitops resume --object` ends the pause.
+4. It waits, up to 30 seconds, until the status says that the operator took the pause and that no run is under way, and reads the object again. If the operator does not answer, if a run started before the operator saw the pause, or if the stacks or their releases are not the ones from the list, nothing is destroyed. In each of these cases, run the command again.
+5. It destroys the stacks. It does not send a stack that owns no release any more to the servers.
+6. It writes the status of a destroyed binding and leaves the other fields of the status as they are. This status has `paused` and no `lastGoodCommit`, so the run after `resume` installs the stack again. If other writers get in the way, the command tries this write five times.
+
+If the write of step 6 fails, the error says that the stacks are destroyed, that the object is paused and that the status is not written. Run the command again. It uninstalls nothing more and writes the status. Without this status, a `resume` does not install the stacks again.
 
 ## Status
 
-The status is in the object, `norca object get gitops.norca.io/Binding shop -namespace apps`: the
-[status of a binding](gitops.md#status-retries-and-pause) (`phase`, `lastAppliedCommit`, `lastRun`,
-`consecutiveFailures`, `lastError`, the drift, the operation), the common fields of the operator SDK (`conditions`,
-`observedGeneration`) and the events of the Binding. `norca object list` shows four columns:
+The status is in the object. To see it, run `norca object get gitops.norca.io/Binding shop -namespace apps`. It has these parts:
+
+- the [status of a binding](gitops.md#status-retries-and-pause): `phase`, `lastAppliedCommit`, `lastRun`, `consecutiveFailures`, `lastError`, the drift and the operation
+- the common fields of the operator SDK: `conditions` and `observedGeneration`
+- the events of the Binding
+
+`norca object list` shows four columns:
 
 | Column | Meaning |
 | --- | --- |
 | `Phase` | `InSync`, `OutOfSync`, `Applying`, `Failed`, `Degraded`, `Paused` or `AwaitingApproval` |
-| `Commit` | The commit last applied |
-| `Last run` | When the last run was |
-| `Failures` | The failures in a row |
+| `Commit` | The commit that was applied last |
+| `Last run` | The time of the last run |
+| `Failures` | The number of failures in a row |
 
-`Ready` is true in `InSync`, `Progressing` while it applies or a failed run is retried, and `Degraded` when the
-operator stopped retrying: a spec it can't use (a repository on its node without `-allow-file-urls` too), a stack
-Binding without a token, or `max_failures` failed runs in a row. A secret that is missing or not allowed fails the
-run: the Binding is `Failed` until `max_failures` makes it `Degraded`. A workbook stack without a token is
-`Failed` at once, blocked and not retried. The message of the failure is the last error, free of secret values.
-A Binding whose deployments wait for an operator's [approval](gitops.md#status-retries-and-pause) is
-`AwaitingApproval`: not `Ready` (the reason `AwaitingApproval`, the message names the releases and deployments that
-wait), not `Progressing`, not `Degraded`. The status names them in `awaitingApproval`, and `rejectedCommit` the
-commit a rejection, or a deployment a newer version replaced, left `OutOfSync` (`rejectedReason` `Rejected` or
-`Superseded`).
+The object has these conditions:
+
+- `Ready` is true in the phase `InSync`.
+- `Progressing` is true while the Binding applies, or while a failed run is retried.
+- `Degraded` is true when the operator stopped retrying. The cause is one of these: a spec that it cannot use (also a repository on its node without `-allow-file-urls`), a stack Binding without a token, or `max_failures` failed runs in a row.
+
+If a secret is missing or not allowed, the run fails. The Binding is then `Failed` until `max_failures` makes it `Degraded`. If a stack of a workbook has no token, the Binding is `Failed` at once. The run is blocked and not retried. The message of the failure is the last error, without the values of secrets.
+
+If the deployments of a Binding wait until a person [approves](gitops.md#status-retries-and-pause) them, the Binding is `AwaitingApproval`. It is then not `Ready`, not `Progressing` and not `Degraded`. The reason is `AwaitingApproval`, and the message names the releases and deployments that wait. The status names them in `awaitingApproval`.
+
+If a person rejects a deployment, or if a newer version replaces it, the Binding is `OutOfSync` afterwards. `rejectedCommit` then names the commit, and `rejectedReason` is `Rejected` or `Superseded`.
 
 ## What differs from the watcher
 
-- **`@file` and `!env:` values are refused**: "not available in the operator; use !enc: or values_secret". The
-  operator has neither files nor an environment of the Binding to read. `!enc:` values need `key_secret`, the
-  master key is no file of the machine.
-- **Credentials are secrets** named in the Binding, with `allowed_urls`, not `auth_secret` text or `secret_key` in a
-  file. The webhook key of a Binding is `webhook.secret`.
-- **One operator, one region**: no `region` block, no `placement`, no proxy; the operator is where the cluster
-  is.
-- **Workbook Bindings only in `-workbook-namespace`.** A stack Binding goes into the namespace of its object.
-- **The status is in the object of the Binding**, not in the Variable `gitops/<binding>/status`. The marker of
-  the pending image updates of a Binding is the Variable `gitops/<namespace>.<name>/image-updates`, read and written
-  with the Binding's token (`tokens.default`), so that token needs `read` and `write` on it; the releases, jobs and
-  deployments of a stack are read with the stack's token.
-- **Pause, resume and sync are fields of the spec**, so they are also changed with `norca object apply` or a
-  GitOps workbook that holds the Binding objects.
-- **`policy.cancel_on_shutdown` has no effect with leader election** (`count` above 1, or `leader_election`): when
-  the gitops loop of the leader stops, its term is already over, and an instance that does not lead changes
-  nothing, so the operation of the servers runs on. One instance without leader election cancels it as the daemon
-  does.
-- **The operator never applies, heals or prunes its own job**, like
-  [the watcher](workbook-watch.md#the-watchers-own-job): a stack of a workbook Binding whose plan changes it is
-  held for a `workbook apply` by a person, and a drift of it is reported, never healed. The job is the one of the
-  task environment (`NORCA_JOB_ID`, `NORCA_NAMESPACE`); there is no `self` block.
+- The operator refuses `@file` and `!env:` values: "not available in the operator; use !enc: or values_secret". It has neither files nor an environment of the Binding to read. `!enc:` values need `key_secret`, because the master key is not a file of the machine.
+- The credentials are secrets that the Binding names, with `allowed_urls`. They are not `auth_secret` text or a `secret_key` in a file. The webhook key of a Binding is `webhook.secret`.
+- One operator serves one region. There is no `region` block, no `placement` and no proxy, because the operator is where the cluster is.
+- Workbook Bindings are allowed only in `-workbook-namespace`. A stack Binding goes into the namespace of its object.
+- The status is in the object of the Binding, and not in the Variable `gitops/<binding>/status`.
+- The marker of the pending image updates of a Binding is the Variable `gitops/<namespace>.<name>/image-updates`. The operator reads and writes it with the token of the Binding (`tokens.default`), so this token needs `read` and `write` on it. The operator reads the releases, jobs and deployments of a stack with the token of the stack.
+- Pause, resume and sync are fields of the spec. So you can also change them with `norca object apply`, or with a GitOps workbook that holds the Binding objects.
+- `policy.cancel_on_shutdown` has no effect with leader election (`count` above 1, or `leader_election`). When the GitOps loop of the leader stops, its term is already over. An instance that does not lead changes nothing, so the operation of the servers runs on. One instance without leader election cancels the operation as the daemon does.
+- The operator never applies, heals or prunes its own job, like [the watcher](workbook-watch.md#the-watchers-own-job). If the plan of a stack of a workbook Binding changes this job, the stack is held until a person runs `workbook apply`. A drift of the job is reported and never healed. The job is the one of the task environment (`NORCA_JOB_ID`, `NORCA_NAMESPACE`), and there is no `self` block.

@@ -1,14 +1,17 @@
 # Platform workbook: the watcher
 
-`norca-deployer workbook watch` keeps a platform on a workbook in Git. It is the GitOps daemon of
-[GitOps](gitops.md) with one [workbook binding](workbook.md#a-workbook-binding-of-the-gitops-daemon), configured in the
-`watch` block of the startup configuration of the workbook commands: each new commit is fetched into memory,
-verified, built into its stacks, planned whole and applied in order as the policy of the binding allows; the
-drift of the workbook's releases is checked and healed for the kinds the policy names. It runs in the foreground;
-how it is kept running is the operator's choice ([below](#keeping-it-running)).
+The watcher, `norca-deployer workbook watch`, keeps a platform on a workbook in Git. A workbook is a directory of files that describe the objects of the platform. The watcher is the GitOps daemon of [GitOps](gitops.md) with one [workbook binding](workbook.md#a-workbook-binding-of-the-gitops-daemon). Its configuration is the `watch` block of the startup configuration of the workbook commands.
 
-`gitops daemon --workbook-config FILE` runs workbook bindings next to stack bindings; `workbook watch` is the form for one
-workbook with its own API and its own protection against changing itself.
+For each new commit, the watcher does this:
+
+1. It fetches the commit into memory and checks its signature.
+2. It builds the stacks of the workbook.
+3. It plans all of the stacks.
+4. It applies the stacks in order, as the policy of the binding allows.
+
+The watcher also checks the drift of the releases of the workbook, that is, the resources that are missing or modified in the cluster. It heals the drift for the kinds that the policy names. It runs in the foreground, and you choose [how it is kept running](#keeping-it-running).
+
+`gitops daemon --workbook-config FILE` runs workbook bindings next to stack bindings. `workbook watch` is the form for one workbook. It has its own API and its own protection against a change of itself.
 
 ## The watch block
 
@@ -61,131 +64,118 @@ watch {
 }
 ```
 
-- **One `binding` block**, with the keys of a binding of `rigger.gitops` ([GitOps](gitops.md)); its `workbook {}`
-  block may be left out. It has no `namespace` and no `source`: a workbook is watched in a repository. Its region is
-  the binding's `region`, else `--region`, else the only `region` block; the endpoint and the tokens are those of
-  the region block, with its `scoped_token` blocks per stack ([tokens](workbook.md#the-startup-configuration)). A
-  `--region` other than the binding's `region` is refused: every region is its own cluster.
-- `!file:` paths and `tls_cert`/`tls_key` are relative to the startup configuration; `!enc:` values are
-  decrypted with the master key (`--secret-key-file`). The generated forms (`!generate:`, `!nkey-seed:`,
-  `!nkey-public:`) are refused in the binding's `values` and its secrets: they are kept in the state directory of a plan, which the
-  watch block has none of.
-- `values` and `limits` of the same file hold for the runs, as for `workbook apply`.
-- Without a `verify` block the watcher sends the stacks of a commit, to apply them or to plan what a push or the poll
-  brought, only to servers that evaluate stacks in a process of their own: it asks them before the first stack of a
-  run ([unsigned stacks](gitops.md#unsigned-stacks)), and the startup configuration warns of the rule. A
-  `workbook sync` of a `plan-only` binding is a run by hand and asks nothing.
-- `notification` blocks are those of the GitOps daemon.
+These rules hold for the block:
+
+- The `watch` block has one `binding` block, with the keys of a binding of `rigger.gitops` ([GitOps](gitops.md)). You can leave out its `workbook {}` block. It has no `namespace` and no `source`, because a workbook is watched in a repository.
+- The region of the binding is its `region`, or else `--region`, or else the only `region` block. The endpoint and the tokens are those of the region block, with its `scoped_token` blocks per stack ([tokens](workbook.md#the-startup-configuration)). The watcher refuses a `--region` that is not the `region` of the binding, because every region is its own cluster.
+- `!file:` paths, `tls_cert` and `tls_key` are relative to the startup configuration. `!enc:` values are decrypted with the master key (`--secret-key-file`).
+- The watcher refuses the generated forms (`!generate:`, `!nkey-seed:`, `!nkey-public:`) in the `values` of the binding and in its secrets. These forms are kept in the state directory of a plan, and the watch block has no such directory.
+- The `values` and `limits` of the same file hold for the runs, as they do for `workbook apply`.
+- If there is no `verify` block, the watcher sends the stacks of a commit only to servers that evaluate stacks in a process of their own ([unsigned stacks](gitops.md#unsigned-stacks)). This holds for an apply, and for the plan of what a push or the poll brought. The watcher asks the servers before the first stack of a run, and the startup configuration gives a warning about this rule. A `workbook sync` of a `plan-only` binding is a run by hand and asks nothing.
+- The `notification` blocks are those of the GitOps daemon.
 
 ## Running it
+
+Let the first run of a new watcher only plan, with a token that can only read (release `read`, and read on what the plans compare). For this run, give `--mode plan-only`, which wins over the policy:
 
 ```sh
 norca-deployer workbook watch --config norca-workbook.hcl --mode plan-only
 ```
 
-`--mode plan-only` wins over the policy: the first run of a new watcher should only plan, with a token that can
-only read (release `read` and read on what the plans compare). `--no-poll` runs on webhooks only. The sources of
-the stacks are fetched with the credentials of the binding and `RIGGER_GIT_*`, `RIGGER_OCI_*` only;
-`--use-login-credentials` adds those of `rigger login` and the ssh agent, with the risk that a run a webhook starts
-may then read every repository the person who runs the watcher may read. A source that is a `file://` URL, a
-local path or `dir://` is refused unless `--allow-local-sources` lets everyone who can push read that machine's
-repositories. The watcher
-stops on `SIGINT`/`SIGTERM` (Ctrl+C), letting a running operation of the servers go on unless the policy says
-`cancel_on_shutdown`.
+With `--no-poll`, the watcher runs on webhooks only.
 
-What it does, all from the GitOps daemon: polls the head of the branch and takes pushes; runs one run at a time
-and merges the pushes of a run into the next; retries transient failures from 1 to 30 minutes and does not retry a
-rejected or invalid commit; after `max_failures` failed runs is `Degraded` until a new commit, `workbook resume` or
-`workbook sync`; checks drift every `drift_interval`; keeps its status in the cluster (the Variable
-`gitops/<binding>/status` of the namespace `default`), so a restarted watcher does not apply an unchanged commit
-again.
+The watcher fetches the sources of the stacks only with the credentials of the binding, `RIGGER_GIT_*` and `RIGGER_OCI_*`. The flag `--use-login-credentials` adds the credentials of `rigger login` and of the ssh agent. The risk is that a run that a webhook starts can then read every repository that the person who runs the watcher may read.
 
-**Stopping the applies.** Three ways, all keep the watcher watching and reporting: `workbook pause` (through the API,
-or the status in the cluster); a **change window** (`policy.window`): outside it a run only plans, and a run when it
-opens applies, also after a restart; and a **`freeze` file** at the root of the workbook, committed during an incident:
-while the head has it, every run only plans, `workbook sync` included, and no drift is healed; its first line is the
-reason ([GitOps](gitops.md#status-retries-and-pause) has the details). A person's `workbook apply` stops for none of
-them; it warns about a `freeze` file.
+The watcher refuses a source that is a `file://` URL, a local path or `dir://`, unless you give `--allow-local-sources`. With this flag, everyone who can push can read the repositories of the machine on which the watcher runs.
 
-**Reloading the configuration.** `SIGHUP` (Linux, macOS) reads the startup configuration again without a restart:
-the binding and its policy (mode, window, `auto_apply`, `heal`, prune, `max_failures`, verify keys, webhook
-secret), the notifications, the tokens of the region (a rotated token file), and the `values` and `limits` blocks
-and `self`. A run under way ends with what it started with. A configuration that can't be read, or whose binding
-has another name, changes nothing and is logged (`FAILED`, trigger `reload`); a good one is logged as `RELOAD`,
-naming the keys that changed but only a restart applies: `listen`, `api_token_env`, `tls_cert`, `tls_key`,
-`debounce`, `log_buffer_size`, `poll_interval`, `drift_interval`, and the `git` and `proxy` blocks.
+The watcher stops on `SIGINT` or `SIGTERM` (Ctrl+C). A running operation of the servers goes on, unless the policy says `cancel_on_shutdown`.
+
+The watcher does the following, and all of it comes from the GitOps daemon:
+
+- It polls the head of the branch and takes pushes.
+- It runs one run at a time, and merges the pushes that arrive during a run into the next run.
+- It retries transient failures, with waits from 1 to 30 minutes. It does not retry a rejected or invalid commit.
+- After `max_failures` failed runs it is `Degraded`, until a new commit, `workbook resume` or `workbook sync`.
+- It checks the drift every `drift_interval`.
+- It keeps its status in the cluster, in the Variable `gitops/<binding>/status` of the namespace `default`. So a restarted watcher does not apply an unchanged commit again.
+
+### Stop the applies
+
+You can stop the applies in three ways. In each of them, the watcher keeps watching and reporting:
+
+- `workbook pause` stops the applies through the API, or through the status in the cluster.
+- With a change window (`policy.window`), a run outside the window only plans. When the window opens, a run applies, also after a restart.
+- A `freeze` file at the root of the workbook, committed during an incident, stops the applies while the head has it. Every run then only plans, also a run of `workbook sync`, and no drift is healed. The first line of the file is the reason.
+
+[GitOps](gitops.md#status-retries-and-pause) has the details. None of the three stops a `workbook apply` that a person runs, but this command warns about a `freeze` file.
+
+### Reload the configuration
+
+On `SIGHUP` (Linux, macOS), the watcher reads the startup configuration again without a restart. It takes these parts from it:
+
+- the binding and its policy: mode, window, `auto_apply`, `heal`, prune, `max_failures`, the keys of `verify` and the secret of the webhook
+- the notifications
+- the tokens of the region, for example from a rotated token file
+- the `values` and `limits` blocks, and `self`
+
+A run that is under way ends with what it started with.
+
+If the watcher cannot read the configuration, or if the binding in it has another name, nothing changes, and the log has an entry `FAILED` with the trigger `reload`. If the configuration is good, the log has an entry `RELOAD`. This entry names the keys that changed but that only a restart applies: `listen`, `api_token_env`, `tls_cert`, `tls_key`, `debounce`, `log_buffer_size`, `poll_interval`, `drift_interval`, and the `git` and `proxy` blocks.
 
 ## The watcher's own job
 
-A watcher that runs as a Norca job may find its own job in the workbook. It **never applies, heals or prunes its own
-job**: a stack whose plan changes it (an update, a delete, an install of a release that holds it, or a release of
-its namespace that is removed) is **held** for a `workbook apply` by a person, and the stacks after it are held too.
-A drift of the job is reported, never healed. Otherwise a bad commit could stop the only thing able to repair it.
+A watcher that runs as a Norca job may find its own job in the workbook. The watcher never applies, heals or prunes this job. Otherwise a bad commit could stop the only thing that can repair it.
 
-The job is the `self` block, else the job of the task environment (`NORCA_JOB_ID`, `NORCA_NAMESPACE`) when the
-watcher runs as a Norca job.
+If the plan of a stack changes the job, the watcher holds the stack until a person runs `workbook apply`, and it holds the stacks after it too. The change can be an update, a delete, an install of a release that holds the job, or a release of the namespace of the job that is removed. The watcher reports a drift of the job and never heals it.
+
+The `self` block names the job. If there is no `self` block and the watcher runs as a Norca job, the job is the one of the task environment (`NORCA_JOB_ID`, `NORCA_NAMESPACE`).
 
 ## The API
 
 | Endpoint | What it does |
 | --- | --- |
-| `POST /v1/workbook/webhook` | a push (the HMAC providers of the GitOps daemon); `/v1/gitops/webhook` works too |
-| `GET /healthz` | liveness, for a service check or a systemd watchdog; no token |
-| `GET /v1/workbook/status` | `idle`, `running`, `paused`, `degraded`, `frozen` (the commit has a `freeze` file), `waiting` (for the change window) or `awaiting-approval` (the deployments of the last apply wait for an operator's [approval](gitops.md#status-retries-and-pause)), the binding status: commits, the outcome of each stack, held stacks and why, the releases that wait for approval, drift |
-| `GET /v1/workbook/runs?tail=N` | the outcomes of the last runs |
-| `GET /v1/workbook/logs?tail=N` | the log of the last runs |
-| `GET /v1/workbook/drift` | the drifted releases of the last drift check |
-| `GET /v1/workbook/graph?format=text\|dot\|mermaid\|json` | the order of the stacks and the dependencies of their releases in the workbook of the last run (its commit in the header `X-Norca-Workbook-Commit`), as `workbook graph` shows them |
-| `POST /v1/workbook/sync` | a run now, as a push would (also of a `Degraded` watcher, not of a paused one) |
-| `POST /v1/workbook/pause?reason=…`, `POST /v1/workbook/resume` | stop and start the applies; the watcher keeps watching and reporting |
-| `GET /metrics` | the Prometheus metrics of the GitOps daemon |
+| `POST /v1/workbook/webhook` | Takes a push, with the HMAC providers of the GitOps daemon. `/v1/gitops/webhook` works too |
+| `GET /healthz` | Says that the watcher is alive, for a service check or a systemd watchdog. It needs no token |
+| `GET /v1/workbook/status` | Gives the state and the status of the binding. The state is `idle`, `running`, `paused`, `degraded`, `frozen` (the commit has a `freeze` file), `waiting` (for the change window) or `awaiting-approval` (the deployments of the last apply wait until a person [approves](gitops.md#status-retries-and-pause) them). The status has the commits, the outcome of each stack, the held stacks and why, the releases that wait for approval, and the drift |
+| `GET /v1/workbook/runs?tail=N` | Gives the outcomes of the last runs |
+| `GET /v1/workbook/logs?tail=N` | Gives the log of the last runs |
+| `GET /v1/workbook/drift` | Gives the drifted releases of the last drift check |
+| `GET /v1/workbook/graph?format=text\|dot\|mermaid\|json` | Gives the order of the stacks and the dependencies of their releases, as `workbook graph` shows them. They are from the workbook of the last run, and the header `X-Norca-Workbook-Commit` has its commit |
+| `POST /v1/workbook/sync` | Starts a run now, as a push does. It also runs a `Degraded` watcher, but not a paused one |
+| `POST /v1/workbook/pause?reason=…`, `POST /v1/workbook/resume` | Stop and start the applies. The watcher keeps watching and reporting |
+| `GET /metrics` | Gives the Prometheus metrics of the GitOps daemon |
 
-All but the webhook and `/healthz` need the token of `api_token_env` (`Authorization: Bearer …`); without a
-token they answer on the loopback interface only.
+All endpoints except the webhook and `/healthz` need the token of `api_token_env` (`Authorization: Bearer …`). Without a token, they answer on the loopback interface only.
 
-The commands that talk to it:
+These commands talk to the watcher:
 
 | Command | What it does |
 | --- | --- |
-| `workbook status --addr :9096` | the state of the running watcher (`--format json`: the answer of `/v1/workbook/status`) |
-| `workbook sync [--addr :9096]` | a run now |
-| `workbook pause [--addr A] [--reason R]`, `workbook resume [--addr A]` | through the running watcher; without `--addr`, in the binding status in the cluster (`--config` names the startup configuration), for a watcher that is down |
+| `workbook status --addr :9096` | Shows the state of the running watcher. With `--format json`, it prints the answer of `/v1/workbook/status` |
+| `workbook sync [--addr :9096]` | Starts a run now |
+| `workbook pause [--addr A] [--reason R]`, `workbook resume [--addr A]` | Go through the running watcher. Without `--addr`, they change the status of the binding in the cluster, for a watcher that is down (`--config` names the startup configuration) |
 
 ## Keeping it running
 
-`workbook watch` is a foreground process; keeping it running is the operator's part, with the tool of the place it
-runs in: a systemd unit, a Windows service wrapper, a container, or a Norca job (below). What the watcher gives
-such a supervisor:
+`workbook watch` is a foreground process. To keep it running, use the tool of the place in which it runs: a systemd unit, a Windows service wrapper, a container, or a Norca job, which the next section describes. For such a tool, the watcher has these properties:
 
-- it stops gracefully on `SIGINT` and `SIGTERM` (a running operation of the servers goes on unless the policy
-  says `cancel_on_shutdown`) and exits non-zero when it fails to start;
-- `GET /healthz` answers without a token, for a health check or a watchdog;
-- it keeps no state on disk: the binding status is in the cluster, so a restarted or moved watcher goes on from it
-  without applying an unchanged commit again; `placement.json` (the remembered probes, [placement](workbook.md#placement-and-proxies))
-  is a cache in the user's cache directory;
-- it needs the master key (`--secret-key-file`) only when the startup configuration holds `!enc:` values.
+- It stops cleanly on `SIGINT` and `SIGTERM`. A running operation of the servers goes on, unless the policy says `cancel_on_shutdown`. If the watcher fails to start, it exits with a code that is not zero.
+- `GET /healthz` answers without a token, for a health check or a watchdog.
+- It keeps no state on disk. The status of the binding is in the cluster, so a watcher that was restarted or moved goes on from it and does not apply an unchanged commit again. `placement.json` holds the remembered probes ([placement](workbook.md#placement-and-proxies)), and is only a cache in the cache directory of the user.
+- It needs the master key (`--secret-key-file`) only for a startup configuration that holds `!enc:` values.
 
-A watcher outside the cluster it manages is the **break-glass path**: it still runs when Norca is down. A workbook
-that is kept from inside the cluster, with a high availability of its own, is a workbook Binding of
-[the GitOps operator](gitops-operator.md).
+A watcher outside the cluster that it manages is the way to repair the cluster in an emergency. Even if Norca is down, this watcher still runs. If you want to keep a workbook from inside the cluster, with high availability, use a workbook Binding of [the GitOps operator](gitops-operator.md).
 
 ## As a Norca job
 
-The watcher as a service job of the cluster it manages: scheduled, restarted and updated by Norca, visible in its
-service catalog with the health check. [`examples/workbook/watch`](../examples/workbook/watch) has the job, the startup
-configuration and the ACL policy:
+The watcher can run as a service job of the cluster that it manages. Norca then schedules, restarts and updates it, and shows it in its service catalog with the health check. [`examples/workbook/watch`](../examples/workbook/watch) has the job, the startup configuration and the ACL policy. The following holds for such a job:
 
-- **Workload identity**: `identity { env = true }` gives the task its token (`NORCA_TOKEN`); the ACL policy is bound
-  to the job with `job_acl`, so no long-lived management token exists. Give it what the kinds of `auto_apply`
-  need in the namespaces it writes: object `write` on `rigger.norca.io/*` and the rights of the resources
-  ([tokens](workbook.md#tokens-on-the-servers)); a `plan-only` watcher needs only read.
-- **Secrets** (the startup configuration, the Git token, the webhook secret, the token of the API) come from a
-  Variable of the job through templates, never from the job file.
-- **One instance.** Two would both apply; high availability with a leader is a later operator form.
-- **Failure domain.** A watcher in Norca cannot repair Norca. Keep a watcher outside the cluster as the
-  break-glass path. Both may run at once only if one of them is `plan-only`.
+- `identity { env = true }` gives the task its token (`NORCA_TOKEN`), which is the workload identity of the job. The ACL policy is bound to the job with `job_acl`, so there is no long-lived management token.
+- In the namespaces to which the watcher writes, give the policy what the kinds of `auto_apply` need: object `write` on `rigger.norca.io/*`, and the rights of the resources ([tokens](workbook.md#tokens-on-the-servers)). A `plan-only` watcher needs only read.
+- The secrets are the startup configuration, the Git token, the secret of the webhook and the token of the API. They come from a Variable of the job through templates, and never from the job file.
+- Run only one instance, because two instances both apply. High availability with a leader is a later form of the watcher, as an operator.
+- A watcher in Norca cannot repair Norca, so keep a watcher outside the cluster for an emergency. If both run at the same time, one of them must be `plan-only`.
 
 ## Not yet
 
-high availability (the operator form), and the chaos tests
-in the lab.
+High availability (the form as an operator) and the chaos tests in the lab do not exist yet.
