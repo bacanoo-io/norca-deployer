@@ -680,7 +680,7 @@ not see either.
 Each check is an entry of the log with the phase `NODES`, for example:
 
 ```text
-4 nodes compared with the plan, for the first time since the start: 1 differs, 1 not reached. Differs: norca-worker-01 (update /etc/norca.d/norca.hcl; the agent restarts: the configuration changes). Not reached: norca-worker-03 (connection error: failed to dial SSH target (10.8.0.22:22): dial tcp 10.8.0.22:22: i/o timeout)
+4 nodes compared with the plan, 3 of them for the first time since the start: 1 differs, 1 not reached. Differs: norca-worker-01 (update /etc/norca.d/norca.hcl; the agent restarts: the configuration changes). Not reached: norca-worker-03 (connection error: failed to dial SSH target (10.8.0.22:22): dial tcp 10.8.0.22:22: i/o timeout)
 ```
 
 A check that failed has the phase `FAILED`. The [metrics](#metrics) have the numbers of the last check that
@@ -696,10 +696,13 @@ restart counts as a difference only when the next check finds it too. It then co
 takes longer than the time between two checks, or if two `apply` runs meet two checks in a row. Choose an interval
 that is longer than an `apply` usually takes.
 
-Other changes of an `apply` that runs during a check can cause an event at once, and the next check corrects it. A
-file that the plan only names, for example the file with the Consul token or the `config_file` of `docker`, is read
-once at the start of a check, so if it changes and is applied during the check, the nodes that are read later can
-count as different until the next check.
+Other changes of an `apply` that runs during a check can cause an event at once, and the next check corrects it.
+
+Some files are only named in the plan, for example the file with the Consul token or the `config_file` of `docker`.
+A check reads them once, at its start. If one of them changes during the check, the daemon does not use the result,
+and one more check begins at once. If a file changes during that one too, an entry of the log names the file, and
+the next check begins after the usual interval. This is no failure. It sends no event and leaves the metrics as they
+are. The daemon does not notice a change of a program, a module or a script during a check.
 
 The daemon keeps these results in memory only. After a restart it sends an event again for a node that still
 differs. It does not send one when the difference went away in the meantime, so close such an alert by hand.

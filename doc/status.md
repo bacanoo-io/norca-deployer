@@ -80,12 +80,14 @@ A node that an earlier `apply` installed and that is no longer in the plan is a 
 
 The line `leader` names the server that leads the cluster. The line `peers` compares the number of servers in the cluster with the plan. The line `autopilot` gives the opinion of the servers about their own health. Then one line for each server says whether it is the leader, whether it votes, and whether it is sealed. A sealed server cannot decrypt its secrets until somebody unseals it (see [operator seal-status](https://bacanoo-io.github.io/norca-doc/docs/commands/operator/seal-status/)).
 
-- `error`: there is no leader, no server answers, or one server does not run, does not answer, sees no leader, is sealed, or is unknown to the others.
+- `error`: there is no leader, no server answers, or one server does not run, does not answer, answers with an error of its own (HTTP status 500 or more), sees no leader, is sealed, or is unknown to the others.
 - `warn`: the servers do not agree who the leader is, their number or one of them is not as the plan says, or a server is not healthy.
 
 ### Clients and other nodes
 
 `Clients` has the clients of the plan with their state in the cluster. A client that is down, or that the servers do not know, is an `error`. A client that takes no new work, because it is draining or not eligible, is a `warn`.
+
+`status` finds a client by its `hostname` in the plan. If the plan has no `hostname` for it, the address in the plan counts. If the plan has no IP address for it either, for example because `host` is a DNS name, the name that the machine gives itself counts.
 
 `Other nodes` has the clients that the plan does not have: the machines of the [node scaling operator](node-scaling-machines.md) and the machines that joined in another way. Here a machine that is down is only a `warn`, because nobody promised that it stays. A machine of the node scaling operator that starts or drains is `ok`.
 
@@ -118,7 +120,7 @@ If the plan has a `backup` block, this section shows the last backup and how the
 2. the token in the environment variable `NORCA_TOKEN`,
 3. the management token that `apply` stored in `.norca-deployer/`.
 
-The file can hold the token as it is, or a value that `norca-deployer secret encrypt` made with the master key. For the moment of a request, the token is in a private file on the server that `status` asks.
+The file can hold the token as it is, or a value that `norca-deployer secret encrypt` made with the master key. For the moment of a request, the token is in a private file on the server that `status` asks. If the connection breaks at that moment, the file can stay there. After an hour, the next request through the same server removes such a file.
 
 A monitoring system does not need the management token. A token with this ACL policy is enough:
 
@@ -214,9 +216,9 @@ For example, this is the line of a certificate that ends soon:
 
 ## How long it takes
 
-`status` waits at most 10 seconds for the login to a node and 10 seconds for each answer, and it asks 20 nodes at a time. When an answer does not come, `status` does not ask that node again. If the node was a server, `status` asks another one.
+`status` waits at most 10 seconds for the login to a node and 10 seconds for each answer, and it asks 20 nodes at a time. When an answer does not come, `status` does not ask that node again. If the node was a server, `status` asks another one. If a server answers with an error of its own, `status` also asks another one, and the line of the first server gives the error.
 
-The whole run has no time limit. A node that does not answer costs 10 seconds, so 100 of them take about 50 seconds. A node that is slow but answers each question can take longer. Give a check that runs by itself a limit of its own, as in the next example.
+The whole run has no time limit. At the end, `status` waits at most 8 seconds for connections that hang. A node that does not answer costs 10 seconds, so 100 of them take about 50 seconds. A node that is slow but answers each question can take longer. Give a check that runs by itself a limit of its own, as in the next example.
 
 ## A check for a monitoring system
 
