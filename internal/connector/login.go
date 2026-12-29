@@ -79,6 +79,24 @@ func (c *LoginCheck) Login(l Login) (warnings []string, err error) {
 		return nil, err
 	}
 
+	// The files come before the agent, and among the faults those that stay: an agent that is
+	// away does not hide them.
+	var cert *ssh.Certificate
+
+	if l.CertificatePath != "" {
+		if cert, err = login.certificate(); err != nil {
+			return nil, err
+		}
+
+		if err := login.certificateKey(cert); err != nil {
+			return nil, err
+		}
+
+		if err := certificateFault(cert, c.now); err != nil {
+			return nil, login.aboutCertificate(err)
+		}
+	}
+
 	var inAgent []*agentKey
 
 	if l.Agent {
@@ -100,17 +118,12 @@ func (c *LoginCheck) Login(l Login) (warnings []string, err error) {
 		}
 	}
 
-	if l.CertificatePath == "" {
+	if cert == nil {
 		return nil, nil
 	}
 
-	cert, _, err := login.certificate(inAgent)
-	if err != nil {
+	if _, err := login.certificateOffer(cert, inAgent); err != nil {
 		return nil, err
-	}
-
-	if err := certificateFault(cert, c.now); err != nil {
-		return nil, login.aboutCertificate(err)
 	}
 
 	for _, w := range certificateWarnings(cert, l, c.now) {
@@ -349,7 +362,13 @@ func (a *attempt) signers() ([]ssh.Signer, error) {
 	}
 
 	if a.CertificatePath != "" {
-		cert, signer, err := a.certificate(inAgent)
+		cert, err := a.certificate()
+
+		var signer offer
+		if err == nil {
+			signer, err = a.certificateOffer(cert, inAgent)
+		}
+
 		if err != nil {
 			faults = append(faults, err)
 		} else {

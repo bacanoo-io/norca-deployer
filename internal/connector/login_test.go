@@ -846,7 +846,7 @@ func TestLoginCheck_PassingError(t *testing.T) {
 	keys := newKeys(t, 2)
 	key, public := keys[0], sshtest.PublicKeyOf(t, keys[0])
 	ca, ended := sshtest.NewKey(t), time.Now().Add(-time.Minute)
-	publicFile := testFile(t, sshtest.PublicKeyFile(public))
+	publicFile, otherFile := testFile(t, sshtest.PublicKeyFile(public)), testFile(t, sshtest.PublicKeyFile(sshtest.PublicKeyOf(t, keys[1])))
 	cert := testFile(t, sshtest.PublicKeyFile(sshtest.NewCertificate(t, ca, public, "deploy")))
 	old := testFile(t, sshtest.PublicKeyFile(sshtest.NewCertificate(t, ca, public, "deploy", sshtest.ValidFor(ended.Add(-time.Hour), ended))))
 	host := testFile(t, sshtest.PublicKeyFile(sshtest.NewCertificate(t, ca, public, "deploy", func(c *ssh.Certificate) { c.CertType = ssh.HostCert })))
@@ -871,6 +871,15 @@ func TestLoginCheck_PassingError(t *testing.T) {
 		{"no key file", keys, Login{Agent: true, KeyPath: none}, false},
 		{"a public key without the agent", nil, Login{KeyPath: publicFile}, false},
 		{"nothing", nil, Login{}, false},
+
+		// An agent that is away does not hide what stays when it comes back.
+		{"no agent, and no file of the certificate", nil, Login{Agent: true, CertificatePath: none}, false},
+		{"no agent, and no certificate in the file", nil, Login{Agent: true, CertificatePath: publicFile}, false},
+		{"no agent, and a host certificate", nil, Login{Agent: true, CertificatePath: host}, false},
+		{"no agent, and a certificate of another key than the selected one", nil, Login{Agent: true, KeyPath: otherFile, CertificatePath: cert}, false},
+		{"the selected key, and a certificate of another one", keys, Login{Agent: true, KeyPath: otherFile, CertificatePath: cert}, false},
+		{"a certificate that ended, of another key", nil, Login{KeyData: []byte(keys[1]), CertificatePath: old}, false},
+		{"no agent, and a certificate that ended", nil, Login{Agent: true, CertificatePath: old}, true},
 	} {
 		t.Setenv("SSH_AUTH_SOCK", none)
 		if tt.agent != nil {

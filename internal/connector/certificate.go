@@ -21,45 +21,55 @@ const certificateWarning = 10 * time.Minute
 // portForwarding is the extension that allows a login to forward connections.
 const portForwarding = "permit-port-forwarding"
 
-// certificate reads the user certificate, and finds its key: the private key, or a key of the
-// agent.
-func (c *credentials) certificate(inAgent []*agentKey) (*ssh.Certificate, offer, error) {
+// certificate reads the user certificate.
+func (c *credentials) certificate() (*ssh.Certificate, error) {
 	cert, err := readCertificate(c.CertificatePath)
 	if err != nil {
-		return nil, offer{}, c.aboutCertificate(err)
+		return nil, c.aboutCertificate(err)
+	}
+
+	return cert, nil
+}
+
+// certificateKey says that the login cannot get the key of a certificate, whatever the agent
+// has: it uses no agent, or selects another key of it.
+func (c *credentials) certificateKey(cert *ssh.Certificate) error {
+	if c.key != nil && sameKey(c.key.PublicKey(), cert.Key) || c.Agent && (c.selected == nil || sameKey(c.selected, cert.Key)) {
+		return nil
+	}
+
+	return c.noCertificateKey(cert)
+}
+
+func (c *credentials) noCertificateKey(cert *ssh.Certificate) error {
+	return c.aboutCertificate(fmt.Errorf("it belongs to the key %s, which this login does not have", ssh.FingerprintSHA256(cert.Key)))
+}
+
+// certificateOffer finds the key of a certificate: the private key, or a key of the agent.
+func (c *credentials) certificateOffer(cert *ssh.Certificate, inAgent []*agentKey) (offer, error) {
+	if err := c.certificateKey(cert); err != nil {
+		return offer{}, err
 	}
 
 	var byAgent *agentSigner
 
 	key := c.key
 	if key == nil || !sameKey(key.PublicKey(), cert.Key) {
-		key = nil
-
-		for _, k := range inAgent {
-			if sameKey(k.key, cert.Key) {
-				byAgent = &agentSigner{line: k.line, key: k.key}
-				key = byAgent
-
-				break
-			}
-		}
-	}
-
-	if key == nil {
-		err := fmt.Errorf("it belongs to the key %s, which this login does not have", ssh.FingerprintSHA256(cert.Key))
-		if c.Agent {
-			err = &PassingError{err} // the agent can get the key
+		i := slices.IndexFunc(inAgent, func(k *agentKey) bool { return sameKey(k.key, cert.Key) })
+		if i < 0 {
+			return offer{}, &PassingError{c.noCertificateKey(cert)} // the agent can get the key
 		}
 
-		return nil, offer{}, c.aboutCertificate(err)
+		byAgent = &agentSigner{line: inAgent[i].line, key: inAgent[i].key}
+		key = byAgent
 	}
 
 	signer, err := ssh.NewCertSigner(cert, key)
 	if err != nil {
-		return nil, offer{}, c.aboutCertificate(err)
+		return offer{}, c.aboutCertificate(err)
 	}
 
-	return cert, offer{signer, byAgent}, nil
+	return offer{signer, byAgent}, nil
 }
 
 func (c *credentials) aboutCertificate(err error) error {

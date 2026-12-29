@@ -768,6 +768,7 @@ func TestNodeChecker_ReadyAgentAndCertificate(t *testing.T) {
 
 		{"no certificate", nil, [2]config.ConnectionConfig{{SSHUser: "root", SSHKeyPath: "key", SSHCertificatePath: "none"}, password}, nil, "node c1: ssh_certificate_path (", nil},
 		{"a public key without the agent", nil, [2]config.ConnectionConfig{{SSHUser: "root", SSHKeyPath: "key.pub"}, password}, nil, "is a public key", nil},
+		{"no certificate, and no agent", nil, [2]config.ConnectionConfig{{SSHUser: "root", SSHAgent: true, SSHCertificatePath: "none"}, password}, nil, "node c1: ssh_certificate_path (", nil},
 		{"no key file, after an ended certificate", nil, [2]config.ConnectionConfig{endedLogin, {SSHUser: "root", SSHKeyPath: "none"}}, nil, "node c2: failed to read private key file (", nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
