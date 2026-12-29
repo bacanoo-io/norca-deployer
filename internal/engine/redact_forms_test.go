@@ -188,3 +188,51 @@ func TestPlanChange_LoginOfTheSecondURL(t *testing.T) {
 		t.Errorf("got %+v", got)
 	}
 }
+
+// sameTexts compares what a redactor without a known secret leaves of texts.
+func sameTexts(t *testing.T, texts map[string]string) {
+	t.Helper()
+	out := newRedactor(nil)
+	for text, want := range texts {
+		if got := out.text(text); got != want {
+			t.Errorf("%q\n got %q\nwant %q", text, got, want)
+		}
+	}
+}
+
+// After the name of a secret and a colon an error goes on with the name of its file, a
+// status, a count or a function of the system. The reader needs them.
+func TestRedactor_NoValueAfterAColon(t *testing.T) {
+	const no = notShown
+	same := []string{
+		"secret: /etc/norca/tls/server-key.pem: permission denied",
+		"the management token: .norca-deployer/token: is a directory",
+		"docker credentials: /root/.docker/config.json: no such file",
+		`gossip secret: C:\Program Files\norca\key.pem: Access is denied.`,
+		"token: ../ca/key.pem is empty",
+		"the token: /etc/norca/token",
+		"ACL token: 403 Permission denied",
+		"secrets: 3 to write",
+		"token: 404",
+		"item api_token: GetFileAttributesEx C:\\gone: The system cannot find the file specified.",
+	}
+	texts := map[string]string{
+		// These are values.
+		"password: /aB3dEf9hXk2":          "password: " + no,
+		"password: /aB3dEf9h/Xk2+a":       "password: " + no,
+		"password: aB3d/Ef9h":             "password: " + no,
+		"password: 4711":                  "password: " + no,
+		"password: 471x":                  "password: " + no,
+		"password: HunterTwoXyz":          "password: " + no,
+		"password: /etc/x1=a and so on":   "password: " + no + " and so on",
+		"DB_PASSWORD=/etc/norca/key: bad": "DB_PASSWORD=" + no + " bad",
+		`"password": "/etc/norca/key", 1`: `"password": ` + no + ", 1",
+		"--password 471 b":                "--password " + no + " b",
+		"Authorization: Bearer 471":       "Authorization: " + no,
+		"token: 403: password: hunter2 b": "token: 403: password: " + no + " b",
+	}
+	for _, text := range same {
+		texts[text] = text
+	}
+	sameTexts(t, texts)
+}

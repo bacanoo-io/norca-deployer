@@ -31,8 +31,12 @@ var (
 		maskedName + `:[ \t]*|(?:^|\s)--?[\w-]*` + maskedName + `[ \t]+|\b(?:bearer|basic)[ \t]+)`)
 	valueRe = regexp.MustCompile(`^(?:"(?:[^"\\]|\\.)*"|'[^']*'|(?:` + notShown + `|[^\s"',;)])+)`)
 	// sentenceRe is how a sentence goes on: "token: open /a: no such file",
-	// "a bearer token is missing".
-	sentenceRe = regexp.MustCompile(`^(?:[A-Z]?[a-z]+|HTTP|EOF):?[ \t]+[^\s]`)
+	// "a bearer token is missing", "token: CreateFile a: Access is denied".
+	sentenceRe = regexp.MustCompile(`^(?:[A-Z]?[a-z]+|(?:[A-Z][a-z]+){2,}|HTTP|EOF):?[ \t]+[^\s]`)
+	// noValueRe is what an error has after "NAME:" that is no secret: the path of a
+	// file, a status or a count. A password can begin with a slash too, so a path has
+	// two parts, and small letters or a colon after it.
+	noValueRe = regexp.MustCompile(`^(?:[0-9]{1,3}:?|[A-Za-z]:\\[\w.\\-]*:?|(?:\.\.?|\.[\w-]+)/[\w./-]+:?|(?:/[\w.-]+){2,}:|(?:/[a-z0-9_.-]+){2,})$`)
 	// pathFlagRe is a flag that names a file.
 	pathFlagRe = regexp.MustCompile(`(?i)-(?:file|path|dir)\s*$`)
 	flagRe     = regexp.MustCompile(`^\s*-`)
@@ -53,7 +57,8 @@ func hideNamedValues(s string) string {
 		if m[2] < 0 { // no "="
 			name := s[m[4]:m[5]]
 			isFlag := flagRe.MatchString(name)
-			if sentenceRe.MatchString(rest) || isFlag && (strings.HasPrefix(value, "-") || pathFlagRe.MatchString(name)) {
+			afterColon := strings.HasSuffix(strings.TrimRight(name, " \t"), ":")
+			if sentenceRe.MatchString(rest) || afterColon && noValueRe.MatchString(value) || isFlag && (strings.HasPrefix(value, "-") || pathFlagRe.MatchString(name)) {
 				value = ""
 			}
 		}
