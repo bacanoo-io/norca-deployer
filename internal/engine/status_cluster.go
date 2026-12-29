@@ -99,6 +99,12 @@ type clientStub struct {
 	ModifyIndex                                      uint64
 }
 
+// entryKey is what the entries with one name are counted by.
+type entryKey struct {
+	name string
+	down bool
+}
+
 type backupRecord struct {
 	ID, Status, StatusDescription string
 	StartedAt, CompletedAt        time.Time
@@ -140,6 +146,8 @@ type clusterState struct {
 	clients   []clientStub
 	// clientsByName are those of clients, the one that lives when a name has more.
 	clientsByName map[string]*clientStub
+	// entries is how many entries of the node list a name has.
+	entries map[entryKey]int
 	// clientsByAddress has the clients of clientsByName.
 	clientsByAddress map[netip.Addr]*clientStub
 	clientsErr       error
@@ -365,9 +373,10 @@ func (s *statusRun) askClients() {
 	if c.clients, c.clientsErr = s.clientList(""); c.clientsErr != nil {
 		return
 	}
-	c.clientsByName = map[string]*clientStub{}
+	c.clientsByName, c.entries = map[string]*clientStub{}, map[entryKey]int{}
 	for i := range c.clients {
 		n := &c.clients[i]
+		c.entries[entryKey{n.Name, n.Status == "down"}]++
 		if old := c.clientsByName[n.Name]; old == nil || newer(n, old) {
 			c.clientsByName[n.Name] = n
 		}
@@ -831,6 +840,7 @@ func (s *statusRun) clientLines() []StatusLine {
 		switch {
 		case stub != nil:
 			sayClient(&d, stub, "")
+			s.sayEntries(&d, stub)
 		case s.neverInstalled(n) && n.asked:
 			d.say(LevelUnknown, "no apply has installed Norca here")
 		case !s.canBeFound(n):
@@ -872,6 +882,28 @@ func sayClient(d *lineDraft, n *clientStub, prefix string) {
 	d.say(level, "%s%s, %s", prefix, n.Status, eligibility)
 }
 
+// sayEntries tells of the entries that have the name of a client too. A machine that was
+// installed again leaves one behind that is down. Two that live are two machines.
+func (s *statusRun) sayEntries(d *lineDraft, n *clientStub) {
+	for _, down := range []bool{false, true} {
+		more := s.cluster.entries[entryKey{n.Name, down}]
+		if down == (n.Status == "down") {
+			more--
+		}
+		entries := "entries"
+		if more == 1 {
+			entries = "entry"
+		}
+		switch {
+		case more <= 0:
+		case down:
+			d.say(LevelOK, "and %d more %s of this name, down", more, entries)
+		default:
+			d.say(LevelWarn, "%d more %s of this name, not down", more, entries)
+		}
+	}
+}
+
 func (s *statusRun) otherLines() []StatusLine {
 	c := &s.cluster
 	res := []StatusLine{}
@@ -897,6 +929,7 @@ func (s *statusRun) otherLines() []StatusLine {
 			d.Kind = "joined_node"
 			sayClient(&d, n, "joined by hand, ")
 		}
+		s.sayEntries(&d, n)
 		res = append(res, d.line())
 	}
 	slices.SortFunc(res, func(a, b StatusLine) int { return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID)) })

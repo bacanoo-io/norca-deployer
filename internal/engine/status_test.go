@@ -596,7 +596,7 @@ func TestStatus_Clients(t *testing.T) {
 	drains.Drain, drains.SchedulingEligibility = true, "ineligible"
 	f.clients = append(f.clients, old, drains)
 	res := c.status(t, c.runner())
-	sameLines(t, linesOf(res.Clients), []string{"warn s2: ready, draining", "ok c1: ready, eligible"})
+	sameLines(t, linesOf(res.Clients), []string{"warn s2: ready, draining", "ok c1: ready, eligible, and 1 more entry of this name, down"})
 	sameLines(t, linesOf(res.OtherNodes), nil)
 	sameLines(t, linesOf(res.Nodes)[3:], []string{"ok c1: running, v0.2.0"})
 	for status, want := range map[string]string{"down": "error c1: down, eligible", "disconnected": "error c1: disconnected, eligible", "initializing": "warn c1: initializing, eligible"} {
@@ -808,6 +808,39 @@ func TestStatus_Pages(t *testing.T) {
 	// Servers that do not know pages would answer for ever.
 	f.answers[nodesPath] = `[{"ID":"a","Name":"a"},{"ID":"b","Name":"b"},{"ID":"c","Name":"c"}]`
 	sameLines(t, linesOf(c.status(t, c.runner()).Clients), []string{"error : the servers sent the same page of the node list again"})
+}
+
+// Images with one host name, or a machine that was installed again: the entry that lives is
+// shown, and the text tells of the others. Of two that are down it is the newer one.
+func TestStatus_SameName(t *testing.T) {
+	c, f := newStatusCluster(t, threeServers)
+	entry := func(id, status string, index uint64) fakeClient {
+		n := client("x")
+		n.ID, n.Status, n.ModifyIndex = id, status, index
+		return n
+	}
+	for _, tt := range []struct {
+		entries []fakeClient
+		want    string
+		id      string
+	}{
+		{[]fakeClient{entry("a", "ready", 1), entry("b", "down", 9)}, "ok x: joined by hand, ready, eligible, and 1 more entry of this name, down", "a"},
+		{[]fakeClient{entry("a", "down", 9), entry("b", "ready", 1), entry("c", "down", 3)}, "ok x: joined by hand, ready, eligible, and 2 more entries of this name, down", "b"},
+		{[]fakeClient{entry("a", "ready", 1), entry("b", "ready", 2)}, "warn x: 1 more entry of this name, not down; joined by hand, ready, eligible", "b"},
+		{[]fakeClient{entry("a", "down", 5), entry("b", "down", 7), entry("c", "down", 6)}, "warn x: joined by hand, down, eligible; and 2 more entries of this name, down", "b"},
+	} {
+		f.clients = append([]fakeClient{client("c1")}, tt.entries...)
+		res := c.status(t, c.runner())
+		sameLines(t, linesOf(res.OtherNodes), []string{tt.want})
+		if len(res.OtherNodes) == 1 && res.OtherNodes[0].ID != tt.id {
+			t.Errorf("%s: shown is %s", tt.want, res.OtherNodes[0].ID)
+		}
+	}
+	// A node of the plan too: two machines that live with one name take work from each other.
+	other := client("c1")
+	other.ID, other.ModifyIndex = "id-second", 0
+	f.clients = []fakeClient{client("c1"), other}
+	sameLines(t, linesOf(c.status(t, c.runner()).Clients), []string{"warn c1: 1 more entry of this name, not down; ready, eligible"})
 }
 
 const day = 24 * time.Hour
