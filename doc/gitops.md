@@ -619,7 +619,8 @@ norca-deployer gitops logs platform -f
 
 An entry of the log names the binding, the commit and, once the run knows them, the stack and the operation.
 Its phases are `TRIGGER`, `FETCH`, `VERIFY`, `PLAN`, `APPLY`, `OPERATION` (a record of the log of the operation)
-and `SUCCESS` or `FAILED`, and `MAINTAIN` for the link CA of region links. `-f` prints every entry logged after the ones shown (`GET /v1/gitops/logs?after=log-<n>`
+and `SUCCESS` or `FAILED`, `MAINTAIN` for the link CA of region links, and `NODES` for the
+[check of the nodes](#check-the-nodes). `-f` prints every entry logged after the ones shown (`GET /v1/gitops/logs?after=log-<n>`
 gives them all, with the newest ID in the `X-Gitops-Log-Last` header); when the log dropped entries before they
 were read (more than `log_buffer_size` in between), it says how many (`X-Gitops-Log-Missed`). When the daemon
 restarted (its IDs start again at `log-1`), it says so and prints the new log from its start
@@ -627,8 +628,90 @@ restarted (its IDs start again at `log-1`), it says so and prints the new log fr
 
 The logs are in memory (`log_buffer_size` entries, shared by the bindings) and are lost when the daemon stops, as
 are pending events; the binding status is in the cluster and stays. A webhook request with a wrong signature is
-logged at most once a minute, with the count of those refused in between, so that it can't push the runs out of
-the log; the metric `norca_deployer_gitops_webhook_deliveries_total{result="unauthorized"}` counts each. The daemon runs where you start it; it isn't installed into the cluster by `apply`.
+logged at most once a minute, with the count of those refused in between, so that it can't push the runs out of the
+log; the metric `norca_deployer_gitops_webhook_deliveries_total{result="unauthorized"}` counts each. The daemon
+runs where you start it; it isn't installed into the cluster by `apply`.
+
+### Check the nodes
+
+The daemon can also compare the installed nodes with the plan, as
+[`norca-deployer plan`](how-apply-works.md#see-the-changes-first-with-plan) does. So you hear of a node that
+somebody changed by hand, or that an `apply` did not finish. The daemon only reports and changes nothing on a node.
+
+```hcl
+rigger {
+  gitops {
+    enabled             = true
+    node_drift_interval = "6h"
+
+    notification "ops" {
+      url    = "https://hooks.example/norca"
+      events = ["node-drifted"]
+    }
+  }
+}
+```
+
+Without `node_drift_interval` there is no check, and the shortest interval is `10m`. The first check starts with
+the daemon. Each later one starts this long after the end of the one before, so two checks never run at the same
+time. A check ends after 24 hours at the latest. The nodes that it did not get to by then count as not compared.
+
+The check needs more than the bindings do:
+
+- the SSH keys of the nodes and of their [bastions](configuration.md#bastions),
+- the master key, if the plan or the files of `apply` are encrypted with it,
+- the directories `.norca-deployer/` and `certs/` beside the plan file. The key of the CA is not needed.
+
+If a key is missing, the daemon does not start and names it. The check asks the servers nothing, so it needs no ACL
+token. Because the machine of the daemon can then log in to each node, protect it like the machine where you run
+`apply`. If a node has a host key that this machine does not know, the log shows the key, and the daemon does not
+record it.
+
+The daemon reads the plan file when it starts. If you change the plan file or a file of its
+[inventory directory](inventory.md), each check fails with `the plan changed since the daemon started; restart the
+daemon` until you restart the daemon. Until then the [metrics](#metrics) of the nodes keep their old values and no
+event is sent. So nothing says that a node is well again, even if the `apply` of the changed plan repaired it.
+Restart the daemon after each `apply` of a changed plan.
+
+The daemon does not notice an `apply` from another machine with another plan file. Healthy nodes then differ from
+the plan that the daemon has. What `plan` [cannot see](how-apply-works.md#what-plan-cannot-see), the daemon does
+not see either.
+
+Each check is an entry of the log with the phase `NODES`, for example:
+
+```text
+4 nodes compared with the plan, for the first time since the start: 1 differs, 1 not reached. Differs: norca-worker-01 (update /etc/norca.d/norca.hcl; the agent restarts: the configuration changes). Not reached: norca-worker-03 (connection error: failed to dial SSH target (10.8.0.22:22): dial tcp 10.8.0.22:22: i/o timeout)
+```
+
+A check that failed has the phase `FAILED`. The [metrics](#metrics) have the numbers of the last check that
+ended well.
+
+The event `node-drifted` goes to the [notifications](#notifications) when other nodes differ from the plan than at
+the last event, when a node differs in another way, and once when no node differs any more. The same difference is
+not sent again. A node that was not reached or not compared is no reason for an event, but if it differed before,
+it still counts.
+
+An `apply` that runs during a check looks like an `apply` that left the restart of an agent open. So an open
+restart counts as a difference only when the next check finds it too. It then counts by mistake if one `apply`
+takes longer than the time between two checks, or if two `apply` runs meet two checks in a row. Choose an interval
+that is longer than an `apply` usually takes.
+
+Other changes of an `apply` that runs during a check can cause an event at once, and the next check corrects it. A
+file that the plan only names, for example the file with the Consul token or the `config_file` of `docker`, is read
+once at the start of a check, so if it changes and is applied during the check, the nodes that are read later can
+count as different until the next check.
+
+The daemon keeps these results in memory only. After a restart it sends an event again for a node that still
+differs. It does not send one when the difference went away in the meantime, so close such an alert by hand.
+
+A check looks at 5 nodes at a time. A node that does not answer takes 15 to 30 seconds, and one that hangs takes
+about 3 minutes. The connections stay open until the check ends. Each of them takes an open file and about 0.2 MB
+of memory, so by calculation 1000 nodes need 0.2 GB and 10000 nodes 1.7 GB. If somebody lowered the limit of open
+files (`LimitNOFILE` of systemd, `ulimit -n` of a shell), it must be higher than the number of nodes. The SSH
+server of a bastion also has one open file for each node behind it.
+
+Two daemons with this setting both send each event. [The GitOps operator](gitops-operator.md) does not have this
+check.
 
 ## Notifications
 
@@ -638,7 +721,8 @@ changes, not at every check), a drift is `healed`, or a [pending image update](#
 applied (`image-updated`) or failed (`image-failed`). An apply whose deployments wait for an operator's approval
 is `awaiting-approval` (no failure); when they succeed the binding is `applied`, a rejection is `rejected` (so is a
 deployment a newer version replaced: its summary says "was replaced by a newer version", a rejection's "was not
-approved"), and a deployment that fails after the approval is `failed`.
+approved"), and a deployment that fails after the approval is `failed`. The event `node-drifted` comes from the
+[check of the nodes](#check-the-nodes) and belongs to no binding.
 
 ```hcl
 rigger {
@@ -656,11 +740,45 @@ rigger {
 ```
 
 - `json` posts the notification as an object: `event`, `binding`, `commit`, `operation`, `summary`, `error`,
-  `drifted` (the drifted releases and resources) and `time`. `slack` and `mattermost` post a text message.
+  `drifted` (the drifted releases and resources), `nodes` (of `node-drifted`, see below) and `time`. `slack` and
+  `mattermost` post a text message.
 - `url` takes `!enc:` and `!file:` like the other secrets, and it is never logged: a delivery that failed is logged
   with the name of the notification.
 - A delivery never holds a run up. A network error, a 5xx or a 429 is tried again twice; a 4xx is not. The
-  deliveries under way are waited for when the daemon stops.
+  deliveries under way are waited for when the daemon stops. An event whose third try failed is lost. The metric
+  `norca_deployer_gitops_notifications_total` counts it, and the log has an entry.
+- A notification with `bindings` does not get the event `node-drifted`, and one that names both is refused. Use a
+  notification of its own for the nodes. `validate` warns when a notification names the event and
+  `node_drift_interval` is not set.
+
+A `node-drifted` event as `json`, formatted for this page:
+
+```json
+{
+  "event": "node-drifted",
+  "binding": "",
+  "summary": "1 of 4 nodes differs from the plan, 1 of 4 was not reached",
+  "nodes": {
+    "checked": 4,
+    "drifted_count": 1,
+    "drifted": [
+      {
+        "node": "norca-worker-01",
+        "changes": ["update /etc/norca.d/norca.hcl", "the agent restarts: the configuration changes"]
+      }
+    ],
+    "unreachable_count": 1,
+    "unreachable": ["norca-worker-03"],
+    "not_compared_count": 0,
+    "not_compared": []
+  },
+  "time": "2026-12-29T09:38:37.4323114Z"
+}
+```
+
+The counts are complete, but each list has at most 20 nodes, and a node at most 5 changes. `more_changes` of a node
+is the number of the others. A node can be in `drifted` and in one of the other lists at the same time, when an
+earlier check found the difference and the last one did not get to the node.
 
 ## Metrics
 
@@ -678,11 +796,28 @@ rigger {
 | `norca_deployer_gitops_polls_total` | counter | `binding`, `result`: `ok`, `error` |
 | `norca_deployer_gitops_webhook_deliveries_total` | counter | `provider`, `result`: `accepted`, `ignored`, `unauthorized`, `invalid` |
 | `norca_deployer_gitops_notifications_total` | counter | `notification`, `result`: `sent`, `failed` |
+| `norca_deployer_node_checks_total` | counter | `result`: `ok`, `error` |
+| `norca_deployer_nodes_drifted` | gauge | |
+| `norca_deployer_nodes_unreachable` | gauge | |
+| `norca_deployer_nodes_not_compared` | gauge | |
+| `norca_deployer_certificate_expiry_timestamp_seconds` | gauge | `certificate` |
 
-The gauges come from the binding status whenever the daemon reads or writes it, so after a restart they appear with
-the first poll or drift check. The time since the last good apply is
+The gauges of the bindings come from the binding status whenever the daemon reads or writes it, so after a restart
+they appear with the first poll or drift check. The time since the last good apply is
 `time() - norca_deployer_gitops_last_applied_timestamp_seconds`; an alert on
 `norca_deployer_gitops_degraded == 1` catches a binding that stopped trying.
+
+The last five metrics are there only with the [check of the nodes](#check-the-nodes), and its gauges appear after
+the first check that ended well. They count the nodes that differ from the plan, that were not reached, and that
+were reached but not compared to the end. A check that fails leaves the gauges as they are, so also make an alert
+on `increase(norca_deployer_node_checks_total{result="error"}[1d]) > 0`. One node that is away can leave many
+others not compared, because the firewall rules of a node can need an address that only another node knows.
+
+`norca_deployer_certificate_expiry_timestamp_seconds` is the end of a certificate in Unix seconds. Its label is
+`cluster_ca`, `node_ca`, `libvirt_ca`, `link_root`, `local/<file>` for a client certificate beside the plan, or
+`node/<name>`. The query `norca_deployer_certificate_expiry_timestamp_seconds - time() < 14 * 86400` finds those that
+end within 14 days. The machines of the node scaling operator are not here.
+[`norca-deployer status`](status.md#certificates) shows them.
 
 ## Pull requests: checks in CI
 

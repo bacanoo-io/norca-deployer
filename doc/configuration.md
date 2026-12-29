@@ -664,17 +664,18 @@ rigger:
 
 ## gitops
 
-Under `rigger.gitops` or the top-level `gitops`. A binding is an entry of `bindings` with a `name`, or in HCL a `binding "<name>"` block. When both blocks are there, the daemon runs the bindings and the notifications of the enabled ones and takes `debounce_duration` and `log_buffer_size` from the enabled block that sets them; two enabled blocks with different values, or a notification name in both, are an error.
+Under `rigger.gitops` or the top-level `gitops`. A binding is an entry of `bindings` with a `name`, or in HCL a `binding "<name>"` block. When both blocks are there, the daemon runs the bindings and the notifications of the enabled ones and takes `debounce_duration`, `log_buffer_size` and `node_drift_interval` from the enabled block that sets them; two enabled blocks with different values, or a notification name in both, are an error.
 
 | Key | Default | Description |
 | --- | --- | --- |
 | `enabled` | `false` | Run the bindings |
 | `debounce_duration` | `5s` | Pushes within it become one run of the daemon |
 | `log_buffer_size` | `200` | Entries of the log of the daemon |
+| `node_drift_interval` | off | The daemon compares the installed nodes with the plan at its start and again this long after the end of each check, for example `6h`. The shortest interval is `10m`. The daemon then needs the SSH keys of the nodes and the master key ([Check the nodes](gitops.md#check-the-nodes)) |
 | `notifications[]` (`notification "name"` in HCL) | | Outgoing webhooks of the daemon, see [Notifications](gitops.md#notifications) |
 | `notifications[].url` | | Where the notification is posted; a secret (`!enc:`, `!file:`), an http or https URL |
 | `notifications[].format` | `json` | `json`, `slack` or `mattermost` |
-| `notifications[].events` | all | Of `applied`, `failed`, `degraded`, `drifted`, `healed`, `image-updated`, `image-failed`, `awaiting-approval`, `rejected` |
+| `notifications[].events` | all | Of `applied`, `failed`, `degraded`, `drifted`, `healed`, `image-updated`, `image-failed`, `awaiting-approval`, `rejected`, `node-drifted`. `node-drifted` belongs to no binding, so it does not go with `bindings` |
 | `notifications[].bindings` | all | The bindings whose events are sent |
 | `bindings[].name` | | Name of the binding; each name once |
 | `bindings[].namespace` | `default` | Namespace the stack is sent to: the one of its `rigger` block |
