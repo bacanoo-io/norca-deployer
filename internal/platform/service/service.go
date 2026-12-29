@@ -217,10 +217,11 @@ func (Systemd) RemoveSteps(*storage.ResolvedPaths) []step.Step {
 // removePreview tells what RemoveSteps does on a Linux node that has a file of
 // the service: the agent stops, and the files go.
 func removePreview(files ...string) string {
-	return "for f in " + strings.Join(files, " ") + "; do\n" +
-		"  if [ -e \"$f\" ] || [ -L \"$f\" ]; then printf 'removed %s\\n' \"$f\"; norca_there=1; fi\n" +
-		"done\n" +
-		"if [ -n \"${norca_there:-}\" ]; then log \"the norca service stops\"; fi"
+	var b strings.Builder
+	for _, f := range files {
+		fmt.Fprintf(&b, "if [ -e %[1]s ] || [ -L %[1]s ]; then printf 'removed %%s\\n' %[1]s; norca_there=1; fi\n", f)
+	}
+	return b.String() + "if [ -n \"${norca_there:-}\" ]; then log \"the norca service stops\"; fi"
 }
 
 // Restart implements Manager: the flag makes the stop send SIGTERM, which

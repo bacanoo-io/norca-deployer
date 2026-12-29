@@ -6,6 +6,7 @@ package service
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -28,6 +29,10 @@ func TestRemoveStepsPreview(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := tc.m.RemoveSteps(testPaths)[0]
+			// shellcheck refuses a loop over one value (SC2043).
+			if loop := regexp.MustCompile(`for \w+ in \S+; do`).FindString(step.PreviewCommand(&s)); loop != "" {
+				t.Errorf("a loop with one round: %s", loop)
+			}
 			shelltest.Each(t, func(t *testing.T, shell []string) {
 				root := t.TempDir()
 				cmd := strings.ReplaceAll(step.PreviewCommand(&s), "/etc/", shelltest.Path(root)+"/etc/")
