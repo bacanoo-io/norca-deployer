@@ -6,6 +6,7 @@ package gitops
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -708,6 +709,37 @@ func TestFollow_WhatRunsAStoppedTagAgain(t *testing.T) {
 			f := failing(t, tc.maxFailures, nil)
 			f.sync(t)
 			f.wantApplied(t, "after gitops sync", "v1", "v2", "the head of the branch")
+		})
+	}
+
+	// The commit was good before, and a later run of it failed (a changed spec, a
+	// sync): the poll sees nothing new in it, but the resume runs it.
+	for _, filters := range []bool{true, false} {
+		t.Run(fmt.Sprintf("good before, resume, filters %t", filters), func(t *testing.T) {
+			f := newFollower(t)
+			version, again := "v1", func() { f.ScheduleFollowed("b"); f.settle(t) }
+			if filters {
+				f.push(t, "v1")
+			} else {
+				f.b.Webhook = nil
+				f.RegisterBinding(f.b)
+				f.poll(t)
+				version, again = "the head of the branch", func() { f.sync(t) }
+			}
+			f.norca.applies = []fakeAnswer{refused, {}}
+			again()
+			f.later(time.Hour)
+			f.poll(t)
+			f.wantApplied(t, "after the failure", version, version)
+			if _, err := f.SetPaused(t.Context(), "b", false, ""); err != nil {
+				t.Fatal(err)
+			}
+			f.poll(t)
+			f.poll(t)
+			f.wantApplied(t, "after gitops resume", version, version, version)
+			if st := f.status(t); st.Phase != PhaseInSync {
+				t.Fatalf("after gitops resume: %+v", st)
+			}
 		})
 	}
 

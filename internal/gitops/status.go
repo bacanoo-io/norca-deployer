@@ -281,6 +281,11 @@ func (st *BindingStatus) Pause(why string) {
 // failures, so the failed commit runs at the next poll or push.
 func (st *BindingStatus) Resume() {
 	st.Paused, st.PauseReason, st.PausedHead = false, "", ""
+	if st.LastFailedCommit == st.LastGoodCommit {
+		// It was good before it failed: as the good commit it would not run
+		// (NeedsRun).
+		st.LastGoodCommit = ""
+	}
 	st.ConsecutiveFailures, st.LastFailedCommit, st.Retryable, st.NextRetry = 0, "", false, time.Time{}
 	if st.Phase == PhaseDegraded || st.Phase == PhaseFailed {
 		st.Phase = PhaseOutOfSync

@@ -485,6 +485,8 @@ GitHub release.
 
 ### Fixed
 
+- `gitops resume` runs a failed commit again also when an earlier run of the same commit had succeeded. The binding
+  stayed `OutOfSync` until a new commit or `gitops sync`.
 - `gitops rollback` of a binding that `gitops pause` or `gitops destroy` had paused leaves this pause: only
   `gitops resume` ends it, and the command says so. The pause became one that the next commit ended.
 - The texts about a binding that has stopped name the command that runs the same version again. A failed or Degraded
