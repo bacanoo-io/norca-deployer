@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -160,9 +161,54 @@ func TestRunner_HideSecrets(t *testing.T) {
 	var plan config.DeploymentPlan
 	plan.Inventory.Masters = []config.NodeConfig{{Connection: config.ConnectionConfig{SSHPassword: "hunter2-ssh"}}}
 	plan.Release.DownloadBaseURL = "https://u:hunter2-url@host/"
-	const text = "Gossip Encrypt:  true\n  - web: https://u:hunter2-url@host/a [password, user]\n  - s1 hunter2-ssh\n"
-	const want = "Gossip Encrypt:  true\n  - web: https://" + notShown + "@host/a [password, user]\n  - s1 " + notShown + "\n"
-	if got := NewRunner(&plan, nil).HideSecrets(text); got != want {
+	plan.Security.GossipEncryptionKey = "line-one\nx3"
+	const text = "line-one\nx3\nGossip Encrypt:  true\n  - web: https://u:hunter2-url@host/a [password, user]\n  - s1 hunter2-ssh\n"
+	const want = notShown + "\nGossip Encrypt:  true\n  - web: https://" + notShown + "@host/a [password, user]\n  - s1 " + notShown + "\n"
+	if got := NewRunner(&plan, nil).HideSecrets()(text); got != want {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// A plan can have a login for each of its nodes, and one text about them all. The time
+// must not be that of all logins times all nodes. The limit is far above the tenths of a second
+// that it takes, for a slow machine and the race detector.
+func TestRunner_HideSecretsOfManyNodes(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		password func(i int) string
+	}{
+		{"one login", func(int) string { return "hunter2-login" }},
+		{"a login for each node", func(i int) string { return fmt.Sprintf("Pw%08dxyz", i*7919) }},
+		{"a short login for each node", func(i int) string { return fmt.Sprintf("x%05dy", i) }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			const nodes = 10000
+			var plan config.DeploymentPlan
+			var text, want strings.Builder
+			for i := range nodes {
+				plan.Inventory.Clients = append(plan.Inventory.Clients, config.NodeConfig{Connection: config.ConnectionConfig{SSHPassword: tt.password(i)}})
+				fmt.Fprintf(&text, "  - client-%05d (10.1.%d.%d) 100%% GPU, a%%2Fb\n", i, i/250, i%250)
+				fmt.Fprintf(&want, "  - client-%05d (10.1.%d.%d) 100%% GPU, a%%2Fb\n", i, i/250, i%250)
+			}
+			fmt.Fprintf(&text, "last %s %s\n", tt.password(nodes-1), "%"+fmt.Sprintf("%X", tt.password(0)[0])+tt.password(0)[1:])
+			fmt.Fprintf(&want, "last %s %s\n", notShown, notShown)
+			start := time.Now()
+			hide := NewRunner(&plan, nil).HideSecrets()
+			got := hide(text.String())
+			if d := time.Since(start); d > 30*time.Second {
+				t.Errorf("it took %s", d)
+			}
+			if got != want.String() {
+				t.Errorf("the end is %q", got[max(0, len(got)-100):])
+			}
+		})
+	}
+}
+
+// A secret counts once, however often the plan has it.
+func TestNewRedactor_Once(t *testing.T) {
+	r := newRedactor([]string{"abcde", "hunter2-login", " abcde", "hunter2-login", "abcde\n", "a+b/c", "a+b/c"})
+	if len(r.words) != 2 || len(r.escaped) != 3 {
+		t.Errorf("words %q, with escapes %q", r.words, r.escaped)
 	}
 }

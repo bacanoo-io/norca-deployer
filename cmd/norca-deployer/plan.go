@@ -163,7 +163,7 @@ func runPlan(cmd *cobra.Command, plan *config.DeploymentPlan, vault *crypto.Vaul
 		if reportErr == nil {
 			printNodeStatus(&head, report)
 		}
-		if _, err := io.WriteString(out, runner.HideSecrets(head.String())); err != nil {
+		if _, err := io.WriteString(out, runner.HideSecrets()(head.String())); err != nil {
 			return err
 		}
 	}

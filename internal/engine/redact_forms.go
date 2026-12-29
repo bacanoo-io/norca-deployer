@@ -165,6 +165,9 @@ func (r *redactor) hideEscaped(s string) string {
 	}
 	at = append(at, len(s))
 	text := plusAsSpace(string(plain))
+	if r.anyEscaped.Replace(text) == text {
+		return s
+	}
 
 	var found [][2]int
 	for _, secret := range r.escaped {

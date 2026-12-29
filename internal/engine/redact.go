@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -34,6 +35,9 @@ type redactor struct {
 	words []string
 	// escaped are all of them, as hideEscaped compares them.
 	escaped []string
+	// anyWord and anyEscaped change a text that has one of them. To look for each of
+	// ten thousand in each line takes minutes, and this looks for all at once.
+	anyWord, anyEscaped *strings.Replacer
 }
 
 const (
@@ -55,11 +59,13 @@ func newRedactor(secrets []string) *redactor {
 			res.words = append(res.words, s)
 		}
 	}
+	seen := map[string]bool{} // each node can have the same login
 	for _, s := range secrets {
 		s = strings.TrimSpace(s)
-		if noSecretRe.MatchString(s) {
+		if seen[s] || noSecretRe.MatchString(s) {
 			continue
 		}
+		seen[s] = true
 		if utf8.RuneCountInString(s) >= minSecretWord {
 			res.escaped = append(res.escaped, plusAsSpace(s))
 		}
@@ -78,15 +84,25 @@ func newRedactor(secrets []string) *redactor {
 			}
 		}
 	}
-	// The longest first, so that one inside another leaves nothing of it.
-	slices.SortFunc(long, func(a, b string) int { return len(b) - len(a) })
-	pairs := make([]string, 0, 2*len(long))
-	for _, s := range slices.Compact(long) {
+	res.words, res.escaped = eachOnce(res.words), eachOnce(res.escaped)
+	res.long, res.anyWord, res.anyEscaped = hider(eachOnce(long)), hider(res.words), hider(res.escaped)
+	return res
+}
+
+// eachOnce sorts secrets with the longest first, so that one inside another leaves
+// nothing of it, and drops those that are there twice.
+func eachOnce(secrets []string) []string {
+	slices.SortFunc(secrets, func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) })
+	return slices.Compact(secrets)
+}
+
+// hider replaces each of the secrets.
+func hider(secrets []string) *strings.Replacer {
+	pairs := make([]string, 0, 2*len(secrets))
+	for _, s := range secrets {
 		pairs = append(pairs, s, notShown)
 	}
-	res.long = strings.NewReplacer(pairs...)
-	slices.SortFunc(res.words, func(a, b string) int { return len(b) - len(a) })
-	return res
+	return strings.NewReplacer(pairs...)
 }
 
 // encodings are the forms in which a node, a shell, an API or a file has a value.
@@ -168,8 +184,10 @@ var secretTexts = []*regexp.Regexp{
 // line is a line of a file.
 func (r *redactor) line(s string) string {
 	s = r.long.Replace(s)
-	for _, w := range r.words {
-		s = replaceWord(s, w)
+	if r.anyWord.Replace(s) != s {
+		for _, w := range r.words {
+			s = replaceWord(s, w)
+		}
 	}
 	s = hideLogins(r.hideEscaped(s))
 	for _, f := range secretForms {
@@ -219,9 +237,22 @@ func (rd *reading) keepSecret(values ...string) {
 // redactor takes out every secret that the run has read until now.
 func (r *Runner) redactor() *redactor { return newRedactor(r.knownSecrets()) }
 
-// HideSecrets takes the secrets that the run knows out of a text about the plan, which
-// at the start are those that the plan has in plain text. The names of settings stay.
-func (r *Runner) HideSecrets(text string) string { return r.redactor().line(text) }
+// HideSecrets returns what takes the secrets that the run knows out of a text about the
+// plan: at the start those that the plan has in plain text. The names of settings stay.
+// It goes line by line, as a text about ten thousand nodes is long.
+func (r *Runner) HideSecrets() func(text string) string {
+	out := r.redactor()
+	return func(text string) string {
+		if !strings.Contains(text, "\n") {
+			return out.line(text)
+		}
+		var b strings.Builder
+		for line := range strings.Lines(out.long.Replace(text)) { // a key has several lines
+			b.WriteString(out.line(line))
+		}
+		return b.String()
+	}
+}
 
 func (r *Runner) knownSecrets() []string {
 	secrets := planSecrets(r.plan)
