@@ -443,16 +443,25 @@ func (r *Runner) leafMinValidity() time.Duration {
 	return min(certMinValidity, time.Until(r.ca.Certificate.NotAfter)-time.Hour)
 }
 
+// unreadableError is the error of a file that is there and cannot be read.
+type unreadableError struct {
+	path string
+	err  error
+}
+
+func (e *unreadableError) Error() string { return e.path + ": " + e.err.Error() }
+func (e *unreadableError) Unwrap() error { return e.err }
+
 // certDue says why the certificate at certPath must be issued, which is "" when
-// it and its key can be kept for the identity. An error means that one of the
-// files is there and cannot be read, so that nobody can tell.
+// it and its key can be kept for the identity. The error, an unreadableError,
+// means that nobody can tell.
 func (r *Runner) certDue(read func(string) ([]byte, error), certPath, keyPath string, id pki.Identity) (why string, err error) {
 	cert, err := read(certPath)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return certPath + " does not exist", nil
 	case err != nil:
-		return "", fmt.Errorf("%s: %w", certPath, err)
+		return "", &unreadableError{certPath, err}
 	case !r.ca.Reusable(cert, id, r.leafMinValidity()):
 		return certPath + " " + whyNotReusable(r.ca, cert, r.leafMinValidity()), nil
 	}
@@ -463,7 +472,7 @@ func (r *Runner) certDue(read func(string) ([]byte, error), certPath, keyPath st
 	case errors.Is(err, os.ErrNotExist):
 		return keyPath + " does not exist", nil
 	case err != nil:
-		return "", fmt.Errorf("%s: %w", keyPath, err)
+		return "", &unreadableError{keyPath, err}
 	}
 	if !isKeyOf(cert, key) {
 		return keyPath + " is not the key of " + certPath, nil

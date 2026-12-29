@@ -28,6 +28,8 @@ type previewHost struct {
 	*equivHost
 	dirs   map[string]bool
 	writes int
+	// unreadable is a file that is there and cannot be read.
+	unreadable string
 	// table is the table of nftables that nft -f loaded.
 	table string
 	// answer, when set, answers a command before the host does.
@@ -65,6 +67,13 @@ func (h *previewHost) ExecuteCommand(cmd string) (string, error) {
 		h.mu.Unlock()
 	}
 	return h.equivHost.ExecuteCommand(cmd)
+}
+
+func (h *previewHost) ReadFile(p string) ([]byte, error) {
+	if p == h.unreadable {
+		return nil, errors.New("sftp: permission denied")
+	}
+	return h.equivHost.ReadFile(p)
 }
 
 func (h *previewHost) FileExists(p string) (bool, error) {

@@ -343,6 +343,44 @@ func answerFirst(h *previewHost, f func(cmd string) (string, error, bool)) {
 	}
 }
 
+// An apply replaces a certificate that it cannot read, or whose key it cannot
+// read. The plan says so, unless the key of the CA is missing: then nobody can
+// tell whether one is due.
+func TestPreviewNodes_UnreadableCertificate(t *testing.T) {
+	const cert, key = "/etc/norca.d/tls/client.pem", "/etc/norca.d/tls/client-key.pem"
+	for path, detail := range map[string]string{
+		cert: "issued again (cannot be read)",
+		key:  "issued again (" + key + " cannot be read)",
+	} {
+		t.Run(path, func(t *testing.T) {
+			c := appliedCluster(t, twoClientsPlan)
+			h := c.hosts["10.0.0.2"]
+			h.unreadable = path
+			n := nodeOf(t, c.preview(t), "10.0.0.2")
+			if n.Error != "" || n.Reason != "the certificate changes" || !slices.Equal(counted(n), []string{"update " + cert}) {
+				t.Fatalf("%+v", n)
+			}
+			if d := n.Changes[slices.IndexFunc(n.Changes, func(c PlanChange) bool { return c.What == cert })].Detail; d != detail {
+				t.Errorf("detail %q, want %q", d, detail)
+			}
+			before := h.files[cert]
+			c.apply(t)
+			if slices.Equal(before, h.files[cert]) {
+				t.Error("the apply issues no certificate")
+			}
+
+			_, caKey, _ := caPaths(c.plan)
+			if err := os.Remove(caKey); err != nil {
+				t.Fatal(err)
+			}
+			n = nodeOf(t, c.preview(t), "10.0.0.2")
+			if !strings.HasPrefix(n.Error, "not compared: ") || !strings.Contains(n.Error, path+": sftp: permission denied") || len(counted(n)) != 0 {
+				t.Errorf("without the key of the CA: %+v", n)
+			}
+		})
+	}
+}
+
 func TestPreviewNodes_Restart(t *testing.T) {
 	const conf, marker = "/etc/norca.d/norca.hcl", cliStateDir + "/restart-pending"
 	for _, tt := range []struct {

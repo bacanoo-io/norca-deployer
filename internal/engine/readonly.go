@@ -281,20 +281,30 @@ func noLocalFile(path string) bool {
 
 // previewLeaf records the certificate at certPath as issued when it is due, with
 // the reason, and says whether it is. It makes no key: the new content is a mark.
+// With the key of the CA a file that cannot be read is replaced, as renewLeaf does.
 func (r *Runner) previewLeaf(p *connector.PreviewConn, certPath, keyPath string, due func() (string, error)) (bool, error) {
 	why, err := due()
+	unread, ok := errors.AsType[*unreadableError](err)
+	if ok && (r.reading == nil || !r.reading.noCAKey) {
+		why, err = unread.path+" cannot be read", nil
+	}
 	if err != nil || why == "" {
 		return false, err
 	}
-	for _, f := range []struct {
-		path string
-		mode os.FileMode
-	}{{keyPath, 0o600}, {certPath, 0o644}} {
-		if err := p.CopyFile(strings.NewReader(issuedByApply), f.path, f.mode); err != nil {
+	detail := issued(certPath, why)
+	if ok && unread.path == certPath {
+		p.Record(connector.NodeChange{Kind: connector.ChangeUpdate, What: certPath, Detail: detail})
+		return true, nil
+	}
+	if !ok {
+		if err := p.CopyFile(strings.NewReader(issuedByApply), keyPath, 0o600); err != nil {
 			return false, err
 		}
 	}
-	p.Explain(certPath, issued(certPath, why), keyPath)
+	if err := p.CopyFile(strings.NewReader(issuedByApply), certPath, 0o644); err != nil {
+		return false, err
+	}
+	p.Explain(certPath, detail, keyPath)
 	return true, nil
 }
 
