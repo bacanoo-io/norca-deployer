@@ -43,6 +43,8 @@ type statusCluster struct {
 	version map[string]string
 	// asked are the paths of the requests, with the query.
 	asked []string
+	// silent, when set, says that a request to a server has no answer.
+	silent func(server, path string) bool
 }
 
 var apiPathRe = regexp.MustCompile(`'operator' 'api' '-verbose' '-X' '([A-Z]+)' '([^']+)'`)
@@ -50,23 +52,40 @@ var apiPathRe = regexp.MustCompile(`'operator' 'api' '-verbose' '-X' '([A-Z]+)' 
 // newStatusCluster has a server, some clients and the management token.
 func newStatusCluster(t *testing.T, clients int) *statusCluster {
 	t.Helper()
-	c := &statusCluster{fakeCluster: newFakeCluster(t, statusHead, clients, nil), version: map[string]string{}}
+	return newStatusServers(t, 1, clients)
+}
+
+// newStatusServers is newStatusCluster with more servers.
+func newStatusServers(t *testing.T, servers, clients int) *statusCluster {
+	t.Helper()
+	c := &statusCluster{fakeCluster: newFakeServers(t, statusHead, servers, clients, nil), version: map[string]string{}}
+	var peers, members, health, seals []string
+	for i := range servers {
+		addr, name, leader := fmt.Sprintf("127.0.0.%d", i+1), fmt.Sprintf("s%d", i+1), i == 0
+		peers = append(peers, `"`+addr+`:4647"`)
+		members = append(members, fmt.Sprintf(`{"Name":"%s.eu","Addr":%q,"Port":4648,"Status":"alive","Tags":{"norca_vsn":"0.3.0","rpc_addr":%[2]q,"port":"4647","region":"eu"}}`, name, addr))
+		health = append(health, fmt.Sprintf(`{"ID":%[1]q,"Name":"%[1]s.eu","Address":"%[2]s:4647","SerfStatus":"alive","Version":"1.6.5","Leader":%[3]t,"Healthy":true,"Voter":true,"Role":"voter","LastContact":"0s","ClockAhead":"0s"}`, name, addr, leader))
+		seals = append(seals, fmt.Sprintf(`{"ID":%[1]q,"Name":%[1]q,"Address":"%[2]s:4647","Leader":%[3]t,"Sealed":false,"Initialized":true}`, name, addr, leader))
+		c.nodes[name].set(func(cmd string) (string, uint32, bool) {
+			return httpOK + "[" + strings.Join(peers, ",") + "]", 0, strings.Contains(cmd, "/v1/status/peers")
+		})
+	}
 	c.apply()
 	c.write(".norca-deployer/management-token-eu", "the-token-stored")
 
 	var nodes []string
 	for i := range clients {
 		name := fmt.Sprintf("c%d", i+1)
-		nodes = append(nodes, fmt.Sprintf(`{"ID":"id-%s","Name":%q,"Address":"127.0.0.%d","Attributes":{"norca.version":"0.3.0"},"Status":"ready","SchedulingEligibility":"eligible"}`, name, name, i+2))
+		nodes = append(nodes, fmt.Sprintf(`{"ID":"id-%s","Name":%q,"Address":"127.0.0.%d","Attributes":{"norca.version":"0.3.0"},"Status":"ready","SchedulingEligibility":"eligible"}`, name, name, servers+i+1))
 	}
 	at := time.Now().Add(-5 * time.Hour).UTC().Format(time.RFC3339)
 	c.api = map[string]string{
 		"/v1/status/leader":             `"127.0.0.1:4647"`,
-		"/v1/status/peers":              `["127.0.0.1:4647"]`,
+		"/v1/status/peers":              "[" + strings.Join(peers, ",") + "]",
 		"/v1/acl/token/self":            `{"Type":"management"}`,
-		"/v1/agent/members":             `{"ServerName":"s1","Members":[{"Name":"s1.eu","Addr":"127.0.0.1","Port":4648,"Status":"alive","Tags":{"norca_vsn":"0.3.0","rpc_addr":"127.0.0.1","port":"4647","region":"eu"}}]}`,
-		"/v1/operator/autopilot/health": `{"Healthy":true,"FailureTolerance":0,"Servers":[{"ID":"a","Name":"s1.eu","Address":"127.0.0.1:4647","SerfStatus":"alive","Version":"1.6.5","Leader":true,"Healthy":true,"Voter":true,"Role":"voter","LastContact":"0s","ClockAhead":"0s"}]}`,
-		"/v1/operator/seal":             `{"Config":{},"Servers":[{"ID":"a","Name":"s1","Address":"127.0.0.1:4647","Leader":true,"Sealed":false,"Initialized":true}]}`,
+		"/v1/agent/members":             `{"ServerName":"s1","Members":[` + strings.Join(members, ",") + "]}",
+		"/v1/operator/autopilot/health": `{"Healthy":true,"FailureTolerance":0,"Servers":[` + strings.Join(health, ",") + "]}",
+		"/v1/operator/seal":             `{"Config":{},"Servers":[` + strings.Join(seals, ",") + "]}",
 		"/v1/nodes":                     "[" + strings.Join(nodes, ",") + "]",
 		"/v1/operator/backups":          `{"Backups":[{"ID":"b1","Trigger":"schedule","Status":"complete","StartedAt":"` + at + `","CompletedAt":"` + at + `"}],"Schedule":{"Enabled":true,"LastSuccess":"` + at + `"}}`,
 	}
@@ -93,6 +112,9 @@ func (c *statusCluster) answer(node, cmd string) (string, uint32, bool) {
 		c.t.Errorf("status sends %s %s", m[1], m[2])
 	}
 	c.asked = append(c.asked, m[2])
+	if c.silent != nil && c.silent(node, m[2]) {
+		return "Error making request: dial tcp 127.0.0.1:4646: connect: connection refused\n", 1, true
+	}
 	path, _, _ := strings.Cut(m[2], "?")
 	if strings.Contains(m[2], "filter=") {
 		return httpOK + "[]", 0, true // nothing comes from node scaling
@@ -386,13 +408,65 @@ func TestStatus_SmallToken(t *testing.T) {
 	}
 }
 
+// The servers answer who the leader is, and then fail. Nothing that fails looks like something
+// that nobody may see: it needs attention.
+func TestStatus_ServersFail(t *testing.T) {
+	afterLeader := func(_, path string) bool { return !strings.HasPrefix(path, "/v1/status/leader") }
+	for _, tt := range []struct {
+		name    string
+		servers int
+		silent  func(server, path string) bool
+		http500 bool
+		want    []string // lines up to the end or to ...
+	}{
+		{"one server", 1, afterLeader, false, []string{
+			"  ok        leader      s1", "  error     s1          its agent stopped to answer: ...", "  error     peers       no server answers any more: ...", "  error     autopilot   no server ...",
+			"  error     no server answers any more: ...", "  error     last backup   no server answers ..."}},
+		{"all of three", 3, afterLeader, false, []string{
+			"  ok        leader      s1", "  error     s1          its agent stopped ...", "  error     s2          its agent stopped ...", "  error     s3          its agent stopped ...",
+			"  error     no server answers any more: ..."}},
+		{"one of three", 3, func(server, path string) bool { return server == "s1" && afterLeader("", path) }, false, []string{
+			"  ok        leader      s1", "  error     s1          its agent stopped to answer: ...", "  ok        s2          voter, not sealed", "  ok        c1   ready, eligible"}},
+		{"HTTP 500", 3, nil, true, []string{
+			"  ok        leader      s1", "  error     peers       HTTP 500: No cluster leader", "  error     autopilot   HTTP 500: No cluster leader", "  error     HTTP 500: No cluster leader",
+			"  error     last backup   HTTP 500: No cluster leader", "  warn      c1   version of the running agent: HTTP 500: No cluster leader; running, v0.3.0"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newStatusServers(t, tt.servers, 1)
+			c.silent = tt.silent
+			for path := range c.api {
+				if tt.http500 && afterLeader("", path) {
+					c.api[path] = "< HTTP/1.1 500 Internal Server Error\nNo cluster leader"
+				}
+			}
+			code, stdout, stderr := c.status()
+			if code != exitChanges || stderr != "" {
+				t.Errorf("exit code %d, stderr %q", code, stderr)
+			}
+			for _, w := range tt.want {
+				start, open := strings.CutSuffix(w, "...")
+				if !open {
+					start += "\n"
+				}
+				if !strings.Contains(stdout, "\n"+start) {
+					t.Errorf("no line %q in\n%s", w, stdout)
+				}
+			}
+			code, stdout, _ = c.status("-o", "json")
+			if res := readStatus(t, stdout); code != exitChanges || res.Level != engine.LevelError {
+				t.Errorf("JSON: exit code %d, level %s", code, res.Level)
+			}
+		})
+	}
+}
+
 // Every server is down: the nodes and the certificates of this machine are there.
 func TestStatus_NoServer(t *testing.T) {
 	c := newStatusCluster(t, 1)
 	c.nodes["s1"].Stop()
 	code, stdout, stderr := c.status()
-	for _, w := range []string{"  error     s1   not reached: ", "  unknown   leader      no server was reached\n", "  unknown   s1          the node was not reached\n",
-		"\nClients:\n  unknown   no server was reached\n", "  ok        cluster CA   ends on ", "  ok        node c1      ends on "} {
+	for _, w := range []string{"  error     s1   not reached: ", "  error     leader      no server was reached\n", "  unknown   s1          the node was not reached\n",
+		"\nClients:\n  error     no server was reached\n", "  ok        cluster CA   ends on ", "  ok        node c1      ends on "} {
 		if !strings.Contains(stdout, w) {
 			t.Errorf("no %q in\n%s", w, stdout)
 		}

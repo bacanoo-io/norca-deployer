@@ -189,7 +189,7 @@ func (s *statusRun) scaledCertificates() []StatusLine {
 	scaling := s.plan.NodeScaling != nil && s.plan.NodeScaling.Enabled
 	switch err := cmp.Or(c.clientsErr, c.scaledErr); {
 	case err != nil && scaling:
-		return whole(LevelUnknown, "%v", err)
+		return whole(levelOf(err), "%v", err)
 	case err != nil:
 		return nil
 	}
@@ -207,7 +207,7 @@ func (s *statusRun) scaledCertificates() []StatusLine {
 	day := s.now.UTC().Add(limit).Format(time.DateOnly)
 	fine, err := s.clientIDs(scaledFilter + ` and Meta["norca.cert_expires"] matches "` + laterThan(day) + `"`)
 	if err != nil {
-		return whole(LevelUnknown, "%d of them: %v", len(nodes), err)
+		return whole(levelOf(err), "%d of them: %v", len(nodes), err)
 	}
 	rest := slices.DeleteFunc(slices.Clone(nodes), func(n *clientStub) bool { return fine[n.ID] })
 	slices.SortFunc(rest, func(a, b *clientStub) int { return cmp.Compare(a.Name, b.Name) })
@@ -226,13 +226,17 @@ func (s *statusRun) scaledCertificates() []StatusLine {
 func (s *statusRun) scaledCertificate(n *clientStub, limit time.Duration) StatusLine {
 	d := lineDraft{Kind: "scaled_certificate", Name: "scaled machine " + n.Name, Host: n.Address, ID: n.ID}
 	var node struct{ Meta map[string]string }
-	if err := s.get("/v1/node/"+url.PathEscape(n.ID), "", rightNodes, &node); err != nil {
-		d.say(LevelUnknown, "%v", err)
+	switch err := s.get("/v1/node/"+url.PathEscape(n.ID), "", rightNodes, &node); {
+	case errors.Is(err, errNotFound):
+		d.say(LevelUnknown, "it left the cluster in the meantime")
+		return d.line()
+	case err != nil:
+		d.say(levelOf(err), "%v", err)
 		return d.line()
 	}
 	end, err := time.Parse(time.RFC3339, node.Meta["norca.cert_expires"])
 	if err != nil {
-		d.say(LevelUnknown, "the machine does not say when its certificate ends")
+		d.say(LevelWarn, "the machine does not say when its certificate ends")
 		return d.line()
 	}
 	end = end.UTC()
@@ -284,7 +288,7 @@ func (s *statusRun) joinRecords() []StatusLine {
 		at, ok := changed[n.Name]
 		switch {
 		case err != nil:
-			d.say(LevelUnknown, "%v", err)
+			d.say(levelOf(err), "%v", err)
 		case !ok:
 			// The servers leave out what the token may not list.
 			d.say(LevelUnknown, "no join record, or the token has no right to list the Variables of the namespace %s", namespace)

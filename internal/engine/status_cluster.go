@@ -115,8 +115,8 @@ type clusterState struct {
 	// noServer is why no server can be asked, noToken why nothing is asked that needs
 	// a token.
 	noServer, noToken error
-	// tokenRefused: the cluster does not accept the token.
-	tokenRefused bool
+	// tokenErr is what is wrong with the token that there is.
+	tokenErr error
 
 	// leader is the address of the leader, "" without one.
 	leader     string
@@ -155,6 +155,9 @@ type clusterState struct {
 func (s *statusRun) askCluster(token string) {
 	c := &s.cluster
 	token, c.noToken = s.requestToken(token)
+	if c.noToken != nil && levelOf(c.noToken) == LevelError {
+		c.tokenErr, c.noToken = c.noToken, &levelError{LevelUnknown, "no token"}
+	}
 	s.askLeader(token)
 	if len(c.api) == 0 {
 		c.noServer = errors.New("no server was reached")
@@ -170,13 +173,15 @@ func (s *statusRun) askCluster(token string) {
 	}
 	c.peersErr = s.get(peersPath, "", "", &c.peers)
 	if c.noToken == nil && token != "" {
-		c.noToken, c.tokenRefused = s.checkToken()
+		if c.tokenErr = s.checkToken(); c.tokenErr != nil {
+			c.noToken = &levelError{LevelUnknown, "the cluster does not accept the ACL token"}
+		}
 	}
 	c.membersErr = s.get(membersPath, "", rightNodes, &struct{ Members *[]member }{&c.members})
 	if c.leader == "" && c.noToken == nil {
-		c.healthErr = errors.New("not asked: no leader")
+		c.healthErr = &levelError{LevelUnknown, "not asked: no leader"}
 	} else if c.healthErr = s.get(healthPath, "", rightOperator, &c.health); c.healthErr == nil && len(c.health.Servers) == 0 {
-		c.healthErr = errors.New("the leader has not looked at the servers yet")
+		c.healthErr = &levelError{LevelWarn, "the leader has not looked at the servers yet"}
 	}
 	c.sealErr = s.get(sealPath, "", rightOperator, &c.seal)
 	s.askClients()
@@ -197,21 +202,21 @@ func (s *statusRun) requestToken(token string) (string, error) {
 		return "", err
 	}
 	if token == "" {
-		return "", errors.New("no token")
+		return "", &levelError{LevelUnknown, "no token"}
 	}
 	s.reading.keepSecret(token)
 	return token, nil
 }
 
-// checkToken says whether the cluster accepts the token. An answer that says neither is left
-// to the requests that follow.
-func (s *statusRun) checkToken() (err error, refused bool) {
+// checkToken says why the cluster does not accept the token. An answer that does not tell is
+// left to the requests that follow.
+func (s *statusRun) checkToken() error {
 	var self struct{ Type string }
-	err = s.get(selfPath, "", "", &self)
+	err := s.get(selfPath, "", "", &self)
 	if _, ok := errors.AsType[*rightError](err); ok || errors.Is(err, errNotFound) {
-		return errors.New("the cluster does not accept the ACL token"), true
+		return errors.New("the cluster does not accept it")
 	}
-	return nil, false
+	return nil
 }
 
 // askLeader asks every server that runs who the leader is, side by side.
@@ -309,6 +314,7 @@ func (s *statusRun) get(path, query, right string, v any) error {
 		if isAnswer || isRight || s.ctx.Err() != nil {
 			return err
 		}
+		c.api[0].stopped = err
 		if c.api = c.api[1:]; len(c.api) == 0 {
 			c.noServer = fmt.Errorf("no server answers any more: %w", err)
 			return c.noServer
@@ -477,13 +483,13 @@ func (s *statusRun) serverLines() []StatusLine {
 	line := func(kind, name, level, format string, args ...any) {
 		res = append(res, StatusLine{Level: level, Kind: kind, Name: name, Detail: fmt.Sprintf(format, args...)})
 	}
-	if c.tokenRefused {
-		line("acl_token", "ACL token", LevelWarn, "the cluster does not accept it")
+	if c.tokenErr != nil {
+		line("acl_token", "ACL token", LevelWarn, "%v", c.tokenErr)
 	}
 	s.leaderLine(line)
 	switch want := len(s.servers); {
 	case c.peersErr != nil:
-		line("peers", "peers", LevelUnknown, "%v", c.peersErr)
+		line("peers", "peers", levelOf(c.peersErr), "%v", c.peersErr)
 	case len(c.peers) != want:
 		servers := "servers"
 		if want == 1 {
@@ -499,7 +505,7 @@ func (s *statusRun) serverLines() []StatusLine {
 	}
 	switch {
 	case c.healthErr != nil:
-		line("autopilot", "autopilot", LevelUnknown, "%v", c.healthErr)
+		line("autopilot", "autopilot", levelOf(c.healthErr), "%v", c.healthErr)
 	case !c.health.Healthy:
 		line("autopilot", "autopilot", LevelWarn, "not healthy, %s", tolerance)
 	default:
@@ -542,7 +548,7 @@ func (s *statusRun) leaderLine(line func(kind, name, level, format string, args 
 	case s.ctx.Err() != nil:
 		line("leader", "leader", LevelUnknown, interruptedText)
 	case c.noServer != nil && !slices.ContainsFunc(s.servers, func(n *nodeState) bool { return n.api != nil && n.leaderErr == nil }):
-		line("leader", "leader", LevelUnknown, "%v", c.noServer)
+		line("leader", "leader", LevelError, "%v", c.noServer)
 	default:
 		line("leader", "leader", LevelError, "the servers have no leader")
 	}
@@ -570,6 +576,8 @@ func (s *statusRun) serverLine(n *nodeState) StatusLine {
 		return d.line()
 	case n.leaderErr != nil:
 		d.say(LevelError, "its agent does not answer: %v", n.leaderErr)
+	case n.stopped != nil:
+		d.say(LevelError, "its agent stopped to answer: %v", n.stopped)
 	case n.leader == "":
 		d.say(LevelError, "sees no leader")
 	case c.healthErr != nil:
@@ -587,8 +595,8 @@ func (s *statusRun) serverLine(n *nodeState) StatusLine {
 		s.saySeal(&d, n)
 	}
 	// Why nothing is known of the health and the seal is said once, but for a node
-	// that says already that it was not reached, and a cluster without a leader.
-	if no != nil {
+	// that says already that it does not answer, and a cluster without a leader.
+	if no != nil || (n.stopped != nil && c.noServer != nil) {
 		return d.line()
 	}
 	healthErr := c.healthErr
@@ -597,13 +605,13 @@ func (s *statusRun) serverLine(n *nodeState) StatusLine {
 	}
 	switch {
 	case healthErr != nil && c.sealErr != nil && healthErr.Error() == c.sealErr.Error():
-		d.say(LevelUnknown, "health and seal: %v", c.sealErr)
+		d.say(levelOf(healthErr), "health and seal: %v", c.sealErr)
 	default:
 		if healthErr != nil {
-			d.say(LevelUnknown, "health: %v", healthErr)
+			d.say(levelOf(healthErr), "health: %v", healthErr)
 		}
 		if c.sealErr != nil {
-			d.say(LevelUnknown, "seal: %v", c.sealErr)
+			d.say(levelOf(c.sealErr), "seal: %v", c.sealErr)
 		}
 	}
 	return d.line()
@@ -640,12 +648,12 @@ func (s *statusRun) saySeal(d *lineDraft, n *nodeState) {
 	list := s.cluster.seal.Servers
 	i := slices.IndexFunc(list, func(x sealStatus) bool { return s.isServer(n, x.Name, x.Address) })
 	if i < 0 {
-		d.say(LevelUnknown, "seal: the servers do not know it")
+		d.say(LevelWarn, "seal: the servers do not know it")
 		return
 	}
 	x := &list[i]
 	if x.Error != "" {
-		d.say(LevelUnknown, "seal: %s", x.Error)
+		d.say(LevelWarn, "seal: %s", x.Error)
 		return
 	}
 	d.Sealed = &x.Sealed
@@ -674,7 +682,7 @@ func (s *statusRun) clientLines() []StatusLine {
 		return res
 	}
 	if c.clientsErr != nil {
-		return append(res, StatusLine{Level: LevelUnknown, Kind: "client", Detail: c.clientsErr.Error()})
+		return append(res, StatusLine{Level: levelOf(c.clientsErr), Kind: "client", Detail: c.clientsErr.Error()})
 	}
 	for _, n := range nodes {
 		d := lineDraft{Kind: "client", Name: config.NodeKey(n.node), Host: n.node.Host}
@@ -726,7 +734,7 @@ func (s *statusRun) otherLines() []StatusLine {
 		switch {
 		case c.scaledErr != nil:
 			d.Kind = "other_node"
-			d.say(LevelUnknown, "whether node scaling made it: %v", c.scaledErr)
+			d.say(levelOf(c.scaledErr), "whether node scaling made it: %v", c.scaledErr)
 			sayClient(&d, n, "")
 		case c.scaled[n.ID]:
 			d.Kind = "scaled_node"
@@ -767,7 +775,7 @@ func (s *statusRun) backupLines() []StatusLine {
 	i := slices.IndexFunc(c.backups.Backups, func(b backupRecord) bool { return b.Status != "deleting" })
 	switch {
 	case c.backupsErr != nil:
-		d.say(LevelUnknown, "%v", c.backupsErr)
+		d.say(levelOf(c.backupsErr), "%v", c.backupsErr)
 		return append(res, d.line())
 	case i < 0:
 		d.say(LevelWarn, "there is no backup yet")

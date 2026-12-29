@@ -26,6 +26,7 @@ import (
 	"github.com/bacanoo-io/norca-pki"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/crypto"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -153,6 +154,8 @@ func (f *statusAPI) answer(plan *config.DeploymentPlan, host, call string) (stri
 		return reply(leader)
 	case peersPath:
 		return reply(peers)
+	case selfPath:
+		return reply(object{"Type": "management"})
 	case membersPath:
 		return reply(object{"Members": servers})
 	case healthPath:
@@ -291,7 +294,7 @@ func TestStatus_AnotherServer(t *testing.T) {
 		res := c.status(t, r)
 		sameLines(t, linesOf(res.Nodes)[:2], []string{"error s1: not reached: connection error: no route to host", "ok s2: running, v0.2.0"})
 		sameLines(t, linesOf(res.Servers), []string{"ok leader: s2", "ok peers: 3, as in the plan", "warn autopilot: not healthy, 0 servers can fail",
-			"error s1: the other servers do not reach it (failed); the node was not reached; seal: no answer; voter", "ok s2: leader, voter, not sealed", "ok s3: no voter (standby), not sealed"})
+			"error s1: the other servers do not reach it (failed); seal: no answer; the node was not reached; voter", "ok s2: leader, voter, not sealed", "ok s3: no voter (standby), not sealed"})
 		sameLines(t, linesOf(res.Clients), []string{"ok c1: ready, eligible"})
 	})
 	t.Run("sees no leader", func(t *testing.T) {
@@ -326,10 +329,124 @@ func TestStatus_AnotherServer(t *testing.T) {
 			t.Fatalf("error %v after %s", err, time.Since(start))
 		}
 		sameLines(t, linesOf(res.Clients), []string{"ok c1: ready, eligible"})
+		sameLines(t, linesOf(res.Servers)[3:], []string{"error s1: its agent stopped to answer: the node gave no answer within 400ms; leader, voter, not sealed", "ok s2: voter, not sealed", "ok s3: voter, not sealed"})
+		if res.Level != LevelError {
+			t.Errorf("level %s", res.Level)
+		}
 		if count(f.calls, "10.0.0.2 "+membersPath) != 1 || count(f.calls, "10.0.0.1 "+healthPath) != 0 {
 			t.Errorf("calls %q", f.calls)
 		}
 	})
+}
+
+// What is unknown because nobody gave the means to look is LevelUnknown, and what is because
+// something fails is not.
+func TestStatus_LevelOf(t *testing.T) {
+	for _, tt := range []struct {
+		err        error
+		want, side string
+	}{
+		{&levelError{LevelUnknown, "no token"}, LevelUnknown, LevelUnknown},
+		{&rightError{rightNodes}, LevelUnknown, LevelUnknown},
+		{errInterrupted, LevelUnknown, LevelUnknown},
+		{&levelError{LevelWarn, "not yet"}, LevelWarn, LevelWarn},
+		{&answerError{errNotFound}, LevelError, LevelWarn},
+		{fmt.Errorf("no server answers any more: %w", errors.New("x")), LevelError, LevelWarn},
+	} {
+		if got, side := levelOf(tt.err), sideLevelOf(tt.err); got != tt.want || side != tt.side {
+			t.Errorf("%v: %s and %s, want %s and %s", tt.err, got, side, tt.want, tt.side)
+		}
+	}
+}
+
+// Each request can fail alone, with an error of a server or an answer that nobody can read.
+// The line of its fact says so, and needs attention. A missing right does not.
+func TestStatus_RequestFails(t *testing.T) {
+	const http500, text403 = "< HTTP/1.1 500 Internal Server Error\nbroken", "< HTTP/1.1 403 Forbidden\nPermission denied"
+	section := func(res *StatusReport, name string) *StatusLine {
+		for _, lines := range res.sections() {
+			for i := range *lines {
+				if l := &(*lines)[i]; l.Kind+" "+l.Name == name {
+					return l
+				}
+			}
+		}
+		t.Fatalf("no line %q", name)
+		return nil
+	}
+	for _, tt := range []struct {
+		path, line, right string
+		level             string
+	}{
+		{peersPath, "peers peers", "", LevelError},
+		{membersPath, "node s1", rightNodes, LevelWarn},
+		{healthPath, "autopilot autopilot", rightOperator, LevelError},
+		{healthPath, "server s1", rightOperator, LevelError},
+		{sealPath, "server s1", rightOperator, LevelError},
+		{nodesPath, "client ", rightNodes, LevelError},
+		{nodesPath, "node c1", rightNodes, LevelWarn},
+		{backupsPath, "backup last backup", rightBackups, LevelError},
+		{"/v1/node/id-ends", "scaled_certificate scaled machine ends", rightNodes, LevelError},
+		{varsPath, "join_record scaled machine join", "to list the Variables", LevelError},
+	} {
+		c, f := newStatusCluster(t, threeServers)
+		c.plan.Backup = &config.BackupConfig{Enabled: true}
+		join := scaledClient("join", 0)
+		join.meta["norca.identity"] = "join"
+		f.clients = append(f.clients, scaledClient("ends", time.Hour), join)
+		f.records["join"] = time.Now()
+		for answer, want := range map[string]string{http500: "HTTP 500: broken", "nonsense": "an answer that cannot be read: "} {
+			f.answers[tt.path] = answer
+			if l := section(c.status(t, c.runner()), tt.line); l.Level != tt.level || !strings.Contains(l.Detail, want) {
+				t.Errorf("%s: %s: got %s: %s", tt.path, answer, l.Level, l.Detail)
+			}
+		}
+		if tt.right == "" {
+			continue
+		}
+		f.answers[tt.path] = text403
+		if l := section(c.status(t, c.runner()), tt.line); l.Level != LevelUnknown || !strings.Contains(l.Detail, "the token has no right "+tt.right) {
+			t.Errorf("%s: 403: got %s: %s", tt.path, l.Level, l.Detail)
+		}
+	}
+}
+
+// The stored token: nobody gave the master key, or it is not the right one.
+func TestStatus_StoredToken(t *testing.T) {
+	vault := func() *crypto.Vault {
+		_, raw, err := crypto.GenerateMasterKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := crypto.NewVault(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	right := vault()
+	encrypted, err := right.Encrypt("the-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ := newStatusCluster(t, threeServers)
+	c.plan.Security.ACL = &config.ACLConfig{Enabled: true, ManagementTokenOutput: "token"}
+	writeFiles(t, c.plan.BaseDir(), map[string]string{"token": encrypted})
+	for _, tt := range []struct {
+		vault         *crypto.Vault
+		first, client string
+	}{
+		{nil, "ok leader: s1", "unknown : the stored management token: "},
+		{vault(), "warn ACL token: the stored management token: ", "unknown : no token"},
+		{right, "ok leader: s1", "ok c1: ready, eligible"},
+	} {
+		r := c.runner()
+		r.vault = tt.vault
+		res := c.status(t, r)
+		if first, cl := linesOf(res.Servers)[0], linesOf(res.Clients)[0]; !strings.HasPrefix(first, tt.first) || !strings.HasPrefix(cl, tt.client) {
+			t.Errorf("got %q and %q, want %q and %q", first, cl, tt.first, tt.client)
+		}
+	}
 }
 
 // No server answers: each fact says why it is unknown, and what the nodes know is there.
@@ -337,11 +454,11 @@ func TestStatus_NoServerAnswers(t *testing.T) {
 	c, f := newStatusCluster(t, threeServers)
 	f.answers[leaderPath] = "< HTTP/1.1 500 Internal Server Error\nbroken"
 	res := c.status(t, c.runner())
-	sameLines(t, linesOf(res.Servers), []string{"unknown leader: no server answers", "unknown peers: no server answers", "unknown autopilot: no server answers",
+	sameLines(t, linesOf(res.Servers), []string{"error leader: no server answers", "error peers: no server answers", "error autopilot: no server answers",
 		"error s1: its agent does not answer: HTTP 500: broken; health and seal: no server answers", "error s2: its agent does not answer: HTTP 500: broken; health and seal: no server answers",
 		"error s3: its agent does not answer: HTTP 500: broken; health and seal: no server answers"})
-	sameLines(t, linesOf(res.Clients), []string{"unknown : no server answers"})
-	sameLines(t, linesOf(res.Nodes)[3:], []string{"unknown c1: version of the running agent: no server answers; running, v0.2.0"})
+	sameLines(t, linesOf(res.Clients), []string{"error : no server answers"})
+	sameLines(t, linesOf(res.Nodes)[3:], []string{"warn c1: version of the running agent: no server answers; running, v0.2.0"})
 }
 
 // Without a leader the servers are asked for what each of them has.
@@ -379,7 +496,7 @@ func TestStatus_Servers(t *testing.T) {
 	}
 
 	f.answers[healthPath] = "< HTTP/1.1 429 Too Many Requests\n" + `{"Healthy":false,"FailureTolerance":0}`
-	sameLines(t, linesOf(c.status(t, c.runner()).Servers)[2:3], []string{"unknown autopilot: the leader has not looked at the servers yet"})
+	sameLines(t, linesOf(c.status(t, c.runner()).Servers)[2:3], []string{"warn autopilot: the leader has not looked at the servers yet"})
 }
 
 // The status of a client, and one that has more than one entry in the node list.
@@ -435,7 +552,7 @@ func TestStatus_Pages(t *testing.T) {
 	}
 	// Servers that do not know pages would answer for ever.
 	f.answers[nodesPath] = `[{"ID":"a","Name":"a"},{"ID":"b","Name":"b"},{"ID":"c","Name":"c"}]`
-	sameLines(t, linesOf(c.status(t, c.runner()).Clients), []string{"unknown : the servers sent the same page of the node list again"})
+	sameLines(t, linesOf(c.status(t, c.runner()).Clients), []string{"error : the servers sent the same page of the node list again"})
 }
 
 const day = 24 * time.Hour
@@ -461,7 +578,7 @@ func TestStatus_Scaled(t *testing.T) {
 		"ok scaled machines: 2 with a certificate that ends after DATE",
 		"error scaled machine ended: ended on DATE",
 		"warn scaled machine ends: ends on DATE, in 4 days",
-		"unknown scaled machine none: the machine does not say when its certificate ends",
+		"warn scaled machine none: the machine does not say when its certificate ends",
 		"ok scaled machine join: norca-join renewed the certificate 2 days ago",
 		"unknown scaled machine lost-join: no join record, or the token has no right to list the Variables of the namespace norca-system",
 		"unknown scaled machine old-join: norca-join renewed the certificate 8 days ago, and it lives 7 days unless the operator was told otherwise",
@@ -818,11 +935,10 @@ func TestStatus_ServersStop(t *testing.T) {
 	}
 	sameLines(t, linesOf(res.Servers)[:2], []string{"ok leader: s1", "ok peers: 3, as in the plan"})
 	sameLines(t, linesOf(res.Nodes)[:1], []string{"ok s1: running, v0.2.0"})
-	for _, l := range append(res.Servers[2:], res.Clients...) {
-		if l.Level != LevelUnknown || !strings.Contains(l.Detail, "no server answers any more: ") {
-			t.Errorf("got %+v", l)
-		}
-	}
+	const why = "the node gave no answer within 200ms"
+	sameLines(t, append(linesOf(res.Servers)[2:], linesOf(res.Clients)...), []string{"error autopilot: no server answers any more: " + why,
+		"error s1: its agent stopped to answer: " + why, "error s2: its agent stopped to answer: " + why, "error s3: its agent stopped to answer: " + why,
+		"error : no server answers any more: " + why})
 }
 
 // The end of the context while the servers are asked for the leader is no fault of theirs.

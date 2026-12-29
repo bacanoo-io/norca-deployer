@@ -99,6 +99,9 @@ func (s *Store) ReadSecret(path string) (string, bool, error) {
 	return val, true, nil
 }
 
+// ErrNoMasterKey says that a secret is encrypted and nobody gave the master key.
+var ErrNoMasterKey = errors.New("no master key is available")
+
 // ReadUserSecret reads a secret file that belongs to the user, such as one
 // named in the plan; encrypted content is decrypted, and the file is never
 // rewritten. The line breaks at the ends go, those inside the encrypted
@@ -123,7 +126,7 @@ func (s *Store) readSecret(path string) (val string, encrypted, ok bool, err err
 		return val, false, true, nil
 	}
 	if s.vault == nil {
-		return "", true, false, fmt.Errorf("%s is encrypted but no master key is available", path)
+		return "", true, false, fmt.Errorf("%s is encrypted but %w", path, ErrNoMasterKey)
 	}
 	val, err = s.vault.Decrypt(val)
 	if err != nil {

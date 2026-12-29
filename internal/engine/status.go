@@ -14,11 +14,13 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 // The levels of a StatusLine, from the best to the worst. LevelUnknown is for what
-// could not be told, with the reason.
+// nobody gave the means to look at, or what cannot be known in a cluster that is well. What
+// is not known because something fails is worse.
 const (
 	LevelOK      = "ok"
 	LevelUnknown = "unknown"
@@ -33,6 +35,33 @@ func worse(a, b string) string {
 		return b
 	}
 	return a
+}
+
+// levelError is why something is not known, with the level that this has.
+type levelError struct{ level, reason string }
+
+func (e *levelError) Error() string { return e.reason }
+
+// levelOf is the level of a line that has nothing but the reason why it says nothing. It is
+// LevelUnknown only when nobody gave the means to look: no token, or one without the right.
+// A server that does not answer as it should is an error: a cluster that cannot be asked must
+// not look like one that is well.
+func levelOf(err error) string {
+	if e, ok := errors.AsType[*levelError](err); ok {
+		return e.level
+	}
+	if _, ok := errors.AsType[*rightError](err); ok || errors.Is(err, errInterrupted) {
+		return LevelUnknown
+	}
+	return LevelError
+}
+
+// sideLevelOf is levelOf for a thing that another line tells too, or that matters less.
+func sideLevelOf(err error) string {
+	if level := levelOf(err); level != LevelError {
+		return level
+	}
+	return LevelWarn
 }
 
 // statusLimit is how long a status waits for one answer of a node.
@@ -135,6 +164,8 @@ type nodeState struct {
 	api       *remoteCLI
 	leader    string
 	leaderErr error
+	// stopped is why a server that answered at first is not asked any more.
+	stopped error
 }
 
 // statusRun is a run of Status.
@@ -401,7 +432,7 @@ func (s *statusRun) agentVersion(d *lineDraft, n *nodeState) {
 	version, err := s.cluster.agentVersion(s, n)
 	switch d.VersionAgent = withV(version); {
 	case err != nil:
-		d.say(LevelUnknown, "version of the running agent: %v", err)
+		d.say(sideLevelOf(err), "version of the running agent: %v", err)
 	case n.version != "" && !sameVersion(version, n.version):
 		d.say(LevelWarn, "the running agent is %s, not the installed program", withV(version))
 	}
@@ -423,7 +454,10 @@ func (s *statusRun) noNode(n *nodeState) error {
 // storedToken is the management token that apply stored, "" when there is none.
 func (s *statusRun) storedToken() (string, error) {
 	token, _, err := s.store.ReadSecret(s.plan.ResolveLocalPath(s.plan.Security.ACL.ManagementTokenOutput))
-	if err != nil {
+	switch {
+	case errors.Is(err, state.ErrNoMasterKey):
+		return "", &levelError{LevelUnknown, fmt.Sprintf("the stored management token: %v", err)}
+	case err != nil:
 		return "", fmt.Errorf("the stored management token: %w", err)
 	}
 	return token, nil

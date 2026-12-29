@@ -32,8 +32,9 @@ nothing. The plan does not have to fit the nodes: "plan" compares them.
 Each line has a level:
   ok       all is well
   warn     something needs attention soon, or is not as in the plan
-  error    something does not work
-  unknown  it could not be told, and the line says why
+  error    something does not work, or does not answer
+  unknown  nobody gave the means to look, as without a token, or it cannot be known.
+           The line says why
 
 A certificate is marked 30 days before its end, and a CA 180 days before. A CA that lives
 less than a year is marked at half of its life. A machine of node scaling is replaced by

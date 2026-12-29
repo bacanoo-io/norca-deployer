@@ -351,6 +351,12 @@ type fakeCluster struct {
 // the plan before the inventory, and extra the lines of a node by its name.
 func newFakeCluster(t *testing.T, head string, clients int, extra map[string]string) *fakeCluster {
 	t.Helper()
+	return newFakeServers(t, head, 1, clients, extra)
+}
+
+// newFakeServers is newFakeCluster with more servers.
+func newFakeServers(t *testing.T, head string, servers, clients int, extra map[string]string) *fakeCluster {
+	t.Helper()
 	t.Setenv("NORCA_TOKEN", "")
 	t.Setenv("NORCA_DEPLOYER_SECRET_KEY", "")
 	c := &fakeCluster{t: t, dir: t.TempDir(), nodes: map[string]*fakeNode{}}
@@ -368,13 +374,15 @@ func newFakeCluster(t *testing.T, head string, clients int, extra map[string]str
 	c.write("norca.tar.gz", archive.String())
 
 	text := strings.TrimLeft(head, "\n") + "release: {version: v0.3.0, source: local-path, local_binary_path: norca.tar.gz}\ncni: {install: false}\ninventory:\n"
-	for i := range clients + 1 {
-		name := fmt.Sprintf("c%d", i)
+	for i := range servers + clients {
+		name := fmt.Sprintf("s%d", i+1)
+		if i >= servers {
+			name = fmt.Sprintf("c%d", i-servers+1)
+		}
 		switch i {
 		case 0:
-			name = "s1"
 			text += "  masters:\n"
-		case 1:
+		case servers:
 			text += "  clients:\n"
 		}
 		h := startFakeNode(t, i+1)
