@@ -92,7 +92,7 @@ func TestInterruptReading(t *testing.T) {
 	sig := make(chan os.Signal, 2)
 	released := 0
 	old := notifyInterrupts
-	t.Cleanup(func() { notifyInterrupts = old })
+	t.Cleanup(func() { notifyInterrupts = old; takeHangup() })
 	notifyInterrupts = func(...os.Signal) (<-chan os.Signal, func()) { return sig, func() { released++ } }
 
 	var stderr bytes.Buffer
@@ -102,6 +102,10 @@ func TestInterruptReading(t *testing.T) {
 	waitDone(t, ctx, "the reading")
 	if released != 1 {
 		t.Errorf("the signals were given back %d times", released)
+	}
+	// The end of a session of systemd sends SIGHUP directly after SIGTERM.
+	if !signal.Ignored(syscall.SIGHUP) {
+		t.Error("the end of the terminal ends the process before its cleanup")
 	}
 	stop()
 	// Not more than what is true: a node that was not done has no result.

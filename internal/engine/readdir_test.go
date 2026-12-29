@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -67,5 +68,16 @@ func TestOpenReadOnly_DirectoriesOfKilledRuns(t *testing.T) {
 		if _, err := os.Lstat(filepath.Join(temp, name)); (err == nil) != want {
 			t.Errorf("%s: %v, want it to stay: %t", name, err, want)
 		}
+	}
+}
+
+// A process of the system runs, although this user may not send it a signal.
+func TestProcessRuns_OfTheSystem(t *testing.T) {
+	pid := 1
+	if runtime.GOOS == "windows" {
+		pid = 4
+	}
+	if !processRuns(pid) {
+		t.Errorf("process %d does not run", pid)
 	}
 }

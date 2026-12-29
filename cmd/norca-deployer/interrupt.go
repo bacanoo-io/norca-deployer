@@ -55,7 +55,8 @@ func interruptContexts(parent context.Context, sig <-chan os.Signal, stderr io.W
 //
 // The end of the terminal (SIGHUP) is an interrupt too, but not under nohup. Nobody reads
 // a message then, and a write to a closed pipe would end the process before its cleanup.
-// The shell and the kernel can both send this signal, so a second one is ignored.
+// The shell and the kernel can both send this signal, and the end of a session of systemd
+// sends it after SIGTERM, so it is ignored after the first interrupt.
 func interruptReading(parent context.Context, stderr io.Writer) (ctx context.Context, stop func()) {
 	var hangup []os.Signal
 	if !signal.Ignored(syscall.SIGHUP) {
@@ -68,11 +69,9 @@ func interruptReading(parent context.Context, stderr io.Writer) (ctx context.Con
 		defer close(ended)
 		select {
 		case s := <-sig:
-			if s == syscall.SIGHUP {
-				signal.Ignore(syscall.SIGHUP)
-				release()
-			} else {
-				release()
+			signal.Ignore(syscall.SIGHUP)
+			release()
+			if s != syscall.SIGHUP {
 				fmt.Fprintln(stderr, "Interrupted: the command ends, and prints what was done until now. Press Ctrl-C again to end at once.")
 			}
 			cancel()
