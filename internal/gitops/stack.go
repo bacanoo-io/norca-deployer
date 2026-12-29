@@ -1563,6 +1563,14 @@ func (s *stackSync) do(ctx context.Context) (*Result, error) {
 // Refusal is why an apply of the plan p stops before its first change, nil when it
 // does not.
 func (run *StackRun) Refusal(p *StackPlan) error {
+	// The servers look at this first, over all releases, also over one that stays.
+	for _, rp := range p.Releases {
+		for _, c := range rp.Changes {
+			if c.Error != "" {
+				return fmt.Errorf("the servers refuse the %s %s of the release %s/%s: %s", c.Kind, c.Name, rp.Release.Namespace, rp.Release.Name, c.Error)
+			}
+		}
+	}
 	if err := run.checkTakeOver(p); err != nil {
 		return err
 	}
@@ -1572,7 +1580,7 @@ func (run *StackRun) Refusal(p *StackPlan) error {
 	if run.Adopt {
 		return nil
 	}
-	// The servers refuse this one.
+	// The servers refuse a resource of another owner too.
 	for _, rp := range p.Releases {
 		for _, c := range rp.Changes {
 			if c.Owner == "" || rp.Action == actionRemove && !run.Prune {
