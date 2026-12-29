@@ -252,6 +252,8 @@ func handshake(ctx context.Context, conn net.Conn, addr string, config *ssh.Clie
 			login.line.patience = min(timeout, login.outer.total)
 		}
 
+		login.line.waited = login.line.patience
+
 		with := *config
 		with.Auth, with.AuthCallback = login.methods(), login.afterRefusal
 		config = &with

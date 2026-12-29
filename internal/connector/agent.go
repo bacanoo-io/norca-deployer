@@ -55,9 +55,10 @@ func (q *questions) asks(l *agentLine) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
+	l.asked = time.Now()
 	q.atAgent = append(q.atAgent, l)
 	if len(q.atAgent) == 1 {
-		q.working = time.Now()
+		q.working = l.asked
 	}
 }
 
@@ -66,6 +67,7 @@ func (q *questions) ended(l *agentLine, answered bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
+	l.asked = time.Time{}
 	i := slices.Index(q.atAgent, l)
 	q.atAgent = slices.Delete(q.atAgent, i, i+1)
 
@@ -88,6 +90,18 @@ func (q *questions) silence(since time.Time) time.Duration {
 	}
 
 	return time.Since(since)
+}
+
+// atAgentFor is how long the agent has had the question of l, 0 when it does not have it.
+func (q *questions) atAgentFor(l *agentLine) time.Duration {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if l.asked.IsZero() {
+		return 0
+	}
+
+	return time.Since(l.asked)
 }
 
 // takeTurn waits until fewer than agentQuestions questions are open, and says whether it is the
@@ -155,17 +169,22 @@ type agentLine struct {
 	ctx context.Context
 	// limits stand still while a question is open or waits for its turn. The agent has a limit of
 	// its own then: when this process gets no answer of it for patience, giveUp ends the login.
-	// The answers to the other logins count, as the agent comes to this one after them. Without
-	// patience only ctx is the limit.
+	// The answers to the other logins count, as the agent comes to this one after them. But an
+	// agent can also answer the others and never this one. So a question that the agent has ends
+	// after agentQuestions times patience: at most the other open ones are before it, and none of
+	// them takes longer than patience. Without patience only ctx is the limit.
 	limits   []*Countdown
 	patience time.Duration
 	giveUp   func()
+	// waited is the limit that was over when giveUp ran.
+	waited time.Duration
 	// open says what an open question waits for, and is nil when there is none. behind says that
 	// the login ended while the agent had questions of others.
 	open   atomic.Pointer[error]
 	behind atomic.Bool
-	// turn is when the question had its turn; agentQueue guards it.
-	turn time.Time
+	// turn is when the question had its turn, and asked when it got its connection, zero without
+	// one; agentQueue guards them.
+	turn, asked time.Time
 }
 
 // waitsFor is one of the errors above while a question is open, and nil otherwise. It keeps its
@@ -189,9 +208,9 @@ func (l *agentLine) silent(cause error) error {
 
 	switch {
 	case errors.Is(wait, errAgentWaits):
-		return &agentFault{fmt.Errorf("%w within %s (a key on a token waits for a touch): %w", wait, l.patience, cause)}
+		return &agentFault{fmt.Errorf("%w within %s (a key on a token waits for a touch): %w", wait, l.waited, cause)}
 	case errors.Is(wait, errAgentBusy):
-		return &agentFault{fmt.Errorf("%w, and gave no answer within %s: %w", wait, l.patience, cause)}
+		return &agentFault{fmt.Errorf("%w, and gave no answer within %s: %w", wait, l.waited, cause)}
 	default:
 		return &agentFault{fmt.Errorf("%w: %w", wait, cause)}
 	}
@@ -253,7 +272,8 @@ func (l *agentLine) late() error {
 	return fmt.Errorf("%w: %w", l.waitsFor(), context.Cause(l.ctx))
 }
 
-// watch gives up when the agent is silent for too long, until done.
+// watch gives up when the agent is silent for too long, or has the question for too long, until
+// done.
 func (l *agentLine) watch(done <-chan struct{}) {
 	start := time.Now()
 
@@ -269,13 +289,21 @@ func (l *agentLine) watch(done <-chan struct{}) {
 		case <-timer.C:
 		}
 
-		if left := l.patience - agentQueue.silence(start); left > 0 {
-			timer.Reset(left)
+		silence := l.patience - agentQueue.silence(start)
+		own := agentQuestions*l.patience - agentQueue.atAgentFor(l)
+
+		switch {
+		case own <= 0:
+			l.waited = agentQuestions * l.patience
+		case silence <= 0:
+			l.waited = l.patience
+			l.behind.Store(!agentQueue.alone(l, l.patience))
+		default:
+			timer.Reset(min(silence, own))
 
 			continue
 		}
 
-		l.behind.Store(!agentQueue.alone(l, l.patience))
 		l.giveUp()
 
 		return

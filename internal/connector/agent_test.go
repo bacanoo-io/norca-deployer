@@ -250,6 +250,83 @@ func TestLogin_OneTouchIsMissing(t *testing.T) {
 	}
 }
 
+// An agent can answer others and never this login, for example when it asks a person for one of
+// its keys. The login ends all the same.
+func TestLogin_AgentAnswersOnlyOthers(t *testing.T) {
+	const limit = 300 * time.Millisecond
+	key := sshtest.NewPrivateKey(t)
+	useAgent(t, key).WaitForTouch(t) // it lists its keys meanwhile
+	others, stop := context.WithCancel(t.Context())
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer stop()
+	wg.Go(func() {
+		for others.Err() == nil {
+			if _, err := (&agentLine{ctx: others}).keys(); err != nil && others.Err() == nil {
+				t.Errorf("another login: %v", err)
+			}
+			time.Sleep(limit / 10)
+		}
+	})
+	srv := sshtest.Start(t, sshtest.Options{Key: sshtest.PublicKeyOf(t, key)})
+	opts := nodeOptions(srv, Login{User: "deploy", Agent: true})
+	opts.Timeout = limit
+	start := time.Now()
+	err := within(t, 20*limit, func() error { _, err := NewSSHConnector(opts); return err })
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "the SSH agent did not answer within 1.2s (a key on a token waits for a touch)") {
+		t.Errorf("got %v", err)
+	}
+	if took := time.Since(start); took < 4*limit {
+		t.Errorf("it ended after %s, and three questions before it can take %s each", took, limit)
+	}
+}
+
+// The time that a question may be at the agent starts with its connection, and each question of a
+// login has its own.
+func TestAgentLine_TimeAtTheAgent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, giveUp := context.WithCancel(t.Context())
+		l := &agentLine{ctx: ctx, patience: 10 * time.Second, giveUp: giveUp}
+		others := time.NewTicker(3 * time.Second)
+		defer others.Stop()
+		go func() {
+			for {
+				select {
+				case <-others.C:
+					other := &agentLine{}
+					agentQueue.asks(other)
+					agentQueue.ended(other, true)
+				case <-t.Context().Done():
+					return
+				}
+			}
+		}()
+		first := make(chan struct{})
+		go l.watch(first)
+		time.Sleep(25 * time.Second) // it waits for its turn
+		agentQueue.asks(l)
+		time.Sleep(35 * time.Second)
+		agentQueue.ended(l, true)
+		close(first)
+
+		go l.watch(t.Context().Done())
+		time.Sleep(20 * time.Second)
+		if err := ctx.Err(); err != nil {
+			t.Fatalf("the second question had no time: %v", err)
+		}
+		start := time.Now()
+		agentQueue.asks(l)
+		defer agentQueue.ended(l, false)
+		<-ctx.Done()
+		if took := time.Since(start); took != 40*time.Second {
+			t.Errorf("the login ended after %s", took)
+		}
+		if err := l.waitsFor(); errors.Is(err, errAgentBusy) {
+			t.Errorf("got %v", err)
+		}
+	})
+}
+
 // A connection to the agent that failed takes no turn from the logins after it.
 func TestLogin_FailedConnectionGivesItsTurnBack(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", filepath.Join(t.TempDir(), "none"))
