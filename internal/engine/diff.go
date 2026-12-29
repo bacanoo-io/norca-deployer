@@ -32,17 +32,16 @@ const (
 	maxDiffLines = 40
 	// maxDiffText is how much of a line is shown, in characters.
 	maxDiffText = 300
-	// maxDiffCells bounds the table of lineDiff. Files that differ in more lines
+	// maxDiffCells bounds the table of diffLines. Files that differ in more lines
 	// than that count as replaced between their first and their last difference.
 	maxDiffCells = 4 << 20
 	// noLineBreak marks a last line without a line break.
 	noLineBreak = " <no line break at the end>"
 )
 
-// lineDiff compares two texts by their lines: the changed ones with context
-// lines around them, at most limit lines (0: all). The second result says that
-// there are more. The lines are safe for a terminal.
-func lineDiff(before, after string, context, limit int) ([]DiffLine, bool) {
+// diffLines compares two texts by their lines: the changed ones with context lines
+// around them.
+func diffLines(before, after string, context int) []DiffLine {
 	a, b := splitLines(before), splitLines(after)
 	head := 0
 	for head < len(a) && head < len(b) && a[head] == b[head] {
@@ -67,13 +66,9 @@ func lineDiff(before, after string, context, limit int) ([]DiffLine, bool) {
 		if l.Op == lineStays && !changeWithin(all, i, context) {
 			continue
 		}
-		if limit > 0 && len(res) == limit {
-			return res, true
-		}
-		l.Text = shownLine(l.Text)
 		res = append(res, l)
 	}
-	return res, false
+	return res
 }
 
 // changeWithin says whether a line that changes is at most n lines from line i.
@@ -137,9 +132,35 @@ func splitLines(text string) []string {
 	return lines
 }
 
-// shownLine is a line for the terminal of a user: without control characters,
-// and not longer than anybody reads.
-func shownLine(line string) string {
+// diffStart is where two lines are shown from, in characters: not far before their
+// first difference, so that it is in what shownLine leaves of them.
+func diffStart(a, b string) int {
+	if utf8.RuneCountInString(a) <= maxDiffText && utf8.RuneCountInString(b) <= maxDiffText {
+		return 0
+	}
+	same := 0
+	for len(a) > 0 && len(b) > 0 {
+		ra, size := utf8.DecodeRuneInString(a)
+		rb, _ := utf8.DecodeRuneInString(b)
+		if ra != rb || a[:size] != b[:min(size, len(b))] {
+			break
+		}
+		a, b = a[size:], b[size:]
+		same++
+	}
+	if same < maxDiffText*3/4 {
+		return 0
+	}
+	return same - maxDiffText/4
+}
+
+// shownLine is a line for the terminal of a user: without control characters, from
+// a character on, and not longer than anybody reads.
+func shownLine(line string, from int) string {
+	for range from {
+		_, size := utf8.DecodeRuneInString(line)
+		line = line[size:]
+	}
 	cut := false
 	for i, n := 0, 0; i < len(line); n++ {
 		if n == maxDiffText {
@@ -150,6 +171,9 @@ func shownLine(line string) string {
 		i += size
 	}
 	line = printable(line, "\t")
+	if from > 0 {
+		line = "<cut> " + line
+	}
 	if cut {
 		line += " <cut>"
 	}

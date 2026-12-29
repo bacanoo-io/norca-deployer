@@ -64,10 +64,13 @@ func (r *Runner) Preview(ctx context.Context, token string) (Preview, error) {
 	if r.reading == nil {
 		return Preview{}, err
 	}
-	res := Preview{Nodes: r.nodePlans(slices.Concat(masters, clients))}
+	var res Preview
+	drafts := r.draftPlans(slices.Concat(masters, clients))
 	if err == nil && len(masters) > 0 {
 		res.Cluster = r.PreviewCluster(ctx, masters[0], token)
 	}
+	// An error of a node can have a secret that only the part of the cluster reads.
+	res.Nodes = r.cleanPlans(drafts)
 	if err == nil && r.reading.ctx.Err() != nil {
 		err = fmt.Errorf("interrupted: %w", r.reading.ctx.Err())
 	}

@@ -70,48 +70,36 @@ func (t *target) secretKind(c connector.NodeChange) secretKind {
 func onlyOwner(m os.FileMode) bool { return m != 0 && m&0o077 == 0 }
 
 // shownTexts are the texts of both sides of an updated file without what may be a
-// secret, and what of it differs, by name. ok is false when nothing of the file
-// can be shown.
-func (t *target) shownTexts(c connector.NodeChange) (before, after string, differs []string, ok bool) {
+// secret. ok is false when nothing of the file can be shown, and why says it when the
+// kind of the file does not.
+func (t *target) shownTexts(c connector.NodeChange) (texts textPair, why string, ok bool) {
 	switch t.secretKind(c) {
 	case secretLines:
-		names := hclNames(string(c.After))
-		old, okOld := shownHCL(string(c.Before), names)
-		plan, okPlan := shownHCL(string(c.After), names)
-		if !okOld || !okPlan {
-			return "", "", nil, false
+		texts, err := hclTexts(string(c.Before), string(c.After))
+		if err != nil {
+			return textPair{}, err.Error(), false
 		}
-		return old.text, plan.text, old.differs(plan), true
+		return texts, "", true
 	case secretWords:
-		return shownWords(string(c.Before), string(c.After)), string(c.After), nil, true
+		return textPair{before: shownWords(string(c.Before), string(c.After)), after: string(c.After)}, "", true
 	}
-	return "", "", nil, false
+	return textPair{}, "", false
 }
 
-// shownConfig is the text of a norca.hcl without what may be a secret, and what is
-// not shown.
+// shownConfig is the text of a norca.hcl without what may be a secret, what is not
+// shown, and the values that are.
 type shownConfig struct {
-	text   string
-	hidden []hiddenValue
+	text          string
+	hidden, shown []settingValue
 }
 
-type hiddenValue struct{ name, text string }
+type settingValue struct{ name, text string }
 
 // differs names what is not shown and is another one in o.
 func (s shownConfig) differs(o shownConfig) []string {
-	values := func(s shownConfig) map[string]string {
-		res := map[string]string{}
-		for _, h := range s.hidden {
-			res[h.name] += h.text + "\x00"
-		}
-		return res
-	}
-	a, b := values(s), values(o)
 	var res []string
-	for _, h := range slices.Concat(o.hidden, s.hidden) {
-		if a[h.name] != b[h.name] && !slices.Contains(res, h.name) {
-			res = append(res, h.name)
-		}
+	for _, c := range changedValues(s.hidden, o.hidden) {
+		res = append(res, c.name)
 	}
 	return res
 }
@@ -119,10 +107,10 @@ func (s shownConfig) differs(o shownConfig) []string {
 // hclView goes through a norca.hcl and notes which characters are shown. The rest
 // is not, so what this does not understand stays hidden.
 type hclView struct {
-	src    string
-	names  map[string]bool
-	show   []bool
-	hidden []hiddenValue
+	src           string
+	names         map[string]bool
+	show          []bool
+	hidden, shown []settingValue
 	// bad: the parser says something else than the text, so nothing is sure.
 	bad bool
 }
@@ -157,7 +145,7 @@ func shownHCL(text string, names map[string]bool) (res shownConfig, ok bool) {
 	if v.bad {
 		return shownConfig{}, false
 	}
-	return shownConfig{v.text(text), v.hidden}, true
+	return shownConfig{v.text(text), v.hidden, v.shown}, true
 }
 
 func parseHCL(src string) (*ast.File, *ast.ObjectList) {
@@ -194,7 +182,7 @@ var generatedComments = []string{
 	"# extra from the plan",
 }
 
-func (v *hclView) hide(name, text string) { v.hidden = append(v.hidden, hiddenValue{name, text}) }
+func (v *hclView) hide(name, text string) { v.hidden = append(v.hidden, settingValue{name, text}) }
 
 func (v *hclView) reveal(at token.Pos, text string) {
 	end := at.Offset + len(text)
@@ -213,6 +201,9 @@ var settingNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,63}$`)
 // items goes through the settings and the blocks of the block parent.
 func (v *hclView) items(list *ast.ObjectList, parent string) {
 	for _, item := range list.Items {
+		if v.bad {
+			return
+		}
 		if len(item.Keys) == 0 {
 			v.bad = true
 			return
@@ -249,6 +240,7 @@ func (v *hclView) items(list *ast.ObjectList, parent string) {
 		case *ast.LiteralType:
 			if plain && simple(val) {
 				v.reveal(val.Pos(), val.Token.Text)
+				v.shown = append(v.shown, settingValue{name, val.Token.Text})
 			} else {
 				v.hide(name, val.Token.Text)
 			}
@@ -285,6 +277,7 @@ func (v *hclView) list(l *ast.ListType, name string, plain bool) {
 		v.hide(name, v.src[from:to+1])
 		return
 	}
+	v.shown = append(v.shown, settingValue{name, v.src[from : to+1]})
 	v.reveal(l.Lbrack, "[")
 	v.reveal(l.Rbrack, "]")
 	rest := []byte(v.src[from+1 : to])
