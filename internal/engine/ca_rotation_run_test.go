@@ -11,6 +11,7 @@ import (
 	"io"
 	"maps"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -117,6 +118,41 @@ func TestLoadPKI_RotationWithoutTheOldKey(t *testing.T) {
 	}
 }
 
+// The checks of the CA are about the one that signs at the step.
+func TestLoadPKI_RotationWarnsAboutTheCA(t *testing.T) {
+	c := newRotationCase(t, nil, true)
+	cert, key := testCA(t, func(cert *x509.Certificate) {
+		cert.NotAfter = time.Now().Add(100*24*time.Hour + time.Hour)
+		cert.URIs = []*url.URL{{Scheme: "spiffe", Host: "other.example"}}
+	})
+	old, err := pki.ParseCA([]byte(cert), []byte(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.old, c.rot = old, newCARotation(old, c.next, time.Now())
+	c.rot.Configured = true
+	writeFiles(t, c.plan.BaseDir(), map[string]string{ownCACert: cert, ownCAKey: key})
+	c.at(t, caPrepared)
+	for _, step := range []caStep{caPrepared, caTrust, caIssue} {
+		if step != caPrepared {
+			if err := c.files().advance(c.rot, step); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r := storeRunner(c.plan, nil)
+		var out strings.Builder
+		r.Out = &out
+		if err := r.loadPKI(); err != nil {
+			t.Fatal(err)
+		}
+		for _, w := range []string{"[WARN] The CA expires on " + old.Certificate.NotAfter.Format(time.DateOnly) + " (in 100 days)", "[WARN] The CA carries spiffe://other.example"} {
+			if strings.Contains(out.String(), w) != (step != caIssue) {
+				t.Errorf("%s: the output is\n%s\nabout %q", step, out.String(), w)
+			}
+		}
+	}
+}
+
 // The message about a key that is missing names the files of the CA that signs at this step.
 func TestCheckCAKey_NamesTheSigner(t *testing.T) {
 	c := newRotationCase(t, nil, true).at(t, caIssue)
@@ -176,6 +212,15 @@ func TestLoadPKI_RotationRefuses(t *testing.T) {
 	c.plan.Security.PKI.DistrustedCAFiles = []string{"certs/norca-ca.pem"}
 	if err := storeRunner(c.plan, nil).loadPKI(); err == nil || !strings.Contains(err.Error(), "distrusted_ca_files") {
 		t.Errorf("the old CA is distrusted: %v", err)
+	}
+	// At the last step no node needs the old CA, and at a cancel none needs the next one.
+	for step, file := range map[caStep]string{caDrop: "old.pem", caCancel: "next.pem"} {
+		c := newRotationCase(t, nil, false).at(t, step)
+		writeFiles(t, c.plan.BaseDir(), map[string]string{"old.pem": string(c.old.CertPEM), "next.pem": string(c.next.CertPEM)})
+		c.plan.Security.PKI.DistrustedCAFiles = []string{file}
+		if err := storeRunner(c.plan, nil).loadPKI(); err != nil {
+			t.Errorf("%s with %s distrusted: %v", step, file, err)
+		}
 	}
 	c.plan.Security.PKI.DistrustedCAFiles = nil
 	unlock, err := c.files().lock()

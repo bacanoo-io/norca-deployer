@@ -1105,6 +1105,9 @@ func TestCARotationFiles_ReadRefuses(t *testing.T) {
 		{"another CA in certs", func(t *testing.T, c *rotationCase) {
 			writeFiles(t, c.plan.BaseDir(), map[string]string{"certs/norca-ca.pem": string(other.CertPEM)})
 		}, []string{"norca-ca.pem", "ca-rotation.json", describeCA(other.Certificate)}},
+		{"another CA behind the one of the rotation", func(t *testing.T, c *rotationCase) {
+			writeFiles(t, c.plan.BaseDir(), map[string]string{"certs/norca-ca.pem": string(c.old.CertPEM) + string(other.CertPEM)})
+		}, []string{"norca-ca.pem", "ca-rotation.json", describeCA(other.Certificate)}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := newRotationCase(t, nil, false).at(t, caTrust)
