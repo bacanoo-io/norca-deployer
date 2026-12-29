@@ -101,6 +101,9 @@ GitHub release.
   local files with public keys: a backup that the servers have no record of is restored only when one of them signed
   it. The keys are checked before a node is changed, and a key with a password is refused. See
   [Signed backups](doc/configuration.md#signed-backups).
+- `secret show-token` prints the ACL management token that `apply` stored, and nothing else, so that a shell can give it
+  to `NORCA_TOKEN`. Until now no command decrypted this file when a master key exists, although the first steps in the
+  documentation read it with `cat`. See [Getting started](doc/getting-started.md#first-deployment).
 - `secret encrypt --file <path>` encrypts the whole content of a file and prints only the encrypted value, so that it
   can be written to a file that the plan names, such as `backup.signing.key_file`. The errors of `secret encrypt` no
   longer repeat what was given to it, such as a PEM without `--` before it. A line break at the end of the encrypted

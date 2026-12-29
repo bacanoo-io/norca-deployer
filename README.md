@@ -69,6 +69,7 @@ norca-deployer status -c cluster-deploy.yaml
 | `apply [--limit <nodes>] [--force-restart]` | Provision the nodes and roll the changes out. `--limit` changes only some nodes and nothing in the cluster ([Change only some nodes](doc/how-apply-works.md#change-only-some-nodes)). `--force-restart` restarts every agent (rolling) even when nothing changed. `--start-stopped-cluster` starts a cluster [whose servers all stopped](doc/how-apply-works.md#a-cluster-whose-servers-all-stopped) |
 | `secret create-key` | Create a 256-bit master key (`.norca-deployer.key`); never overwrites an existing key |
 | `secret encrypt {<text> \| --file <path>}` | Encrypt a value for the plan (`!enc:v1:aes-gcm:...`), or the whole content of a file for a file that the plan names |
+| `secret show-token` | Print the ACL management token of the cluster. If the file of the token is encrypted, this needs the master key |
 | `pki issue-intermediate --name <name>` | Issue an intermediate CA signed by the cluster CA, for a system with a PKI of its own |
 | `pki issue-node-ca [--region <region>]` | Issue the name-constrained intermediate CA of a region, with which an operator signs the certificates of nodes that join by themselves |
 | `pki rotate-link-root [--immediately]` | Prepare the next link root of region links now, or with `--immediately` replace a compromised one at once |

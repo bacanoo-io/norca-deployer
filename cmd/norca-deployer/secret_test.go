@@ -213,3 +213,81 @@ func TestSecretEncryptErrorsDoNotShowTheValue(t *testing.T) {
 		t.Errorf("without a master key: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
 	}
 }
+
+// Only the token may be on the standard output: a user gives it to NORCA_TOKEN.
+func TestSecretShowToken(t *testing.T) {
+	const token = "0c5a1f2e-8f55-4b0c-9d2c-2f6e8a7b9c10"
+	key, _, err := crypto.GenerateMasterKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _, err := crypto.GenerateMasterKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := crypto.ResolveMasterKey(key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault, err := crypto.NewVault(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encrypted, err := vault.Encrypt(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const acl = "security: {acl: {enabled: true}}\n"
+
+	for _, tt := range []struct {
+		name, security, file, content, key string
+		inStderr                           string // "" for a token on stdout
+	}{
+		{"encrypted", acl, "management-token-global", encrypted, key, ""},
+		{"in plain text", acl, "management-token-global", token + "\n", "", ""},
+		{"in plain text with a master key", acl, "management-token-global", token + "\n", key, ""},
+		{"a file of the plan", "security: {acl: {enabled: true, management_token_output: .norca-deployer/own}}\n", "own", encrypted, key, ""},
+		{"no master key", acl, "management-token-global", encrypted, "", "no master key is available"},
+		{"another master key", acl, "management-token-global", encrypted, other, "management-token-global: decryption failed (bad key or corrupted data)"},
+		{"no file", acl, "", "", key, "management-token-global has no token"},
+		{"an empty file", acl, "management-token-global", "\n", key, "management-token-global has no token"},
+		{"no ACLs", "", "management-token-global", encrypted, key, "security.acl.enabled"},
+		{"ACLs that are off", "security: {acl: {enabled: false}}\n", "management-token-global", encrypted, key, "security.acl.enabled"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("NORCA_DEPLOYER_SECRET_KEY", tt.key)
+			dir := t.TempDir()
+			t.Chdir(dir)
+			if err := os.WriteFile("plan.yaml", []byte("inventory: {masters: [{host: 10.1.0.11}]}\n"+tt.security), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tt.file != "" {
+				if err := os.Mkdir(".norca-deployer", 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(".norca-deployer", tt.file), []byte(tt.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			code, stdout, stderr := execute(t, "secret", "show-token", "-c", "plan.yaml")
+			switch {
+			case tt.inStderr == "":
+				if code != 0 || stdout != token+"\n" || stderr != "" {
+					t.Errorf("exit code %d, stdout %q, stderr %q", code, stdout, stderr)
+				}
+			case code != exitError || stdout != "" || !strings.Contains(stderr, tt.inStderr) || strings.Contains(stderr, encrypted):
+				t.Errorf("exit code %d, stdout %q, stderr %q, want %q in it", code, stdout, stderr, tt.inStderr)
+			}
+
+			// The command only reads.
+			if tt.file != "" {
+				if data, err := os.ReadFile(filepath.Join(".norca-deployer", tt.file)); err != nil || string(data) != tt.content {
+					t.Errorf("the file has %q now, %v", data, err)
+				}
+			} else if _, err := os.Stat(".norca-deployer"); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the command made the directory of the state: %v", err)
+			}
+		})
+	}
+}
