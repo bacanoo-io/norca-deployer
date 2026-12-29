@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/crypto"
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
 	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -254,6 +256,7 @@ func (r *Runner) PreviewCluster(ctx context.Context, first *target, token string
 	if p.Tree != nil {
 		c.add(connector.ChangeRun, "workbook "+p.Tree.Path, everyTime)
 	}
+	c.localKeys()
 	c.localCerts()
 
 	out := r.redactor()
@@ -263,6 +266,50 @@ func (r *Runner) PreviewCluster(ctx context.Context, first *target, token string
 	return c.changes
 }
 
+// localKeys names the keys on this machine that an apply encrypts with the master key
+// (protectCAKey): of the CAs that an earlier apply made. The first characters of a file
+// say it, so no key is opened.
+func (c *clusterRead) localKeys() {
+	if c.vault == nil {
+		return
+	}
+	_, caKey, caOfUser := caPaths(c.plan)
+	_, libvirtKey, libvirtOfUser := libvirtCAPaths(c.plan)
+	for _, key := range []struct {
+		path string
+		has  bool
+	}{{caKey, c.ca != nil && !caOfUser}, {libvirtKey, c.libvirtCA != nil && !libvirtOfUser}} {
+		if !key.has || noLocalFile(key.path) {
+			continue
+		}
+		name := "local key " + filepath.Base(key.path)
+		switch encrypted, err := beginsEncrypted(key.path); {
+		case err != nil:
+			c.changes = append(c.changes, ClusterChange{Kind: string(connector.ChangeUnknown), Name: name, Detail: notCompared + withoutDir(key.path).Replace(err.Error())})
+		case !encrypted:
+			c.changes = append(c.changes, ClusterChange{Kind: string(connector.ChangeUpdate), Name: name,
+				Detail: "it is encrypted with the master key, which every plan that uses this CA needs then"})
+		}
+	}
+}
+
+// beginsEncrypted says whether a file has a value that is encrypted with a master key.
+func beginsEncrypted(path string) (bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	begin, err := io.ReadAll(io.LimitReader(f, 64))
+	return strings.HasPrefix(strings.TrimSpace(string(begin)), crypto.EncryptedPrefix), err
+}
+
+// withoutDir takes the directory of a file out of a text: the files of a user have long
+// names.
+func withoutDir(path string) *strings.Replacer {
+	return strings.NewReplacer(filepath.Dir(path)+string(filepath.Separator), "")
+}
+
 // localCerts compares the client certificates on this machine, as savePKI does it: an
 // apply issues them before all other parts.
 func (c *clusterRead) localCerts() {
@@ -270,8 +317,7 @@ func (c *clusterRead) localCerts() {
 		return
 	}
 	for _, cert := range c.localClientCerts() {
-		// The files of a user have long names, and these are in one directory.
-		short := strings.NewReplacer(filepath.Dir(cert.certPath)+string(filepath.Separator), "")
+		short := withoutDir(cert.certPath)
 		kind, detail := connector.ChangeUpdate, ""
 		if noLocalFile(cert.certPath) {
 			kind = connector.ChangeCreate
@@ -283,12 +329,39 @@ func (c *clusterRead) localCerts() {
 			continue
 		default:
 			detail = short.Replace(issued(cert.certPath, why))
+			if path, err := notReplaceable(cert.certPath, cert.keyPath); err != nil {
+				why = strings.TrimPrefix(why, cert.certPath+" ")
+				kind, detail = connector.ChangeUnknown, notCompared+short.Replace(fmt.Sprintf("it is due (%s), and an apply cannot replace %s: %v", why, path, err))
+			}
 		}
 		c.changes = append(c.changes, ClusterChange{Kind: string(kind), Name: "local certificate " + filepath.Base(cert.certPath), Detail: detail})
 	}
 }
 
-// localCertDue is certDue for a local client certificate.
+// notReplaceable is the first of the files that is there and that an apply cannot write.
+func notReplaceable(paths ...string) (string, error) {
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			continue
+		case err == nil && !info.Mode().IsRegular():
+			err = errors.New("it is no file")
+		case err == nil:
+			var f *os.File
+			if f, err = os.OpenFile(path, os.O_WRONLY, 0); err == nil { // this changes nothing
+				err = f.Close()
+			}
+		}
+		if err != nil {
+			return path, err
+		}
+	}
+	return "", nil
+}
+
+// localCertDue is certDue for a local client certificate. A file that nobody can read is
+// an error: an apply can mostly not write it either.
 func (c *clusterRead) localCertDue(cert localClientCert) (why string, err error) {
 	switch {
 	case c.ca != nil:
@@ -301,12 +374,7 @@ func (c *clusterRead) localCertDue(cert localClientCert) (why string, err error)
 	if err != nil {
 		return "", err
 	}
-	why, err = c.certDue(os.ReadFile, cert.certPath, cert.keyPath, id)
-	// With the key of the CA an apply replaces it (renewLeaf).
-	if unread, ok := errors.AsType[*unreadableError](err); ok && !c.reading.noCAKey {
-		return unread.path + " cannot be read", nil
-	}
-	return why, err
+	return c.certDue(os.ReadFile, cert.certPath, cert.keyPath, id)
 }
 
 // connect finds out whether the cluster answers, and to the token. It does not

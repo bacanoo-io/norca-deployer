@@ -20,6 +20,7 @@ import (
 	"github.com/bacanoo-io/norca-pki"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/crypto"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -678,12 +679,30 @@ func TestPreviewCluster_LocalCertificates(t *testing.T) {
 			t.Helper()
 			remove(t, c.certPath)
 			writeFiles(t, c.certPath, map[string]string{"a": "a"})
-		}, []string{"update " + pool + "issued again (cannot be read)"}},
+		}, []string{"unknown " + pool + "not compared: client-pool.pem: "}},
 		{"nobody can read its key", func(t *testing.T, _ *Runner, c localClientCert) {
 			t.Helper()
 			remove(t, c.keyPath)
 			writeFiles(t, c.keyPath, map[string]string{"a": "a"})
-		}, []string{"update " + pool + "issued again (client-pool-key.pem cannot be read)"}},
+		}, []string{"unknown " + pool + "not compared: client-pool-key.pem: "}},
+		{"due, and nobody can replace its key", func(t *testing.T, r *Runner, c localClientCert) {
+			t.Helper()
+			r.ca = newCA(t, 10)
+			remove(t, c.keyPath)
+			writeFiles(t, c.keyPath, map[string]string{"a": "a"})
+		}, []string{"unknown " + pool + "not compared: it is due (is not signed by the CA of the plan), and an apply cannot replace client-pool-key.pem: it is no file"}},
+		{"due, and nobody may write it", func(t *testing.T, r *Runner, c localClientCert) {
+			t.Helper()
+			r.ca, r.newCA = nil, true
+			if err := os.Chmod(c.certPath, 0o400); err != nil {
+				t.Fatal(err)
+			}
+			if f, err := os.OpenFile(c.certPath, os.O_WRONLY, 0); err == nil {
+				_ = f.Close()
+				t.Skip("this user may write each file")
+			}
+			t.Cleanup(func() { _ = os.Chmod(c.certPath, 0o600) })
+		}, []string{"unknown " + pool + "not compared: it is due (by the CA that the apply makes), and an apply cannot replace client-pool.pem: open client-pool.pem: "}},
 		{"the first apply makes the CA", func(t *testing.T, r *Runner, c localClientCert) {
 			t.Helper()
 			remove(t, c.certPath)
@@ -702,16 +721,83 @@ func TestPreviewCluster_LocalCertificates(t *testing.T) {
 				t.Fatal(err)
 			}
 			tt.set(t, r, c)
-			sameLines(t, previewFirst(t, r, first, api, "local "), tt.want)
+			got := previewFirst(t, r, first, api, "local ")
+			for i, want := range tt.want { // the system has its own words for the reason
+				if strings.HasPrefix(want, "unknown ") && i < len(got) && strings.HasPrefix(got[i], want) {
+					got[i] = want
+				}
+			}
+			sameLines(t, got, tt.want)
 			if tt.name != "nobody can read it" {
 				return
 			}
-			// An apply needs the key of the CA to replace the file.
+			// It is the same without the key of the CA.
 			r.reading.noCAKey = true
 			cluster := &clusterRead{Runner: r, ctx: t.Context()}
 			if cluster.localCerts(); len(cluster.changes) != 1 || cluster.changes[0].Kind != "unknown" || !strings.HasPrefix(cluster.changes[0].Detail, "not compared: client-pool.pem: ") {
 				t.Errorf("without the key of the CA: %+v", cluster.changes)
 			}
+		})
+	}
+}
+
+// An apply encrypts the key of a CA that it made itself with the master key. The first
+// characters of the file say whether it is due, so a key is not opened.
+func TestPreviewCluster_CAKeys(t *testing.T) {
+	const (
+		encrypted = ": it is encrypted with the master key, which every plan that uses this CA needs then"
+		plain     = "-----BEGIN PRIVATE KEY-----\n"
+	)
+	for _, tt := range []struct {
+		name string
+		set  func(t *testing.T, r *Runner, certs string)
+		want []string
+	}{
+		{"in the clear", func(t *testing.T, _ *Runner, certs string) {
+			t.Helper()
+			writeFiles(t, certs, map[string]string{"norca-ca-key.pem": plain, "libvirt-ca-eu-key.pem": plain})
+		}, []string{"update local key norca-ca-key.pem" + encrypted, "update local key libvirt-ca-eu-key.pem" + encrypted}},
+		{"without a master key", func(t *testing.T, r *Runner, certs string) {
+			t.Helper()
+			r.vault = nil
+			writeFiles(t, certs, map[string]string{"norca-ca-key.pem": plain, "libvirt-ca-eu-key.pem": plain})
+		}, nil},
+		{"encrypted", func(t *testing.T, _ *Runner, certs string) {
+			t.Helper()
+			writeFiles(t, certs, map[string]string{"norca-ca-key.pem": "\n " + crypto.EncryptedPrefix + "abc", "libvirt-ca-eu-key.pem": crypto.EncryptedPrefix + "abc"})
+		}, nil},
+		{"gone", func(*testing.T, *Runner, string) {}, nil},
+		{"of a CA that the apply makes", func(t *testing.T, r *Runner, certs string) {
+			t.Helper()
+			r.ca, r.libvirtCA, r.newCA, r.newLibvirtCA = nil, nil, true, true
+			writeFiles(t, certs, map[string]string{"norca-ca-key.pem": plain, "libvirt-ca-eu-key.pem": plain})
+		}, nil},
+		{"of the user", func(t *testing.T, r *Runner, certs string) {
+			t.Helper()
+			writeFiles(t, certs, map[string]string{"norca-ca-key.pem": plain, "libvirt-ca-eu-key.pem": plain})
+			cert, key, _ := caPaths(r.plan)
+			r.plan.Security.PKI = &config.PKIConfig{CACertPath: cert, CAKeyPath: key}
+			cert, key, _ = libvirtCAPaths(r.plan)
+			r.plan.Libvirt = &config.LibvirtConfig{Migration: &config.LibvirtMigration{CACertPath: cert, CAKeyPath: key}}
+		}, nil},
+		{"unreadable", func(t *testing.T, _ *Runner, certs string) {
+			t.Helper()
+			writeFiles(t, certs, map[string]string{"norca-ca-key.pem/a": "a"})
+		}, []string{"unknown local key norca-ca-key.pem: not compared: "}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r, first, api := bootstrapRunner(t, bootstrapPlan)
+			ca, err := pki.NewCA("c", 10, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.ca, r.libvirtCA, r.vault = ca, ca, testVault(t)
+			tt.set(t, r, filepath.Join(r.plan.BaseDir(), "certs"))
+			got := previewFirst(t, r, first, api, "local key ")
+			if len(got) == 1 && len(tt.want) == 1 && strings.HasPrefix(tt.want[0], "unknown ") && strings.HasPrefix(got[0], tt.want[0]) {
+				return
+			}
+			sameLines(t, got, tt.want)
 		})
 	}
 }
