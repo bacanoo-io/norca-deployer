@@ -1,0 +1,1079 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package engine
+
+import (
+	"context"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/bacanoo-io/norca-deployer/internal/state"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+	"github.com/bacanoo-io/norca-pki"
+)
+
+// caPEMs are the certificates of the rotation on the disk.
+func (c *caCluster) caPEMs() (old, next []byte) {
+	c.t.Helper()
+	rot := readRotation(c.t, c.plan, c.vault)
+	return rot.OldPEM, rot.NextPEM
+}
+
+// Each apply does one step, on all nodes, and the cluster stays whole at every restart.
+func TestApplyRotation_WholeWay(t *testing.T) {
+	c := newCACluster(t)
+	c.rotate(RotateCAOptions{})
+	old, next := c.caPEMs()
+
+	out := c.applied()
+	c.want(caTrust)
+	c.allHave("trust", old, next)
+	contains(t, out, `from the step "prepared" to "trust"`, "Every node finished", `"trust"`, "certs", "not in the plan")
+	if len(c.starts) != 5 {
+		t.Errorf("the agents of %q started", c.starts)
+	}
+
+	out = c.applied()
+	c.want(caIssue)
+	c.allHave("issue", next, old)
+	contains(t, out, `from the step "trust" to "issue"`)
+
+	out = c.applied()
+	c.want("")
+	c.allHave("drop", next)
+	contains(t, out, `from the step "issue" to "drop"`, "has ended", "retired")
+	if got := readFile(t, filepath.Join(c.plan.BaseDir(), "certs", "norca-ca.pem")); got != string(next) {
+		t.Error("the directory has another CA than the nodes")
+	}
+	names, err := filepath.Glob(filepath.Join(c.plan.BaseDir(), "certs", "ca-rotation*.json"))
+	if err != nil || len(names) > 0 {
+		t.Errorf("files of the rotation are left: %q, %v", names, err)
+	}
+
+	c.applied()
+	if len(c.starts) > 0 {
+		t.Errorf("an apply after the rotation starts %q", c.starts)
+	}
+	if entries, err := os.ReadDir(filepath.Join(c.plan.BaseDir(), "certs", "retired")); err != nil || len(entries) != 2 {
+		t.Errorf("the old CA is not kept: %v, %v", entries, err)
+	}
+}
+
+// ends checks that the applies which are left bring the rotation to its end, without the loss of a
+// key.
+func (c *caCluster) ends(what string, next []byte, nextKey string) {
+	c.t.Helper()
+	for range 4 {
+		if c.step() == "" {
+			break
+		}
+		c.applied()
+	}
+	if c.want(""); c.t.Failed() {
+		c.t.Fatal(what)
+	}
+	c.allHave(what, next)
+	c.hasKey(what, c.plan, next, nextKey)
+}
+
+// hasKey checks that a CA is the one of the directory, with its key.
+func (c *caCluster) hasKey(what string, plan *config.DeploymentPlan, cert []byte, key string) {
+	c.t.Helper()
+	certPath, keyPath, _ := caPaths(plan)
+	ca, err := loadCA(state.OpenReadOnly(plan, c.vault), certPath, keyPath)
+	if err != nil {
+		c.t.Fatalf("%s: %v", what, err)
+	}
+	if string(ca.CertPEM) != string(cert) || string(ca.KeyPEM) != key {
+		c.t.Fatalf("%s: the directory has another CA", what)
+	}
+}
+
+// nextKey is the key of the next CA in plain text.
+func (c *caCluster) nextKey() string {
+	c.t.Helper()
+	f := newCARotationFiles(c.plan, state.OpenReadOnly(c.plan, c.vault), true)
+	key, ok, err := f.store.ReadUserSecret(f.nextKey)
+	if err != nil || !ok {
+		c.t.Fatal(ok, err)
+	}
+	return key
+}
+
+// A run can end before each of its changes, on a node or on the disk of the deployer. The next
+// runs go on, no agent loses the others, and no key is lost.
+func TestApplyRotation_StopAndGoOn(t *testing.T) {
+	for _, step := range []caStep{caPrepared, caTrust, caIssue, caCancel} {
+		for all, stride := range map[bool]int{false: 2, true: 19} { // each stop needs a cluster of its own
+			t.Run(fmt.Sprintf("%s all %t", step, all), func(t *testing.T) {
+				t.Parallel()
+				stops := 0
+				for left := int(step[0]) % stride; stoppedApply(t, step, &killer{all: all, left: left}); left += stride {
+					stops++
+				}
+				if stops < 3 {
+					t.Errorf("the run stopped only %d times", stops)
+				}
+			})
+		}
+	}
+}
+
+// stoppedApply is an apply from a step on that stops, with those that go on. It says whether the
+// apply stopped before its end.
+func stoppedApply(t *testing.T, step caStep, kill *killer) bool {
+	t.Helper()
+	c := newCACluster(t)
+	old := readFile(t, filepath.Join(c.plan.BaseDir(), "certs", "norca-ca.pem"))
+	oldKey := strings.TrimSpace(readFile(t, filepath.Join(c.plan.BaseDir(), "certs", "norca-ca-key.pem")))
+	if step == caCancel {
+		c.to(caTrust)
+	} else {
+		c.to(step)
+	}
+	_, next := c.caPEMs()
+	nextKey := c.nextKey()
+	if step == caCancel {
+		c.rotate(RotateCAOptions{Cancel: true})
+		next, nextKey = []byte(old), oldKey
+	}
+	c.kill = kill
+	out, err := c.run()
+	c.kill = nil
+	if !kill.over {
+		if err != nil {
+			t.Fatal(err)
+		}
+		return false
+	}
+	if err == nil && !strings.Contains(out, errStopped.Error()) { // a marker that stays is a warning
+		t.Fatalf("stop %d: the apply says nothing", kill.left)
+	}
+	c.ends("stopped at "+string(step), next, nextKey)
+	return true
+}
+
+// Half of the servers got a step when the apply ended. The next one gives it to the others, and
+// does not go on before.
+func TestApplyRotation_HalfOfTheServers(t *testing.T) {
+	for _, step := range []caStep{caTrust, caIssue, caDrop} {
+		c := newCACluster(t)
+		c.to(map[caStep]caStep{caTrust: caPrepared, caIssue: caTrust, caDrop: caIssue}[step])
+		ctx, cancel := context.WithCancel(t.Context())
+		h := c.hosts["10.0.0.1"]
+		answer := h.answer
+		h.answer = func(cmd string) (string, error, bool) {
+			if strings.Contains(cmd, "systemctl restart norca") {
+				cancel() // Ctrl+C during the restart of the first server
+			}
+			return answer(cmd)
+		}
+		if _, err := c.runUntil(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("%s: %v", step, err)
+		}
+		h.answer = answer
+		c.want(step)
+		if !slices.Equal(c.starts, []string{"10.0.0.1"}) {
+			t.Errorf("%s: %q started", step, c.starts)
+		}
+		waits := newCARotationFiles(c.plan, state.OpenReadOnly(c.plan, nil), true)
+		if got, err := waits.waits(readRotation(t, c.plan, nil)); err != nil || len(got) != 1 || !slices.Equal(got[0].nodes, []string{"c1", "c2", "s2", "s3"}) {
+			t.Errorf("%s: it waits for %+v, %v", step, got, err)
+		}
+		c.applied()
+		if slices.Contains(c.starts, "10.0.0.1") || len(c.starts) != 4 {
+			t.Errorf("%s: the second apply started %q", step, c.starts)
+		}
+		if step != caDrop {
+			c.want(step)
+		} else {
+			c.want("")
+		}
+	}
+}
+
+// The step waits for all regions. An apply that comes too early does its normal work.
+func TestApplyRotation_TwoRegions(t *testing.T) {
+	c := newCACluster(t)
+	us := c.beside(caPlanUS)
+	c.rotate(RotateCAOptions{})
+	old, next := c.caPEMs()
+	files := map[caStep][][]byte{caTrust: {old, next}, caIssue: {next, old}, caDrop: {next}}
+	list := state.New(c.plan, nil).Path("nodes-us.json")
+	for _, step := range []caStep{caTrust, caIssue, caDrop} {
+		for i := range 2 {
+			out := c.applied()
+			c.want(step)
+			c.allHave("eu", files[step]...)
+			contains(t, out, "the next step waits", `"us"`, "u1", "d1", list, "lose the cluster")
+			if i == 1 && len(c.starts) > 0 {
+				t.Errorf("%s: a second apply started %q", step, c.starts)
+			}
+		}
+		out := us.applied()
+		us.allHave("us", files[step]...)
+		if strings.Contains(out, "the next step waits") {
+			t.Errorf("%s: %s", step, out)
+		}
+	}
+	c.want("")
+	c.applied()
+	us.applied()
+	if len(c.starts)+len(us.starts) > 0 {
+		t.Errorf("after the end %q and %q started", c.starts, us.starts)
+	}
+}
+
+// Applies of two regions at the same time go through a rotation without another order than one
+// after the other: no region is two steps behind the other one.
+func TestApplyRotation_SideBySide(t *testing.T) {
+	shortCALock(t, caLockWait)
+	for _, cancel := range []bool{false, true} {
+		c := newCACluster(t)
+		us := c.beside(caPlanUS)
+		c.rotate(RotateCAOptions{})
+		old, next := c.caPEMs()
+		levels := &caRotation{old: pemCertificates(old)[0], next: pemCertificates(next)[0]}
+		for round := 0; c.step() != ""; round++ {
+			if round > 30 {
+				t.Fatalf("the rotation does not end: %q", c.step())
+			}
+			if step := c.step(); cancel && step == caTrust {
+				c.rotate(RotateCAOptions{Cancel: true})
+				next = old
+			}
+			var wg sync.WaitGroup
+			for _, region := range []*caCluster{c, us} {
+				wg.Go(func() {
+					if out, err := region.run(); err != nil {
+						t.Errorf("%v\n%s", err, out)
+					}
+				})
+			}
+			wg.Wait()
+			lowest, highest := caHasNext, caNoFile
+			for _, region := range []*caCluster{c, us} {
+				for _, file := range region.caFiles() {
+					level := levels.levelOf(pemCertificates([]byte(file)))
+					lowest, highest = min(lowest, level), max(highest, level)
+				}
+			}
+			if highest-lowest > 1 {
+				t.Errorf("round %d: the nodes are between %d and %d", round, lowest, highest)
+			}
+			if t.Failed() {
+				return
+			}
+		}
+		c.allHave("eu", next)
+		us.allHave("us", next)
+	}
+}
+
+// While an apply of another region runs, the step cannot change.
+func TestApplyRotation_AnotherApplyRuns(t *testing.T) {
+	shortCALock(t, 5*time.Millisecond)
+	c := newCACluster(t)
+	c.to(caTrust)
+	other := (&rotationCase{plan: c.plan}).held(t, true)
+	out := c.applied()
+	c.want(caTrust)
+	contains(t, out, "Another apply runs", `"issue"`, "waits")
+	if len(c.starts) > 0 {
+		t.Errorf("%q started", c.starts)
+	}
+	other()
+	c.applied()
+	c.want(caIssue)
+
+	// The last apply cannot end the rotation then, and says so. The next one ends it first.
+	c.applied()
+	c = newCACluster(t)
+	c.to(caIssue)
+	host := c.hosts["10.0.0.12"]
+	answer := host.answer
+	host.answer = func(cmd string) (string, error, bool) {
+		if strings.Contains(cmd, "systemctl restart norca") {
+			other = (&rotationCase{plan: c.plan}).held(t, true)
+		}
+		return answer(cmd)
+	}
+	contains(t, c.applied(), "ends the rotation")
+	c.want(caDrop)
+	other()
+	host.answer = answer
+	contains(t, c.applied(), "has ended")
+	c.want("")
+	if len(c.starts) > 0 {
+		t.Errorf("%q started", c.starts)
+	}
+}
+
+// A node that is away gets the step when it is back, and the next step waits for it.
+func TestApplyRotation_NodeAway(t *testing.T) {
+	const away = "10.0.0.12"
+	for _, step := range []caStep{caTrust, caIssue, caDrop} {
+		c := newCACluster(t)
+		c.to(map[caStep]caStep{caTrust: caPrepared, caIssue: caTrust, caDrop: caIssue}[step])
+		_, next := c.caPEMs()
+		nextKey := c.nextKey()
+		c.down[away] = true
+		for range 2 {
+			if out, err := c.run(); err == nil || !strings.Contains(err.Error(), away) || !strings.Contains(out, "the next step waits") || !strings.Contains(out, "c2") {
+				t.Errorf("%s: %v\n%s", step, err, out)
+			}
+			c.want(step)
+		}
+		c.down[away] = false
+		c.applied()
+		if !slices.Equal(c.starts, []string{away}) {
+			t.Errorf("%s: %q started", step, c.starts)
+		}
+		c.ends(string(step), next, nextKey)
+	}
+}
+
+// A new node gets the files of the step, and no step waits for it before.
+func TestApplyRotation_NewNode(t *testing.T) {
+	for _, step := range []caStep{caPrepared, caTrust, caIssue, caCancel} {
+		c := newCACluster(t)
+		if step == caCancel {
+			c.to(caTrust)
+		} else {
+			c.to(step)
+		}
+		old, next := c.caPEMs()
+		nextKey := c.nextKey()
+		if step == caCancel {
+			nextKey = strings.TrimSpace(readFile(t, filepath.Join(c.plan.BaseDir(), "certs", "norca-ca-key.pem")))
+			c.rotate(RotateCAOptions{Cancel: true})
+			next = old
+		}
+		c.addNode("10.0.0.13", "c3")
+		c.applied()
+		c.allHave(string(step), map[caStep][][]byte{
+			caPrepared: {old, next}, caTrust: {next, old}, caIssue: {next}, caCancel: {old},
+		}[step]...)
+		c.ends(string(step), next, nextKey)
+	}
+}
+
+// A copy of the directory from an earlier step would take the CA which signs now from the nodes.
+func TestApplyRotation_OldCopy(t *testing.T) {
+	for _, step := range []caStep{caPrepared, caTrust, caIssue} {
+		c := newCACluster(t)
+		c.to(step)
+		dir := t.TempDir()
+		if err := os.CopyFS(dir, os.DirFS(c.plan.BaseDir())); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			c.applied() // the first one finishes the step of the copy, or goes on
+		}
+		plan := *c.plan
+		c.plan = loadPlanFile(t, filepath.Join(dir, "plan.yaml"))
+		c.plan.Release, c.plan.Upgrade = plan.Release, plan.Upgrade
+		before, files := dirTree(t, dir), c.caFiles()
+		_, err := c.run()
+		if err == nil {
+			t.Fatalf("%s: an old copy is accepted", step)
+		}
+		contains(t, err.Error(), "nothing was changed", "old copy", `"`+string(step)+`"`, "10.0.0.1")
+		sameTree(t, onlyBelow(before, "certs"), onlyBelow(dirTree(t, dir), "certs"))
+		if len(c.starts) > 0 || !mapsEqual(files, c.caFiles()) {
+			t.Errorf("%s: the nodes were changed, and %q started", step, c.starts)
+		}
+	}
+}
+
+func mapsEqual(a, b map[string]string) bool {
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return len(a) == len(b)
+}
+
+// A machine can come back from a backup with an older CA. The record says that it finished the
+// step, and the file says that it did not.
+func TestApplyRotation_RestoredMachine(t *testing.T) {
+	for _, host := range []string{"10.0.0.2", "10.0.0.11"} {
+		for _, step := range []caStep{caTrust, caIssue, caDrop} {
+			c := newCACluster(t)
+			restore := c.saved(host)
+			before := caTrust
+			if step == caDrop {
+				before = caIssue
+			}
+			c.to(before)
+			_, next := c.caPEMs()
+			nextKey := c.nextKey()
+			if step == caIssue {
+				c.applied() // the other nodes have the step already
+			}
+			restore()
+			out := c.applied()
+			if step == caTrust { // the node fits this step, but not the next one
+				c.want(caTrust)
+			} else {
+				contains(t, out, "[WARN] Nodes have older CAs", host)
+				if step == caDrop && c.step() == "" {
+					t.Errorf("%s: the step did not wait for %s", step, host)
+				}
+			}
+			if len(c.starts) == 0 || c.starts[0] != host {
+				t.Errorf("%s: %q started, and %s has no connection", step, c.starts, host)
+			}
+			c.ends(host+" at "+string(step), next, nextKey)
+		}
+	}
+}
+
+// If most nodes are older than the step, the directory is not the one of this cluster.
+func TestApplyRotation_MostNodesBehind(t *testing.T) {
+	c := newCACluster(t)
+	var restore []func()
+	for _, host := range []string{"10.0.0.2", "10.0.0.11", "10.0.0.12"} {
+		restore = append(restore, c.saved(host))
+	}
+	c.to(caIssue)
+	for _, f := range restore {
+		f()
+	}
+	before := dirTree(t, c.plan.BaseDir())
+	_, err := c.run()
+	if err == nil {
+		t.Fatal("no error")
+	}
+	contains(t, err.Error(), "3 of 5 nodes are behind", "nothing was changed", "old copy", "10.0.0.11")
+	sameTree(t, onlyBelow(before, "certs"), onlyBelow(dirTree(t, c.plan.BaseDir()), "certs"))
+	if len(c.starts) > 0 {
+		t.Errorf("%q started", c.starts)
+	}
+}
+
+// A limited run brings its nodes to the step of now, and it neither begins the next step nor ends
+// the rotation.
+func TestApplyRotation_Limited(t *testing.T) {
+	c := newCACluster(t)
+	c.rotate(RotateCAOptions{})
+	_, next := c.caPEMs()
+	nextKey := c.nextKey()
+	c.applied("s1", "c1")
+	c.want(caPrepared)
+	c.down["10.0.0.11"] = true
+	if _, err := c.run(); err == nil {
+		t.Error("c1 is away, and the apply says nothing")
+	}
+	c.want(caTrust)
+	c.down["10.0.0.11"] = false
+	for range 2 {
+		out := c.applied("c1")
+		c.want(caTrust)
+		contains(t, out, "The next apply of the whole plan")
+	}
+	c.down["10.0.0.11"] = true
+	if _, err := c.run(); err == nil {
+		t.Error("c1 is away, and the apply says nothing")
+	}
+	c.down["10.0.0.11"] = false
+	c.applied("c1")
+	if _, err := c.run("s1"); err != nil {
+		t.Error(err)
+	}
+	c.want(caIssue)
+	c.ends("limited", next, nextKey)
+}
+
+// The checks before a step that cannot be undone. The apply does its normal work without it.
+func TestApplyRotation_NotReady(t *testing.T) {
+	days := func(n int) *caCluster {
+		c := newCACluster(t)
+		f := newCARotationFiles(c.plan, state.New(c.plan, nil), false)
+		old, err := loadCA(f.store, f.cert, f.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, key := testCA(t, func(c *x509.Certificate) { c.NotAfter = time.Now().Add(time.Duration(n)*24*time.Hour + time.Hour) })
+		next, err := pki.ParseCA([]byte(cert), []byte(key))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rot := newCARotation(old, next, time.Now())
+		if err := errors.Join(f.prepare(rot, next.KeyPEM), f.advance(rot, caTrust)); err != nil {
+			t.Fatal(err)
+		}
+		c.applied()
+		c.want(caTrust)
+		return c
+	}
+	c := days(29)
+	contains(t, c.applied(), "[WARN]", `stays at the step "trust"`, "in 29 days", "--cancel")
+	c.want(caTrust)
+	c = days(59)
+	contains(t, c.applied(), "[WARN]", "in 59 days", "another rotation")
+	c.want(caIssue)
+
+	c = days(100)
+	key := newCARotationFiles(c.plan, state.New(c.plan, nil), true).nextKey
+	if err := os.Rename(key, key+".away"); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, c.applied(), "[WARN]", `stays at the step "trust"`, key)
+	c.want(caTrust)
+}
+
+func quickPolls(t *testing.T) {
+	t.Helper()
+	old := healthPollInterval
+	healthPollInterval = time.Millisecond
+	t.Cleanup(func() { healthPollInterval = old })
+}
+
+// The machines of node scaling do not follow a rotation yet, so an apply stops before it changes
+// anything. Without a rotation, and after a cancel, it works.
+func TestApplyRotation_NodeScaling(t *testing.T) {
+	c := newCACluster(t)
+	c.rotate(RotateCAOptions{})
+	c.plan.NodeScaling = &config.NodeScalingConfig{Enabled: true}
+	before := dirTree(t, c.plan.BaseDir())
+	out, err := c.run()
+	if err == nil {
+		t.Fatalf("no error\n%s", out)
+	}
+	contains(t, err.Error(), "no node was changed", "node_scaling", "not built yet", "--cancel")
+	if strings.Contains(out, "Connecting") || len(c.starts) > 0 {
+		t.Errorf("%q started\n%s", c.starts, out)
+	}
+	sameTree(t, before, dirTree(t, c.plan.BaseDir()))
+	c.want(caPrepared)
+
+	r, _ := c.newRun()
+	rot := readRotation(t, c.plan, nil)
+	r.rotation, r.caSet = rot, &caSet{Step: caCancel}
+	if err := r.noNodeScaling(); err != nil {
+		t.Errorf("after a cancel: %v", err)
+	}
+	r.caSet = nil
+	if err := r.noNodeScaling(); err != nil {
+		t.Errorf("without a rotation: %v", err)
+	}
+}
+
+// A region whose plan has another CA, or no TLS, is not part of the rotation. Its apply says so,
+// and no step waits for it.
+func TestApplyRotation_RegionWithoutTheCA(t *testing.T) {
+	for name, leave := range map[string]func(*config.DeploymentPlan){
+		"no TLS": func(p *config.DeploymentPlan) { p.Security.TLSEnabled = false },
+		"another CA": func(p *config.DeploymentPlan) {
+			p.Security.PKI = &config.PKIConfig{CACertPath: ownCACert, CAKeyPath: ownCAKey}
+		},
+	} {
+		c := newCACluster(t)
+		cert, key := testCA(t, func(*x509.Certificate) {})
+		writeFiles(t, c.plan.BaseDir(), map[string]string{ownCACert: cert, ownCAKey: key, "other.yaml": caPlanUS})
+		us := caClusterOf(t, loadPlanFile(t, filepath.Join(c.plan.BaseDir(), "other.yaml")))
+		leave(us.plan)
+		if name == "no TLS" {
+			us.agents = nil // its agents have no certificates
+			for host, h := range us.hosts {
+				h.answer = healthyAgent
+				us.hosts[host] = h
+			}
+		}
+		runs := func() string {
+			t.Helper()
+			r, out := us.newRun()
+			if err := r.Apply(t.Context()); err != nil {
+				t.Fatalf("%s: %v\n%s", name, err, out)
+			}
+			for _, h := range us.hosts {
+				h.fresh = false
+			}
+			return out.String()
+		}
+		runs()
+		c.rotate(RotateCAOptions{})
+		contains(t, c.applied(), "the next step waits", `"us"`, "another CA or no TLS")
+		contains(t, runs(), "no step waits for its nodes")
+		if out := runs(); strings.Contains(out, "no step waits") {
+			t.Errorf("%s: it says it again\n%s", name, out)
+		}
+		c.applied()
+		c.want(caIssue)
+		c.applied()
+		c.want("")
+	}
+}
+
+// A region that uses the CA again counts again, before its first node gets it.
+func TestApplyRotation_RegionComesBack(t *testing.T) {
+	c := newCACluster(t)
+	c.to(caTrust)
+	f := newCARotationFiles(c.plan, state.New(c.plan, nil), false)
+	rot := readRotation(t, c.plan, nil)
+	reg := rot.newRegion()
+	reg.OtherCA = true
+	if err := f.writeRegion("eu", reg); err != nil {
+		t.Fatal(err)
+	}
+	c.kill = &killer{left: 1} // the file of the region, and nothing more
+	if _, err := c.run(); err == nil {
+		t.Fatal("the run did not stop")
+	}
+	c.kill = nil
+	c.want(caTrust)
+	if reg, err := f.readRegion(rot, "eu"); err != nil || reg == nil || reg.OtherCA {
+		t.Errorf("got %+v, %v", reg, err)
+	}
+}
+
+// The file of the region follows what the run saw on the nodes, before the first change of a node.
+// Another region reads it to know whether the next step can begin.
+func TestSyncProgress(t *testing.T) {
+	c := newCACluster(t)
+	c.to(caTrust)
+	f := newCARotationFiles(c.plan, state.New(c.plan, nil), false)
+	for name, change := range map[string]func(*caRegion, []*target){
+		"the region uses the CA again": func(reg *caRegion, _ []*target) { reg.OtherCA = true },
+		"a node has older files":       func(_ *caRegion, ts []*target) { ts[4].caLevel = caHasOld },
+	} {
+		r, _ := c.at(caTrust)
+		reg := r.rotation.newRegion()
+		all := append(r.targets(c.plan.Inventory.Masters, true), r.targets(c.plan.Inventory.Clients, false)...)
+		for _, tg := range all {
+			tg.caLevel = caHasBoth
+			reg.Nodes[config.NodeKey(tg.node)] = caTrust
+		}
+		change(reg, all)
+		if err := f.writeRegion("eu", reg); err != nil {
+			t.Fatal(err)
+		}
+		r.caProgress, r.caJoined = reg, true
+		if err := r.syncProgress(all); err != nil {
+			t.Fatal(err)
+		}
+		got, err := f.readRegion(r.rotation, "eu")
+		if err != nil || got.OtherCA || (got.Nodes["c2"] == caTrust) != (all[4].caLevel == caHasBoth) || got.Nodes["c1"] != caTrust {
+			t.Errorf("%s: the file has %+v, %v", name, got, err)
+		}
+	}
+}
+
+// A node that waits is in the list of installed nodes, and the run reached it too. Its name comes
+// once.
+func TestCAWaits_NamesOnce(t *testing.T) {
+	c := newCACluster(t)
+	c.to(caTrust)
+	r, _ := c.at(caTrust)
+	r.caProgress = r.rotation.newRegion()
+	if err := r.caRotationFiles().writeRegion("eu", r.caProgress); err != nil {
+		t.Fatal(err)
+	}
+	all := append(r.targets(c.plan.Inventory.Masters, true), r.targets(c.plan.Inventory.Clients, false)...)
+	for _, tg := range all {
+		tg.caLevel = caHasOld
+	}
+	waits, err := r.caWaits(all)
+	if err != nil || len(waits) != 1 || !slices.Equal(waits[0].nodes, []string{"c1", "c2", "s1", "s2", "s3"}) {
+		t.Errorf("it waits for %+v, %v", waits, err)
+	}
+}
+
+// A region whose progress cannot be read does its step again. The file of a newer version is not
+// for this program.
+func TestApplyRotation_BrokenProgress(t *testing.T) {
+	c := newCACluster(t)
+	c.to(caTrust)
+	path := filepath.Join(c.plan.BaseDir(), "certs", "ca-rotation-eu.json")
+	writeFiles(t, c.plan.BaseDir(), map[string]string{"certs/ca-rotation-eu.json": `{"version": 2}`})
+	if _, err := c.run(); !errors.Is(err, errNewerCARotation) || len(c.starts) > 0 {
+		t.Errorf("a newer version: %v, %q started", err, c.starts)
+	}
+	writeFiles(t, c.plan.BaseDir(), map[string]string{"certs/ca-rotation-eu.json": `{"version": 1, "nod`})
+	contains(t, c.applied(), "[WARN]", path)
+	c.want(caTrust)
+	if len(c.starts) > 0 {
+		t.Errorf("%q started", c.starts)
+	}
+	c.applied()
+	c.want(caIssue)
+}
+
+// The progress is lost, or it is older than the nodes: the files of the nodes decide.
+func TestApplyRotation_ProgressAndNodesDiffer(t *testing.T) {
+	c := newCACluster(t)
+	restore := c.saved("10.0.0.12")
+	c.to(caTrust)
+	restore() // the record says that c2 trusts the next CA
+	if step := func() caStep { c.applied(); return c.step() }(); step != caTrust {
+		t.Fatalf("the step %q began, and c2 has only the old CA", step)
+	}
+	if !slices.Equal(c.starts, []string{"10.0.0.12"}) {
+		t.Errorf("%q started", c.starts)
+	}
+
+	// Without the list of installed nodes nobody waits for a node that this run does not reach.
+	// The ones that it reaches count.
+	if err := os.Remove(state.New(c.plan, nil).Path("nodes-eu.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(c.plan.BaseDir(), "certs", "ca-rotation-eu.json")); err != nil {
+		t.Fatal(err)
+	}
+	c.applied()
+	c.want(caTrust)
+	c.applied()
+	c.want(caIssue)
+}
+
+// Two servers of three come back from a backup and hold the leader. The first one that starts
+// goes to the third one, and the cluster is whole again.
+func TestApplyRotation_ServersWithoutQuorum(t *testing.T) {
+	quickPolls(t)
+	c := newCACluster(t)
+	c.addNode("10.0.0.13", "c3")
+	c.addNode("10.0.0.14", "c4")
+	c.applied()
+	restore := []func(){c.saved("10.0.0.2"), c.saved("10.0.0.3")}
+	c.to(caTrust)
+	_, next := c.caPEMs()
+	nextKey := c.nextKey()
+	for i := range 2 { // s1 and the clients have the step issue
+		c.down[fmt.Sprintf("10.0.0.%d", 11+i)] = i == 1
+	}
+	if _, err := c.run(); err == nil {
+		t.Fatal("c2 is away, and the apply says nothing")
+	}
+	c.want(caIssue)
+	clear(c.down)
+	for _, f := range restore {
+		f()
+	}
+	contains(t, c.applied(), "older CAs", "10.0.0.2", "10.0.0.3")
+	if want := []string{"10.0.0.2", "10.0.0.3", "10.0.0.12"}; !slices.Equal(c.starts, want) {
+		t.Errorf("%q started, want %q", c.starts, want)
+	}
+	c.ends("two servers", next, nextKey)
+}
+
+// A rotation cannot begin while an apply runs.
+func TestApplyRotation_BeganBefore(t *testing.T) {
+	c := newCACluster(t)
+	c.addNode("10.0.0.13", "c3")
+	h := c.hosts["10.0.0.13"]
+	answer := h.answer
+	var began error
+	h.answer = func(cmd string) (string, error, bool) {
+		if strings.Contains(cmd, "systemctl restart norca") {
+			_, began = RotateCA(c.plan, nil, RotateCAOptions{}, time.Now())
+		}
+		return answer(cmd)
+	}
+	c.applied()
+	if !errors.Is(began, errFileLocked) || !strings.Contains(began.Error(), "apply") {
+		t.Errorf("rotate-ca during an apply: %v", began)
+	}
+	c.want("")
+	h.answer = answer
+	c.rotate(RotateCAOptions{})
+	c.applied()
+	c.want(caTrust)
+}
+
+// Nobody has the key of the old CA. No node needs a certificate of it, so the steps go on.
+func TestApplyRotation_LostKey(t *testing.T) {
+	c := newCACluster(t)
+	if err := os.Remove(filepath.Join(c.plan.BaseDir(), "certs", "norca-ca-key.pem")); err != nil {
+		t.Fatal(err)
+	}
+	c.rotate(RotateCAOptions{LostKey: true})
+	_, next := c.caPEMs()
+	c.ends("lost key", next, c.nextKey())
+
+	// At the step trust the old CA signs, and a new node needs a certificate. At the next step it
+	// can get one.
+	c = newCACluster(t)
+	if err := os.Remove(filepath.Join(c.plan.BaseDir(), "certs", "norca-ca-key.pem")); err != nil {
+		t.Fatal(err)
+	}
+	c.rotate(RotateCAOptions{LostKey: true})
+	c.addNode("10.0.0.13", "c3")
+	if _, err := c.run(); !errors.Is(err, errNoCAKey) || len(c.starts) > 0 {
+		t.Errorf("a new node at the first step: %v, %q started", err, c.starts)
+	}
+	c.want(caPrepared)
+	clients := c.plan.Inventory.Clients
+	c.plan.Inventory.Clients = clients[:2]
+	c.applied()
+	c.want(caTrust)
+	c.plan.Inventory.Clients = clients
+	c.applied()
+	c.want(caIssue)
+	if c.agents["10.0.0.13"] == nil {
+		t.Error("the new node does not run")
+	}
+
+	// The step trust waits for another region, so the old CA still signs. The apply stops before it
+	// changes a node.
+	c = newCACluster(t)
+	us := c.beside(caPlanUS)
+	if err := os.Remove(filepath.Join(c.plan.BaseDir(), "certs", "norca-ca-key.pem")); err != nil {
+		t.Fatal(err)
+	}
+	c.rotate(RotateCAOptions{LostKey: true})
+	c.applied()
+	c.addNode("10.0.0.13", "c3")
+	for _, h := range c.hosts {
+		h.writes = 0
+	}
+	if _, err := c.run(); !errors.Is(err, errNoCAKey) {
+		t.Errorf("a new node at the step trust: %v", err)
+	}
+	for host, h := range c.hosts {
+		if h.writes > 0 {
+			t.Errorf("%s was changed", host)
+		}
+	}
+	us.applied()
+	c.applied()
+	c.want(caIssue)
+}
+
+// Servers that are behind have no connection to the others. So they start first, and nothing
+// waits for a leader that they cannot see.
+func TestApart(t *testing.T) {
+	servers := func(behind string) []*target {
+		var res []*target
+		for _, b := range behind {
+			res = append(res, &target{behind: b == 'b'})
+		}
+		return res
+	}
+	for _, tt := range []struct {
+		behind string // b: the server is behind
+		t, o   int
+		want   bool
+	}{
+		{"...", 0, 1, false},
+		{"b..", 0, 1, false}, // the other two have a leader, and nobody may stop them
+		{"b..", 1, 0, false},
+		{"bb.", 0, 1, true},
+		{"bb.", 0, 2, true}, // one of three has no leader
+		{"bb...", 0, 1, true},
+		{"bb...", 0, 2, false},
+		{"bb..", 0, 2, true},
+	} {
+		ms := servers(tt.behind)
+		if got := apart(ms[tt.t], ms[tt.o], ms); got != tt.want {
+			t.Errorf("%s: server %d, and %d stops: %t", tt.behind, tt.o, tt.t, got)
+		}
+	}
+	ms := servers(".b.b")
+	if got := behindFirst(ms); !slices.Equal(got, []*target{ms[1], ms[3], ms[0], ms[2]}) {
+		t.Error("the servers that are behind are not the first ones")
+	}
+}
+
+// A CA of the user goes the same way. The plan names the files of the next one before the last
+// step, and the deployer changes none of the user's files.
+func TestApplyRotation_CAOfTheUser(t *testing.T) {
+	c := caClusterOf(t, loadPlan(t, caPlanEU))
+	old, oldKey := testCA(t, func(*x509.Certificate) {})
+	next, nextKey := testCA(t, func(*x509.Certificate) {})
+	files := map[string]string{ownCACert: old, ownCAKey: oldKey, "pki/next.pem": next, "pki/next-key.pem": nextKey}
+	writeFiles(t, c.plan.BaseDir(), files)
+	c.plan.Security.PKI = &config.PKIConfig{CACertPath: ownCACert, CAKeyPath: ownCAKey}
+	c.applied()
+	c.rotate(RotateCAOptions{CACert: filepath.Join(c.plan.BaseDir(), "pki", "next.pem"), CAKey: filepath.Join(c.plan.BaseDir(), "pki", "next-key.pem")})
+	oldPEM, nextPEM := c.caPEMs()
+
+	contains(t, c.applied(), "give both CAs", "ca-next.pem")
+	c.want(caTrust)
+	c.allHave("trust", oldPEM, nextPEM)
+	c.applied()
+	c.want(caIssue)
+	contains(t, c.applied(), "[WARN]", `stays at the step "issue"`, "before the plan names the next one")
+	c.want(caIssue)
+	c.allHave("issue", nextPEM, oldPEM)
+	if len(c.starts) > 0 {
+		t.Errorf("%q started", c.starts)
+	}
+
+	c.plan.Security.PKI = &config.PKIConfig{CACertPath: "pki/next.pem", CAKeyPath: "pki/next-key.pem"}
+	contains(t, c.applied(), "has ended")
+	c.want("")
+	c.allHave("drop", nextPEM)
+	c.applied()
+	if len(c.starts) > 0 {
+		t.Errorf("after the rotation %q started", c.starts)
+	}
+	for name, want := range files {
+		if got := readFile(t, filepath.Join(c.plan.BaseDir(), filepath.FromSlash(name))); got != want {
+			t.Errorf("%s was changed", name)
+		}
+	}
+}
+
+// at is a runner that read the rotation when it was at a step.
+func (c *caCluster) at(step caStep) (*Runner, *strings.Builder) {
+	c.t.Helper()
+	r, out := c.newRun()
+	r.store = state.New(c.plan, c.vault)
+	rot := *readRotation(c.t, c.plan, c.vault)
+	rot.Step = step
+	r.rotation = &rot
+	return r, out
+}
+
+// Between the look at the nodes and the lock for the change, another run can have done the step,
+// or a region can have begun to use the CA.
+func TestTakeCAStep_ChangedMeanwhile(t *testing.T) {
+	c := newCACluster(t)
+	c.to(caTrust)
+	r, _ := c.at(caPrepared)
+	if last, err := r.takeCAStep(t.Context(), caTrust); last || err != nil {
+		t.Errorf("the step was done already: last %t, %v", last, err)
+	}
+	c.want(caTrust)
+
+	// The run that did the step goes on now. Nobody has to wait for its end.
+	other := (&rotationCase{plan: c.plan}).held(t, true)
+	r, out := c.at(caPrepared)
+	shortCALock(t, time.Hour)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	if last, err := r.takeCAStep(ctx, caTrust); !last || err != nil || out.Len() > 0 {
+		t.Errorf("the run that did the step goes on: last %t, %v, %q", last, err, out)
+	}
+	other()
+
+	r, _ = c.at(caTrust)
+	inst, err := r.store.LoadInstalled("us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst.Nodes["u1"] = &state.InstalledNode{}
+	if err := r.store.SaveInstalled(inst); err != nil {
+		t.Fatal(err)
+	}
+	if last, err := r.takeCAStep(t.Context(), caIssue); last || err != nil {
+		t.Errorf("a new region: last %t, %v", last, err)
+	}
+	c.want(caTrust)
+}
+
+// The same at the end of the rotation.
+func TestTryEnd_ChangedMeanwhile(t *testing.T) {
+	c := newCACluster(t)
+	c.to(caIssue)
+	f, rot := newCARotationFiles(c.plan, state.New(c.plan, nil), false), readRotation(t, c.plan, nil)
+	if err := f.advance(rot, caDrop); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := c.at(caDrop)
+	if ended, err := r.tryEnd(); ended || err != nil { // no node has the step
+		t.Errorf("a region is not there: ended %t, %v", ended, err)
+	}
+	c.want(caDrop)
+	if err := f.end(rot); err != nil {
+		t.Fatal(err)
+	}
+	r.releaseCA()
+	if ended, err := r.tryEnd(); !ended || err != nil {
+		t.Errorf("another run ended it: ended %t, %v", ended, err)
+	}
+	c.want("")
+}
+
+// While an apply waited for the lock, another run ended the rotation, and nobody waited for this
+// region: its list of nodes was away. The apply sees that its nodes have the old CA.
+func TestApplyRotation_EndedMeanwhile(t *testing.T) {
+	c := newCACluster(t)
+	c.to(caTrust)
+	f, rot := newCARotationFiles(c.plan, state.New(c.plan, nil), false), readRotation(t, c.plan, nil)
+	h := c.hosts["10.0.0.12"]
+	var once sync.Once
+	other := (&rotationCase{plan: c.plan}).held(t, true)
+	shortCALock(t, caLockWait)
+	r, out := c.newRun()
+	r.Out = writerFunc(func(p []byte) (int, error) {
+		if strings.Contains(string(p), "Another run uses the CA") { // the apply looked at its nodes
+			once.Do(func() {
+				other()
+				if err := errors.Join(f.advance(rot, caIssue), f.advance(rot, caDrop), f.end(rot)); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		return out.Write(p)
+	})
+	c.starts, h.writes = nil, 0
+	err := r.Apply(t.Context())
+	if err == nil {
+		t.Fatalf("no error\n%s", out)
+	}
+	contains(t, err.Error(), "another CA", "nothing was changed", "10.0.0.12")
+	if len(c.starts) > 0 || h.writes > 0 {
+		t.Errorf("%q started, and c2 was changed %d times", c.starts, h.writes)
+	}
+}
+
+// A cancel has to know that a region began. So its file is there before a node has the next CA.
+func TestApplyRotation_RegionBegins(t *testing.T) {
+	c := newCACluster(t)
+	c.rotate(RotateCAOptions{})
+	rot := readRotation(t, c.plan, nil)
+	f := newCARotationFiles(c.plan, state.New(c.plan, nil), true)
+	seen := false
+	for _, h := range c.hosts {
+		h.before = func(string) {
+			h.equivHost.mu.Lock()
+			n := len(pemCertificates(h.files[nodeCAFile]))
+			h.equivHost.mu.Unlock()
+			if n < 2 {
+				return
+			}
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			seen = true
+			if reg, err := f.readRegion(rot, "eu"); reg == nil || err != nil {
+				t.Errorf("a node has the next CA, and the region has no file: %v", err)
+			}
+		}
+	}
+	c.applied()
+	if !seen {
+		t.Error("no node has the next CA")
+	}
+}
+
+// After an error in the change of the step, the disk can have the new step or the old one. The
+// error says which one it is.
+func TestTakeCAStep_Fails(t *testing.T) {
+	for left, want := range map[int]caStep{0: caTrust, 1: caIssue} {
+		c := newCACluster(t)
+		c.to(caTrust)
+		c.kill = &killer{left: left}
+		out, err := c.run()
+		c.kill = nil
+		if !errors.Is(err, errStopped) {
+			t.Fatalf("%d changes: %v\n%s", left, err, out)
+		}
+		c.want(want)
+		contains(t, err.Error(), `from the step "trust" to "issue"`, "no node was changed", fmt.Sprintf("the rotation is at the step %q now", want))
+		if len(c.starts) > 0 {
+			t.Errorf("%q started", c.starts)
+		}
+	}
+}

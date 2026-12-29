@@ -1,0 +1,403 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// The steps of a rotation of the cluster CA in an apply. An apply does one step: at its start it
+// goes to the next one if every node finished the last one, then it gives the step to its nodes,
+// and it notes which of them run with it.
+
+// caEnded is the end of a rotation, after its last step.
+const caEnded caStep = "ended"
+
+// noNodeScaling stops an apply of a plan with node scaling. The machines that it starts get the
+// CAs from a Variable, which does not follow the steps yet, so they would lose the cluster.
+func (r *Runner) noNodeScaling() error {
+	if ns := r.plan.NodeScaling; r.caSet == nil || r.caSet.Step == caCancel || ns == nil || !ns.Enabled {
+		return nil
+	}
+	return fmt.Errorf("no node was changed: a rotation of the cluster CA for a plan with node_scaling is not built yet. The machines "+
+		"that node scaling started would lose the cluster. The rotation is at the step %q%s", r.rotation.Step, r.rotation.cancelHint())
+}
+
+// planRotation goes to the next step of the rotation if that is possible, before the first change
+// of a node. The nodes were looked at (checkRotatingCA). Without TLS, or in a region with another
+// CA, there is nothing to do.
+func (r *Runner) planRotation(ctx context.Context, all []*target) error {
+	if r.caSet == nil {
+		return nil
+	}
+	began := r.caSet.Step
+	// A limited run brings its nodes to the step of now. It does not know enough of the others.
+	for last := r.Selection != nil; r.caSet != nil; {
+		if err := r.syncProgress(all); err != nil {
+			return err
+		}
+		if last {
+			break
+		}
+		to, err := r.nextCAStep(all)
+		if err != nil {
+			return err
+		}
+		if to == "" {
+			break
+		}
+		was := *r.rotation
+		if last, err = r.takeCAStep(ctx, to); err != nil {
+			return err
+		}
+		if err := r.reloadCA(ctx, all); err != nil {
+			return err
+		}
+		if last && was.sameStep(r.rotation) {
+			r.printf("    Another apply runs, so the next step of the rotation of the cluster CA (%q) waits. This one goes on with %q\n", to, was.Step)
+		}
+	}
+	return r.checkNextSigner(all, began)
+}
+
+// signerOpen says that a check before planRotation cannot tell which CA signs in this run: after
+// the step trust it can be the next one. A check of the daemon compares with the step of now.
+func (r *Runner) signerOpen() bool {
+	return r.caSet != nil && r.caSet.Step == caTrust && r.check == nil
+}
+
+// checkNextSigner is the check of the CA key that signerOpen left for later. was is the step at
+// the start of the run.
+func (r *Runner) checkNextSigner(all []*target, was caStep) error {
+	if was != caTrust {
+		return nil
+	}
+	return r.checkCAKey(all)
+}
+
+// syncProgress makes the progress of the region fit what the run saw on its nodes: one that does
+// not have the CAs of the step did not finish it, whatever the file says. The file is there before
+// the first node gets the next CA. So a cancel knows that this region has some of it.
+func (r *Runner) syncProgress(all []*target) error {
+	step, p := r.rotation.Step, r.caProgress
+	changed := !r.caJoined || p.OtherCA
+	p.OtherCA = false
+	for _, t := range all {
+		key := config.NodeKey(t.node)
+		if t.caLevel != caUnread && t.caLevel != step.level() && p.Nodes[key] == step {
+			delete(p.Nodes, key)
+			changed = true
+		}
+	}
+	if !changed || r.reading != nil {
+		return nil
+	}
+	if err := r.caRotationFiles().writeRegion(r.plan.Metadata.Region, p); err != nil {
+		return fmt.Errorf("%w (nothing was changed on the nodes)", err)
+	}
+	r.caJoined = true
+	return nil
+}
+
+// nextCAStep is the step that can begin now, "" when there is none.
+func (r *Runner) nextCAStep(all []*target) (caStep, error) {
+	waits, err := r.caWaits(all)
+	if err != nil || len(waits) > 0 {
+		return "", err
+	}
+	to := map[caStep]caStep{
+		caPrepared: caTrust, caTrust: caIssue, caIssue: caDrop, caDrop: caEnded, caCancel: caEnded,
+	}[r.rotation.Step]
+	if err := r.readyFor(to); err != nil {
+		r.printf("    [WARN] The rotation of the cluster CA stays at the step %q, and the step %q waits: %v\n", r.rotation.Step, to, err)
+		return "", nil
+	}
+	return to, nil
+}
+
+// caWaits are the regions that have not finished the step (waits), with the nodes of this run that
+// are in no list of installed nodes.
+func (r *Runner) caWaits(all []*target) ([]caWait, error) {
+	waits, err := r.caRotationFiles().waits(r.rotation)
+	if err != nil || r.rotation.Step == caPrepared {
+		return nil, err
+	}
+	own := slices.IndexFunc(waits, func(w caWait) bool { return w.own })
+	for _, t := range all {
+		key := config.NodeKey(t.node)
+		if t.caLevel < caHasOld || r.caProgress.Nodes[key] == r.rotation.Step || own >= 0 && slices.Contains(waits[own].nodes, key) {
+			continue
+		}
+		if own < 0 {
+			waits, own = append(waits, caWait{region: r.plan.Metadata.Region, own: true}), len(waits)
+		}
+		waits[own].nodes = append(waits[own].nodes, key)
+	}
+	return waits, nil
+}
+
+// readyFor is the reason why a step cannot begin although no node waits.
+func (r *Runner) readyFor(to caStep) error {
+	if to == caEnded {
+		return nil
+	}
+	files, rot := r.caRotationFiles(), r.rotation
+	if r.reading == nil { // a run that only reads opens no key
+		if _, err := files.nextCA(rot); err != nil {
+			return err
+		}
+	}
+	if to == caIssue {
+		// Once the next CA signs, there is no way back.
+		left := time.Until(rot.next.NotAfter)
+		days, end := int(left.Hours()/24), rot.next.NotAfter.Format(time.DateOnly)
+		if left < nextCALeft {
+			return fmt.Errorf("the next CA (%s) ends on %s, in %d days%s", describeCA(rot.next), end, days, rot.cancelHint())
+		}
+		if left < oldCALeft {
+			r.printf("    [WARN] The next CA (%s) ends on %s, in %d days. The cluster needs another rotation before that day\n",
+				describeCA(rot.next), end, days)
+		}
+	}
+	if to == caDrop && rot.Configured {
+		if err := files.planHasNext(rot); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sameStep says whether the rotation is still where it was.
+func (rot *caRotation) sameStep(now *caRotation) bool {
+	return now != nil && !now.ended && now.Next == rot.Next && now.Step == rot.Step
+}
+
+// takeCAStep does a change of the step on the disk. It needs the lock alone, so it gives the
+// shared one back, and the caller takes that again (reloadCA) and looks what the step is now. last
+// says that this run changes no other step: it did one, or another apply runs all the time.
+func (r *Runner) takeCAStep(ctx context.Context, to caStep) (last bool, err error) {
+	r.releaseCA()
+	files, was := r.caRotationFiles(), r.rotation
+	unlock, err := files.waitLock(ctx, false, func(first bool) bool {
+		now, err := files.onlyReading().read()
+		done := err == nil && !was.sameStep(now) // by another run
+		return !done && r.waitsForCA(first)
+	})
+	if errors.Is(err, errFileLocked) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	rot, err := files.readEnded()
+	if err != nil {
+		return false, err
+	}
+	if !was.sameStep(rot) {
+		return false, nil
+	}
+	if waits, err := files.waits(rot); err != nil || len(waits) > 0 { // a region that began meanwhile
+		return false, err
+	}
+	if to == caEnded {
+		err = files.end(rot)
+	} else {
+		err = files.advance(rot, to)
+	}
+	if err != nil {
+		now := "nobody can read the state now"
+		if rot, readErr := files.onlyReading().readEnded(); readErr == nil && rot != nil {
+			now = fmt.Sprintf("the rotation is at the step %q now", rot.Step)
+		}
+		return false, fmt.Errorf("the rotation of the cluster CA cannot go from the step %q to %q (no node was changed, and %s): %w",
+			was.Step, to, now, err)
+	}
+	if to == caEnded {
+		r.sayRotationEnded(was)
+	} else {
+		r.printf("    The rotation of the cluster CA goes from the step %q to %q\n", was.Step, to)
+	}
+	return true, nil
+}
+
+// reloadCA shares the lock again and loads the CA of the step that the rotation has now.
+func (r *Runner) reloadCA(ctx context.Context, all []*target) error {
+	if err := r.holdCA(ctx); err != nil {
+		return fmt.Errorf("%w (nothing was changed on the nodes)", err)
+	}
+	r.rotation, r.caSet, r.ca, r.caProgress, r.caJoined = nil, nil, nil, nil, false
+	if err := r.loadPKI(); err != nil {
+		return fmt.Errorf("PKI initialization error: %w", err)
+	}
+	return r.checkClusterCA(all) // another run can have changed more than the step
+}
+
+// recordRotation notes the nodes that finished the step: they run with its files and were
+// healthy.
+func (r *Runner) recordRotation(ts []*target) error {
+	if r.caSet == nil {
+		return nil
+	}
+	step, changed := r.rotation.Step, false
+	for _, t := range ts {
+		if key := config.NodeKey(t.node); t.settled && t.conn != nil {
+			if r.caProgress.Nodes[key] != step {
+				r.caProgress.Nodes[key], changed = step, true
+			}
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return r.caRotationFiles().writeRegion(r.plan.Metadata.Region, r.caProgress)
+}
+
+// endRotation ends the rotation after its last step, if every node of every region has it. Else it
+// says for what the next step waits.
+func (r *Runner) endRotation(all []*target) error {
+	if r.caSet == nil {
+		return r.leaveRotation()
+	}
+	waits, err := r.caWaits(all)
+	if err != nil {
+		return err
+	}
+	step := r.rotation.Step
+	if len(waits) > 0 {
+		r.printf("    The rotation of the cluster CA is at the step %q, and the next step waits:\n", step)
+		for _, w := range waits {
+			r.printf("     - %s\n", w.text(step))
+		}
+		return nil
+	}
+	switch step {
+	case caDrop, caCancel:
+		if r.Selection == nil {
+			ended, err := r.tryEnd()
+			if ended || err != nil {
+				return err
+			}
+		}
+		r.printf("    Every node finished the last step of the rotation of the cluster CA (%q). The next apply of the whole plan ends the rotation\n", step)
+	default:
+		r.printf("    Every node finished the step %q of the rotation of the cluster CA. The next apply of the whole plan does the next one\n", step)
+		if step == caTrust {
+			r.printf("    Before that, give %s to what connects to the cluster and is not in the plan\n", r.caFileOfTheStep())
+		}
+	}
+	return nil
+}
+
+// caFileOfTheStep is a file with the CAs that the nodes trust at the step.
+func (r *Runner) caFileOfTheStep() string {
+	files := r.caRotationFiles()
+	if r.rotation.Configured {
+		return "both CAs (" + files.planCert + " and " + files.nextCert + ")"
+	}
+	return files.cert
+}
+
+// tryEnd ends the rotation at the end of an apply. It does not wait for an apply of another
+// region.
+func (r *Runner) tryEnd() (ended bool, err error) {
+	r.releaseCA()
+	files, was := r.caRotationFiles(), r.rotation
+	unlock, err := files.lock()
+	if errors.Is(err, errFileLocked) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	rot, err := files.readEnded()
+	if err != nil || !was.sameStep(rot) {
+		return err == nil, err // another run ended it
+	}
+	if waits, err := files.waits(rot); err != nil || len(waits) > 0 {
+		return false, err
+	}
+	if err := files.end(rot); err != nil {
+		return false, err
+	}
+	r.sayRotationEnded(was)
+	return true, nil
+}
+
+func (r *Runner) sayRotationEnded(rot *caRotation) {
+	if rot.Step == caCancel {
+		r.printf("    [OK] The rotation of the cluster CA is given up: no node trusts the next CA any more\n")
+		return
+	}
+	old := ""
+	if !rot.Configured {
+		old = ". The old CA is in " + r.caRotationFiles().retired
+	}
+	r.printf("    [OK] The rotation of the cluster CA has ended: the nodes have only %s%s\n", describeCA(rot.next), old)
+}
+
+// leaveRotation notes that the rotation in this directory is of another CA than the one of the
+// region, or that the region has no TLS. No step waits for its nodes then. It comes at the end of
+// an apply, when no node has the CA any more.
+func (r *Runner) leaveRotation() error {
+	files := r.caRotationFiles()
+	if r.Selection != nil || files.none() {
+		return nil
+	}
+	rot, err := files.onlyReading().readEnded()
+	if err != nil {
+		r.printf("    [WARN] %v\n", err)
+		return nil
+	}
+	if rot == nil || r.plan.Security.TLSEnabled && !rot.other {
+		return nil
+	}
+	region := r.plan.Metadata.Region
+	if reg, err := files.readRegion(rot, region); err == nil && reg != nil && reg.OtherCA {
+		return nil
+	}
+	reg := rot.newRegion()
+	reg.OtherCA = true
+	r.printf("    The rotation in %s is not of the CA of this region, so no step waits for its nodes\n", files.state)
+	return files.writeRegion(region, reg)
+}
+
+// behindFirst are the servers with those first that do not trust the CA which signs now. They have
+// no connection to the others, so the cluster needs them back before another server stops.
+func behindFirst(masters []*target) []*target {
+	res := slices.Clone(masters)
+	slices.SortStableFunc(res, func(a, b *target) int {
+		switch {
+		case a.behind == b.behind:
+			return 0
+		case a.behind:
+			return -1
+		}
+		return 1
+	})
+	return res
+}
+
+// apart says that nothing is lost for the server o when t stops: t is behind in a rotation and has
+// no connection to the servers with the CA which signs now. These are too few for a leader
+// without t, or o is behind too.
+func apart(t, o *target, masters []*target) bool {
+	if !t.behind {
+		return false
+	}
+	current := 0
+	for _, m := range masters {
+		if !m.behind {
+			current++
+		}
+	}
+	return o.behind || 2*current <= len(masters)
+}

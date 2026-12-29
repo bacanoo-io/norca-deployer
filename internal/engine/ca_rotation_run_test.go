@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -436,60 +435,6 @@ func TestCheckClusterCA_AnotherRotation(t *testing.T) {
 	diskOf(ts[0])[nodeCAFile] = c.old.CertPEM
 	if err := r.checkClusterCA(ts); err == nil || !strings.Contains(err.Error(), "ca-rotation.json") || !strings.Contains(err.Error(), "set up with another CA") {
 		t.Errorf("got %v", err)
-	}
-}
-
-// This version prepares a rotation and cannot do its steps, so an apply stops before the first
-// connection. A plan says it, and compares the nodes with the CA of today.
-func TestApply_StopsDuringARotation(t *testing.T) {
-	c := newReadCluster(t, spiffePlan)
-	c.apply(t)
-	if _, err := RotateCA(c.plan, nil, RotateCAOptions{}, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	r := c.runner()
-	connected := 0
-	r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
-		connected++
-		return c.hosts[n.Host], nil
-	}
-	var err error
-	captureStdout(t, func() { err = r.Apply(t.Context()) })
-	for _, want := range []string{"no node was changed", "prepared", "ca-rotation.json", "pki rotate-ca --cancel", "cannot do the steps"} {
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("apply: %v\nwants %q", err, want)
-		}
-	}
-	if connected > 0 {
-		t.Errorf("%d nodes were connected", connected)
-	}
-
-	r = c.runner()
-	nodes, err := c.previewWith(t, r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := r.Notes().Refusals; len(got) != 1 || !strings.Contains(got[0].Reason, "pki rotate-ca --cancel") {
-		t.Errorf("plan: %+v", got)
-	}
-	for _, n := range nodes {
-		if len(n.Changes) > 0 || n.Error != "" {
-			t.Errorf("plan: %s would be changed: %+v, %s", n.Host, n.Changes, n.Error)
-		}
-	}
-
-	if _, err := RotateCA(c.plan, nil, RotateCAOptions{Cancel: true}, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	before := map[string]map[string][]byte{}
-	for host, h := range c.hosts {
-		before[host] = maps.Clone(h.files)
-	}
-	c.applyKeep(t)
-	for host, h := range c.hosts {
-		if !maps.EqualFunc(before[host], h.files, slices.Equal[[]byte]) {
-			t.Errorf("%s was changed after the cancel", host)
-		}
 	}
 }
 

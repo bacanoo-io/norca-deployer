@@ -380,6 +380,9 @@ func (r *Runner) Apply(ctx context.Context) error {
 			return err
 		}
 	}
+	if err := r.planRotation(ctx, all); err != nil {
+		return err
+	}
 	if err := r.savePKI(); err != nil {
 		return fmt.Errorf("PKI initialization error: %w", err)
 	}
@@ -411,10 +414,10 @@ func (r *Runner) Apply(ctx context.Context) error {
 			return interrupted(ctx, "the restart of the servers (nothing was restarted)")
 		}
 		r.printf("==> [3/5] Rolling restart of Master nodes...\n")
-		restartErr := r.restartMasters(ctx, masters)
+		restartErr := r.restartMasters(ctx, behindFirst(masters))
 		// The servers that were healthy are recorded also when the rollout
 		// stopped at another one.
-		if err := r.recordInstalled(masters, config.RoleMaster); err != nil {
+		if err := errors.Join(r.recordInstalled(masters, config.RoleMaster), r.recordRotation(masters)); err != nil {
 			return errors.Join(restartErr, err)
 		}
 		if restartErr != nil {
@@ -460,6 +463,9 @@ func (r *Runner) Apply(ctx context.Context) error {
 			return postClusterFailed(err, clientErr)
 		}
 	}
+	if err := r.endRotation(all); err != nil {
+		return withClientFailure(err, clientErr)
+	}
 
 	if clientErr != nil {
 		return fmt.Errorf("client node provisioning failed: %w", clientErr)
@@ -490,7 +496,7 @@ func (r *Runner) loadLocal() error {
 	if err := r.loadPKI(); err != nil {
 		return fmt.Errorf("PKI initialization error: %w", err)
 	}
-	if err := r.rotationNotReady(); err != nil {
+	if err := r.noNodeScaling(); err != nil {
 		if r.reading == nil {
 			return err
 		}
@@ -576,7 +582,12 @@ func (r *Runner) checksBeforeChange(masters, all []*target) []func() error {
 		// The CA, the gossip key and the bootstrap secret that a new cluster
 		// gets are kept only once no node was found set up with another CA.
 		func() error { return r.checkClusterCA(all) },
-		func() error { return r.checkCAKey(all) },
+		func() error {
+			if r.signerOpen() {
+				return nil // planRotation asks for the key
+			}
+			return r.checkCAKey(all)
+		},
 		func() error { return r.checkLibvirtCA(all) },
 		func() error { return r.checkFullStart(all) },
 		func() error {
@@ -1088,7 +1099,7 @@ func (r *Runner) beginNorcaChanges(t *target) error {
 // and is healthy. A marker that cannot be removed only costs a restart more
 // at the next apply.
 func (r *Runner) restartDone(t *target) {
-	t.settled = true
+	t.settled, t.behind = true, false
 	if err := removeDockerAuth(t.conn, t.paths, t.node); err != nil {
 		r.printf("    [WARN] [%s] %v: the next apply removes it\n", t.node.Host, err)
 	}
@@ -1307,7 +1318,7 @@ func (r *Runner) restartClients(ctx context.Context, clients []*target) error {
 func (r *Runner) othersHealthy(t *target, masters []*target) error {
 	deadline := time.Now().Add(time.Duration(r.plan.Upgrade.HealthTimeout) * time.Second)
 	for _, o := range masters {
-		if o == t {
+		if o == t || apart(t, o, masters) {
 			continue
 		}
 		cli := o.cli(r, "")
@@ -1806,7 +1817,7 @@ func (r *Runner) storeManagementToken(tokenPath, token string) (string, error) {
 // recordClients records the clients that were installed, also when a batch
 // failed (clientErr); a failure to save keeps that of the clients.
 func (r *Runner) recordClients(clients []*target, clientErr error) error {
-	if err := r.recordInstalled(clients, config.RoleClient); err != nil {
+	if err := errors.Join(r.recordInstalled(clients, config.RoleClient), r.recordRotation(clients)); err != nil {
 		return withClientFailure(err, clientErr)
 	}
 	return nil

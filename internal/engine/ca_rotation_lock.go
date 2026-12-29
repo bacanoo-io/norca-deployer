@@ -49,16 +49,13 @@ func (f caRotationFiles) takeLock(shared bool) (unlock func(), err error) {
 }
 
 // waitLock is takeLock that waits for the end of another run, but not for longer than caLockWait.
-// waits is called before the first wait.
-func (f caRotationFiles) waitLock(ctx context.Context, shared bool, waits func()) (unlock func(), err error) {
+// goOn is called before each wait, and ends it by false.
+func (f caRotationFiles) waitLock(ctx context.Context, shared bool, goOn func(first bool) bool) (unlock func(), err error) {
 	deadline := time.Now().Add(caLockWait)
-	for tried := false; ; tried = true {
+	for first := true; ; first = false {
 		unlock, err := f.takeLock(shared)
-		if !errors.Is(err, errFileLocked) || !time.Now().Before(deadline) {
+		if !errors.Is(err, errFileLocked) || !time.Now().Before(deadline) || !goOn(first) {
 			return unlock, err
-		}
-		if !tried {
-			waits()
 		}
 		if err := sleep(ctx, caLockPoll); err != nil {
 			return nil, fmt.Errorf("interrupted while another run uses the CA of the cluster: %w", err)
@@ -84,8 +81,8 @@ func (f caRotationFiles) unfinished() bool {
 }
 
 // finish finishes a change that stopped.
-func (f caRotationFiles) finish(ctx context.Context, waits func()) error {
-	unlock, err := f.waitLock(ctx, false, waits)
+func (f caRotationFiles) finish(ctx context.Context, goOn func(first bool) bool) error {
+	unlock, err := f.waitLock(ctx, false, goOn)
 	if err != nil {
 		return err
 	}
@@ -111,7 +108,7 @@ func (r *Runner) holdCA(ctx context.Context) error {
 		return nil
 	}
 	for {
-		unlock, err := files.waitLock(ctx, true, r.sayCALocked)
+		unlock, err := files.waitLock(ctx, true, r.waitsForCA)
 		if err != nil && !errors.Is(err, errFileLocked) && ctx.Err() == nil && files.none() {
 			r.printf("    [WARN] This apply runs without a lock, so nobody may begin a rotation of the cluster CA before its end: %v\n", err)
 			return nil
@@ -124,14 +121,18 @@ func (r *Runner) holdCA(ctx context.Context) error {
 			return nil
 		}
 		unlock()
-		if err := files.finish(ctx, r.sayCALocked); err != nil {
+		if err := files.finish(ctx, r.waitsForCA); err != nil {
 			return err
 		}
 	}
 }
 
-func (r *Runner) sayCALocked() {
-	r.printf("    Another run uses the CA of the cluster now. Waiting for its end, for up to %s...\n", caLockWait)
+// waitsForCA says once that the run waits, and goes on with it.
+func (r *Runner) waitsForCA(first bool) bool {
+	if first {
+		r.printf("    Another run uses the CA of the cluster now. Waiting for its end, for up to %s...\n", caLockWait)
+	}
+	return true
 }
 
 // releaseCA gives the lock back that the run has.

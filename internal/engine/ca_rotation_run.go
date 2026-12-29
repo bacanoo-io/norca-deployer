@@ -146,18 +146,6 @@ func (r *Runner) signerPaths() (cert, key string) {
 	return cert, key
 }
 
-// rotationNotReady is the error of an apply during a rotation: this version prepares one, and
-// has not the code of its steps. An apply that did not know the rotation could undo a step of
-// another version.
-func (r *Runner) rotationNotReady() error {
-	if r.caSet == nil {
-		return nil
-	}
-	path := newCARotationFiles(r.plan, r.secretStore(), true).state
-	return fmt.Errorf("no node was changed: %w. This version of norca-deployer cannot do the steps of a rotation yet",
-		errCARotationRuns(r.rotation, path))
-}
-
 // nodeCAs are all certificates of the CA file of a node, as nodeCA is the first one.
 func nodeCAs(conn connector.Connector, path string) ([]*x509.Certificate, error) {
 	data, err := readNodeCA(conn, path)
