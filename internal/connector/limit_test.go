@@ -6,6 +6,7 @@ package connector
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"slices"
 	"strings"
@@ -278,5 +279,39 @@ func TestLimit_Panic(t *testing.T) {
 	_, err := Limit(t.Context(), conn, time.Minute).ExecuteCommand("true")
 	if !errors.Is(err, errPanic) || err.Error() != "a fault of norca-deployer: boom" {
 		t.Errorf("got %v", err)
+	}
+}
+
+// OfReading tells the errors of the reading from those of the node, also below the text
+// of the step that failed.
+func TestOfReading(t *testing.T) {
+	deaf := newDeafConn()
+	defer close(deaf.closed)
+	_, late := Limit(t.Context(), deaf, time.Millisecond).ExecuteCommand("hang")
+	_, unmarked := Preview(&FakeConnector{}).ExecuteCommand("x")
+	panicked := func() error {
+		_, err := await(t.Context(), time.Minute, func() (int, error) { panic("oh") }, nil)
+		return err
+	}()
+	for _, tt := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"no answer", late, true},
+		{"a command without a mark", unmarked, true},
+		{"a panic", panicked, true},
+		{"an interrupt", context.Canceled, true},
+		{"the end of the time", context.DeadlineExceeded, true},
+		{"an error of the node", errors.New("exit status 1"), false},
+		{"no error", nil, false},
+	} {
+		err := tt.err
+		if err != nil {
+			err = fmt.Errorf("service installation error: %w", err)
+		}
+		if got := OfReading(err); got != tt.want {
+			t.Errorf("%s: %t for %v", tt.name, got, err)
+		}
 	}
 }

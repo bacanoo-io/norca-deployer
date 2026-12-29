@@ -240,11 +240,11 @@ func (r *redactor) withEscapes(s string) []span {
 // shorter is a text of which parts were taken out.
 type shorter struct {
 	text string
-	cuts []cut
+	cuts []gap
 }
 
-// cut says that gone bytes are missing in all before the byte at.
-type cut struct{ at, gone int }
+// gap says that gone bytes are missing in all before the byte at.
+type gap struct{ at, gone int }
 
 // before is where the place at was in the text before. The two differ at a cut: after is
 // the place behind what is missing there.
@@ -282,7 +282,7 @@ func joinLines(s string) *shorter {
 		}
 		b.WriteString(s[from:end])
 		gone += next - end
-		res.cuts = append(res.cuts, cut{b.Len(), gone})
+		res.cuts = append(res.cuts, gap{b.Len(), gone})
 		from = next
 	}
 }
@@ -309,7 +309,7 @@ func unescape(s string) *shorter {
 		b.WriteByte(c)
 		from += len("%41")
 		gone += len("%41") - 1
-		res.cuts = append(res.cuts, cut{b.Len(), gone})
+		res.cuts = append(res.cuts, gap{b.Len(), gone})
 	}
 }
 
