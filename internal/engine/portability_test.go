@@ -16,6 +16,7 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/host"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/dns"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/packages"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
@@ -92,7 +93,24 @@ func portableScripts(t *testing.T) map[string]string {
 		}
 	}
 	for name, yaml := range machineScriptPlans() {
-		res["machine-"+name] = generate(t, loadPlan(t, yaml), MachineScriptOptions{})
+		plan := loadPlan(t, yaml)
+		res["machine-"+name] = generate(t, plan, MachineScriptOptions{})
+		// The previews of the packages.
+		for _, m := range []packages.Manager{packages.Apt{}, packages.Dnf{}, packages.Apk{}} {
+			sel, _ := packages.Block(plan.HostPackages, m.Name(), &config.NodeConfig{Platform: "linux"}, false)
+			if sel.Empty() {
+				continue
+			}
+			steps, err := m.Steps(sel, packages.Context{Plan: plan, Arch: "amd64"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := range steps {
+				if steps[i].Preview != "" {
+					res[fmt.Sprintf("preview-%s-%s-%d", name, m.Name(), i)] = step.PreviewCommand(&steps[i])
+				}
+			}
+		}
 	}
 	return res
 }

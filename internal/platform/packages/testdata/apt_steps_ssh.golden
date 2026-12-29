@@ -1,0 +1,460 @@
+=== apt (secret false, lines false)
+--- apply
+# apply: apt
+set -eu
+die() {
+  printf 'error %s\n' "$*"
+  exit 1
+}
+if ! command -v apt-get >/dev/null 2>&1 || ! command -v dpkg-query >/dev/null 2>&1; then
+  die "host_packages need a Debian-based node with apt-get and dpkg"
+fi
+=== apt repository internal (secret false, lines false)
+dir /etc/apt/keyrings 0755
+file /etc/apt/keyrings/norca-internal.asc 0644:
+-----BEGIN PGP PUBLIC KEY BLOCK-----
+xyz
+-----END PGP PUBLIC KEY BLOCK-----
+file /etc/apt/sources.list.d/norca-internal.sources 0644:
+# Managed by norca-deployer. Do not edit.
+Types: deb
+URIs: https://apt.example.com/debian
+Suites: bookworm
+Components: main
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/norca-internal.asc
+=== apt repositories the plan dropped (secret false, lines true)
+--- apply
+# apply: apt repositories the plan dropped
+set -eu
+for f in /etc/apt/sources.list.d/norca-*.sources /etc/apt/keyrings/norca-*.asc /etc/apt/keyrings/norca-*.gpg /etc/apt/preferences.d/norca-*.pref /etc/apt/auth.conf.d/norca-*.conf; do
+  [ -e "$f" ] || continue
+  case ${f##*/} in
+  norca-internal.sources | norca-internal.asc | norca-internal.gpg | norca-internal.pref | norca-internal.conf) continue ;;
+  esac
+  rm -f "$f"
+  echo "removed $f"
+done
+=== apt package file one.deb (secret false, lines false)
+dir /var/lib/norca-deployer/debs 0755
+file /var/lib/norca-deployer/debs/one.deb 0644 local one.deb
+--- apply
+# apply: apt package file one.deb
+set -eu
+die() {
+  printf 'error %s\n' "$*"
+  exit 1
+}
+# deb_field FILE FIELD prints a field of a .deb file.
+deb_field() {
+  dpkg-deb -f "$1" "$2" 2>/dev/null
+}
+# deb_check FILE NAME VERSION stops unless a .deb holds the package NAME
+# (at VERSION, when one is given).
+deb_check() {
+  deb_name=$(deb_field "$1" Package) || die "package $2: ${1##*/} is not a valid .deb"
+  deb_version=$(deb_field "$1" Version)
+  [ "$deb_name" = "$2" ] || die "package $2: ${1##*/} contains package $deb_name"
+  [ -z "$3" ] || [ "$deb_version" = "$3" ] || die "package $2: ${1##*/} has version $deb_version, expected $3"
+}
+deb_check '/var/lib/norca-deployer/debs/one.deb' 'one' ''
+=== apt packages (secret false, lines false)
+--- apply
+# apply: apt packages
+set -eu
+die() {
+  printf 'error %s\n' "$*"
+  exit 1
+}
+# installed_version NAME prints the version of an installed Debian package.
+installed_version() {
+  # shellcheck disable=SC2016 # dpkg-query fields, not shell variables
+  dpkg-query -W -f='${Status} ${Version}\n' "$1" 2>/dev/null | awk '$3 == "installed" { print $4 }'
+}
+# apt_has NAME VERSION is true when the package is installed (at VERSION,
+# when one is given).
+apt_has() {
+  apt_v=$(installed_version "$1")
+  [ -n "$apt_v" ] && { [ -z "$2" ] || [ "$apt_v" = "$2" ]; }
+}
+# apt_candidate NAME is true when apt has a candidate for the package.
+apt_candidate() {
+  apt_c=$(LC_ALL=C apt-cache policy "$1" 2>/dev/null | awk '$1 == "Candidate:" { print $2; exit }')
+  case $apt_c in '' | '(none)') return 1 ;; esac
+}
+apt-get update -q -o DPkg::Lock::Timeout=300
+apt_c=$(LC_ALL=C apt-cache policy 'agent' 2>/dev/null | awk '$1 == "Candidate:" { print $2; exit }')
+case $apt_c in '' | '(none)') die 'package agent has no candidate: check the repositories of the node and of host_packages' ;; esac
+if ! apt_has 'qemu' ''; then
+apt_c=$(LC_ALL=C apt-cache policy 'qemu' 2>/dev/null | awk '$1 == "Candidate:" { print $2; exit }')
+case $apt_c in '' | '(none)') die 'package qemu has no candidate: enable the main repository' ;; esac
+fi
+apt_added=
+for apt_p in 'qemu'; do
+  if ! apt_has "$apt_p" ''; then
+    apt_added="$apt_added $apt_p"
+  fi
+done
+for apt_p in 'lock'; do
+  if ! apt_has "$apt_p" '' && apt_candidate "$apt_p"; then
+    apt_added="$apt_added $apt_p"
+  fi
+done
+# shellcheck disable=SC2086 # one word per package
+DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends --allow-change-held-packages --allow-downgrades -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold 'norca-redis=8.0.2-1norca1' 'jq' '/var/lib/norca-deployer/debs/one.deb' $apt_added
+=== apt packages marked manual (secret false, lines true)
+--- apply
+# apply: apt packages marked manual
+set -eu
+log() { printf 'log %s\n' "$*"; }
+for apt_p in $(apt-mark showauto 'qemu' 'lock'); do
+  apt-mark manual "$apt_p"
+  log "package $apt_p marked as installed by hand (it came as a dependency)"
+  echo "changed $apt_p"
+done
+=== apt package agent (held) (secret false, lines false)
+--- check
+# check: apt package agent (held)
+# installed_version NAME prints the version of an installed Debian package.
+installed_version() {
+  # shellcheck disable=SC2016 # dpkg-query fields, not shell variables
+  dpkg-query -W -f='${Status} ${Version}\n' "$1" 2>/dev/null | awk '$3 == "installed" { print $4 }'
+}
+# apt_has NAME VERSION is true when the package is installed (at VERSION,
+# when one is given).
+apt_has() {
+  apt_v=$(installed_version "$1")
+  [ -n "$apt_v" ] && { [ -z "$2" ] || [ "$apt_v" = "$2" ]; }
+}
+if {
+apt_has 'agent' ''
+}; then echo 'norca-step yes'; else echo 'norca-step no'; fi
+--- apply
+# apply: apt package agent (held)
+set -eu
+die() {
+  printf 'error %s\n' "$*"
+  exit 1
+}
+apt-get update -q -o DPkg::Lock::Timeout=300
+apt_c=$(LC_ALL=C apt-cache policy 'agent' 2>/dev/null | awk '$1 == "Candidate:" { print $2; exit }')
+case $apt_c in '' | '(none)') die 'package agent has no candidate: check the repositories of the node and of host_packages' ;; esac
+DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends --allow-change-held-packages -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold 'agent'
+=== apt holds (secret false, lines false)
+--- apply
+# apply: apt holds
+set -eu
+log() { printf 'log %s\n' "$*"; }
+# is_held NAME reports whether apt holds a package.
+is_held() {
+  apt-mark showhold | grep -qxF -- "$1"
+}
+if ! is_held 'norca-redis'; then
+  apt-mark hold 'norca-redis' >/dev/null
+  log "package norca-redis held"
+fi
+if is_held 'jq'; then
+  apt-mark unhold 'jq' >/dev/null
+  log "package jq released"
+fi
+if ! is_held 'agent'; then
+  apt-mark hold 'agent' >/dev/null
+  log "package agent held"
+fi
+if is_held 'one'; then
+  apt-mark unhold 'one' >/dev/null
+  log "package one released"
+fi
+=== apt versions (secret false, lines false)
+--- apply
+# apply: apt versions
+set -eu
+log() { printf 'log %s\n' "$*"; }
+die() {
+  printf 'error %s\n' "$*"
+  exit 1
+}
+# installed_version NAME prints the version of an installed Debian package.
+installed_version() {
+  # shellcheck disable=SC2016 # dpkg-query fields, not shell variables
+  dpkg-query -W -f='${Status} ${Version}\n' "$1" 2>/dev/null | awk '$3 == "installed" { print $4 }'
+}
+# apt_has NAME VERSION is true when the package is installed (at VERSION,
+# when one is given).
+apt_has() {
+  apt_v=$(installed_version "$1")
+  [ -n "$apt_v" ] && { [ -z "$2" ] || [ "$apt_v" = "$2" ]; }
+}
+# apt_candidate NAME is true when apt has a candidate for the package.
+apt_candidate() {
+  apt_c=$(LC_ALL=C apt-cache policy "$1" 2>/dev/null | awk '$1 == "Candidate:" { print $2; exit }')
+  case $apt_c in '' | '(none)') return 1 ;; esac
+}
+# deb_field FILE FIELD prints a field of a .deb file.
+deb_field() {
+  dpkg-deb -f "$1" "$2" 2>/dev/null
+}
+# expect_package NAME VERSION stops unless the package is installed (at
+# VERSION, when one is given).
+expect_package() {
+  apt_v=$(installed_version "$1")
+  [ -n "$apt_v" ] || die "package $1 is not installed after apt-get install"
+  [ -z "$2" ] || [ "$apt_v" = "$2" ] || die "package $1: version $apt_v installed, $2 requested"
+  log "package $1 $apt_v"
+}
+expect_package 'norca-redis' '8.0.2-1norca1'
+expect_package 'jq' ''
+expect_package 'agent' ''
+expect_package 'one' "$(deb_field '/var/lib/norca-deployer/debs/one.deb' Version)"
+expect_package 'qemu' ''
+if apt_has 'lock' '' || apt_candidate 'lock'; then expect_package 'lock' ''; fi
+=== apt (secret false, lines false)
+--- apply
+# apply: apt
+set -eu
+die() {
+  printf 'error %s\n' "$*"
+  exit 1
+}
+if ! command -v apt-get >/dev/null 2>&1 || ! command -v dpkg-query >/dev/null 2>&1; then
+  die "host_packages need a Debian-based node with apt-get and dpkg"
+fi
+=== apt repository internal (secret false, lines false)
+dir /etc/apt/keyrings 0755
+dir /var/lib/norca-deployer/apt-index 0700
+file /etc/apt/keyrings/norca-internal.asc 0644:
+-----BEGIN PGP PUBLIC KEY BLOCK-----
+xyz
+-----END PGP PUBLIC KEY BLOCK-----
+file /etc/apt/sources.list.d/norca-internal.sources 0644:
+# Managed by norca-deployer. Do not edit.
+Types: deb
+URIs: https://apt.example.com/debian
+Suites: bookworm
+Components: main
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/norca-internal.asc
+--- check
+# check: apt repository internal
+if {
+[ "$(cat -- '/etc/apt/keyrings/norca-internal.asc' '/etc/apt/sources.list.d/norca-internal.sources' 2>/dev/null | sha256sum)" = "$(cat '/var/lib/norca-deployer/apt-index/internal' 2>/dev/null)" ]
+}; then echo 'norca-step yes'; else echo 'norca-step no'; fi
+--- apply
+# apply: apt repository internal
+set -eu
+log() { printf 'log %s\n' "$*"; }
+apt-get update -q -o DPkg::Lock::Timeout=300
+cat -- '/etc/apt/keyrings/norca-internal.asc' '/etc/apt/sources.list.d/norca-internal.sources' 2>/dev/null | sha256sum >'/var/lib/norca-deployer/apt-index/internal'
+log 'repository internal: indexes read'
+=== apt repositories the plan dropped (secret false, lines true)
+--- apply
+# apply: apt repositories the plan dropped
+set -eu
+for f in /etc/apt/sources.list.d/norca-*.sources /etc/apt/keyrings/norca-*.asc /etc/apt/keyrings/norca-*.gpg /etc/apt/preferences.d/norca-*.pref /etc/apt/auth.conf.d/norca-*.conf; do
+  [ -e "$f" ] || continue
+  case ${f##*/} in
+  norca-internal.sources | norca-internal.asc | norca-internal.gpg | norca-internal.pref | norca-internal.conf) continue ;;
+  esac
+  rm -f "$f"
+  echo "removed $f"
+done
+=== apt package file one.deb (secret false, lines false)
+dir /var/lib/norca-deployer/debs 0755
+file /var/lib/norca-deployer/debs/one.deb 0644 local one.deb
+--- apply
+# apply: apt package file one.deb
+set -eu
+die() {
+  printf 'error %s\n' "$*"
+  exit 1
+}
+# deb_field FILE FIELD prints a field of a .deb file.
+deb_field() {
+  dpkg-deb -f "$1" "$2" 2>/dev/null
+}
+# deb_check FILE NAME VERSION stops unless a .deb holds the package NAME
+# (at VERSION, when one is given).
+deb_check() {
+  deb_name=$(deb_field "$1" Package) || die "package $2: ${1##*/} is not a valid .deb"
+  deb_version=$(deb_field "$1" Version)
+  [ "$deb_name" = "$2" ] || die "package $2: ${1##*/} contains package $deb_name"
+  [ -z "$3" ] || [ "$deb_version" = "$3" ] || die "package $2: ${1##*/} has version $deb_version, expected $3"
+}
+deb_check '/var/lib/norca-deployer/debs/one.deb' 'one' ''
+=== apt packages (secret false, lines false)
+--- check
+# check: apt packages
+# installed_version NAME prints the version of an installed Debian package.
+installed_version() {
+  # shellcheck disable=SC2016 # dpkg-query fields, not shell variables
+  dpkg-query -W -f='${Status} ${Version}\n' "$1" 2>/dev/null | awk '$3 == "installed" { print $4 }'
+}
+# apt_has NAME VERSION is true when the package is installed (at VERSION,
+# when one is given).
+apt_has() {
+  apt_v=$(installed_version "$1")
+  [ -n "$apt_v" ] && { [ -z "$2" ] || [ "$apt_v" = "$2" ]; }
+}
+# apt_candidate NAME is true when apt has a candidate for the package.
+apt_candidate() {
+  apt_c=$(LC_ALL=C apt-cache policy "$1" 2>/dev/null | awk '$1 == "Candidate:" { print $2; exit }')
+  case $apt_c in '' | '(none)') return 1 ;; esac
+}
+# deb_field FILE FIELD prints a field of a .deb file.
+deb_field() {
+  dpkg-deb -f "$1" "$2" 2>/dev/null
+}
+if {
+apt_has 'norca-redis' '8.0.2-1norca1' &&
+  apt_has 'jq' '' &&
+  apt_has 'one' "$(deb_field '/var/lib/norca-deployer/debs/one.deb' Version)" &&
+  apt_has 'qemu' '' &&
+  { apt_has 'lock' '' || ! apt_candidate 'lock'; }
+}; then echo 'norca-step yes'; else echo 'norca-step no'; fi
+--- apply
+# apply: apt packages
+set -eu
+die() {
+  printf 'error %s\n' "$*"
+  exit 1
+}
+# installed_version NAME prints the version of an installed Debian package.
+installed_version() {
+  # shellcheck disable=SC2016 # dpkg-query fields, not shell variables
+  dpkg-query -W -f='${Status} ${Version}\n' "$1" 2>/dev/null | awk '$3 == "installed" { print $4 }'
+}
+# apt_has NAME VERSION is true when the package is installed (at VERSION,
+# when one is given).
+apt_has() {
+  apt_v=$(installed_version "$1")
+  [ -n "$apt_v" ] && { [ -z "$2" ] || [ "$apt_v" = "$2" ]; }
+}
+# apt_candidate NAME is true when apt has a candidate for the package.
+apt_candidate() {
+  apt_c=$(LC_ALL=C apt-cache policy "$1" 2>/dev/null | awk '$1 == "Candidate:" { print $2; exit }')
+  case $apt_c in '' | '(none)') return 1 ;; esac
+}
+apt_c=$(LC_ALL=C apt-cache policy 'agent' 2>/dev/null | awk '$1 == "Candidate:" { print $2; exit }')
+case $apt_c in '' | '(none)') die 'package agent has no candidate: check the repositories of the node and of host_packages' ;; esac
+if ! apt_has 'qemu' ''; then
+apt_c=$(LC_ALL=C apt-cache policy 'qemu' 2>/dev/null | awk '$1 == "Candidate:" { print $2; exit }')
+case $apt_c in '' | '(none)') die 'package qemu has no candidate: enable the main repository' ;; esac
+fi
+apt_added=
+for apt_p in 'qemu'; do
+  if ! apt_has "$apt_p" ''; then
+    apt_added="$apt_added $apt_p"
+  fi
+done
+for apt_p in 'lock'; do
+  if ! apt_has "$apt_p" '' && apt_candidate "$apt_p"; then
+    apt_added="$apt_added $apt_p"
+  fi
+done
+# shellcheck disable=SC2086 # one word per package
+DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends --allow-change-held-packages --allow-downgrades -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold 'norca-redis=8.0.2-1norca1' 'jq' '/var/lib/norca-deployer/debs/one.deb' $apt_added
+=== apt packages marked manual (secret false, lines true)
+--- apply
+# apply: apt packages marked manual
+set -eu
+log() { printf 'log %s\n' "$*"; }
+for apt_p in $(apt-mark showauto 'qemu' 'lock'); do
+  apt-mark manual "$apt_p"
+  log "package $apt_p marked as installed by hand (it came as a dependency)"
+  echo "changed $apt_p"
+done
+=== apt package agent (held) (secret false, lines false)
+--- check
+# check: apt package agent (held)
+# installed_version NAME prints the version of an installed Debian package.
+installed_version() {
+  # shellcheck disable=SC2016 # dpkg-query fields, not shell variables
+  dpkg-query -W -f='${Status} ${Version}\n' "$1" 2>/dev/null | awk '$3 == "installed" { print $4 }'
+}
+# apt_has NAME VERSION is true when the package is installed (at VERSION,
+# when one is given).
+apt_has() {
+  apt_v=$(installed_version "$1")
+  [ -n "$apt_v" ] && { [ -z "$2" ] || [ "$apt_v" = "$2" ]; }
+}
+if {
+apt_has 'agent' ''
+}; then echo 'norca-step yes'; else echo 'norca-step no'; fi
+--- apply
+# apply: apt package agent (held)
+set -eu
+die() {
+  printf 'error %s\n' "$*"
+  exit 1
+}
+apt_c=$(LC_ALL=C apt-cache policy 'agent' 2>/dev/null | awk '$1 == "Candidate:" { print $2; exit }')
+case $apt_c in '' | '(none)') die 'package agent has no candidate: check the repositories of the node and of host_packages' ;; esac
+DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends --allow-change-held-packages -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold 'agent'
+=== apt holds (secret false, lines false)
+--- apply
+# apply: apt holds
+set -eu
+log() { printf 'log %s\n' "$*"; }
+# is_held NAME reports whether apt holds a package.
+is_held() {
+  apt-mark showhold | grep -qxF -- "$1"
+}
+if ! is_held 'norca-redis'; then
+  apt-mark hold 'norca-redis' >/dev/null
+  log "package norca-redis held"
+fi
+if is_held 'jq'; then
+  apt-mark unhold 'jq' >/dev/null
+  log "package jq released"
+fi
+if ! is_held 'agent'; then
+  apt-mark hold 'agent' >/dev/null
+  log "package agent held"
+fi
+if is_held 'one'; then
+  apt-mark unhold 'one' >/dev/null
+  log "package one released"
+fi
+=== apt versions (secret false, lines false)
+--- apply
+# apply: apt versions
+set -eu
+log() { printf 'log %s\n' "$*"; }
+die() {
+  printf 'error %s\n' "$*"
+  exit 1
+}
+# installed_version NAME prints the version of an installed Debian package.
+installed_version() {
+  # shellcheck disable=SC2016 # dpkg-query fields, not shell variables
+  dpkg-query -W -f='${Status} ${Version}\n' "$1" 2>/dev/null | awk '$3 == "installed" { print $4 }'
+}
+# apt_has NAME VERSION is true when the package is installed (at VERSION,
+# when one is given).
+apt_has() {
+  apt_v=$(installed_version "$1")
+  [ -n "$apt_v" ] && { [ -z "$2" ] || [ "$apt_v" = "$2" ]; }
+}
+# apt_candidate NAME is true when apt has a candidate for the package.
+apt_candidate() {
+  apt_c=$(LC_ALL=C apt-cache policy "$1" 2>/dev/null | awk '$1 == "Candidate:" { print $2; exit }')
+  case $apt_c in '' | '(none)') return 1 ;; esac
+}
+# deb_field FILE FIELD prints a field of a .deb file.
+deb_field() {
+  dpkg-deb -f "$1" "$2" 2>/dev/null
+}
+# expect_package NAME VERSION stops unless the package is installed (at
+# VERSION, when one is given).
+expect_package() {
+  apt_v=$(installed_version "$1")
+  [ -n "$apt_v" ] || die "package $1 is not installed after apt-get install"
+  [ -z "$2" ] || [ "$apt_v" = "$2" ] || die "package $1: version $apt_v installed, $2 requested"
+  log "package $1 $apt_v"
+}
+expect_package 'norca-redis' '8.0.2-1norca1'
+expect_package 'jq' ''
+expect_package 'agent' ''
+expect_package 'one' "$(deb_field '/var/lib/norca-deployer/debs/one.deb' Version)"
+expect_package 'qemu' ''
+if apt_has 'lock' '' || apt_candidate 'lock'; then expect_package 'lock' ''; fi

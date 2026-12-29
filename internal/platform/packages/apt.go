@@ -180,13 +180,11 @@ func aptAdded(names, optional []string) string {
 // autoremove leaves them. apt-mark changes no version. It reports a change
 // only when it marks one.
 func aptMarkManualStep(names []string) step.Step {
-	return step.Step{
-		Name: "apt packages marked manual", Lines: true,
-		Apply: "for apt_p in $(apt-mark showauto " + quoteNames(names) + "); do\n" +
-			"  apt-mark manual \"$apt_p\"\n" +
-			"  log \"package $apt_p marked as installed by hand (it came as a dependency)\"\n" +
-			"  echo \"changed $apt_p\"\ndone",
-	}
+	return decide(step.Step{Name: "apt packages marked manual", Lines: true},
+		"for apt_p in $(apt-mark showauto "+quoteNames(names)+"); do\n"+
+			write+"  apt-mark manual \"$apt_p\"\n"+
+			"  log \"package $apt_p marked as installed by hand (it came as a dependency)\"\n"+
+			"  echo \"changed $apt_p\"\ndone")
 }
 
 // quoteNames returns names shell-quoted and joined by spaces.
@@ -441,7 +439,23 @@ require_package() {
 is_held() {
   apt-mark showhold | grep -qxF -- "$1"
 }
-`
+
+# apt_current NAME is true when the package is installed at its candidate, or
+# has none: what an install without a version ends at.
+apt_current() {
+  apt_v=$(installed_version "$1")
+  [ -n "$apt_v" ] || return 1
+  ! apt_candidate "$1" || [ "$apt_v" = "$apt_c" ]
+}
+
+# apt_plan NAME VERSION says in a plan what the install does with a package
+# that is not as it must be.
+apt_plan() {
+  apt_to=$2
+  if [ -z "$apt_to" ] && [ -z "$repo_new" ] && apt_candidate "$1"; then apt_to=$apt_c; fi
+  plan_package "$1" "$(installed_version "$1")" "$apt_to"
+}
+` + planFunctions
 
 // Apt is the driver of apt.
 type Apt struct{}
@@ -475,22 +489,21 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		// A plan without host_packages: the packages of the libvirt block.
 		hp = &config.HostPackages{}
 	}
-	steps := []step.Step{{
-		Name: "apt",
-		Apply: "if ! command -v apt-get >/dev/null 2>&1 || ! command -v dpkg-query >/dev/null 2>&1; then\n" +
-			"  die \"host_packages need a Debian-based node with apt-get and dpkg\"\nfi",
-	}}
+	steps := []step.Step{decide(step.Step{Name: "apt"},
+		"if ! command -v apt-get >/dev/null 2>&1 || ! command -v dpkg-query >/dev/null 2>&1; then\n"+
+			"  die \"host_packages need a Debian-based node with apt-get and dpkg\"\nfi")}
 	lockTimeout := hp.LockTimeout
 	if lockTimeout <= 0 {
 		lockTimeout = DefaultLockTimeout
 	}
 	q := connector.ShellQuote
+	updates := hp.UpdateCache == nil || *hp.UpdateCache
 	for i := range sel.Repositories {
 		s, err := repositoryStep(c, &sel.Repositories[i])
 		if err != nil {
 			return nil, err
 		}
-		if hp.UpdateCache != nil && !*hp.UpdateCache {
+		if !updates {
 			// Without update_cache nothing else reads the index of a new
 			// or changed repository: read it when its files changed, and
 			// again until an update has read these files (a stamp of their
@@ -506,7 +519,14 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		return steps, nil
 	}
 
-	var targets, has, expect, heldOnce, added []string
+	sources := make([]string, 0, len(sel.Repositories))
+	for i := range sel.Repositories {
+		sources = append(sources, hasFile(SourcePath(&sel.Repositories[i])))
+	}
+	repoNew := newRepository(sources)
+	// plan are the lines of the preview, one per package: a condition, which
+	// is that of the check where it can be, and what is said without it.
+	var targets, has, expect, heldOnce, added, plan []string
 	for i := range sel.Packages {
 		p := &sel.Packages[i]
 		if slices.Contains(c.Added, p.Name) {
@@ -515,10 +535,12 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			if slices.Contains(c.Optional, p.Name) {
 				// Only when apt has it.
 				has = append(has, "{ apt_has "+q(p.Name)+" '' || ! apt_candidate "+q(p.Name)+"; }")
+				plan = append(plan, has[len(has)-1]+" || apt_plan "+q(p.Name)+" ''")
 				expect = append(expect, "if apt_has "+q(p.Name)+" '' || apt_candidate "+q(p.Name)+"; then expect_package "+q(p.Name)+" ''; fi")
 				continue
 			}
 			has = append(has, "apt_has "+q(p.Name)+" ''")
+			plan = append(plan, has[len(has)-1]+" || apt_plan "+q(p.Name)+" ''")
 			expect = append(expect, "expect_package "+q(p.Name)+" ''")
 			continue
 		}
@@ -536,6 +558,12 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			}
 			targets = append(targets, spec)
 			has = append(has, "apt_has "+q(p.Name)+" "+q(p.Version))
+			if updates && p.Version == "" {
+				// The install of every apply follows the candidate.
+				plan = append(plan, "apt_current "+q(p.Name)+" || apt_plan "+q(p.Name)+" ''")
+			} else {
+				plan = append(plan, has[len(has)-1]+" || apt_plan "+q(p.Name)+" "+q(p.Version))
+			}
 			expect = append(expect, "expect_package "+q(p.Name)+" "+q(p.Version))
 			continue
 		}
@@ -543,7 +571,7 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		if c.Script {
 			// The machine cannot reach the file: it must be in the image.
 			steps = append(steps, step.Step{
-				Name: "apt package " + p.Name, Functions: aptFunctions,
+				Name: "apt package " + p.Name, Functions: aptFunctions, EveryTime: true,
 				Apply: "require_package " + q(p.Name) + " " + q(p.Version) + " " + q(filepath.Base(local)),
 			})
 			expect = append(expect, "expect_package "+q(p.Name)+" "+q(p.Version))
@@ -563,15 +591,18 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			Files:     []step.File{{Path: remote, Mode: 0o644, Local: local, SHA256: sum}},
 			Functions: aptFunctions,
 			Apply:     "deb_check " + q(remote) + " " + q(p.Name) + " " + q(p.Version),
+			EveryTime: true,
 		})
 		targets = append(targets, remote)
 		// The version of the file is the one to find installed.
 		has = append(has, "apt_has "+q(p.Name)+` "$(deb_field `+q(remote)+` Version)"`)
+		plan = append(plan, planFile(p.Name, p.Version, remote, sum, has[len(has)-1],
+			"apt_has "+q(p.Name)+" "+q(p.Version)+" || apt_plan "+q(p.Name)+" "+q(p.Version)))
 		expect = append(expect, "expect_package "+q(p.Name)+` "$(deb_field `+q(remote)+` Version)"`)
 	}
 
 	update := ""
-	if sel.NeedsIndex() && (hp.UpdateCache == nil || *hp.UpdateCache) {
+	if sel.NeedsIndex() && updates {
 		update = fmt.Sprintf("apt-get update -q -o DPkg::Lock::Timeout=%d\n", lockTimeout)
 	}
 	// Every candidate is checked before the first install, so that none of
@@ -586,8 +617,9 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		case len(added) > 0:
 			install = aptAdded(added, c.Optional) + install + " $apt_added"
 		}
-		s := step.Step{Name: "apt packages", Functions: aptFunctions, Apply: update + aptCandidateCheck(cands, added) + install}
-		if hp.UpdateCache != nil && !*hp.UpdateCache {
+		s := step.Step{Name: "apt packages", Functions: aptFunctions, Apply: update + aptCandidateCheck(cands, added) + install,
+			Preview: repoNew + strings.Join(plan, "\n")}
+		if !updates {
 			// Without a cache refresh the candidates do not change: install
 			// only what is missing or not at its version.
 			s.Check = strings.Join(has, " &&\n  ")
@@ -601,8 +633,9 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		own := slices.DeleteFunc(slices.Clone(cands), func(x Candidate) bool { return x.Name != name })
 		steps = append(steps, step.Step{
 			Name: "apt package " + name + " (held)", Functions: aptFunctions,
-			Check: "apt_has " + q(name) + " ''",
-			Apply: update + aptCandidateCheck(own, nil) + InstallCommand([]string{name}, lockTimeout),
+			Check:   "apt_has " + q(name) + " ''",
+			Apply:   update + aptCandidateCheck(own, nil) + InstallCommand([]string{name}, lockTimeout),
+			Preview: repoNew + "apt_has " + q(name) + " '' || apt_plan " + q(name) + " ''",
 		})
 	}
 
@@ -613,15 +646,15 @@ func (Apt) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			continue
 		}
 		if p.Hold {
-			fmt.Fprintf(&holds, "if ! is_held %[1]s; then\n  apt-mark hold %[1]s >/dev/null\n  log \"package %[2]s held\"\nfi\n", q(p.Name), p.Name)
+			fmt.Fprintf(&holds, "if ! is_held %[1]s; then\n"+write+"  apt-mark hold %[1]s >/dev/null\n  log \"package %[2]s held\"\nfi\n", q(p.Name), p.Name)
 		} else {
 			// Release a hold that an earlier plan set.
-			fmt.Fprintf(&holds, "if is_held %[1]s; then\n  apt-mark unhold %[1]s >/dev/null\n  log \"package %[2]s released\"\nfi\n", q(p.Name), p.Name)
+			fmt.Fprintf(&holds, "if is_held %[1]s; then\n"+write+"  apt-mark unhold %[1]s >/dev/null\n  log \"package %[2]s released\"\nfi\n", q(p.Name), p.Name)
 		}
 	}
 	steps = append(steps,
-		step.Step{Name: "apt holds", Functions: aptFunctions, Apply: holds.String()},
-		step.Step{Name: "apt versions", Functions: aptFunctions, Apply: strings.Join(expect, "\n")},
+		decide(step.Step{Name: "apt holds", Functions: aptFunctions}, holds.String()),
+		step.Step{Name: "apt versions", Functions: aptFunctions, EveryTime: true, Apply: strings.Join(expect, "\n")},
 	)
 	return steps, nil
 }
@@ -708,8 +741,8 @@ func aptDroppedRepositoriesStep(keep []config.AptRepository) step.Step {
 		}
 		b.WriteString("  case ${f##*/} in\n  " + strings.Join(names, " | ") + ") continue ;;\n  esac\n")
 	}
-	b.WriteString("  rm -f \"$f\"\n  echo \"removed $f\"\ndone")
-	return step.Step{Name: "apt repositories the plan dropped", Lines: true, Apply: b.String()}
+	b.WriteString(write + "  rm -f \"$f\"\n  echo \"removed $f\"\ndone")
+	return decide(step.Step{Name: "apt repositories the plan dropped", Lines: true}, b.String())
 }
 
 // None is the driver of a node without a package manager (an immutable
