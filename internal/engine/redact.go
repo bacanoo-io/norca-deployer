@@ -219,6 +219,10 @@ func (rd *reading) keepSecret(values ...string) {
 // redactor takes out every secret that the run has read until now.
 func (r *Runner) redactor() *redactor { return newRedactor(r.knownSecrets()) }
 
+// HideSecrets takes the secrets that the run knows out of a text about the plan, which
+// at the start are those that the plan has in plain text. The names of settings stay.
+func (r *Runner) HideSecrets(text string) string { return r.redactor().line(text) }
+
 func (r *Runner) knownSecrets() []string {
 	secrets := planSecrets(r.plan)
 	if r.installed != nil {

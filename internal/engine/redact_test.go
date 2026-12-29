@@ -154,3 +154,15 @@ func TestDockerSecrets(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+// A text about the plan has the names in it, and none of its secrets.
+func TestRunner_HideSecrets(t *testing.T) {
+	var plan config.DeploymentPlan
+	plan.Inventory.Masters = []config.NodeConfig{{Connection: config.ConnectionConfig{SSHPassword: "hunter2-ssh"}}}
+	plan.Release.DownloadBaseURL = "https://u:hunter2-url@host/"
+	const text = "Gossip Encrypt:  true\n  - web: https://u:hunter2-url@host/a [password, user]\n  - s1 hunter2-ssh\n"
+	const want = "Gossip Encrypt:  true\n  - web: https://" + notShown + "@host/a [password, user]\n  - s1 " + notShown + "\n"
+	if got := NewRunner(&plan, nil).HideSecrets(text); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
