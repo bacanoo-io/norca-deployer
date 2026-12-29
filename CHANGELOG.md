@@ -476,6 +476,8 @@ GitHub release.
 
 - Two runs of `apply` for two regions in one directory can load the same release at the same time. On Windows one of them
   ended with an error about the file `norca.part` in the cache.
+- On Windows, a run waits up to two seconds when another process reads a file of the deployer's state that the run
+  replaces, such as `plan` or the daemon beside an `apply`. The run ended with `Access is denied` there.
 - An `apply` without a master key does not write the key file of the cluster CA again when nothing in it changes.
 - A plan, a file of `inventory.dir` or a file of a workbook at which the parser panics is an error that names the place:
   in YAML with a merge key (`<<`) beside a key that is a list, in HCL with a text that has an escape such as `\400`.
