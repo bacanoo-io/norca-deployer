@@ -488,6 +488,27 @@ func TestNodeCheck_RestartOpen(t *testing.T) {
 	}
 }
 
+// A node with an open restart that is away now is named once, as one that is away.
+func TestNodeCheck_RestartOpenAndAway(t *testing.T) {
+	nodes := []CheckedNode{same("a"), restartOpen("b"), restartOpen("c")}
+	d, _ := nodeDaemon(func(context.Context) (NodeCheckResult, error) { return NodeCheckResult{Nodes: nodes}, nil })
+	d.nodes.pass(t.Context())
+	nodes = []CheckedNode{same("a"), gone("b"), unread("c")}
+	d.nodes.pass(t.Context())
+	const want = "3 nodes compared with the plan: none known to differ, 1 not reached, 1 not compared. " +
+		"Not reached: b (connection refused). Not compared: c (the probe of the node failed)"
+	if got := d.logger.All()[1].Details; got != want {
+		t.Errorf("entry %s\nwant  %s", got, want)
+	}
+	// A third one has an open restart: the list has only that one.
+	nodes = []CheckedNode{restartOpen("a"), gone("b"), unread("c")}
+	d.nodes.pass(t.Context())
+	if got := d.logger.All()[2].Details; !strings.HasSuffix(got, ", 1 with an open restart. Not reached: b (connection refused). Not compared: c (the probe of the node failed). "+
+		"An open restart, as while an apply runs, counts when the next check finds it too: a") {
+		t.Errorf("entry %s", got)
+	}
+}
+
 // The certificates: one series for each installed node and each file here, never one that
 // was. A node that is not reached keeps its end.
 func TestNodeCheck_Certificates(t *testing.T) {
@@ -504,6 +525,7 @@ func TestNodeCheck_Certificates(t *testing.T) {
 			map[string]int{"cluster_ca": 3, "local/cli.pem": 4, "node/a": 1, `node/b\"\\`: 2}},
 		{NodeCheckResult{Nodes: []CheckedNode{gone("a"), with(gone(`b"\`), 5), with(same("c"), 6)}, Certificates: map[string]time.Time{"cluster_ca": end(3)}},
 			map[string]int{"cluster_ca": 3, "node/a": 1, `node/b\"\\`: 5, "node/c": 6}},
+		{NodeCheckResult{Nodes: []CheckedNode{gone("a"), with(restartOpen("c"), 7)}}, map[string]int{"node/a": 1, "node/c": 7}},
 		{NodeCheckResult{Nodes: []CheckedNode{gone("a"), same("c")}}, map[string]int{"node/a": 1}},
 		{NodeCheckResult{Nodes: []CheckedNode{same("c")}}, nil},
 	} {

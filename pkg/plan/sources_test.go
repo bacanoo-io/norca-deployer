@@ -80,6 +80,41 @@ func TestSourceChanged(t *testing.T) {
 	}
 }
 
+// A directory of the inventory that is gone is a change. One that is there and cannot be read
+// is an error: "not changed" would have the daemon go on with the old plan.
+func TestSourceChanged_Directory(t *testing.T) {
+	for _, tt := range []struct{ name, dir string }{{"the directory", "inventory"}, {"that of the region", "inventory/eu"}} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeFiles(t, map[string]string{
+				"prod.yaml":                 "metadata: {name: p, region: eu}\nrelease: {version: v0.2.0}\ninventory: {dir: inventory}\n",
+				"inventory/eu/servers.yaml": "masters: [{host: 10.0.0.1, hostname: s1}]\n",
+			})
+			p, err := LoadFromFile(filepath.Join(dir, "prod.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := filepath.Join(dir, filepath.FromSlash(tt.dir))
+			if err := os.RemoveAll(at); err != nil {
+				t.Fatal(err)
+			}
+			if changed, err := p.SourceChanged(); !changed || err != nil {
+				t.Errorf("gone: changed %t, %v", changed, err)
+			}
+			// A file in its place is gone too on some systems, and an error on others.
+			if err := os.WriteFile(at, []byte("a file"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if changed, err := p.SourceChanged(); !changed && err == nil {
+				t.Error("a file in its place: not changed")
+			}
+			p.Inventory.Dir = "inventory\x00" // no system reads it
+			if changed, err := p.SourceChanged(); changed || err == nil || !strings.HasPrefix(err.Error(), "inventory: ") {
+				t.Errorf("not to be read: changed %t, %v", changed, err)
+			}
+		})
+	}
+}
+
 // A file that is there and cannot be read is no change that anybody knows of, and a plan
 // that comes from memory has no file.
 func TestSourceChanged_Unknown(t *testing.T) {

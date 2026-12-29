@@ -245,6 +245,23 @@ func TestNodeCheck_CertificateFaults(t *testing.T) {
 	}
 }
 
+// The reason for which a certificate cannot be read has the path of its file, and no secret.
+func TestNodeCheck_CertificateFaultWithoutSecret(t *testing.T) {
+	c := appliedCluster(t, twoClientsPlan)
+	c.plan.Security.VerifyHTTPSClient = true
+	base := c.plan.BaseDir()
+	secret := filepath.Base(filepath.Dir(base)) // as if somebody had named a directory so
+	c.plan.Consul = &config.ConsulConfig{TokenFile: "consul.token"}
+	for name, text := range map[string]string{"consul.token": secret, filepath.Join("certs", "cli.pem"): "half of one"} {
+		if err := os.WriteFile(filepath.Join(base, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := c.check(t, c.checker(nil)).CertificateFaults; len(got) != 1 || strings.Contains(got[0], secret) || !strings.Contains(got[0], "cli.pem") {
+		t.Errorf("%q has %q", got, secret)
+	}
+}
+
 // Each file that a check reads once at its start, and that belongs to the user, is looked at
 // again at its end. The state of the deployer is not: each apply writes it.
 func TestNodeCheck_ChangedFiles(t *testing.T) {
