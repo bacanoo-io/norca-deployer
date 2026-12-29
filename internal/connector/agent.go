@@ -183,6 +183,9 @@ func (l *agentLine) keys() ([]*agentKey, error) {
 type agentSigner struct {
 	line *agentLine
 	key  ssh.PublicKey
+	// refusal is why the agent did not sign, or nil. The login that asks for the signature
+	// reads it.
+	refusal error
 }
 
 func (s *agentSigner) PublicKey() ssh.PublicKey { return s.key }
@@ -209,7 +212,9 @@ func (s *agentSigner) SignWithAlgorithm(_ io.Reader, data []byte, algorithm stri
 		return err
 	})
 	if err != nil {
-		return nil, fmt.Errorf("the SSH agent did not sign: %w", err)
+		s.refusal = fmt.Errorf("the SSH agent did not sign with the key %s: %w", ssh.FingerprintSHA256(s.key), err)
+
+		return nil, s.refusal
 	}
 
 	return signature, nil

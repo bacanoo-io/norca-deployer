@@ -178,8 +178,18 @@ type attempt struct {
 	faults       []error
 	inAgent      []*agentKey
 	certificates []offeredCertificate
+	// offers are the signers that the library got the last time, in their order.
+	offers []offer
 	// empty says that there was no signer at all.
 	empty bool
+}
+
+// offer is a signer of an attempt. byAgent is its part that asks the agent, nil when it has
+// none; no two offers have the same one.
+type offer struct {
+	ssh.Signer
+
+	byAgent *agentSigner
 }
 
 // offeredCertificate is a certificate of an attempt, with its name for an error.
@@ -205,11 +215,45 @@ func (a *attempt) methods() []ssh.AuthMethod {
 	return out
 }
 
+// afterRefusal is a ssh.ClientAuthCallback. The library ends a method when a signer fails, and
+// the agent does not sign when a token is not there or nobody touches it. Then the signers
+// after that one are the next method. In all other cases it is the library that goes on.
+func (a *attempt) afterRefusal(*ssh.ClientAuthContext) (ssh.AuthMethod, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	for i, o := range a.offers {
+		if o.byAgent == nil || o.byAgent.refusal == nil {
+			continue
+		}
+
+		a.faults = append(a.faults, o.byAgent.refusal)
+		a.offers = a.offers[i+1:]
+
+		if len(a.offers) == 0 {
+			break
+		}
+
+		return ssh.PublicKeys(signersOf(a.offers)...), nil
+	}
+
+	return nil, nil //nolint:nilnil // this is how the callback leaves the choice to the library
+}
+
+func signersOf(offers []offer) []ssh.Signer {
+	signers := make([]ssh.Signer, 0, len(offers))
+	for _, o := range offers {
+		signers = append(signers, o.Signer)
+	}
+
+	return signers
+}
+
 // signers are the certificate, the private key and the keys of the agent. One that is not
 // there does not stop the login while there is another.
 func (a *attempt) signers() ([]ssh.Signer, error) {
 	var (
-		signers      []ssh.Signer
+		offers       []offer
 		faults       []error
 		inAgent      []*agentKey
 		certificates []offeredCertificate
@@ -227,17 +271,17 @@ func (a *attempt) signers() ([]ssh.Signer, error) {
 		if err != nil {
 			faults = append(faults, err)
 		} else {
-			signers = append(signers, signer)
+			offers = append(offers, signer)
 			certificates = append(certificates, offeredCertificate{"ssh_certificate_path (" + a.CertificatePath + ")", cert})
 		}
 	}
 
 	if a.key != nil {
-		signers = append(signers, a.key)
+		offers = append(offers, offer{Signer: a.key})
 	}
 
 	for _, k := range inAgent {
-		signers = append(signers, k)
+		offers = append(offers, offer{k, &k.agentSigner})
 
 		if k.cert != nil {
 			certificates = append(certificates, offeredCertificate{fmt.Sprintf("the certificate %q in the SSH agent", k.cert.KeyId), k.cert})
@@ -247,13 +291,13 @@ func (a *attempt) signers() ([]ssh.Signer, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	a.faults, a.inAgent, a.certificates, a.empty = faults, inAgent, certificates, len(signers) == 0
+	a.faults, a.inAgent, a.certificates, a.offers, a.empty = faults, inAgent, certificates, offers, len(offers) == 0
 
-	if len(signers) == 0 {
+	if len(offers) == 0 {
 		return nil, joinFaults(faults)
 	}
 
-	return signers, nil
+	return signersOf(offers), nil
 }
 
 // joinFaults makes one error of some, in one line.

@@ -416,6 +416,64 @@ func TestLogin_AgentRefusesToSign(t *testing.T) {
 	})
 }
 
+// A key that the agent does not sign with, as its token is not there, does not hide the next
+// one. The error of a login that fails after that names it.
+func TestLogin_GoesOnAfterARefusal(t *testing.T) {
+	eachMachine(t, func(t *testing.T, login func(*sshtest.Server, Login) error) {
+		noGoroutinesLeft(t)
+		ca, keys := sshtest.NewKey(t), newKeys(t, 4)
+		var public []ssh.PublicKey
+		var ids []string
+		for _, k := range keys {
+			public = append(public, sshtest.PublicKeyOf(t, k))
+			ids = append(ids, ssh.FingerprintSHA256(sshtest.PublicKeyOf(t, k)))
+		}
+		cert := sshtest.NewCertificate(t, ca, public[0], "deploy")
+		certFile, certID := testFile(t, sshtest.PublicKeyFile(cert)), ssh.FingerprintSHA256(cert)
+		const refusal = "the SSH agent did not sign with the key "
+		for _, tt := range []struct {
+			name    string
+			agent   []string
+			refused []ssh.PublicKey
+			server  sshtest.Options
+			login   Login
+			tried   []string
+			want    []string // of the error; nil for none
+		}{
+			{"a certificate, and then a key", keys[:2], public[:1], sshtest.Options{UserCA: ca.PublicKey(), Key: public[1]},
+				Login{CertificatePath: certFile}, []string{certID, ids[0], ids[1]}, nil},
+			{"two keys, and then a password", keys[:2], public[:2], sshtest.Options{Keys: public[:2], Password: "right"},
+				Login{Password: "right"}, []string{ids[0], ids[1], "password"}, nil},
+			{"the keys before are not offered again", keys, public[2:3], sshtest.Options{Keys: public[2:4]},
+				Login{}, []string{ids[0], ids[1], ids[2], ids[3]}, nil},
+			{"the last key", keys[:2], public[1:2], sshtest.Options{Key: public[1]},
+				Login{}, []string{ids[0], ids[1]}, []string{refusal + ids[1]}},
+			{"a refusal, and then a key that the server does not take", keys[:2], public[:1], sshtest.Options{Key: public[0]},
+				Login{}, []string{ids[0], ids[1]}, []string{refusal + ids[0], "2 of the 2 keys"}},
+			{"two refusals, and a wrong password", keys[:2], public[:2], sshtest.Options{Keys: public[:2], Password: "right"},
+				Login{Password: "wrong"}, []string{ids[0], ids[1], "password"}, []string{refusal + ids[0], refusal + ids[1]}},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				useAgent(t, tt.agent...).RefuseToSign(tt.refused...)
+				srv := sshtest.Start(t, tt.server)
+				tt.login.User, tt.login.Agent = "deploy", true
+				err := login(srv, tt.login)
+				if (err != nil) != (tt.want != nil) {
+					t.Errorf("got %v", err)
+				}
+				for _, want := range tt.want {
+					if err == nil || strings.Count(err.Error(), want) != 1 {
+						t.Errorf("got %v, want %q once", err, want)
+					}
+				}
+				if !slices.Equal(srv.Tried(), tt.tried) {
+					t.Errorf("tried\n%q\nwant\n%q", srv.Tried(), tt.tried)
+				}
+			})
+		}
+	})
+}
+
 func waitClosed(t *testing.T, a *sshtest.Agent) {
 	t.Helper()
 	for range 500 {

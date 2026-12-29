@@ -19,11 +19,13 @@ const certificateWarning = 10 * time.Minute
 
 // certificate reads the user certificate, and finds its key: the private key, or a key of the
 // agent.
-func (c *credentials) certificate(inAgent []*agentKey) (*ssh.Certificate, ssh.Signer, error) {
+func (c *credentials) certificate(inAgent []*agentKey) (*ssh.Certificate, offer, error) {
 	cert, err := readCertificate(c.CertificatePath)
 	if err != nil {
-		return nil, nil, c.aboutCertificate(err)
+		return nil, offer{}, c.aboutCertificate(err)
 	}
+
+	var byAgent *agentSigner
 
 	key := c.key
 	if key == nil || !sameKey(key.PublicKey(), cert.Key) {
@@ -31,7 +33,8 @@ func (c *credentials) certificate(inAgent []*agentKey) (*ssh.Certificate, ssh.Si
 
 		for _, k := range inAgent {
 			if sameKey(k.key, cert.Key) {
-				key = &k.agentSigner
+				byAgent = &agentSigner{line: k.line, key: k.key}
+				key = byAgent
 
 				break
 			}
@@ -39,15 +42,15 @@ func (c *credentials) certificate(inAgent []*agentKey) (*ssh.Certificate, ssh.Si
 	}
 
 	if key == nil {
-		return nil, nil, c.aboutCertificate(fmt.Errorf("it belongs to the key %s, which this login does not have", ssh.FingerprintSHA256(cert.Key)))
+		return nil, offer{}, c.aboutCertificate(fmt.Errorf("it belongs to the key %s, which this login does not have", ssh.FingerprintSHA256(cert.Key)))
 	}
 
 	signer, err := ssh.NewCertSigner(cert, key)
 	if err != nil {
-		return nil, nil, c.aboutCertificate(err)
+		return nil, offer{}, c.aboutCertificate(err)
 	}
 
-	return cert, signer, nil
+	return cert, offer{signer, byAgent}, nil
 }
 
 func (c *credentials) aboutCertificate(err error) error {

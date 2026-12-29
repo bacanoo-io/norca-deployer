@@ -238,7 +238,7 @@ func handshake(ctx context.Context, conn net.Conn, addr string, config *ssh.Clie
 	if login != nil {
 		login.line = &agentLine{ctx: limited, limit: limit}
 		with := *config
-		with.Auth = login.methods()
+		with.Auth, with.AuthCallback = login.methods(), login.afterRefusal
 		config = &with
 	}
 

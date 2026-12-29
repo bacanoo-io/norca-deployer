@@ -31,10 +31,11 @@ type Options struct {
 	// Host is the address of this machine on which it listens, for a test with
 	// nodes of different addresses. Without it that is 127.0.0.1.
 	Host string
-	// Password is the password it takes, Key the public key. With neither, and
-	// without UserCA, it takes every password.
+	// Password is the password it takes, Key the public key, and Keys are more of
+	// them. With none of them, and without UserCA, it takes every password.
 	Password string
 	Key      ssh.PublicKey
+	Keys     []ssh.PublicKey
 	// UserCA is a CA for logins: the server takes a user certificate that it signed,
 	// that is valid now, and that names the user of the login.
 	UserCA ssh.PublicKey
@@ -286,7 +287,12 @@ func (s *Server) config() *ssh.ServerConfig {
 			}
 		},
 	}
-	if s.opts.Password != "" || s.opts.Key == nil && s.opts.UserCA == nil {
+	keys := s.opts.Keys
+	if s.opts.Key != nil {
+		keys = append(slices.Clone(keys), s.opts.Key)
+	}
+
+	if s.opts.Password != "" || len(keys) == 0 && s.opts.UserCA == nil {
 		cfg.PasswordCallback = func(_ ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
 			s.try("password")
 
@@ -302,11 +308,11 @@ func (s *Server) config() *ssh.ServerConfig {
 		}
 	}
 
-	if s.opts.Key != nil || s.opts.UserCA != nil {
+	if len(keys) > 0 || s.opts.UserCA != nil {
 		certificates := ssh.CertChecker{
 			IsUserAuthority: func(ca ssh.PublicKey) bool { return s.opts.UserCA != nil && sameKey(ca, s.opts.UserCA) },
 			UserKeyFallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-				if s.opts.Key == nil || !sameKey(key, s.opts.Key) {
+				if !slices.ContainsFunc(keys, func(k ssh.PublicKey) bool { return sameKey(key, k) }) {
 					return nil, errors.New("unknown key")
 				}
 
