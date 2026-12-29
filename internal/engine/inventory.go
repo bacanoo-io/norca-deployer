@@ -354,7 +354,7 @@ func roleOf(isMaster bool) string {
 // locked. A runner without a list (the tests of prepareNode) records
 // nothing.
 func (r *Runner) recordInstalling(t *target) error {
-	if r.installed == nil || r.store == nil {
+	if r.installed == nil || r.store == nil || t.preview() != nil {
 		return nil
 	}
 	r.installedMu.Lock()

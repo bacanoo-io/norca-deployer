@@ -76,11 +76,7 @@ func (r *Runner) prepareWindowsDirs(t *target) error {
 	}
 	dirs := windowsDirs(t)
 	dirs.Service = service
-	cmds, err := windowsdir.NorcaCommands(dirs)
-	if err != nil {
-		return fmt.Errorf("directories: %w", err)
-	}
-	return r.runWindowsDirs(t, cmds)
+	return r.runWindowsDirs(t, dirs, windowsdir.NorcaCommands, windowsdir.NorcaPreviews)
 }
 
 // ownWindowsUploads gives the files that this run uploaded into config_dir and
@@ -89,11 +85,7 @@ func (r *Runner) ownWindowsUploads(t *target) error {
 	if !t.isWindows() {
 		return nil
 	}
-	cmds, err := windowsdir.OwnUploads(windowsDirs(t))
-	if err != nil {
-		return fmt.Errorf("directories: %w", err)
-	}
-	return r.runWindowsDirs(t, cmds)
+	return r.runWindowsDirs(t, windowsDirs(t), windowsdir.OwnUploads, windowsdir.OwnUploadsPreviews)
 }
 
 // windowsDirs are the directories of a Windows node that get rights of their
@@ -111,12 +103,26 @@ func windowsDirs(t *target) windowsdir.NorcaDirs {
 	return dirs
 }
 
-func (r *Runner) runWindowsDirs(t *target, cmds []string) error {
+// runWindowsDirs runs the commands for the directories, or in a preview those
+// that say what the commands would do: a command tests the rights and changes
+// them in one.
+func (r *Runner) runWindowsDirs(t *target, dirs windowsdir.NorcaDirs, commands, previews func(windowsdir.NorcaDirs) ([]string, error)) error {
+	const name = "rights"
+	preview := t.preview() != nil
+	if preview {
+		commands = previews
+	}
+	cmds, err := commands(dirs)
+	if err != nil {
+		return fmt.Errorf("directories: %w", err)
+	}
 	steps := make([]step.Step, 0, len(cmds))
 	for _, cmd := range cmds {
-		// A command tests the rights and changes them in one, so a plan does not
-		// compare them.
-		steps = append(steps, step.Step{Name: "rights", PowerShell: true, Lines: true, Apply: cmd, EveryTime: true})
+		if preview {
+			steps = append(steps, windowsdir.PreviewStep(name, cmd))
+		} else {
+			steps = append(steps, step.Step{Name: name, PowerShell: true, Lines: true, Apply: cmd, EveryTime: true})
+		}
 	}
 	return windowsdir.AdviseNorca(r.runSteps(t, "directories", steps))
 }

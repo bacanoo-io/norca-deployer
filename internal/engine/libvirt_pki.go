@@ -262,7 +262,7 @@ func (r *Runner) libvirtKeyFilesRight(t *target) (bool, error) {
 	for i, k := range libvirtHostKeyCopies {
 		quoted[i] = connector.ShellQuote(k)
 	}
-	out, err := t.conn.ExecuteCommand("stat -c '%n %G %a' " + strings.Join(quoted, " "))
+	out, err := connector.Query(t.conn, "stat -c '%n %G %a' "+strings.Join(quoted, " "))
 	if err != nil {
 		return false, fmt.Errorf("the owners of the key files: %w", err)
 	}

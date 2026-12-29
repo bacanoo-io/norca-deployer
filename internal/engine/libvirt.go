@@ -75,6 +75,17 @@ func (r *Runner) libvirtPackages(t *target, sel *packages.Selection) (merged *pa
 	return &m, cands, added, optional
 }
 
+// pendingLibvirtPackage returns the recorded change of the first package of the
+// libvirt block that a preview finds; see pendingPackage.
+func (r *Runner) pendingLibvirtPackage(t *target, versions bool) string {
+	table := libvirt.Packages(t.facts, libvirt.OptionsOf(r.plan.Libvirt))
+	names := make([]string, 0, len(table))
+	for _, p := range table {
+		names = append(names, p.Name)
+	}
+	return pendingPackage(t.preview(), versions, names...)
+}
+
 // checkLibvirtFacts is the static preflight of the libvirt block on a node
 // it selects: what the facts tell without a change (section 6.1 of the
 // design). A refusal is an error of the plan; an untested architecture or
@@ -168,7 +179,7 @@ func libvirtdListenConflict(t *target, p *libvirt.Profile) error {
 		return fmt.Errorf("node [%s]: libvirtd runs with --listen (%s); remove it so %s can take over, then apply again (nothing was changed)",
 			t.node.Host, file, p.TLSUnit)
 	}
-	out, err := t.conn.ExecuteCommand("systemctl cat libvirtd.service 2>/dev/null || true")
+	out, err := connector.Query(t.conn, "systemctl cat libvirtd.service 2>/dev/null || true")
 	if err != nil {
 		return fmt.Errorf("libvirt: the unit of libvirtd: %w", err)
 	}
@@ -480,7 +491,7 @@ func (r *Runner) libvirtPortInUse(t *target, p *libvirt.Profile, rec *libvirt.Re
 	} else if slices.Contains(rec.Units, p.TLSUnit) {
 		return nil
 	}
-	out, err := t.conn.ExecuteCommand(libvirtPortCmd)
+	out, err := connector.Query(t.conn, libvirtPortCmd)
 	if err != nil {
 		return fmt.Errorf("libvirt: the listeners of port %d: %w", config.LibvirtTLSPort, err)
 	}
@@ -489,7 +500,7 @@ func (r *Runner) libvirtPortInUse(t *target, p *libvirt.Profile, rec *libvirt.Re
 	}
 	if !p.OpenRC {
 		q := connector.ShellQuote(p.TLSUnit)
-		active, err := t.conn.ExecuteCommand("systemctl is-active --quiet " + q + " && echo active || true")
+		active, err := connector.Query(t.conn, "systemctl is-active --quiet "+q+" && echo active || true")
 		if err == nil && strings.TrimSpace(active) == "active" {
 			return nil
 		}
@@ -623,6 +634,11 @@ func (r *Runner) libvirtStep(t *target) error {
 	if note := libvirt.DefaultNetworkNote(t.conn); setUp && note != "" {
 		fmt.Printf("    -> [%s] %s\n", t.node.Host, note)
 	}
+	if on := r.pendingLibvirtPackage(t, true); on != "" {
+		t.preview().Record(connector.NodeChange{Kind: connector.ChangeRun, What: "libvirt: the checks of /dev/kvm and of the versions",
+			EveryTime: true, DependsOn: on})
+		return nil
+	}
 	if w := libvirt.KVMWarning(t.conn); w != "" {
 		fmt.Printf("    [WARN] [%s] libvirt: %s\n", t.node.Host, w)
 	}
@@ -659,7 +675,7 @@ func (r *Runner) libvirtSocketStart(t *target, p *libvirt.Profile) (*libvirtStar
 	names := strings.Join(stoppable, " ")
 	cmd := libvirt.SocketsStartCommand(stoppable)
 	return &libvirtStart{reason: "start " + names, before: func() error {
-		if out, err := t.conn.ExecuteCommand(cmd); err != nil {
+		if out, err := connector.Change(t.conn, "libvirt: "+names+" started", cmd); err != nil {
 			return fmt.Errorf("libvirt: start of %s: %w (output: %s)", names, err, strings.TrimSpace(out))
 		}
 		return nil
@@ -760,6 +776,23 @@ func (r *Runner) restartLibvirtAs(t *target, reason string, qemu bool, before fu
 		return false, err
 	}
 	units := libvirt.RestartUnits(p, qemu)
+	if pv := t.preview(); pv != nil {
+		// No marker, and no question whether a migration runs: virsh would
+		// start a daemon through its socket, and at the apply another answer
+		// can be true.
+		if before != nil {
+			if err := before(); err != nil {
+				return false, err
+			}
+		}
+		what := "restart"
+		if ifRunning {
+			what = "restart where they run"
+		}
+		pv.Record(connector.NodeChange{Kind: connector.ChangeRun, What: fmt.Sprintf(
+			"libvirt: %s %s (%s); while a migration runs that waits for the next apply", strings.Join(units, " "), what, reason)})
+		return true, nil
+	}
 	// Written ahead: the marker stays until the restart succeeded, so a
 	// failed or interrupted restart is retried by the next apply.
 	if err := t.conn.MkdirAll(cliStateDir, 0o700); err != nil {
@@ -805,11 +838,11 @@ func (r *Runner) restartLibvirtAs(t *target, reason string, qemu bool, before fu
 			cmd = "rc-service --ifstarted " + quoted[0] + " restart"
 		}
 	}
-	if out, err := t.conn.ExecuteCommand(cmd); err != nil {
+	if out, err := connector.Change(t.conn, "libvirt: "+svc+" restarted", cmd); err != nil {
 		return false, fmt.Errorf("libvirt: restart of %s (%s): %w (output: %s)", svc, reason, err, strings.TrimSpace(out))
 	}
 	fmt.Printf("    -> [%s] libvirt: %s restarted (%s)\n", t.node.Host, svc, reason)
-	if out, err := t.conn.ExecuteCommand("rm -f " + connector.ShellQuote(libvirt.RestartMarker)); err != nil {
+	if out, err := connector.Change(t.conn, "the libvirt restart marker is removed", "rm -f "+connector.ShellQuote(libvirt.RestartMarker)); err != nil {
 		return false, fmt.Errorf("libvirt restart marker: %w (output: %s)", err, strings.TrimSpace(out))
 	}
 	return true, nil
@@ -827,7 +860,7 @@ func libvirtDaemonDown(t *target, p *libvirt.Profile, units []string) bool {
 		} else {
 			cmd = "systemctl is-active " + connector.ShellQuote(u) + " 2>/dev/null || true"
 		}
-		out, err := t.conn.ExecuteCommand(cmd)
+		out, err := connector.Query(t.conn, cmd)
 		if err != nil {
 			return false
 		}
@@ -1012,7 +1045,7 @@ func nodeAddresses(conn connector.Connector, v4 bool, iface string) ([]netip.Add
 	if iface != "" {
 		cmd += " dev " + connector.ShellQuote(iface) + " 2>/dev/null || true"
 	}
-	out, err := conn.ExecuteCommand(cmd)
+	out, err := connector.Query(conn, cmd)
 	if err != nil {
 		return nil, err
 	}
@@ -1225,14 +1258,14 @@ func (r *Runner) libvirtMigration(t *target, p *libvirt.Profile, sockets *libvir
 	var before func() error
 	if start := libvirt.ListenerStartCommand(p); start != "" {
 		q := connector.ShellQuote(p.TLSUnit)
-		active, err := t.conn.ExecuteCommand("systemctl is-active --quiet " + q + " && echo active || true")
+		active, err := connector.Query(t.conn, "systemctl is-active --quiet "+q+" && echo active || true")
 		if err != nil {
 			return false, fmt.Errorf("libvirt: the state of %s: %w", p.TLSUnit, err)
 		}
 		if strings.TrimSpace(active) != "active" {
 			reasons = append(reasons, "start "+p.TLSUnit)
 			before = func() error {
-				if out, err := t.conn.ExecuteCommand(start); err != nil {
+				if out, err := connector.Change(t.conn, "libvirt: "+p.TLSUnit+" started", start); err != nil {
 					return fmt.Errorf("libvirt: start of %s: %w (output: %s)", p.TLSUnit, err, strings.TrimSpace(out))
 				}
 				return nil
@@ -1335,6 +1368,10 @@ func (w *libvirtRecorder) editKeys(want map[string][]libvirt.Key, defaults []lib
 	changed := false
 	for _, file := range slices.Sorted(maps.Keys(want)) {
 		data, err := w.readConf(file)
+		if w.confPending(file, err) {
+			changed = true
+			continue
+		}
 		if err != nil {
 			return changed, err
 		}
@@ -1364,6 +1401,9 @@ func (w *libvirtRecorder) editKeys(want map[string][]libvirt.Key, defaults []lib
 func (w *libvirtRecorder) listener(p *libvirt.Profile) (bool, error) {
 	if p.OpenRC {
 		data, err := w.readConf(libvirt.ConfDLibvirtd)
+		if w.confPending(libvirt.ConfDLibvirtd, err) {
+			return true, nil
+		}
 		if err != nil {
 			return false, err
 		}
@@ -1392,6 +1432,23 @@ func (w *libvirtRecorder) listener(p *libvirt.Profile) (bool, error) {
 	return false, w.save()
 }
 
+// errConfMissing is the error of readConf for a file the node does not have.
+var errConfMissing = errors.New("is missing")
+
+// confPending says whether readConf found no file (err) because a package of
+// this run brings it: a preview records then that the file is edited.
+func (w *libvirtRecorder) confPending(file string, err error) bool {
+	if !errors.Is(err, errConfMissing) {
+		return false
+	}
+	on := w.r.pendingLibvirtPackage(w.t, false)
+	if on == "" {
+		return w.t.leftOpen(file)
+	}
+	dependsOn(w.t.preview(), file, on)
+	return true
+}
+
 // readConf reads a configuration file the libvirt packages install.
 func (w *libvirtRecorder) readConf(file string) ([]byte, error) {
 	ok, err := w.t.conn.FileExists(file)
@@ -1399,7 +1456,7 @@ func (w *libvirtRecorder) readConf(file string) ([]byte, error) {
 		return nil, fmt.Errorf("libvirt: %s: %w", file, err)
 	}
 	if !ok {
-		return nil, fmt.Errorf("libvirt: %s is missing: the libvirt packages install it, and the deployer does not make it", file)
+		return nil, fmt.Errorf("libvirt: %s %w: the libvirt packages install it, and the deployer does not make it", file, errConfMissing)
 	}
 	data, err := w.t.conn.ReadFile(file)
 	if err != nil {

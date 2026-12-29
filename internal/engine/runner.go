@@ -187,6 +187,9 @@ type target struct {
 	// hostDNSSources is the docker0 subnet whose containers ask the DNS
 	// stub of the node (consul.dns_forwarding.docker), for the firewall.
 	hostDNSSources []string
+	// hostDNSPending is what brings docker0 to the node, in a preview that
+	// cannot know its subnet yet.
+	hostDNSPending string
 
 	// libvirtVer is {libvirt, QEMU} as major.minor, read with migration
 	// on (libvirtVersions); zero when not read.
@@ -495,6 +498,10 @@ func (r *Runner) prepareNode(t *target) error {
 	conn := t.conn
 	isWin := t.isWindows()
 	paths := t.paths
+	if p := t.preview(); p != nil {
+		// The state directory and the notes of the deployer for itself.
+		p.Unlist(cliStateDir, libvirt.RecordPath)
+	}
 
 	// A client that could not be reached before has none yet, and the scripts
 	// of every phase need the digests.
@@ -600,25 +607,30 @@ func (r *Runner) prepareNode(t *target) error {
 	if err := r.beginNorcaChanges(t); err != nil {
 		return err
 	}
-	bin, err := r.binaryStep(t)
-	if err != nil {
-		return fmt.Errorf("norca binary: %w", err)
-	}
-	ex := &step.Executor{Conn: conn, Host: node.Host, Windows: isWin}
-	res, err := ex.Run(r.abortCtx(), &bin)
-	if err != nil {
-		return fmt.Errorf("norca binary: %w", err)
-	}
-	t.wrote = t.wrote || res.Changed
-	if res.Changed && len(bin.Files) > 0 {
-		fmt.Printf("    -> [%s] norca binary %s installed\n", node.Host, r.plan.Release.Version)
-	}
-	// A new binary needs the restart; on Windows it is staged as
-	// norca.exe.new and swapped in by the restart. A package that changed
-	// the binary is found by its digest.
-	t.changed = t.changed || res.Restart
-	if after := r.binaryDigest(t); after != binaryBefore {
+	if on := r.pendingNorcaPackage(t); on != "" {
+		dependsOn(t.preview(), "norca binary", on)
 		t.changed = true
+	} else {
+		bin, err := r.binaryStep(t)
+		if err != nil {
+			return fmt.Errorf("norca binary: %w", err)
+		}
+		ex := &step.Executor{Conn: conn, Host: node.Host, Windows: isWin}
+		res, err := ex.Run(r.abortCtx(), &bin)
+		if err != nil {
+			return fmt.Errorf("norca binary: %w", err)
+		}
+		t.wrote = t.wrote || res.Changed
+		if res.Changed && len(bin.Files) > 0 {
+			fmt.Printf("    -> [%s] norca binary %s installed\n", node.Host, r.plan.Release.Version)
+		}
+		// A new binary needs the restart; on Windows it is staged as
+		// norca.exe.new and swapped in by the restart. A package that changed
+		// the binary is found by its digest.
+		t.changed = t.changed || res.Restart
+		if after := r.binaryDigest(t); after != binaryBefore {
+			t.changed = true
+		}
 	}
 	// 4. CNI plugins
 	if t.needsClient() && !isWin && r.plan.CNI != nil && r.plan.CNI.Install != nil && *r.plan.CNI.Install {
@@ -700,7 +712,8 @@ func (r *Runner) prepareNode(t *target) error {
 		return err
 	}
 	t.wasRunning = svc.IsRunning(conn)
-	if !t.changed {
+	// A preview has no restart after which the file would go.
+	if !t.changed || t.preview() != nil {
 		if err := removeDockerAuth(conn, paths, node); err != nil {
 			return err
 		}
@@ -748,8 +761,8 @@ func (r *Runner) loadRestartMarker(t *target) error {
 
 // markRestartPending writes the restart marker of the node, once.
 func (r *Runner) markRestartPending(t *target) error {
-	if t.markerWritten {
-		return nil
+	if t.markerWritten || t.preview() != nil {
+		return nil // a plan reads the marker and says nothing of it
 	}
 	dir := cliStateDir
 	if t.isWindows() {
@@ -774,11 +787,14 @@ func (r *Runner) markRestartPending(t *target) error {
 
 // clearRestartMarker removes the restart marker of the node.
 func clearRestartMarker(t *target) error {
+	if t.preview() != nil {
+		return nil
+	}
 	cmd := "rm -f " + connector.ShellQuote(restartMarker(t))
 	if t.isWindows() {
 		cmd = "Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath " + connector.PSQuote(restartMarker(t))
 	}
-	if out, err := t.conn.ExecuteCommand(cmd); err != nil {
+	if out, err := connector.Change(t.conn, "the restart marker is removed", cmd); err != nil {
 		return fmt.Errorf("restart marker not removed: %w (output: %s)", err, strings.TrimSpace(out))
 	}
 	t.markerWritten = false
@@ -1059,7 +1075,7 @@ func (r *Runner) binaryDigest(t *target) string {
 	if t.isWindows() {
 		return connector.RemoteSHA256(t.conn, t.paths.BinDir+`\norca.exe`, true)
 	}
-	out, err := t.conn.ExecuteCommand(`sha256sum "$(readlink -f ` + connector.ShellQuote(t.paths.BinDir+"/norca") + `)" 2>/dev/null`)
+	out, err := connector.Query(t.conn, `sha256sum "$(readlink -f `+connector.ShellQuote(t.paths.BinDir+"/norca")+`)" 2>/dev/null`)
 	if err != nil {
 		return ""
 	}
@@ -1091,13 +1107,49 @@ func (r *Runner) prepareHostVolumes(t *target) error {
 			return fmt.Errorf("host volume %q: %w", hv.Name, err)
 		}
 		if hv.Owner != "" && !t.isWindows() {
+			fits, err := hasOwner(t.conn, hv.Path, hv.Owner)
+			if err != nil {
+				return fmt.Errorf("host volume %q: %w", hv.Name, err)
+			}
+			if fits {
+				continue
+			}
 			cmd := "chown " + connector.ShellQuote(hv.Owner) + " " + connector.ShellQuote(hv.Path)
-			if out, err := t.conn.ExecuteCommand(cmd); err != nil {
+			if out, err := connector.Change(t.conn, "the owner of "+hv.Path+" becomes "+hv.Owner, cmd); err != nil {
 				return fmt.Errorf("host volume %q: chown failed: %w (output: %s)", hv.Name, err, out)
 			}
 		}
 	}
 	return nil
+}
+
+// hasOwner says whether a directory has the owner of a chown: USER,
+// USER:GROUP or :GROUP, each a name or a number. A link counts as the directory
+// it leads to, as for chown. "USER:" means the login group of the user, which
+// nobody asks for here, so it never fits.
+func hasOwner(conn connector.Connector, path, owner string) (bool, error) {
+	out, err := connector.Query(conn, "stat -L -c '%U %G %u %g' "+connector.ShellQuote(path)+" 2>/dev/null || true")
+	if err != nil {
+		return false, fmt.Errorf("the owner of %s: %w (output: %s)", path, err, strings.TrimSpace(out))
+	}
+	f := strings.Fields(out)
+	user, group, both := strings.Cut(owner, ":")
+	if len(f) != 4 || both && group == "" {
+		return false, nil
+	}
+	fits := func(want, name, id string) bool { return want == "" || want == name || want == id }
+	return fits(user, f[0], f[2]) && fits(group, f[1], f[3]), nil
+}
+
+// pendingNorcaPackage returns the change of the package that brings the norca
+// binary (release.source host-package), in a preview of a run that installs it
+// or gives it another version: the binary is another one then, and nobody can
+// look at it yet.
+func (r *Runner) pendingNorcaPackage(t *target) string {
+	if r.plan.Release.Source != config.ReleaseHostPackage {
+		return ""
+	}
+	return pendingPackage(t.preview(), true, r.plan.Release.Package)
 }
 
 func (r *Runner) createConnector(node *config.NodeConfig) (connector.Connector, error) {

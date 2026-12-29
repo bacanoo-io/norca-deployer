@@ -248,6 +248,9 @@ type Result struct {
 	changed bool
 }
 
+// BackendNone is the Backend of a node without a firewall program.
+const BackendNone = "none"
+
 // ErrNoProgram says that default_deny is wanted and the node has no program
 // that can do it. A preview can find a package before it that brings one.
 var ErrNoProgram = errors.New("default_deny needs nftables (nft), ufw or a running firewalld (install nftables with host_packages)")
@@ -305,7 +308,7 @@ func configure(conn connector.Connector, s Spec) (*Result, error) {
 		case installed(conn, "iptables"):
 			res, err = configureIPTables(conn, s)
 		default:
-			return &Result{Backend: "none", Warnings: []string{"no ufw, firewalld, nft or iptables found: no firewall rules applied"}}, nil
+			return &Result{Backend: BackendNone, Warnings: []string{"no ufw, firewalld, nft or iptables found: no firewall rules applied"}}, nil
 		}
 	}
 	if err != nil {

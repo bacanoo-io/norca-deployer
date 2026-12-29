@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -110,10 +111,37 @@ func syncAdmissionFiles(conn connector.Connector, paths *storage.ResolvedPaths, 
 		changed = changed || c
 		keep = append(keep, f.name)
 	}
-	if _, err := conn.ExecuteCommand(admissionCleanupCommand(paths, keep)); err != nil {
+	if p, ok := conn.(*connector.PreviewConn); ok {
+		return changed, previewAdmissionCleanup(p, paths, keep)
+	}
+	if _, err := connector.Change(conn, "the files of former admission webhooks are removed", admissionCleanupCommand(paths, keep)); err != nil {
 		return false, fmt.Errorf("removing the files of former admission webhooks: %w", err)
 	}
 	return changed, nil
+}
+
+// previewAdmissionCleanup records what admissionCleanupCommand would remove.
+func previewAdmissionCleanup(p *connector.PreviewConn, paths *storage.ResolvedPaths, keep []string) error {
+	cmd, sep := "for f in "+connector.ShellQuote(paths.TLSDir)+"/admission-*.pem; do [ ! -e \"$f\" ] || printf '%s\\n' \"$f\"; done", "/"
+	if strings.EqualFold(paths.Platform, "windows") {
+		cmd, sep = "Get-ChildItem -LiteralPath "+connector.PSQuote(paths.TLSDir)+" -Filter 'admission-*.pem' -ErrorAction SilentlyContinue | "+
+			"ForEach-Object { $_.FullName }", `\`
+	}
+	out, err := connector.Query(p, cmd)
+	if err != nil {
+		return fmt.Errorf("the files of former admission webhooks: %w (output: %s)", err, strings.TrimSpace(out))
+	}
+	for line := range strings.Lines(out) {
+		file := strings.TrimSpace(line)
+		name := file[strings.LastIndex(file, sep)+1:]
+		if !strings.HasPrefix(name, "admission-") || slices.Contains(keep, name) {
+			continue
+		}
+		if _, err := p.Remove(joinPath(paths, paths.TLSDir, name), true); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // admissionCleanupCommand removes the admission-*.pem files of the TLS

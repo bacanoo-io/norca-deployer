@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"regexp"
@@ -11,10 +12,18 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/discovery"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
+
+// firewallRules stands in a plan for the rules of a node whose firewall program
+// comes with the run: which program filters the node is not known before.
+const firewallRules = "firewall rules"
+
+// firewallPackages are the packages of the programs of firewall.Configure.
+var firewallPackages = []string{"nftables", "ufw", "firewalld", "iptables"}
 
 // configureFirewall opens the ports the node needs, from the sources of
 // tuning.firewall. Only a failed default_deny fails the node; other problems
@@ -24,7 +33,18 @@ func (r *Runner) configureFirewall(t *target) error {
 	for _, w := range planWarnings {
 		fmt.Printf("    [WARN] [%s] firewall: %s\n", t.node.Host, w)
 	}
+	p := t.preview()
+	if on := pendingPackage(p, false, firewallPackages...); on != "" {
+		dependsOn(p, firewallRules, on)
+		return nil
+	}
 	res, err := firewall.Configure(t.conn, spec)
+	if (errors.Is(err, firewall.ErrNoProgram) || err == nil && res.Backend == firewall.BackendNone) && t.leftOpen(firewallRules) {
+		return nil
+	}
+	if err == nil && t.hostDNSPending != "" {
+		dependsOn(p, "firewall: 53/udp and 53/tcp from the subnet of docker0", t.hostDNSPending)
+	}
 	if err != nil {
 		return fmt.Errorf("firewall: %w", err)
 	}
@@ -153,7 +173,7 @@ func (r *Runner) resolveAllocMigrateAddresses(ts []*target) {
 			missed = append(missed, t.node.Host)
 			continue
 		}
-		out, err := t.conn.ExecuteCommand("ip -4 -o addr show 2>/dev/null || true")
+		out, err := connector.Query(t.conn, "ip -4 -o addr show 2>/dev/null || true")
 		if err != nil {
 			r.allocMigrateUnreached[key] = true
 			missed = append(missed, t.node.Host)
