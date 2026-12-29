@@ -157,6 +157,10 @@ const removeOldCLIFiles = "find " + cliStateDir + `/ -maxdepth 1 -type f \( -nam
 // here in a preview.
 func (c *remoteCLI) files() connector.Connector { return connector.BelowPreview(c.conn) }
 
+// onNode says whether a file or a directory that a call needs is on the node now,
+// whatever a preview would make before.
+func (c *remoteCLI) onNode(path string) (bool, error) { return c.files().FileExists(path) }
+
 // closeDir runs closing, which makes the directory of the private files one that
 // only the administrator can open. A preview changes neither: it looks whether
 // that is so on the node, and otherwise the call is not possible. The state of

@@ -363,6 +363,10 @@ func TestPreviewCluster_NotCompared(t *testing.T) {
 			c.hosts["10.0.0.1"].remove("/usr/local/bin/norca")
 			noProgram(c.hosts["10.0.0.1"])
 		}, "the first server has no Norca yet"},
+		{"an answer, and the program is elsewhere", func(_ *testing.T, c *readCluster, f *clusterAPI, _ *Runner) {
+			c.hosts["10.0.0.1"].remove("/usr/local/bin/norca")
+			f.answers["GET /v1/regions"] = "< HTTP/1.1 502 Bad Gateway\nno"
+		}, "the servers do not answer: HTTP 502"},
 		{"an open directory", func(_ *testing.T, _ *readCluster, _ *clusterAPI, r *Runner) {
 			next := r.connect
 			r.connect = func(n *config.NodeConfig) (connector.Connector, error) {

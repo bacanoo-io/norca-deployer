@@ -288,12 +288,18 @@ func (c *clusterRead) connect(first *target, token string) error {
 		}
 	}
 	c.reading.keepSecret(token)
-	c.client = remoteAPI{cli: first.cli(c.Runner, token), reads: clusterReads(c.PlanStacks)}
+	cli := first.cli(c.Runner, token)
+	c.client = remoteAPI{cli: cli, reads: clusterReads(c.PlanStacks)}
 	if withACL && token == "" {
-		return cannotAsk(first, errors.New("no ACL token: the deployer has no management token of this cluster, and none was given"))
+		return cannotAsk(cli, errors.New("no ACL token: the deployer has no management token of this cluster, and none was given"))
 	}
-	if _, err := gitops.ServersRegion(c.ctx, c.client); err != nil {
-		return cannotAsk(first, fmt.Errorf("the servers do not answer: %w", err))
+	regions := &answeredAPI{APIClient: c.client}
+	if _, err := gitops.ServersRegion(c.ctx, regions); err != nil {
+		err = fmt.Errorf("the servers do not answer: %w", err)
+		if regions.replied {
+			return err
+		}
+		return cannotAsk(cli, err)
 	}
 	if !withACL {
 		return nil
@@ -311,16 +317,15 @@ func (c *clusterRead) connect(first *target, token string) error {
 
 // cannotAsk is err, or what is behind it on a first server that no apply has set up
 // (as far as this): no program to ask with, or no safe place for its files.
-func cannotAsk(first *target, err error) error {
-	node := connector.BelowPreview(first.conn)
-	if there, e := node.FileExists(joinPath(first.paths, first.paths.BinDir, "norca")); e == nil && !there {
+func cannotAsk(cli *remoteCLI, err error) error {
+	if there, e := cli.onNode(joinPath(cli.paths, cli.paths.BinDir, "norca")); e == nil && !there {
 		return errors.New("the first server has no Norca yet")
 	}
 	unsafe, ok := errors.AsType[*unsafeDirError](err)
 	if !ok {
 		return err
 	}
-	switch there, e := node.FileExists(unsafe.dir); {
+	switch there, e := cli.onNode(unsafe.dir); {
 	case e != nil:
 		return err
 	case !there:
@@ -383,11 +388,14 @@ type answeredAPI struct {
 	gitops.APIClient
 
 	answered bool
+	// replied: there was an answer, whatever its status is.
+	replied bool
 }
 
 func (a *answeredAPI) API(ctx context.Context, method, path string, body []byte) (int, string, error) {
 	status, out, err := a.APIClient.API(ctx, method, path, body)
-	a.answered = err == nil && status == http.StatusOK
+	a.replied = err == nil
+	a.answered = a.replied && status == http.StatusOK
 	return status, out, err
 }
 
