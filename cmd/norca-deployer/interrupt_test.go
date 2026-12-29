@@ -89,11 +89,8 @@ func TestExitCodeOfAnInterruptedCommand(t *testing.T) {
 // The first interrupt of a command that reads ends its context, and gives the signals back
 // to the process before that, so that the second one ends the process.
 func TestInterruptReading(t *testing.T) {
-	sig := make(chan os.Signal, 2)
 	released := 0
-	old := notifyInterrupts
-	t.Cleanup(func() { notifyInterrupts = old; takeHangup() })
-	notifyInterrupts = func(...os.Signal) (<-chan os.Signal, func()) { return sig, func() { released++ } }
+	sig := fakeInterrupts(t, func(...os.Signal) {}, func() { released++ })
 
 	var stderr bytes.Buffer
 	ctx, stop := interruptReading(t.Context(), &stderr)
@@ -126,18 +123,12 @@ func TestInterruptReading(t *testing.T) {
 // reads it, and a write to a closed pipe ends the process before it has cleaned up. The
 // shell and the kernel can both send the signal, so a second one is ignored.
 func TestInterruptReading_Hangup(t *testing.T) {
-	sig := make(chan os.Signal, 2)
 	var asked []os.Signal
-	old := notifyInterrupts
-	t.Cleanup(func() { notifyInterrupts = old; takeHangup() })
-	notifyInterrupts = func(more ...os.Signal) (<-chan os.Signal, func()) {
-		asked = more
-		return sig, func() {
-			if !signal.Ignored(syscall.SIGHUP) {
-				t.Error("a second signal ends the process")
-			}
+	sig := fakeInterrupts(t, func(more ...os.Signal) { asked = more }, func() {
+		if !signal.Ignored(syscall.SIGHUP) {
+			t.Error("a second signal ends the process")
 		}
-	}
+	})
 	var stderr bytes.Buffer
 	ctx, stop := interruptReading(t.Context(), &stderr)
 	defer stop()
@@ -149,6 +140,22 @@ func TestInterruptReading_Hangup(t *testing.T) {
 	if stderr.Len() > 0 {
 		t.Errorf("stderr = %q", stderr.String())
 	}
+}
+
+// fakeInterrupts replaces the signals of the process by the returned channel until the end
+// of the test. The command calls asked with the signals that it wants more, and released
+// when it gives them back. An interrupt makes the process ignore SIGHUP, which the next
+// test must not find.
+func fakeInterrupts(t *testing.T, asked func(more ...os.Signal), released func()) chan os.Signal {
+	t.Helper()
+	sig := make(chan os.Signal, 2)
+	old := notifyInterrupts
+	t.Cleanup(func() { notifyInterrupts = old; takeHangup() })
+	notifyInterrupts = func(more ...os.Signal) (<-chan os.Signal, func()) {
+		asked(more...)
+		return sig, released
+	}
+	return sig
 }
 
 // takeHangup makes the process take SIGHUP again after signal.Ignore. signal.Reset is not

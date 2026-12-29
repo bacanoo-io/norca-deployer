@@ -598,10 +598,7 @@ func TestStatus_Interrupt(t *testing.T) {
 	c := newStatusCluster(t, 2)
 	for _, format := range []string{formatText, formatJSON} {
 		t.Run(format, func(t *testing.T) {
-			sig := make(chan os.Signal, 2)
-			old := notifyInterrupts
-			t.Cleanup(func() { notifyInterrupts = old })
-			notifyInterrupts = func(...os.Signal) (<-chan os.Signal, func()) { return sig, func() {} }
+			sig := fakeInterrupts(t, func(...os.Signal) {}, func() {})
 			hang := make(chan struct{})
 			c.nodes["c2"].set(func(cmd string) (string, uint32, bool) {
 				if strings.Contains(cmd, "/etc/os-release") {

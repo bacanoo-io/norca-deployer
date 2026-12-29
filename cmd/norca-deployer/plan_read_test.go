@@ -406,10 +406,7 @@ func TestPlan_Interrupt(t *testing.T) {
 	c.nodes["c1"].edit(t, unitOf, "[Unit]", "[Unit]\n#")
 	for _, format := range []string{formatText, formatJSON} {
 		t.Run(format, func(t *testing.T) {
-			sig := make(chan os.Signal, 2)
-			old := notifyInterrupts
-			t.Cleanup(func() { notifyInterrupts = old })
-			notifyInterrupts = func(...os.Signal) (<-chan os.Signal, func()) { return sig, func() {} }
+			sig := fakeInterrupts(t, func(...os.Signal) {}, func() {})
 
 			// c2 hangs in the middle of its comparison. The interrupt comes after that, and
 			// after the last question to the others.
