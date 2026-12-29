@@ -172,10 +172,11 @@ func (r *Runner) openBastions(ctx context.Context) {
 	}
 
 	needed := map[string]*need{}
-	add := func(n *config.NodeConfig, server bool) {
+
+	for _, n := range r.nodesOfRun() {
 		b, err := r.plan.BastionOf(&n.Connection)
 		if err != nil || b == nil || n.Connection.ForwardPort != 0 {
-			return
+			continue
 		}
 
 		if needed[b.Name] == nil {
@@ -183,23 +184,7 @@ func (r *Runner) openBastions(ctx context.Context) {
 		}
 
 		needed[b.Name].nodes++
-		needed[b.Name].server = needed[b.Name].server || server
-	}
-
-	for i := range r.plan.Inventory.Masters {
-		add(&r.plan.Inventory.Masters[i], true)
-	}
-
-	for i := range r.plan.Inventory.Clients {
-		if n := &r.plan.Inventory.Clients[i]; r.Selection.Has(n) {
-			add(n, false)
-		}
-	}
-
-	for _, d := range r.decom {
-		if !d.Unreachable && r.Selection == nil {
-			add(&d.NodeConfig, false)
-		}
+		needed[b.Name].server = needed[b.Name].server || n.role == config.RoleMaster
 	}
 
 	var wg sync.WaitGroup

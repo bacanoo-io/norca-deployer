@@ -35,7 +35,8 @@ GitHub release.
   or with a user certificate of an SSH CA. The file of a public key in `ssh_key_path` selects one key of the agent. On
   Windows the agent of OpenSSH is used when `SSH_AUTH_SOCK` is not set. The certificate is read again for each new
   connection, so a tool can renew it during a run. `apply`, `plan` and the commands with a proxy check such a login
-  before they connect a machine, and end with an error when it cannot work. `status` and the check of the nodes by
+  before they connect a machine, and end with an error when it cannot work. With `--limit` they check the logins of
+  the selected nodes, of the servers and of their bastions. `status` and the check of the nodes by
   `gitops daemon` show the nodes with such a login as not reached, with the reason, and read the others. The daemon also
   starts when a certificate ended or the agent is away, with a warning. A warning tells of a certificate that ends
   within 10 minutes, is not valid yet, does not name the `ssh_user`, or is for a bastion and does not allow port

@@ -48,11 +48,15 @@ func writeBeside(t *testing.T, plan *config.DeploymentPlan, name, text string) {
 	}
 }
 
-// commands are what connects the nodes of a cluster. Each one makes its own runner.
-func (c *readCluster) commands(t *testing.T, connect func(host string)) map[string]func() ([]string, error) {
+// commands are what connects the nodes of a cluster. Each one makes its own runner, with the
+// limit if there is one, which the check of the daemon does not have.
+func (c *readCluster) commands(t *testing.T, connect func(host string), limit ...string) map[string]func() ([]string, error) {
 	t.Helper()
 	runner := func() *Runner {
 		r := c.runner()
+		if len(limit) > 0 {
+			r.Selection, r.AcceptRelease = selected(t, c.plan, limit...), true
+		}
 		inner := r.connect
 		r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
 			connect(n.Host)

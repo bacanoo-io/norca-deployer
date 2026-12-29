@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,22 +16,25 @@ import (
 )
 
 // nodesOfRun are the nodes that a run connects: those of the plan, and those that leave and
-// are still there. A check of the daemon connects the installed ones.
-func (r *Runner) nodesOfRun() []*config.NodeConfig {
-	var res []*config.NodeConfig
-
-	for _, nodes := range [][]config.NodeConfig{r.plan.Inventory.Masters, r.plan.Inventory.Clients} {
-		for i := range nodes {
-			if r.check == nil || r.isInstalled(&nodes[i]) {
-				res = append(res, &nodes[i])
-			}
+// are still there, which have no role in the plan. A check of the daemon connects the installed
+// ones. A run with a limit connects the selected clients and all servers, as it asks the
+// others about the cluster.
+//
+// Such a run can also need the address of a client that it leaves out (resolveLeftOutAddresses).
+// It knows that only later, and goes on when it cannot read the node, so that one is not here.
+func (r *Runner) nodesOfRun() []planNode {
+	res := slices.DeleteFunc(planNodes(r.plan), func(n planNode) bool {
+		if r.check != nil {
+			return !r.isInstalled(n.NodeConfig)
 		}
-	}
 
-	if r.check == nil {
+		return n.role != config.RoleMaster && !r.Selection.Has(n.NodeConfig)
+	})
+
+	if r.check == nil && r.Selection == nil {
 		for _, d := range r.decom {
 			if !d.Unreachable {
-				res = append(res, &d.NodeConfig)
+				res = append(res, planNode{NodeConfig: &d.NodeConfig})
 			}
 		}
 	}
@@ -185,7 +189,8 @@ func (r *Runner) eachLogin(ctx context.Context, all bool, fault func(*config.Nod
 		return err
 	}
 
-	for _, n := range r.nodesOfRun() {
+	for _, of := range r.nodesOfRun() {
+		n := of.NodeConfig
 		c := &n.Connection
 		if strings.EqualFold(c.Mode, "local") {
 			continue

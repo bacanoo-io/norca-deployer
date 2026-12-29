@@ -300,7 +300,7 @@ You can repeat the flag, and the nodes of all values count. The first line of th
 
 The whole plan file is loaded and checked. Then the selected nodes are prepared and restarted by the same rules as always: servers one at a time while the others are healthy, and clients in batches. `--force-restart` restarts the selected nodes only.
 
-`apply` also connects to the servers that you did not select, but it only reads them. For these servers it has the limits of `plan`: 3 minutes and 64 MiB for each answer. See [When a server does not answer](#when-a-server-does-not-answer) for what happens if one of them is down. The run does not connect to a client that you did not select, except to read an address that a firewall rule of a selected node needs and that the list of installed nodes does not have yet.
+`apply` also connects to the servers that you did not select, but it only reads them. For these servers it has the limits of `plan`: 3 minutes and 64 MiB for each answer. See [When a server does not answer](#when-a-server-does-not-answer) for what happens if one of them is down. The run does not connect to a client that you did not select, except to read an address that a firewall rule of a selected node needs and that the list of installed nodes does not have yet. If it cannot read this address, for example because the login to the client does not work, it warns and goes on.
 
 The last stage does not run. So a limited `apply` changes nothing in the cluster: no ACLs, namespaces, secrets, Rigger stack or GitOps bindings. It also decommissions no node. The flag `--adopt` is about that stage and does not go with `--limit`.
 
@@ -352,7 +352,7 @@ If a server does not answer, the run stops in these cases:
 - Half or more of the servers in the plan do not answer. In a plan with one or two servers, one is enough.
 - No server that answers knows a leader.
 
-A server that answers with an error always stops the run, for example if its host key changed or if it refuses the login. Another machine can have its address then.
+A server that answers with an error always stops the run, for example if its host key changed or if it refuses the login. Another machine can have its address then. A login that cannot work also stops the run, for example with a [certificate](configuration.md#ssh-agent-and-certificates) that ended. Then nobody knows whether the server answers.
 
 ### plan and status with --limit
 
