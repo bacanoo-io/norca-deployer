@@ -267,7 +267,7 @@ func (r *Runner) runSteps(t *target, what string, steps []step.Step) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", what, err)
 	}
-	t.changed = t.changed || restart
+	t.restartFor(restart, "the service changes")
 	return nil
 }
 

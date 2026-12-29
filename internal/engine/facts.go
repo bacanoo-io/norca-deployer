@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/host"
@@ -101,19 +100,15 @@ func (r *Runner) probeAll(ctx context.Context, ts []*target) {
 
 // probe is probeAll for nodes that are connected at the same time.
 func (r *Runner) probe(ctx context.Context, ts []*target) {
-	var wg sync.WaitGroup
-	for _, t := range ts {
-		wg.Go(func() {
-			if ctx.Err() != nil {
-				t.err = interrupted(ctx, "the connection to the node")
-				return
-			}
-			if t.err = r.openTarget(t); t.err == nil {
-				t.err = probeLibvirtRecord(t)
-			}
-		})
-	}
-	wg.Wait()
+	r.eachNode(ts, func(t *target) {
+		if ctx.Err() != nil {
+			t.err = interrupted(ctx, "the connection to the node")
+			return
+		}
+		if t.err = r.openTarget(t); t.err == nil {
+			t.err = probeLibvirtRecord(t)
+		}
+	})
 }
 
 // probeLibvirtRecord reads the libvirt record of a Linux node, whatever

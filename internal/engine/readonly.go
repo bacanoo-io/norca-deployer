@@ -13,8 +13,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
 	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -27,6 +29,14 @@ import (
 // firstApply stands for a value that the first apply makes, in the files that
 // have it.
 const firstApply = "<made by the first apply>"
+
+// defaultReadAtOnce is how many nodes are read at the same time.
+const defaultReadAtOnce = 20
+
+// readLimit is how long a run that only reads waits for one answer of a node. The
+// slowest questions are those to a package manager, which may load the lists of
+// its repositories first.
+var readLimit = 3 * time.Minute
 
 // issuedByApply stands for a certificate and its key that an apply issues.
 const issuedByApply = "<issued by the apply>"
@@ -59,9 +69,13 @@ type reading struct {
 	// finishing.
 	ctx  context.Context
 	stop context.CancelFunc
+	// unhook takes the run from Runner.Abort, which may live longer.
+	unhook func() bool
 	// dir is a temporary directory for what an apply writes into its state
 	// directory: downloads and new host keys.
 	dir string
+	// reached are the nodes that were connected.
+	reached map[*config.NodeConfig]bool
 	// noCAKey: the key file of the CA does not exist.
 	noCAKey bool
 
@@ -80,9 +94,9 @@ func (r *Runner) openReadOnly(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("a temporary directory for this run: %w", err)
 	}
-	rd := &reading{dir: dir}
+	rd := &reading{dir: dir, reached: map[*config.NodeConfig]bool{}}
 	rd.ctx, rd.stop = context.WithCancel(ctx)
-	context.AfterFunc(r.abortCtx(), rd.stop)
+	rd.unhook = context.AfterFunc(r.abortCtx(), rd.stop)
 	r.reading = rd
 	r.store = state.OpenReadOnly(r.plan, r.vault)
 	r.store.Out = r.out()
@@ -112,10 +126,37 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 		}
 	}
 	if err := r.loadGossipKey(); err != nil {
-		return masters, clients, err
+		return nil, nil, err
 	}
-	r.prepareAll(ctx, all)
+	r.eachNode(all, func(t *target) {
+		if t.err == nil && ctx.Err() == nil {
+			t.err = r.readNode(t)
+			t.compared = ctx.Err() == nil
+		}
+	})
+	if ctx.Err() == nil && collect(masters) == nil && !slices.ContainsFunc(masters, func(t *target) bool { return t.wasRunning }) {
+		if err := r.checkNoServerReplacement(); err != nil {
+			r.reading.refuse(err)
+		}
+	}
 	return masters, clients, nil
+}
+
+// readNode is prepareNode with what an apply does on the node after the restart.
+// Many questions to a node take no answer for "no", so a connection that broke
+// must not look like a node that lacks everything.
+func (r *Runner) readNode(t *target) error {
+	err := r.prepareNode(t)
+	if err == nil {
+		err = scripts.Run(t.conn, r.plan, config.PhasePostInstall, t.scriptTarget(r.out()), r.resolveSecret)
+	}
+	if _, lost := connector.Holds(t.conn, ":"); lost != nil {
+		t.lost = true
+		if err == nil {
+			err = lost
+		}
+	}
+	return err
 }
 
 // closeReadOnly ends the connections and removes the temporary directory.
@@ -124,14 +165,17 @@ func (r *Runner) closeReadOnly() {
 	if rd == nil {
 		return
 	}
+	rd.unhook()
 	rd.stop()
 	rd.mu.Lock()
 	conns := rd.conns
 	rd.conns = nil
 	rd.mu.Unlock()
+	var wg sync.WaitGroup
 	for _, c := range conns {
-		_ = c.Close()
+		wg.Go(func() { _ = c.Close() })
 	}
+	wg.Wait()
 	r.bastions.close() // the connections go through them
 	_ = os.RemoveAll(rd.dir)
 }
@@ -182,15 +226,22 @@ func (rd *reading) Write(p []byte) (int, error) {
 }
 
 // openConn connects a node. A run that only reads gets a connection that
-// records changes, and closes the one below it at its end.
+// records changes, and closes the one below it at its end. A node that stops to
+// answer holds it up for readLimit.
 func (r *Runner) openConn(node *config.NodeConfig) (connector.Connector, error) {
-	conn, err := r.connect(node)
-	if err != nil || r.reading == nil {
-		return conn, err
+	rd := r.reading
+	if rd == nil {
+		return r.connect(node)
 	}
-	r.reading.mu.Lock()
-	defer r.reading.mu.Unlock()
-	r.reading.conns = append(r.reading.conns, conn)
+	conn, err := connector.Limited(rd.ctx, readLimit, func() (connector.Connector, error) { return r.connect(node) })
+	if err != nil {
+		return nil, err
+	}
+	conn = connector.Limit(rd.ctx, conn, readLimit)
+	rd.mu.Lock()
+	defer rd.mu.Unlock()
+	rd.conns = append(rd.conns, conn)
+	rd.reached[node] = true
 	return connector.Preview(conn), nil
 }
 

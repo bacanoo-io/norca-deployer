@@ -102,7 +102,7 @@ func newReadCluster(t *testing.T, text string) *readCluster {
 	equivArtifacts(t, c.plan)
 	// An archive, from which each run takes the binary out.
 	archive := filepath.Join(t.TempDir(), "norca.tar.gz")
-	writeTarGz(t, archive, "norca", "fake norca binary\n")
+	writeTarGz(t, archive, "fake norca binary\n", "norca", "norca.exe")
 	c.plan.Release.LocalBinaryPath = archive
 	c.plan.Upgrade.HealthTimeout = 1
 	for _, n := range slices.Concat(c.plan.Inventory.Masters, c.plan.Inventory.Clients) {
@@ -117,16 +117,18 @@ func newReadCluster(t *testing.T, text string) *readCluster {
 	return c
 }
 
-func writeTarGz(t *testing.T, path, name, content string) {
+func writeTarGz(t *testing.T, path, content string, names ...string) {
 	t.Helper()
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
-	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(content))}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tw.Write([]byte(content)); err != nil {
-		t.Fatal(err)
+	for _, name := range names {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(content))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := errors.Join(tw.Close(), gz.Close(), os.WriteFile(path, buf.Bytes(), 0o600)); err != nil {
 		t.Fatal(err)
@@ -154,16 +156,53 @@ func (c *readCluster) runner() *Runner {
 	return r
 }
 
+// apply sets the hosts up; they are no new ones after it.
 func (c *readCluster) apply(t *testing.T) {
+	t.Helper()
+	c.applyKeep(t)
+	for _, h := range c.hosts {
+		h.fresh, h.events, h.cmds, h.writes = false, nil, nil, 0
+	}
+}
+
+// applyKeep is apply that leaves what the hosts recorded.
+func (c *readCluster) applyKeep(t *testing.T) {
 	t.Helper()
 	var err error
 	out := captureStdout(t, func() { err = c.runner().Apply(t.Context()) })
 	if err != nil {
 		t.Fatalf("apply: %v\n%s", err, out)
 	}
-	for _, h := range c.hosts {
-		h.fresh, h.events, h.cmds, h.writes = false, nil, nil, 0
+}
+
+// preview is PreviewNodes, which must leave the hosts and the directory of the
+// plan alone and print nothing.
+func (c *readCluster) preview(t *testing.T) []NodePlan {
+	t.Helper()
+	res, err := c.previewWith(t, c.runner())
+	if err != nil {
+		t.Fatal(err)
 	}
+	return res
+}
+
+func (c *readCluster) previewWith(t *testing.T, r *Runner) (res []NodePlan, err error) {
+	t.Helper()
+	before := dirTree(t, c.plan.BaseDir())
+	files := map[string]map[string][]byte{}
+	for host, h := range c.hosts {
+		files[host] = maps.Clone(h.files)
+	}
+	if out := captureStdout(t, func() { res, err = r.PreviewNodes(t.Context()) }); out != "" {
+		t.Errorf("printed %q", out)
+	}
+	sameTree(t, before, dirTree(t, c.plan.BaseDir()))
+	for host, h := range c.hosts {
+		if h.writes > 0 || !maps.EqualFunc(files[host], h.files, slices.Equal[[]byte]) {
+			t.Errorf("%s was written", host)
+		}
+	}
+	return res, err
 }
 
 // read is a run that only reads. It returns its runner, closed.

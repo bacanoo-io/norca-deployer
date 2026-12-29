@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -129,6 +130,10 @@ type Runner struct {
 	// the step in progress, a node being restarted, is finished.
 	Abort context.Context
 
+	// ReadAtOnce is how many nodes a run that only reads talks to at the same
+	// time; 0 is 20. An apply talks to all.
+	ReadAtOnce int
+
 	// reading is set in a run that only reads (openReadOnly).
 	reading *reading
 }
@@ -183,6 +188,8 @@ type target struct {
 	drivers *platform.Drivers
 
 	changed bool // binary, certificates, configuration or service changed
+	// reasons are what changed, in words, for a plan.
+	reasons []string
 	// markerWritten: the restart marker is on the node (restartMarker).
 	markerWritten bool
 	// settled: the agent runs what this apply wrote and was healthy
@@ -192,7 +199,11 @@ type target struct {
 	// a directory, a package), for the SELinux labels.
 	wrote      bool
 	wasRunning bool
-	err        error
+	// lost: the connection broke while a run that only reads compared the node.
+	lost bool
+	// compared: such a run is done with the node.
+	compared bool
+	err      error
 
 	// programs are the programs of the node (resolvePrograms).
 	programs []programs.Program
@@ -211,6 +222,17 @@ type target struct {
 	// (libvirt.RecordPath); nil when it has none. A node with a record
 	// that the block no longer sets up for migration gets the removal.
 	libvirtRecord *libvirt.Record
+}
+
+// restartFor notes a change that needs the agent restarted, and what it is.
+func (t *target) restartFor(changed bool, what string) {
+	if !changed {
+		return
+	}
+	t.changed = true
+	if !slices.Contains(t.reasons, what) {
+		t.reasons = append(t.reasons, what)
+	}
 }
 
 func (t *target) isWindows() bool { return strings.ToLower(t.node.Platform) == "windows" }
@@ -518,22 +540,40 @@ func collect(ts []*target) error {
 	return nil
 }
 
+// reasonProgram is why an agent with another program restarts.
+const reasonProgram = "the program changes"
+
 // prepareAll provisions the nodes in parallel without restarting agents.
 func (r *Runner) prepareAll(ctx context.Context, ts []*target) {
+	r.eachNode(ts, func(t *target) {
+		if t.err != nil {
+			return // the connection or the probe failed
+		}
+		if ctx.Err() != nil {
+			t.err = interrupted(ctx, "the provisioning of the node")
+			return
+		}
+		t.err = r.prepareNode(t)
+	})
+}
+
+// eachNode runs do for the nodes in parallel: for all of them at once in an
+// apply, and for ReadAtOnce in a run that only reads.
+func (r *Runner) eachNode(ts []*target, do func(*target)) {
+	atOnce := len(ts)
+	if r.reading != nil {
+		if atOnce = r.ReadAtOnce; atOnce < 1 {
+			atOnce = defaultReadAtOnce
+		}
+	}
+	slots := make(chan struct{}, atOnce)
 	var wg sync.WaitGroup
 	for _, t := range ts {
-		wg.Add(1)
-		go func(t *target) {
-			defer wg.Done()
-			if t.err != nil {
-				return // the connection or the probe failed
-			}
-			if ctx.Err() != nil {
-				t.err = interrupted(ctx, "the provisioning of the node")
-				return
-			}
-			t.err = r.prepareNode(t)
-		}(t)
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			do(t)
+		})
 	}
 	wg.Wait()
 }
@@ -664,7 +704,7 @@ func (r *Runner) prepareNode(t *target) error {
 	}
 	if on := r.pendingNorcaPackage(t); on != "" {
 		dependsOn(t.preview(), "norca binary", on)
-		t.changed = true
+		t.restartFor(true, reasonProgram)
 	} else {
 		bin, err := r.binaryStep(t)
 		if err != nil {
@@ -682,10 +722,8 @@ func (r *Runner) prepareNode(t *target) error {
 		// A new binary needs the restart; on Windows it is staged as
 		// norca.exe.new and swapped in by the restart. A package that changed
 		// the binary is found by its digest.
-		t.changed = t.changed || res.Restart
-		if after := r.binaryDigest(t); after != binaryBefore {
-			t.changed = true
-		}
+		after := r.binaryDigest(t)
+		t.restartFor(res.Restart || after != binaryBefore, reasonProgram)
 	}
 	// 4. CNI plugins
 	if t.needsClient() && !isWin && r.plan.CNI != nil && r.plan.CNI.Install != nil && *r.plan.CNI.Install {
@@ -704,7 +742,7 @@ func (r *Runner) prepareNode(t *target) error {
 		if err != nil {
 			return fmt.Errorf("certificate provisioning error: %w", err)
 		}
-		t.changed = t.changed || changed
+		t.restartFor(changed, "the certificate changes")
 	}
 
 	// 5b. The files of the admission webhooks, on the servers; the files of
@@ -715,11 +753,11 @@ func (r *Runner) prepareNode(t *target) error {
 		if err != nil {
 			return fmt.Errorf("admission webhook files: %w", err)
 		}
-		t.changed = t.changed || changed
+		t.restartFor(changed, "the files of the admission webhooks change")
 		if changed, err = syncBackupSigningKey(conn, paths, r.backupSigning); err != nil {
 			return fmt.Errorf("backup signing key: %w", err)
 		}
-		t.changed = t.changed || changed
+		t.restartFor(changed, "the key that signs the backups changes")
 	}
 	// The credentials of the docker driver, on the nodes with a client.
 	wrote, err := syncDockerAuth(conn, paths, node, r.dockerAuth)
@@ -737,7 +775,7 @@ func (r *Runner) prepareNode(t *target) error {
 	if err != nil {
 		return err
 	}
-	t.changed = t.changed || changed
+	t.restartFor(changed, "the configuration changes")
 	if t.isMaster {
 		if err := removeBackupSigningKey(conn, paths, r.backupSigning); err != nil {
 			return err
@@ -809,7 +847,8 @@ func (r *Runner) loadRestartMarker(t *target) error {
 	}
 	if pending {
 		r.printf("    [%s] an earlier apply changed the node and did not restart its agent: restart pending\n", t.node.Host)
-		t.changed, t.markerWritten = true, true
+		t.restartFor(true, "an earlier apply left a restart open")
+		t.markerWritten = true
 	}
 	return nil
 }

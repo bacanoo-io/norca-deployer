@@ -1,0 +1,652 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package engine
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/bacanoo-io/norca-pki"
+
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// agreeNodes are a client with a volume and a script of every phase.
+const agreeNodes = `  clients:
+    - host: 10.0.0.4
+      hostname: c1
+      client_settings:
+        custom_host_volumes:
+          - {name: shared, path: /srv/shared, owner: "1000:1000"}
+scripts:
+  - {name: early, phase: pre_install, interpreter: sh, inline: 'true'}
+  - {name: each, phase: post_packages, interpreter: sh, inline: 'true', always: true}
+  - {name: late, phase: post_install, interpreter: sh, inline: 'true'}
+`
+
+// agreePlan gives a plan of machineScriptPlans a client, a firewall and values
+// that the first apply makes.
+func agreePlan(plan string) string {
+	return strings.Replace(plan, "security: {tls_enabled: true}\ntuning: {apply_sysctl: true,",
+		"security: {tls_enabled: true, gossip_encryption_key: AUTO_GENERATE}\ntuning: {apply_sysctl: true, apply_firewall_rules: true,", 1) + agreeNodes
+}
+
+// agreeHost answers as a node that is new or set up does, where equivHost gives
+// one answer to both.
+func agreeHost(h *previewHost) {
+	running, owners := false, map[string]string{}
+	answer := func(cmd string) (string, error, bool) {
+		header, _, _ := strings.Cut(cmd, "\n")
+		previewed, isPreview := strings.CutPrefix(header, "# preview: ")
+		switch {
+		case isPreview:
+			// A new node has something to do for each step.
+			if h.fresh {
+				return "open " + previewed + "\t\n", nil, true
+			}
+			return "", nil, true
+		case strings.HasPrefix(cmd, "$svc = Get-Service"):
+			if h.fresh {
+				return "changed norca service\r\n", nil, true
+			}
+			return "", nil, true
+		case strings.Contains(cmd, "systemctl restart norca"), strings.Contains(cmd, "rc-service norca restart"), strings.Contains(cmd, "Start-Service -Name norca"):
+			running = true
+			const exe = `C:\Program Files\norca\bin\norca.exe`
+			if data, ok := h.files[exe+connector.PendingSuffix]; ok {
+				h.files[exe] = data
+				delete(h.files, exe+connector.PendingSuffix)
+			}
+		case !running && (strings.HasPrefix(cmd, "systemctl is-active --quiet norca") || strings.HasPrefix(cmd, "rc-service norca status")):
+			return "", errors.New("exit status 3"), true
+		case strings.HasPrefix(cmd, "(Get-Service -Name norca") && running:
+			return "Running\r\n", nil, true
+		case strings.HasPrefix(cmd, "Remove-Item -Force "):
+			_, p, _ := strings.Cut(cmd, "-LiteralPath ")
+			delete(h.files, strings.Trim(p, "'"))
+		}
+		if m := winHashRe.FindStringSubmatch(cmd); m != nil {
+			if data, ok := h.files[m[1]]; ok {
+				return equivDigest(data) + "\r\n", nil, true
+			}
+		}
+		if m := chownRe.FindStringSubmatch(cmd); m != nil {
+			owners[m[2]] = m[1]
+		}
+		if strings.HasPrefix(cmd, "stat -L ") {
+			for p, owner := range owners {
+				if strings.Contains(cmd, "'"+p+"'") {
+					return "UNKNOWN:UNKNOWN:" + owner + "\n", nil, true
+				}
+			}
+		}
+		return healthyAgent(cmd)
+	}
+	h.answer = func(cmd string) (string, error, bool) {
+		out, err, ok := answer(cmd)
+		if ok {
+			h.cmds = append(h.cmds, cmd)
+		}
+		return out, err, ok
+	}
+}
+
+var (
+	winHashRe = regexp.MustCompile(`^if \(Test-Path -LiteralPath '([^']+)'\) \{ \(Get-FileHash `)
+	chownRe   = regexp.MustCompile(`^chown '([\d:]+)' '([^']+)'$`)
+)
+
+// deployerNote is what the deployer keeps on a node for itself. A plan does not
+// name it.
+var deployerNote = regexp.MustCompile(`^/var/lib/norca-deployer/(cli-|cni-plugins|scripts$|scripts/\w+\.sha256$)|\\norca-deployer\\|/server-key\.pem$|/client-key\.pem$`)
+
+// applyCommands name the commands of an apply as a plan does, "" for one that a
+// plan tells of by the file that it is about, or that reads.
+var applyCommands = []struct {
+	re   *regexp.Regexp
+	what string
+}{
+	{regexp.MustCompile(`(?s)^# apply: ([^\n]+)\n`), "$1"},
+	{regexp.MustCompile(`(?s)^set -a\n.*/scripts/(\w+)\.env'\n`), "script $1 runs"},
+	{chownRe, "the owner of $2 becomes $1"},
+	{regexp.MustCompile(`^systemctl daemon-reload$`), "firewall: systemd reads its units again"},
+	{regexp.MustCompile(`^systemctl is-enabled --quiet (norca-nftables.service) \|\| systemctl enable`), "firewall: $1 starts at boot"},
+	{regexp.MustCompile(`rc-update add (norca-nftables) boot`), "firewall: $1 starts at boot"},
+	{regexp.MustCompile(`^\$svc = Get-Service`), "windows service: norca service"},
+	{regexp.MustCompile(`systemctl restart norca |rc-service norca restart |Start-Service -Name norca`), "RESTART"},
+	// The commands of healthyAgent.
+	{regexp.MustCompile(`/v1/(agent/health|status/)|'operator' 'api'`), ""},
+	{regexp.MustCompile(`^(# check: |# when: |sha256sum |mv -f |rm -f |nft -f |Remove-Item )`), ""},
+	// The rights of the directories of Windows, which have tests of their own
+	// (TestPrepareWindowsDirs_Preview).
+	{regexp.MustCompile(`^\$ErrorActionPreference='Stop';\$ok=`), ""},
+}
+
+// What the preview of a new cluster lists is what the apply does, a preview after
+// the apply is empty, and it then finds each file that somebody changed: for a
+// server and a client of each family.
+//
+// The fake hosts do not run the scripts. So this does not compare what a step
+// with a script of its own tells (Preview) with what it does (Apply): the
+// packages, the holds, the DNS. The tests of these steps run both.
+func TestPreview_AgreesWithApply(t *testing.T) {
+	for _, tt := range []struct{ name, plan, probe string }{
+		{"debian", agreePlan(machinePlan(officialRelease, joinMachine)), debianProbe},
+		{"rhel", agreePlan(rhelMachinePlan()), rhelProbe},
+		{"alpine", agreePlan(alpineMachinePlan()), alpineProbe},
+		{"windows", windowsClientPlan, debianProbe},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newReadCluster(t, tt.plan)
+			before, asked := map[string]map[string][]byte{}, map[string][]string{}
+			for host, h := range c.hosts {
+				h.probe = tt.probe
+				agreeHost(h)
+				before[host] = maps.Clone(h.files)
+			}
+			first := c.preview(t)
+			for host, h := range c.hosts {
+				asked[host], h.cmds = h.cmds, nil
+			}
+			c.applyKeep(t)
+			for _, n := range first {
+				h := c.hosts[n.Host]
+				if n.Error != "" || !n.Restart || n.Reason != "the agent does not run" {
+					t.Errorf("%s: restart %t for %q, error %q", n.Host, n.Restart, n.Reason, n.Error)
+				}
+				agrees(t, n, before[n.Host], asked[n.Host], h)
+			}
+
+			for _, h := range c.hosts {
+				h.fresh, h.writes = false, 0
+			}
+			for _, n := range c.preview(t) {
+				if got := counted(n); len(got) != 0 || n.Restart || n.Error != "" {
+					t.Errorf("%s after the apply: %q, restart %t (%s), error %q", n.Host, got, n.Restart, n.Reason, n.Error)
+				}
+			}
+
+			for _, h := range c.hosts {
+				for p := range h.files {
+					if compared(p) {
+						h.files[p] = []byte("# by hand\n")
+					}
+				}
+			}
+			for _, n := range c.preview(t) {
+				got := counted(n)
+				for p := range c.hosts[n.Host].files {
+					if compared(p) && !slices.Contains(got, "update "+p) {
+						t.Errorf("%s: no change of %s, which somebody changed, in %q", n.Host, p, got)
+					}
+				}
+			}
+		})
+	}
+}
+
+// compared says whether an apply compares a file of the node. The file of a script
+// that ran is not looked at again, its digest beside it is.
+func compared(p string) bool {
+	return !deployerNote.MatchString(p) && !strings.HasSuffix(p, "/scripts/early.sh") && !strings.HasSuffix(p, "/scripts/late.sh")
+}
+
+// counted are the differences of a node.
+func counted(n NodePlan) []string {
+	var res []string
+	for _, c := range n.Changes {
+		if !c.EveryTime {
+			res = append(res, c.Kind+" "+c.What)
+		}
+	}
+	return res
+}
+
+// agrees compares the plan of a new node with what the apply did there: the
+// files, the directories and the commands that the preview did not run itself.
+func agrees(t *testing.T, n NodePlan, before map[string][]byte, asked []string, h *previewHost) {
+	t.Helper()
+	var paths, runs []string
+	for _, c := range n.Changes {
+		switch {
+		case c.Kind != string(connector.ChangeRun) && (strings.HasPrefix(c.What, "/") || strings.HasPrefix(c.What, `C:\`)):
+			paths = append(paths, c.Kind+" "+c.What)
+		default:
+			runs = append(runs, c.What)
+		}
+	}
+	var wrote []string
+	for p, data := range h.files {
+		old, had := before[p]
+		switch {
+		case deployerNote.MatchString(p) || had && slices.Equal(old, data):
+		case had:
+			wrote = append(wrote, "update "+p)
+		default:
+			wrote = append(wrote, "create "+p)
+		}
+	}
+	for p := range before {
+		if _, ok := h.files[p]; !ok {
+			wrote = append(wrote, "delete "+p)
+		}
+	}
+	for p := range h.dirs {
+		if p != cliStateDir && !strings.HasSuffix(p, `\norca-deployer`) && !deployerNote.MatchString(p) {
+			wrote = append(wrote, "create "+p)
+		}
+	}
+	missing(t, n.Host+": the apply does, and the plan does not tell", wrote, paths)
+	missing(t, n.Host+": the plan tells, and the apply does not", paths, wrote)
+
+	var did []string
+	for _, cmd := range h.cmds {
+		if slices.Contains(asked, cmd) {
+			continue
+		}
+		known := false
+		for _, k := range applyCommands {
+			if m := k.re.FindStringSubmatchIndex(cmd); m != nil {
+				known = true
+				if k.what != "" {
+					did = append(did, string(k.re.ExpandString(nil, k.what, cmd, m)))
+				}
+				break
+			}
+		}
+		if !known {
+			t.Errorf("%s: the apply runs a command that this test does not know: %.300s", n.Host, cmd)
+		}
+	}
+	if n.Restart {
+		runs = append(runs, "RESTART")
+	}
+	missing(t, n.Host+": the apply runs, and the plan does not tell", did, runs)
+	missing(t, n.Host+": the plan tells, and the apply does not run", runs, did)
+}
+
+func missing(t *testing.T, what string, of, in []string) {
+	t.Helper()
+	for _, s := range of {
+		if !slices.Contains(in, s) {
+			t.Errorf("%s %q", what, s)
+		}
+	}
+}
+
+const twoClientsPlan = `
+metadata: {name: prod, region: eu}
+release: {version: v0.2.0}
+security: {tls_enabled: true}
+inventory:
+  masters:
+    - {host: 10.0.0.1, hostname: s1}
+  clients:
+    - {host: 10.0.0.2, hostname: c1}
+    - {host: 10.0.0.3, hostname: c2}
+`
+
+// appliedCluster is a cluster that an apply set up.
+func appliedCluster(t *testing.T, text string) *readCluster {
+	t.Helper()
+	c := newReadCluster(t, text)
+	for _, h := range c.hosts {
+		agreeHost(h)
+	}
+	c.apply(t)
+	return c
+}
+
+// nodeOf is the plan of the node on a host.
+func nodeOf(t *testing.T, nodes []NodePlan, host string) NodePlan {
+	t.Helper()
+	i := slices.IndexFunc(nodes, func(n NodePlan) bool { return n.Host == host })
+	if i < 0 {
+		t.Fatalf("no node %s in %+v", host, nodes)
+	}
+	return nodes[i]
+}
+
+func setReadLimit(t *testing.T, d time.Duration) {
+	old := readLimit
+	readLimit = d
+	t.Cleanup(func() { readLimit = old })
+}
+
+// answerFirst puts an answer before those that a host has.
+func answerFirst(h *previewHost, f func(cmd string) (string, error, bool)) {
+	next := h.answer
+	h.answer = func(cmd string) (string, error, bool) {
+		if out, err, ok := f(cmd); ok {
+			return out, err, ok
+		}
+		return next(cmd)
+	}
+}
+
+func TestPreviewNodes_Restart(t *testing.T) {
+	const conf, marker = "/etc/norca.d/norca.hcl", cliStateDir + "/restart-pending"
+	for _, tt := range []struct {
+		name   string
+		set    func(h *previewHost, r *Runner)
+		reason string
+		want   []string
+	}{
+		{"nothing", func(*previewHost, *Runner) {}, "", nil},
+		{"the configuration", func(h *previewHost, _ *Runner) { h.files[conf] = []byte("old") }, "the configuration changes", []string{"update " + conf}},
+		{"the program and the service", func(h *previewHost, _ *Runner) {
+			h.files["/usr/local/bin/norca"], h.files["/etc/systemd/system/norca.service"] = []byte("old"), []byte("old")
+		}, "the program changes, the service changes", []string{"update /usr/local/bin/norca", "update /etc/systemd/system/norca.service", "run systemd unit"}},
+		{"an open restart", func(h *previewHost, _ *Runner) { h.files[marker] = []byte("x") }, "an earlier apply left a restart open", nil},
+		{"asked for", func(_ *previewHost, r *Runner) { r.ForceRestart = true }, "every agent restarts (--force-restart)", nil},
+		{"not running", func(h *previewHost, _ *Runner) {
+			answerFirst(h, func(cmd string) (string, error, bool) {
+				return "", errors.New("exit status 3"), strings.HasPrefix(cmd, "systemctl is-active --quiet norca")
+			})
+		}, "the agent does not run", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := appliedCluster(t, twoClientsPlan)
+			r := c.runner()
+			tt.set(c.hosts["10.0.0.2"], r)
+			nodes, err := c.previewWith(t, r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := nodeOf(t, nodes, "10.0.0.2")
+			if n.Key != "c1" || n.Role != config.RoleClient || n.Error != "" || n.Restart != (tt.reason != "") || n.Reason != tt.reason || !slices.Equal(counted(n), tt.want) {
+				t.Errorf("%+v, want %q and %q", n, tt.reason, tt.want)
+			}
+		})
+	}
+}
+
+// A certificate that is due is one change with the reason, that of the VM host
+// with its five copies too, and the preview makes no key.
+func TestPreviewNodes_Certificate(t *testing.T) {
+	c := appliedCluster(t, readOnlyPlan)
+	const host = "10.0.0.4"
+	h := c.hosts[host]
+	answerFirst(h, func(cmd string) (string, error, bool) {
+		return keyStat("libvirt-qemu"), nil, strings.HasPrefix(cmd, "stat -c '%n %G %a' ")
+	})
+	r := c.runner()
+	r.Out = io.Discard
+	if err := r.loadPKI(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.loadLibvirtCA(); err != nil {
+		t.Fatal(err)
+	}
+	h.files["/etc/norca.d/tls/client.pem"] = shortCert(t, r.ca, h.files["/etc/norca.d/tls/client.pem"], 21*24*time.Hour+time.Hour)
+	short := shortCert(t, r.libvirtCA, h.files[libvirtServerCertPath], 5*24*time.Hour+time.Hour)
+	for _, p := range libvirtHostCertCopies {
+		h.files[p] = short
+	}
+	nodes := c.preview(t)
+	n := nodeOf(t, nodes, host)
+	details := map[string]string{}
+	for _, ch := range n.Changes {
+		if strings.HasSuffix(ch.What, ".pem") {
+			details[ch.Kind+" "+ch.What] = ch.Detail
+		}
+	}
+	want := map[string]string{
+		"update /etc/norca.d/tls/client.pem": "issued again (ends in 21 days)",
+		"update " + libvirtServerCertPath:    "issued again (ends in 5 days)",
+	}
+	if !maps.Equal(details, want) || n.Reason != "the certificate changes" {
+		t.Errorf("certificates %q, restart for %q, want %q", details, n.Reason, want)
+	}
+	if got := counted(nodeOf(t, nodes, "10.0.0.1")); len(got) != 0 {
+		t.Errorf("the server: %q", got)
+	}
+}
+
+// shortCert is a certificate with the names and the key of another one, which
+// ends sooner.
+func shortCert(t *testing.T, ca *pki.CertificateAuthority, certPEM []byte, valid time.Duration) []byte {
+	t.Helper()
+	cert := parseCertPEM(t, certPEM)
+	cert.NotAfter = time.Now().Add(valid)
+	der, err := x509.CreateCertificate(rand.Reader, cert, ca.Certificate, cert.PublicKey, ca.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+// One node that does not answer, one that cannot be compared and one that is not
+// reached do not hide the others.
+func TestPreviewNodes_BadNodes(t *testing.T) {
+	setReadLimit(t, 200*time.Millisecond)
+	c := appliedCluster(t, twoClientsPlan+`    - {host: 10.0.0.4, hostname: c3}
+    - {host: 10.0.0.5, hostname: c4}
+    - {host: 10.0.0.6, hostname: c5}
+`)
+	const conf = "/etc/norca.d/norca.hcl"
+	c.hosts["10.0.0.5"].files[conf] = []byte("old")
+	end := make(chan struct{})
+	defer close(end)
+	answerFirst(c.hosts["10.0.0.2"], func(cmd string) (string, error, bool) {
+		if strings.HasPrefix(cmd, "systemctl is-active --quiet norca") {
+			<-end
+		}
+		return "", nil, false
+	})
+	c.hosts["10.0.0.4"].fail = "# check: norca service enabled"
+	c.hosts["10.0.0.4"].files[conf] = []byte("old")
+	broken := false
+	answerFirst(c.hosts["10.0.0.6"], func(cmd string) (string, error, bool) {
+		// The connection breaks where nobody asks for the error.
+		broken = broken || strings.HasPrefix(cmd, "systemctl is-active --quiet norca")
+		return "", errors.New("the connection is closed"), broken
+	})
+	r := c.runner()
+	connect := r.connect
+	r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
+		if n.Host == "10.0.0.3" {
+			return nil, errors.New("dial tcp 10.0.0.3:22: i/o timeout")
+		}
+		return connect(n)
+	}
+	nodes, err := c.previewWith(t, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct {
+		host, err string
+		changes   []string
+	}{
+		{"10.0.0.1", "", nil},
+		{"10.0.0.2", "not compared: the node gave no answer within 200ms", nil},
+		{"10.0.0.3", "not reached: connection error: dial tcp 10.0.0.3:22: i/o timeout", nil},
+		{"10.0.0.4", "not compared: service installation error", []string{"update " + conf}},
+		{"10.0.0.5", "", []string{"update " + conf}},
+		{"10.0.0.6", "not compared: the node was asked", nil},
+	} {
+		n := nodeOf(t, nodes, want.host)
+		if (n.Error == "") != (want.err == "") || !strings.HasPrefix(n.Error, want.err) || !slices.Equal(counted(n), want.changes) || n.Error != "" && n.Restart {
+			t.Errorf("%s: error %q, changes %q, restart %t, want %q and %q", n.Host, n.Error, counted(n), n.Restart, want.err, want.changes)
+		}
+	}
+	if len(nodes) != 6 || len(r.Notes().Refusals) != 0 {
+		t.Errorf("%d nodes, refusals %q", len(nodes), r.Notes().Refusals)
+	}
+}
+
+// An apply refuses without all servers. The clients are compared all the same.
+func TestPreviewNodes_ServerNotReached(t *testing.T) {
+	c := appliedCluster(t, twoClientsPlan)
+	r := c.runner()
+	connect := r.connect
+	r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
+		if n.Host == "10.0.0.1" {
+			return nil, errors.New("no route")
+		}
+		return connect(n)
+	}
+	nodes, err := c.previewWith(t, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.Notes().Refusals; len(got) != 1 || !strings.Contains(got[0].Reason, "node [10.0.0.1]: connection error: no route") {
+		t.Errorf("refusals %q", got)
+	}
+	if n := nodeOf(t, nodes, "10.0.0.2"); n.Error != "" || len(counted(n)) != 0 {
+		t.Errorf("a client: %+v", n)
+	}
+}
+
+// Servers that would start a second cluster beside one that is to be taken down.
+func TestPreviewNodes_NoServerReplacement(t *testing.T) {
+	c := newReadCluster(t, twoClientsPlan+"  decommission:\n    - {host: 10.0.0.9, hostname: old, role: master, connection: {ssh_user: root}}\n")
+	for _, h := range c.hosts {
+		agreeHost(h)
+	}
+	r := c.runner()
+	if _, err := c.previewWith(t, r); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.Notes().Refusals; len(got) != 1 || !strings.Contains(got[0].Reason, "no server of the plan runs") {
+		t.Errorf("refusals %q", got)
+	}
+}
+
+// An abort ends the run at once, with a node that does not answer. What was
+// compared until then is there.
+func TestPreviewNodes_Abort(t *testing.T) {
+	for _, way := range []string{"context", "Runner.Abort"} {
+		t.Run(way, func(t *testing.T) {
+			c := appliedCluster(t, twoClientsPlan)
+			r := c.runner()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			run := ctx
+			if way != "context" {
+				run, r.Abort = t.Context(), ctx
+			}
+			r.ReadAtOnce = 1 // the others are done, or have not begun
+			end := make(chan struct{})
+			defer close(end)
+			var asked atomic.Bool
+			answerFirst(c.hosts["10.0.0.3"], func(cmd string) (string, error, bool) {
+				if strings.HasPrefix(cmd, "systemctl is-active --quiet norca") {
+					asked.Store(true)
+					cancel()
+					<-end
+				}
+				return "", nil, false
+			})
+			start := time.Now()
+			nodes, err := r.PreviewNodes(run)
+			if !errors.Is(err, context.Canceled) || time.Since(start) > 5*time.Second || !asked.Load() {
+				t.Fatalf("after %s: %v", time.Since(start), err)
+			}
+			if n := nodeOf(t, nodes, "10.0.0.3"); n.Error != "not compared: interrupted" {
+				t.Errorf("%+v", n)
+			}
+			for _, n := range nodes {
+				if n.Error != "" && n.Error != "not compared: interrupted" {
+					t.Errorf("%+v", n)
+				}
+			}
+		})
+	}
+}
+
+func TestPreviewNodes_AtOnce(t *testing.T) {
+	var text strings.Builder
+	text.WriteString(twoClientsPlan)
+	for i := range 30 {
+		fmt.Fprintf(&text, "    - {host: 10.0.1.%d, hostname: n%d}\n", i+1, i+1)
+	}
+	c := appliedCluster(t, text.String())
+	for _, tt := range []struct{ set, want int }{{0, 20}, {5, 5}} {
+		var now, most atomic.Int32
+		for _, h := range c.hosts {
+			next := h.answer
+			h.answer = func(cmd string) (string, error, bool) {
+				n := now.Add(1)
+				defer now.Add(-1)
+				for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+				}
+				if strings.HasPrefix(cmd, "systemctl is-active --quiet norca") {
+					time.Sleep(20 * time.Millisecond)
+				}
+				return next(cmd)
+			}
+		}
+		r := c.runner()
+		r.ReadAtOnce = tt.set
+		if _, err := c.previewWith(t, r); err != nil {
+			t.Fatal(err)
+		}
+		if got := int(most.Load()); got > tt.want || got < 2 {
+			t.Errorf("ReadAtOnce %d: %d nodes at the same time, want at most %d", tt.set, got, tt.want)
+		}
+	}
+}
+
+// Nothing that PreviewNodes or Notes return has the content of a file. The files
+// of the node and those of the plan are full of secrets here.
+func TestPreviewNodes_NoContent(t *testing.T) {
+	const secret = "hunter2-DO-NOT-SHOW"
+	plan := strings.Replace(agreePlan(machinePlan(officialRelease, joinMachine)), "        pin_priority: 600",
+		"        pin_priority: 600\n        auth: {username: u, password: "+secret+"}", 1)
+	c := newReadCluster(t, plan)
+	for _, h := range c.hosts {
+		agreeHost(h)
+	}
+	check := func(what string) {
+		t.Helper()
+		r := c.runner()
+		nodes, err := c.previewWith(t, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal([]any{nodes, r.Notes()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(data) + fmt.Sprintf("%+v %#v", nodes, r.Notes())
+		secrets := []string{secret, base64.StdEncoding.EncodeToString([]byte(secret)), "BEGIN ", firstApply, issuedByApply}
+		if key, err := os.ReadFile(filepath.Join(c.plan.BaseDir(), ".norca-deployer", "gossip.key")); err == nil {
+			secrets = append(secrets, strings.TrimSpace(string(key)))
+		}
+		for _, s := range secrets {
+			if strings.Contains(text, s) {
+				t.Errorf("%s: %q is in the result", what, s)
+			}
+		}
+	}
+	check("a new cluster")
+	c.apply(t)
+	check("after the apply")
+	for _, h := range c.hosts {
+		for p, data := range h.files {
+			if compared(p) {
+				h.files[p] = append([]byte(secret+"\n"), data...)
+			}
+		}
+	}
+	check("other content on the nodes")
+}

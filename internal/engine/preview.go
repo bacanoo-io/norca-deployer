@@ -4,17 +4,118 @@
 package engine
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 // preview is the connection of a plan, nil in an apply.
 func (t *target) preview() *connector.PreviewConn {
 	p, _ := t.conn.(*connector.PreviewConn)
 	return p
+}
+
+// NodePlan is what an apply would do on a node.
+type NodePlan struct {
+	// Key is the name of the node in the plan (config.NodeKey), Role is master
+	// or client.
+	Key, Host, Role string
+	// Error says that the node was not reached, or why it could not be compared
+	// to the end. Changes has what was found until then, and says nothing about
+	// the rest; Restart is not known.
+	Error string
+	// Restart: the agent restarts, or starts, for Reason.
+	Restart bool
+	Reason  string
+	Changes []PlanChange
+}
+
+// PlanChange is one change of a node. It has no content of a file: that may be a
+// secret.
+type PlanChange struct {
+	// Kind is a connector.ChangeKind.
+	Kind string
+	// What is the path of a file or a directory, or what runs.
+	What string
+	// Detail says more: the reason of a new certificate, another mode.
+	Detail string
+	// DependsOn names the earlier change that decides about this one, so that
+	// nobody can know it yet.
+	DependsOn string
+	// EveryTime: it runs at each apply, and is no difference.
+	EveryTime bool
+}
+
+// PreviewNodes says what an apply would do on each node of the plan, and changes
+// nothing: not on a node, and not in the directory of the plan. Notes has what
+// it found out beside that, with the reasons for which an apply would refuse. A
+// runner does this once.
+//
+// A node with an error is in its NodePlan. The error of PreviewNodes is one of the
+// local files, or the end of ctx; what was read until then is returned too.
+func (r *Runner) PreviewNodes(ctx context.Context) ([]NodePlan, error) {
+	defer r.closeReadOnly()
+	masters, clients, err := r.readNodes(ctx)
+	var res []NodePlan
+	for _, t := range slices.Concat(masters, clients) {
+		res = append(res, r.nodePlan(t))
+	}
+	if err == nil && r.reading.ctx.Err() != nil {
+		err = fmt.Errorf("interrupted: %w", r.reading.ctx.Err())
+	}
+	return res, err
+}
+
+// nodePlan is the plan of a node that was read.
+func (r *Runner) nodePlan(t *target) NodePlan {
+	res := NodePlan{Key: config.NodeKey(t.node), Host: t.node.Host, Role: roleOf(t.isMaster)}
+	end := r.reading.ctx.Err()
+	switch {
+	case !t.compared && end != nil && (t.err == nil || errors.Is(t.err, end)):
+		res.Error = "not compared: interrupted"
+		return res
+	case !r.reading.reached[t.node]:
+		res.Error = "not reached: " + t.err.Error()
+		return res
+	case t.err != nil:
+		res.Error = "not compared: " + t.err.Error()
+	default:
+		res.Restart, res.Reason = r.needsRestart(t), r.restartReason(t)
+	}
+	if p := t.preview(); p != nil && !t.lost {
+		for _, c := range p.Changes() {
+			res.Changes = append(res.Changes, planChange(c))
+		}
+	}
+	return res
+}
+
+// restartReason says why the agent of a node restarts, "" when it does not.
+func (r *Runner) restartReason(t *target) string {
+	switch {
+	case !t.wasRunning:
+		return "the agent does not run"
+	case t.changed:
+		return strings.Join(t.reasons, ", ")
+	case r.ForceRestart:
+		return "every agent restarts (--force-restart)"
+	}
+	return ""
+}
+
+// planChange leaves the content of a change behind.
+func planChange(c connector.NodeChange) PlanChange {
+	res := PlanChange{Kind: string(c.Kind), What: c.What, Detail: c.Detail, DependsOn: c.DependsOn, EveryTime: c.EveryTime}
+	if c.Kind == connector.ChangeMode {
+		res.Detail = fmt.Sprintf("mode %04o becomes %04o", connector.ChmodBits(c.BeforeMode), connector.ChmodBits(c.AfterMode))
+	}
+	return res
 }
 
 // packageChangeRe finds the changes that the package managers tell of
