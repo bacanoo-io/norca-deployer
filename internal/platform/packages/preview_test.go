@@ -341,3 +341,114 @@ func TestAptPreview_LocalFile(t *testing.T) {
 		return aptSteps(t, &config.HostPackages{Apt: &config.AptPackages{Install: []config.HostPackage{p}}}, Context{})
 	})
 }
+
+// dnfNodeStubs are dnf and rpm on the files of db: a makecache or an install gives
+// the packages of next a candidate.
+var dnfNodeStubs = map[string]string{
+	"rpm": `case $1 in
+-q) if [ -f "$DB/installed/$4" ]; then cat "$DB/installed/$4"; else echo "package $4 is not installed"; exit 1; fi ;;
+-qp)
+  read -r name version <"$4" || exit 1
+  case $3 in '%{NAME}') printf %s "$name" ;; *) printf %s "0:$version" ;; esac ;;
+esac`,
+	"dnf": `cached=
+if [ "$1" = --version ]; then echo 4.14.0; exit 0; fi
+while :; do case $1 in -C) cached=1 ;; --refresh | -*) ;; *) break ;; esac; shift; done
+do=$1; shift
+update() { for f in "$DB/next"/*; do if [ -f "$f" ]; then cp "$f" "$DB/candidate/"; fi; done; }
+case $do in
+versionlock)
+  case $1 in
+  list) for f in "$DB/held"/*; do if [ -f "$f" ]; then echo "${f##*/}-0:$(cat "$f").*"; fi; done ;;
+  add) sed 's/^[0-9]*://' "$DB/installed/$2" >"$DB/held/$2" ;;
+  delete) rm "$DB/held/$2" ;;
+  esac ;;
+makecache) update ;;
+mark) rm "$DB/auto/$2" ;;
+repoquery)
+  if [ "$1" = --installed ]; then
+    shift 3
+    for p in "$@"; do if [ -f "$DB/auto/$p" ]; then echo "$p dependency"; else echo "$p user"; fi; done
+    exit 0
+  fi
+  [ -n "$cached" ] || update
+  for name in "$@"; do :; done
+  if [ -f "$DB/candidate/$name" ]; then cat "$DB/candidate/$name"; fi ;;
+install | downgrade)
+  update
+  for p in "$@"; do
+    case $p in
+    /*) read -r name version <"$p"; echo "0:$version" >"$DB/installed/$name"; continue ;;
+    esac
+    if [ -f "$DB/candidate/$p" ]; then
+      [ -f "$DB/installed/$p" ] || echo "0:$(cat "$DB/candidate/$p")" >"$DB/installed/$p"
+      continue
+    fi
+    name=${p%-*-*} version=${p#"${p%-*-*}"-}
+    case $version in *:*) ;; *) version=0:$version ;; esac
+    echo "$version" >"$DB/installed/$name"
+  done ;;
+esac`,
+}
+
+func dnfSteps(t *testing.T, hp *config.HostPackages, c Context) []step.Step {
+	t.Helper()
+	c.Plan, c.Arch = &config.DeploymentPlan{HostPackages: hp}, "amd64"
+	sel := SelectDnf(hp.Dnf, testNode, false)
+	for _, name := range c.Added {
+		sel.Packages = append(sel.Packages, config.HostPackage{Name: name})
+	}
+	steps, err := Dnf{}.Steps(sel, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return steps
+}
+
+func TestDnfPreview(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		hp := testDnfPackages()
+		n := newPkgNode(t, shell, dnfNodeStubs)
+		n.put("/db/next/jq", "1.6-21.el9\n")
+		n.put("/db/installed/docker-ce", "3:28.0.0-1.el9\n")
+		n.put("/db/held/jq", "1.6-21.el9\n")
+		n.put(RepoDir+"/norca-old.repo", "")
+		n.put(RPMKeyDir+"/norca-old.asc", "")
+		n.check(dnfSteps(t, hp, Context{}),
+			"run dnf repository docker",
+			"delete "+RepoDir+"/norca-old.repo", "delete "+RPMKeyDir+"/norca-old.asc",
+			"run package containerd.io 1.7.27-3.1.el9 is installed",
+			"run package docker-ce 3:28.0.0-1.el9 becomes 3:27.3.1-1.el9",
+			"run package jq is installed, version known after the repository is added",
+			"run package containerd.io held", "run package jq released")
+
+		// An installed package without a version stays as it is.
+		n.put("/db/next/jq", "1.7-1.el9\n")
+		n.put("/db/candidate/jq", "1.7-1.el9\n")
+		n.put("/db/candidate/tree", "2.1.0-1.el9\n")
+		n.put("/db/next/late", "1-1\n")
+		hp.Dnf.Install = append(hp.Dnf.Install, config.HostPackage{Name: "tree"}, config.HostPackage{Name: "late"})
+		n.check(dnfSteps(t, hp, Context{}),
+			"run package tree 2.1.0-1.el9 is installed",
+			"run package late is installed, version known after the indexes are read")
+	})
+}
+
+func TestDnfPreview_Added(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		n := newPkgNode(t, shell, dnfNodeStubs)
+		n.put("/db/installed/qemu-kvm", "17:9.0-1.el9\n")
+		n.put("/db/auto/qemu-kvm", "")
+		n.put("/db/candidate/libvirt", "10.0-1.el9\n")
+		n.check(dnfSteps(t, &config.HostPackages{Dnf: &config.DnfPackages{}},
+			Context{Added: []string{"qemu-kvm", "libvirt"}, Candidates: []Candidate{{"libvirt", "CRB"}}}),
+			"run package libvirt 10.0-1.el9 is installed",
+			"update dnf packages marked user-installed: qemu-kvm")
+	})
+}
+
+func TestDnfPreview_LocalFile(t *testing.T) {
+	testLocalFilePreview(t, dnfNodeStubs, func(t *testing.T, p config.HostPackage) []step.Step {
+		return dnfSteps(t, &config.HostPackages{Dnf: &config.DnfPackages{Install: []config.HostPackage{p}}}, Context{})
+	})
+}

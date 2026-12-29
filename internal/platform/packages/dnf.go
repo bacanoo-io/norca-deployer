@@ -235,7 +235,18 @@ dnf_lock() {
 dnf_unlock() {
   dnf -q --disablerepo='*' versionlock delete "$1" >/dev/null
 }
-`
+
+# dnf_plan NAME VERSION says in a plan what the install does with a package
+# that is not as it must be. The version of the repositories comes from the
+# metadata that the node has: a plan downloads none.
+dnf_plan() {
+  dnf_to=$2
+  if [ -z "$dnf_to" ] && [ -z "$repo_new" ]; then
+    dnf_to=$(dnf -C -q repoquery --latest-limit 1 --qf '%{evr}\n' "$1" 2>/dev/null | sed -n '/./{p;q;}')
+  fi
+  plan_package "$1" "$(rpm_versions "$1" | sed '1!d;s/^0://')" "$dnf_to"
+}
+` + planFunctions
 
 // dnfMarkUserStep marks the packages of the libvirt block (Added) that dnf
 // installed as a dependency of another package as user-installed (decided
@@ -245,17 +256,17 @@ dnf_unlock() {
 // 4 marks with "mark install", dnf5 with "mark user". It changes no
 // version, and reports a change only when it marks one.
 func dnfMarkUserStep(names []string, wait string) step.Step {
-	return step.Step{
-		Name: "dnf packages marked user-installed", Lines: true, Functions: dnfFunctions,
-		Apply: wait +
-			"dnf_mark=install\n" +
-			"if dnf --version 2>/dev/null | head -n 1 | grep -q '^dnf5'; then\n  dnf_mark=user\nfi\n" +
-			"for dnf_p in $(dnf -q --disablerepo='*' repoquery --installed --qf '%{name} %{reason}\\n' " + quoteNames(names) + " 2>/dev/null |\n" +
-			"  awk 'NF >= 2 && tolower($2) ~ /^(dependency|weak)/ { print $1 }'); do\n" +
-			"  dnf -y -q --disablerepo='*' mark \"$dnf_mark\" \"$dnf_p\"\n" +
-			"  log \"package $dnf_p marked as user-installed (it came as a dependency)\"\n" +
-			"  echo \"changed $dnf_p\"\ndone",
-	}
+	return decide(step.Step{Name: "dnf packages marked user-installed", Lines: true, Functions: dnfFunctions},
+		write+wait+
+			write+"dnf_mark=install\n"+
+			write+"if dnf --version 2>/dev/null | head -n 1 | grep -q '^dnf5'; then\n"+
+			write+"  dnf_mark=user\n"+
+			write+"fi\n"+
+			"for dnf_p in $(dnf -q --disablerepo='*' repoquery --installed --qf '%{name} %{reason}\\n' "+quoteNames(names)+" 2>/dev/null |\n"+
+			"  awk 'NF >= 2 && tolower($2) ~ /^(dependency|weak)/ { print $1 }'); do\n"+
+			write+"  dnf -y -q --disablerepo='*' mark \"$dnf_mark\" \"$dnf_p\"\n"+
+			"  log \"package $dnf_p marked as user-installed (it came as a dependency)\"\n"+
+			"  echo \"changed $dnf_p\"\ndone")
 }
 
 // Dnf is the driver of dnf (dnf 4 and dnf5).
@@ -298,11 +309,9 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		lockTimeout = DefaultLockTimeout
 	}
 	wait := fmt.Sprintf("dnf_wait %d\n", lockTimeout)
-	steps := []step.Step{{
-		Name: "dnf",
-		Apply: "if ! command -v dnf >/dev/null 2>&1 || ! command -v rpm >/dev/null 2>&1; then\n" +
-			"  die \"host_packages.dnf need a node with dnf and rpm\"\nfi",
-	}}
+	steps := []step.Step{decide(step.Step{Name: "dnf"},
+		"if ! command -v dnf >/dev/null 2>&1 || ! command -v rpm >/dev/null 2>&1; then\n"+
+			"  die \"host_packages.dnf need a node with dnf and rpm\"\nfi")}
 	for i := range sel.DnfRepositories {
 		s, err := dnfRepositoryStep(c, &sel.DnfRepositories[i], wait)
 		if err != nil {
@@ -320,7 +329,13 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 	// word of the version to find installed, and the quoted target of a
 	// package with a version (a file has one), which is downgraded to it.
 	type install struct{ name, version, downgrade string }
-	var targets, has, expect, added []string
+	files := make([]string, 0, len(sel.DnfRepositories))
+	for i := range sel.DnfRepositories {
+		files = append(files, hasFile(RepoFilePath(&sel.DnfRepositories[i])))
+	}
+	// plan are the lines of the preview, one per package: the condition of the
+	// check, and what is said without it.
+	var targets, has, expect, added, plan []string
 	var installs []install
 	for i := range sel.Packages {
 		p := &sel.Packages[i]
@@ -330,6 +345,7 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			// operator's.
 			added = append(added, p.Name)
 			has = append(has, "rpm_has "+q(p.Name)+" ''")
+			plan = append(plan, has[len(has)-1]+" || dnf_plan "+q(p.Name)+" ''")
 			expect = append(expect, "dnf_expect "+q(p.Name)+" ''")
 			continue
 		}
@@ -340,6 +356,7 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			}
 			targets = append(targets, spec)
 			has = append(has, "rpm_has "+q(p.Name)+" "+q(p.Version))
+			plan = append(plan, has[len(has)-1]+" || dnf_plan "+q(p.Name)+" "+q(p.Version))
 			expect = append(expect, "dnf_expect "+q(p.Name)+" "+q(p.Version))
 			in := install{name: q(p.Name), version: q(p.Version)}
 			if p.Version != "" {
@@ -352,7 +369,7 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		if c.Script {
 			// The machine cannot reach the file: it must be in the image.
 			steps = append(steps, step.Step{
-				Name: "dnf package " + p.Name, Functions: dnfFunctions,
+				Name: "dnf package " + p.Name, Functions: dnfFunctions, EveryTime: true,
 				Apply: "dnf_require " + q(p.Name) + " " + q(p.Version) + " " + q(filepath.Base(local)),
 			})
 			expect = append(expect, "dnf_expect "+q(p.Name)+" "+q(p.Version))
@@ -372,11 +389,14 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			Files:     []step.File{{Path: remote, Mode: 0o644, Local: local, SHA256: sum}},
 			Functions: dnfFunctions,
 			Apply:     "rpm_check " + q(remote) + " " + q(p.Name) + " " + q(p.Version),
+			EveryTime: true,
 		})
 		targets = append(targets, remote)
 		// The version of the file is the one to find installed.
 		version := `"$(rpm_field ` + q(remote) + ` '%{EPOCHNUM}:%{VERSION}-%{RELEASE}')"`
 		has = append(has, "rpm_has "+q(p.Name)+" "+version)
+		plan = append(plan, planFile(p.Name, p.Version, remote, sum, has[len(has)-1],
+			"rpm_has "+q(p.Name)+" "+q(p.Version)+" || dnf_plan "+q(p.Name)+" "+q(p.Version)))
 		expect = append(expect, "dnf_expect "+q(p.Name)+" "+version)
 		installs = append(installs, install{name: q(p.Name), version: version, downgrade: q(remote)})
 	}
@@ -423,8 +443,9 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 			Name: "dnf packages", Functions: dnfFunctions,
 			// dnf install does not upgrade: install what is missing or not
 			// at its version.
-			Check: strings.Join(has, " &&\n  "),
-			Apply: apply.String(),
+			Check:   strings.Join(has, " &&\n  "),
+			Apply:   apply.String(),
+			Preview: newRepository(files) + strings.Join(plan, "\n"),
 		})
 	}
 
@@ -442,10 +463,10 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		}
 		if p.Hold {
 			anyHold = true
-			fmt.Fprintf(&holds, "if ! dnf_held %[1]s; then\n  dnf_lock %[1]s\n  log \"package %[2]s held\"\nfi\n", q(p.Name), p.Name)
+			fmt.Fprintf(&holds, "if ! dnf_held %[1]s; then\n"+write+"  dnf_lock %[1]s\n  log \"package %[2]s held\"\nfi\n", q(p.Name), p.Name)
 		} else {
 			// Release a hold that an earlier plan set.
-			fmt.Fprintf(&holds, "if dnf_held %[1]s; then\n  dnf_unlock %[1]s\n  log \"package %[2]s released\"\nfi\n", q(p.Name), p.Name)
+			fmt.Fprintf(&holds, "if dnf_held %[1]s; then\n"+write+"  dnf_unlock %[1]s\n  log \"package %[2]s released\"\nfi\n", q(p.Name), p.Name)
 		}
 	}
 	if anyHold {
@@ -462,8 +483,9 @@ func (Dnf) Steps(sel *Selection, c Context) ([]step.Step, error) {
 		})
 	}
 	steps = append(steps,
-		step.Step{Name: "dnf holds", Functions: dnfFunctions, Apply: wait + holds.String()},
-		step.Step{Name: "dnf versions", Functions: dnfFunctions, Apply: strings.Join(expect, "\n")},
+		// A plan does not wait for another dnf: it only reads the list.
+		decide(step.Step{Name: "dnf holds", Functions: dnfFunctions}, write+wait+holds.String()),
+		step.Step{Name: "dnf versions", Functions: dnfFunctions, EveryTime: true, Apply: strings.Join(expect, "\n")},
 	)
 	return steps, nil
 }
@@ -545,6 +567,6 @@ func droppedRepositoriesStep(keep []config.DnfRepository) step.Step {
 		}
 		b.WriteString("  case ${f##*/} in\n  " + strings.Join(names, " | ") + ") continue ;;\n  esac\n")
 	}
-	b.WriteString("  rm -f \"$f\"\n  echo \"removed $f\"\ndone")
-	return step.Step{Name: "dnf repositories the plan dropped", Lines: true, Apply: b.String()}
+	b.WriteString(write + "  rm -f \"$f\"\n  echo \"removed $f\"\ndone")
+	return decide(step.Step{Name: "dnf repositories the plan dropped", Lines: true}, b.String())
 }
