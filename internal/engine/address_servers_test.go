@@ -26,6 +26,7 @@ type raftEntry struct {
 	since      time.Time // when it lost its vote
 	late       int       // how many questions for the peers come before the leader adds it
 	keeps      int       // how many questions come before the others give up this address, which its agent had before
+	down       bool      // it does not run
 }
 
 // raftServers are servers whose addresses are on network cards, and that keep a leader by the
@@ -47,6 +48,8 @@ type raftServers struct {
 	keeps int
 	// token is needed to read the configuration, "" for no ACLs.
 	token string
+	// healthFails: nobody can read what autopilot knows.
+	healthFails bool
 	// votes says whether autopilot gives the vote to a server now.
 	votes func(e *raftEntry) bool
 	// late is raftEntry.late of a server that comes back, and slow is how many questions for the
@@ -112,7 +115,7 @@ func (f *raftServers) entry(host string) *raftEntry {
 // reached says whether the other servers reach a server.
 func (f *raftServers) reached(host string) bool {
 	e := f.entry(host)
-	return e != nil && f.agents[host] == f.cards[host] && (e.addr == f.agents[host] || e.keeps > 0)
+	return e != nil && !e.down && f.agents[host] == f.cards[host] && (e.addr == f.agents[host] || e.keeps > 0)
 }
 
 // leader says whether the voters have a leader when the server without does not run.
@@ -220,6 +223,21 @@ func (f *raftServers) answer(host string, h *previewHost, cmd string) (string, e
 		}
 		out, _ := json.Marshal(map[string]any{"Servers": servers})
 		return answer200 + string(out), nil, true
+	case strings.Contains(cmd, "/v1/operator/autopilot/health"):
+		if f.healthFails {
+			return refused("< HTTP/1.1 500 Internal Server Error\nrpc error")
+		}
+		var servers []map[string]any
+		status := answer200
+		for _, e := range f.entries {
+			healthy := f.reached(e.host)
+			if !healthy {
+				status = "< HTTP/1.1 429 Too Many Requests\n"
+			}
+			servers = append(servers, map[string]any{"ID": "id-" + e.host, "Name": f.name(e), "Healthy": healthy, "Voter": e.voter})
+		}
+		out, _ := json.Marshal(map[string]any{"Servers": servers})
+		return status + string(out), nil, true
 	}
 	return "", nil, false
 }

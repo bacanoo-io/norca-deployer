@@ -151,18 +151,46 @@ func (r *Runner) votersWithoutVote(masters []*target, lost map[*target]string) m
 	return nil
 }
 
+// markDown notes which voters are not in the plan and not healthy. The run looks at the health of the
+// servers of the plan itself. Serf keeps the name of a server that failed, so its name does not tell.
+func (r *Runner) markDown(cli *remoteCLI, servers []raftServer, masters []*target) error {
+	var healthy map[string]bool
+	for i, s := range servers {
+		if !s.Voter || !s.named() || slices.ContainsFunc(masters, func(o *target) bool { return r.isRaftServer(s, o.node) }) {
+			continue
+		}
+		if healthy == nil {
+			known, err := autopilotHealth(cli)
+			if err != nil {
+				return err
+			}
+			healthy = map[string]bool{}
+			for _, a := range known {
+				healthy[a.ID] = a.Healthy
+			}
+		}
+		servers[i].down = !healthy[s.ID]
+	}
+	return nil
+}
+
 // votersMissing says why t cannot stop, "" when it can: the voters that are left have to be more than
-// half of all voters of Raft. A voter that the plan does not have counts, as one that leaves the
-// cluster after the restarts. A server that nobody reaches (lost) does not, and neither does an
-// entry whose address no server has any more.
-func (r *Runner) votersMissing(servers []raftServer, t *target, masters []*target, lost map[*target]string) string {
-	voters, left, own := 0, 0, false
+// half of all voters of Raft. A voter that the plan does not have counts while it is healthy, as one
+// that leaves the cluster after the restarts. A server that nobody reaches (lost) does not, and
+// neither does an entry whose address no server has any more. gone are the entries of servers that
+// may never come back.
+func (r *Runner) votersMissing(servers []raftServer, t *target, masters []*target, lost map[*target]string) (why string, gone []raftServer) {
+	voters, left := 0, 0
 	counts, old := map[*target]bool{}, map[*target]bool{}
+	var own []raftServer
 	var missing []string
+	nobodyThere := func(s raftServer) {
+		missing, gone = append(missing, s.Address+" (no server is there any more)"), append(gone, s)
+	}
 	for _, s := range servers {
 		if !s.Voter {
 			if r.isRaftServer(s, t.node) {
-				return "" // its stop costs no vote
+				return "", nil // its stop costs no vote
 			}
 			continue
 		}
@@ -174,25 +202,34 @@ func (r *Runner) votersMissing(servers []raftServer, t *target, masters []*targe
 		_, away := lost[m]
 		switch {
 		case m == t:
-			own = true
+			own = append(own, s)
 		case away:
-		case m == nil && !s.named():
-			missing = append(missing, s.Address+" (no server is there any more)")
 		case m != nil && r.isOldAddress(s, m.node):
 			old[m] = true
+		case !s.named(): // also one of m, which has another entry when its machine was replaced
+			nobodyThere(s)
+		case s.down:
+			missing, gone = append(missing, s.Node+" (it is not healthy)"), append(gone, s)
 		default:
 			left++
 			counts[m] = true
 		}
 	}
-	if !own {
+	if len(own) > 1 { // its machine was replaced, and one of the entries is that of the old one
+		for _, s := range own {
+			if !s.named() {
+				nobodyThere(s)
+			}
+		}
+	}
+	if len(own) == 0 {
 		if t.node.Hostname != "" {
-			return "" // Raft does not know it, so its stop costs no vote either
+			return "", nil // Raft does not know it, so its stop costs no vote either
 		}
 		left-- // one of the others can be this server, as the plan has no name for it
 	}
 	if left*2 > voters {
-		return ""
+		return "", nil
 	}
 	for _, m := range masters {
 		if m == t || counts[m] || !isVoter(m.node) {
@@ -206,11 +243,28 @@ func (r *Runner) votersMissing(servers []raftServer, t *target, masters []*targe
 		}
 		missing = append(missing, fmt.Sprintf("%s (%s)", config.NodeKey(m.node), why))
 	}
-	res := fmt.Sprintf("only %d of the %d voters of Raft would be left", left, voters)
+	why = fmt.Sprintf("only %d of the %d voters of Raft would be left", left, voters)
 	if len(missing) > 0 {
-		res += ". Not among them: " + strings.Join(missing, ", ")
+		why += ". Not among them: " + strings.Join(missing, ", ")
 	}
-	return res
+	return why, gone
+}
+
+// removePeers says how the voters leave Raft whose servers never come back: "" for none. Autopilot
+// does it by itself, unless cleanup_dead_servers is off or too few servers are left.
+func removePeers(gone []raftServer) string {
+	var calls []string
+	for _, s := range gone {
+		name := s.Address
+		if s.named() {
+			name = s.Node
+		}
+		calls = append(calls, fmt.Sprintf("`norca operator raft remove-peer -peer-id=%s` (%s)", s.ID, name))
+	}
+	if len(calls) == 0 {
+		return ""
+	}
+	return ".\n  If the machine is gone for good, take it out of Raft first: " + strings.Join(calls, ", ")
 }
 
 // waitVoters waits before the stop of t until enough voters are left without it. With one or two
@@ -228,19 +282,23 @@ func (r *Runner) waitVoters(t *target, masters []*target, lost map[*target]strin
 		return nil
 	}
 	waited := false
+	var gone []raftServer
 	token, unread := r.voteToken()
 	if unread == "" {
 		cli := masters[i].cli(r, token)
 		err := r.waitAtLeast(voteTimeout, "enough voters without it", func() (bool, string) {
 			servers, status, err := raftConfiguration(cli)
+			if err == nil {
+				err = r.markDown(cli, servers, masters)
+			}
 			reason := ""
 			switch {
 			case status == http.StatusForbidden:
 				unread = tokenRefused(token)
 			case err != nil:
-				reason = err.Error()
+				reason, gone = err.Error(), nil
 			default:
-				reason = r.votersMissing(servers, t, masters, lost)
+				reason, gone = r.votersMissing(servers, t, masters, lost)
 			}
 			if reason != "" && !waited {
 				waited = true
@@ -250,7 +308,7 @@ func (r *Runner) waitVoters(t *target, masters []*target, lost map[*target]strin
 		})
 		if err != nil {
 			return fmt.Errorf("server [%s]: %w.\n  Its restart could cost the cluster its leader. "+
-				"See `norca operator autopilot health`, and apply again when all of them vote", t.node.Host, err)
+				"See `norca operator autopilot health`, and apply again when all of them vote%s", t.node.Host, err, removePeers(gone))
 		}
 	}
 	if unread != "" {

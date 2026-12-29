@@ -77,7 +77,7 @@ func (c *fakeCluster) conn(host string) *connector.FakeConnector {
 		case strings.Contains(cmd, "/v1/operator/raft/configuration"): // all peers vote
 			var servers []string
 			for i := range c.peers {
-				servers = append(servers, fmt.Sprintf(`{"Address":"10.0.0.%d:4647","Voter":true}`, i+1))
+				servers = append(servers, fmt.Sprintf(`{"Node":"machine-%d.global","Address":"10.0.0.%d:4647","Voter":true}`, i+1, i+1))
 			}
 			return "< HTTP/1.1 200 OK\n{\"Servers\":[" + strings.Join(servers, ",") + "]}", nil, true
 		}

@@ -289,6 +289,8 @@ func (r *Runner) decommissionServer(cli *remoteCLI, d *config.DecommissionNode) 
 type raftServer struct {
 	ID, Node, Address string
 	Voter             bool
+	// down: autopilot does not say that it is healthy (markDown).
+	down bool
 }
 
 // leaveQuorum is what the leader reports about the voting servers other than
@@ -332,23 +334,33 @@ func (q leaveQuorum) leaveAllowed() bool {
 	return q.others > 0 && (q.stopKeepsQuorum() || q.healthy == q.others)
 }
 
+// autopilotServer is a server in what the leader knows of the health.
+type autopilotServer struct {
+	ID, Name       string
+	Healthy, Voter bool
+}
+
+// autopilotHealth reads the health of the servers, which the leader knows.
+func autopilotHealth(cli *remoteCLI) ([]autopilotServer, error) {
+	status, out, err := cli.api(reads, "GET", healthPath, nil)
+	// 429: a server is not healthy; the answer still lists them all.
+	if err != nil || (status != 200 && status != 429) {
+		return nil, apiError("autopilot health", status, out, err)
+	}
+	var reply struct{ Servers []autopilotServer }
+	if err := json.Unmarshal([]byte(out), &reply); err != nil {
+		return nil, fmt.Errorf("autopilot health: %w", err)
+	}
+	return reply.Servers, nil
+}
+
 // quorumWithout asks the leader (/v1/operator/autopilot/health, through the
 // first server) about the voting servers other than the leaving one, whose
 // Raft entries are leaving.
 func quorumWithout(cli *remoteCLI, leaving []raftServer) (leaveQuorum, error) {
-	status, out, err := cli.api(reads, "GET", "/v1/operator/autopilot/health", nil)
-	// 429: a server is not healthy; the answer still lists them all.
-	if err != nil || (status != 200 && status != 429) {
-		return leaveQuorum{}, apiError("autopilot health", status, out, err)
-	}
-	var reply struct {
-		Servers []struct {
-			ID, Name       string
-			Healthy, Voter bool
-		}
-	}
-	if err := json.Unmarshal([]byte(out), &reply); err != nil {
-		return leaveQuorum{}, fmt.Errorf("autopilot health: %w", err)
+	servers, err := autopilotHealth(cli)
+	if err != nil {
+		return leaveQuorum{}, err
 	}
 	ids := map[string]bool{}
 	for _, s := range leaving {
@@ -356,7 +368,7 @@ func quorumWithout(cli *remoteCLI, leaving []raftServer) (leaveQuorum, error) {
 	}
 	// A leaving server the answer does not list counts as a voter.
 	q := leaveQuorum{voter: true}
-	for _, s := range reply.Servers {
+	for _, s := range servers {
 		switch {
 		case ids[s.ID]:
 			q.voter = s.Voter

@@ -5,6 +5,7 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -92,7 +93,9 @@ var threeServersOnCards = strings.Replace(threeServersPlan, ", cluster_address: 
 func allVote(plan *config.DeploymentPlan) string {
 	var servers []string
 	for i := range plan.Inventory.Masters {
-		servers = append(servers, fmt.Sprintf(`{"Address":"%s:4647","Voter":true}`, plan.Inventory.Masters[i].Address()))
+		m := &plan.Inventory.Masters[i]
+		name := cmp.Or(m.Hostname, fmt.Sprintf("machine-%d", i+1)) + "." + plan.Metadata.Region
+		servers = append(servers, fmt.Sprintf(`{"Node":%q,"Address":"%s:4647","Voter":true}`, name, m.Address()))
 	}
 	return answer200 + `{"Servers":[` + strings.Join(servers, ",") + `]}`
 }

@@ -200,6 +200,37 @@ func TestApply_VotersWithoutVoteUnread(t *testing.T) {
 	}
 }
 
+// The voter s4 is not in the plan, and Serf has its name for as long as it is failed. Only its health
+// tells that it does not count.
+func TestApply_VoterOutsideThePlan(t *testing.T) {
+	c, f := appliedRaftServers(t, serversPlan(4))
+	c.plan.Inventory.Masters = c.plan.Inventory.Masters[:3]
+	c.plan.Inventory.Decommission = []config.DecommissionNode{{NodeConfig: config.NodeConfig{Host: "10.0.0.4", Hostname: "s4"}, Role: config.RoleMaster, Unreachable: true}}
+	f.entry("10.0.0.4").down = true
+	patience := noPatience(t, c)
+	run := c.limitedApply(t, nil)
+	const want = "server [10.0.0.1]: not enough voters without it after 0s: only 2 of the 4 voters of Raft would be left. Not among them: s4.eu (it is not healthy).\n" +
+		"  Its restart could cost the cluster its leader. See `norca operator autopilot health`, and apply again when all of them vote.\n" +
+		"  If the machine is gone for good, take it out of Raft first: `norca operator raft remove-peer -peer-id=id-10.0.0.4` (s4.eu) " +
+		"(rolling restart stopped; the remaining servers were not restarted)"
+	if run.err == nil || run.err.Error() != want || len(f.events) != 0 {
+		t.Errorf("err = %v\nwant  %s\nevents %q", run.err, want, f.events)
+	}
+	// Without its health the run does not know whether it counts.
+	f.healthFails = true
+	if run = c.limitedApply(t, nil); run.err == nil || !strings.Contains(run.err.Error(), "autopilot health: HTTP 500") || len(f.events) != 0 {
+		t.Errorf("err = %v, events %q", run.err, f.events)
+	}
+	// One that runs counts until it leaves.
+	f.healthFails, f.entry("10.0.0.4").down = false, false
+	patience()
+	run = c.limitedApply(t, nil, "s1", "s2", "s3")
+	f.restartsOnly(t, run, "10.0.0.1", "10.0.0.2", "10.0.0.3")
+	if strings.Contains(run.out, notRestartedYet) {
+		t.Errorf("it waits:\n%s", run.out)
+	}
+}
+
 // startedAgain says that the machine of a server started again after its card got another address.
 func (f *raftServers) startedAgain(host, addr string) {
 	f.move(host, addr)
@@ -449,7 +480,10 @@ func TestVotersWithout(t *testing.T) {
 		servers []raftServer
 		noName  bool   // of s1 in the plan
 		card    string // the address that the card of s3 has since its agent started
+		noCard  bool   // in the plan
+		down    string // the address of a server that is not healthy
 		why     string
+		gone    []string // what the way out can take out of Raft
 	}{
 		{name: "all vote", servers: []raftServer{s1, s2, s3}},
 		{name: "one whose card has another address", servers: []raftServer{s1, s2, s3}, card: "10.8.0.73"},
@@ -460,10 +494,14 @@ func TestVotersWithout(t *testing.T) {
 		{name: "it has no vote itself", servers: []raftServer{mute(s1), s2, s3}},
 		{name: "it is not there itself", servers: []raftServer{s2, s3}},
 		{name: "twice there", servers: []raftServer{s1, voter("(unknown)", "10.0.0.1"), s2, s3},
-			why: "only 2 of the 4 voters of Raft would be left"},
+			why: "only 2 of the 4 voters of Raft would be left. Not among them: 10.0.0.1:4647 (no server is there any more)", gone: []string{"10.0.0.1:4647"}},
+		{name: "another one is twice there", servers: []raftServer{s1, s2, voter("s3.eu", "10.0.0.33"), voter("(unknown)", "10.0.0.3")}, noCard: true,
+			why: "only 2 of the 4 voters of Raft would be left. Not among them: 10.0.0.3:4647 (no server is there any more)", gone: []string{"10.0.0.3:4647"}},
+		{name: "one that is not healthy and not in the plan", servers: []raftServer{s1, s2, s3, voter("s8.eu", "10.8.0.8")}, down: "10.8.0.8:4647",
+			why: "only 2 of the 4 voters of Raft would be left. Not among them: s8.eu (it is not healthy)", gone: []string{"10.8.0.8:4647"}},
 		{name: "others that leave the plan", servers: []raftServer{s1, mute(s2), mute(s3), voter("s8.eu", "10.8.0.8"), voter("s9.eu", "10.8.0.9")}},
 		{name: "one that is gone", servers: []raftServer{s1, s2, s3, voter("(unknown)", "10.7.0.9")},
-			why: "only 2 of the 4 voters of Raft would be left. Not among them: 10.7.0.9:4647 (no server is there any more)"},
+			why: "only 2 of the 4 voters of Raft would be left. Not among them: 10.7.0.9:4647 (no server is there any more)", gone: []string{"10.7.0.9:4647"}},
 		{name: "one that is gone, of five", servers: []raftServer{s1, s2, s3, voter("s8.eu", "10.8.0.8"), voter("(unknown)", "10.7.0.9")}},
 		{name: "half is not enough", servers: []raftServer{s1, s2, mute(s3), voter("s8.eu", "10.8.0.8"), voter("s1.eu", "10.8.0.99")},
 			why: "only 2 of the 4 voters of Raft would be left. Not among them: s3 (it has no vote)"},
@@ -475,7 +513,11 @@ func TestVotersWithout(t *testing.T) {
 		{name: "nobody knows its name, and all vote", servers: []raftServer{voter("machine-1.eu", "10.7.0.1"), s2, s3}, noName: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			c := appliedCardCluster(t, serversPlan(3))
+			plan := serversPlan(3)
+			if tt.noCard {
+				plan = strings.ReplaceAll(plan, ", cluster_interface: wg0", "")
+			}
+			c := appliedCardCluster(t, plan)
 			r := c.runner()
 			var err error
 			if r.installed, err = state.OpenReadOnly(c.plan, nil).LoadInstalled("eu"); err != nil {
@@ -488,8 +530,16 @@ func TestVotersWithout(t *testing.T) {
 				c.plan.Inventory.Masters[2].FoundAddress = tt.card
 			}
 			masters := r.targets(c.plan.Inventory.Masters, true)
-			if got := r.votersMissing(tt.servers, masters[0], masters, nil); got != tt.why {
-				t.Errorf("got  %q\nwant %q", got, tt.why)
+			for i, s := range tt.servers {
+				tt.servers[i].down = s.Address == tt.down
+			}
+			got, gone := r.votersMissing(tt.servers, masters[0], masters, nil)
+			var addrs []string
+			for _, s := range gone {
+				addrs = append(addrs, s.Address)
+			}
+			if got != tt.why || !slices.Equal(addrs, tt.gone) {
+				t.Errorf("got  %q, gone %q\nwant %q, gone %q", got, addrs, tt.why, tt.gone)
 			}
 		})
 	}
