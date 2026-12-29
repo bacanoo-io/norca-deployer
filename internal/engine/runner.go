@@ -134,6 +134,10 @@ type Runner struct {
 	// time; 0 is 20. An apply talks to all.
 	ReadAtOnce int
 
+	// FullDiff makes a run that only reads show all lines of a file that
+	// differ, and not only the first ones.
+	FullDiff bool
+
 	// reading is set in a run that only reads (openReadOnly).
 	reading *reading
 }
@@ -1317,7 +1321,11 @@ func (r *Runner) resolveSecrets(values ...*string) error {
 // resolveSecret decrypts an inline !enc:v1 secret. A secret that cannot be
 // decrypted is an error instead of being used verbatim as a credential.
 func (r *Runner) resolveSecret(val string) (string, error) {
-	return resolveSecretWith(r.vault, val)
+	res, err := resolveSecretWith(r.vault, val)
+	if r.reading != nil && err == nil && res != val {
+		r.reading.keepSecret(res)
+	}
+	return res, err
 }
 
 // resolveSecretWith decrypts an inline !enc:v1 secret with the vault (nil:

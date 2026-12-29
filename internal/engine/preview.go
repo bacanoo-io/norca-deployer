@@ -36,8 +36,8 @@ type NodePlan struct {
 	Changes []PlanChange
 }
 
-// PlanChange is one change of a node. It has no content of a file: that may be a
-// secret.
+// PlanChange is one change of a node. It has no secret: what of a file cannot be
+// told apart from one is not shown.
 type PlanChange struct {
 	// Kind is a connector.ChangeKind.
 	Kind string
@@ -50,6 +50,15 @@ type PlanChange struct {
 	DependsOn string
 	// EveryTime: it runs at each apply, and is no difference.
 	EveryTime bool
+	// Diff are the lines of an updated file that change. It is nil for a file that
+	// is new or goes, one that is no text, and one that may be a secret as a whole.
+	Diff []DiffLine
+	// DiffCut: more lines change than those of Diff (Runner.FullDiff).
+	DiffCut bool
+	// Secret: the content differs in something that is not shown, as it is a
+	// secret or may be one. Hidden names it, if it has a name.
+	Secret bool
+	Hidden []string
 }
 
 // PreviewNodes says what an apply would do on each node of the plan, and changes
@@ -62,18 +71,30 @@ type PlanChange struct {
 func (r *Runner) PreviewNodes(ctx context.Context) ([]NodePlan, error) {
 	defer r.closeReadOnly()
 	masters, clients, err := r.readNodes(ctx)
-	var res []NodePlan
-	for _, t := range slices.Concat(masters, clients) {
-		res = append(res, r.nodePlan(t))
+	if r.reading == nil {
+		return nil, err
 	}
+	res := r.nodePlans(slices.Concat(masters, clients))
 	if err == nil && r.reading.ctx.Err() != nil {
 		err = fmt.Errorf("interrupted: %w", r.reading.ctx.Err())
 	}
-	return res, err
+	return res, r.redactor().err(err)
+}
+
+// nodePlans are the plans of nodes that were read, without a secret.
+func (r *Runner) nodePlans(ts []*target) []NodePlan {
+	out := r.redactor()
+	var res []NodePlan
+	for _, t := range ts {
+		n := r.nodePlan(t, out)
+		n.Error, n.Reason = out.text(n.Error), out.text(n.Reason)
+		res = append(res, n)
+	}
+	return res
 }
 
 // nodePlan is the plan of a node that was read.
-func (r *Runner) nodePlan(t *target) NodePlan {
+func (r *Runner) nodePlan(t *target, out *redactor) NodePlan {
 	res := NodePlan{Key: config.NodeKey(t.node), Host: t.node.Host, Role: roleOf(t.isMaster)}
 	end := r.reading.ctx.Err()
 	switch {
@@ -90,7 +111,7 @@ func (r *Runner) nodePlan(t *target) NodePlan {
 	}
 	if p := t.preview(); p != nil && !t.lost {
 		for _, c := range p.Changes() {
-			res.Changes = append(res.Changes, planChange(c))
+			res.Changes = append(res.Changes, r.planChange(t, c, out))
 		}
 	}
 	return res
@@ -109,12 +130,30 @@ func (r *Runner) restartReason(t *target) string {
 	return ""
 }
 
-// planChange leaves the content of a change behind.
-func planChange(c connector.NodeChange) PlanChange {
-	res := PlanChange{Kind: string(c.Kind), What: c.What, Detail: c.Detail, DependsOn: c.DependsOn, EveryTime: c.EveryTime}
+// planChange is what a user sees of a change, with the difference of a file as far
+// as it is no secret.
+func (r *Runner) planChange(t *target, c connector.NodeChange, out *redactor) PlanChange {
+	res := PlanChange{Kind: string(c.Kind), What: out.title(c.What), Detail: out.title(c.Detail), DependsOn: out.title(c.DependsOn), EveryTime: c.EveryTime}
 	if c.Kind == connector.ChangeMode {
 		res.Detail = fmt.Sprintf("mode %04o becomes %04o", connector.ChmodBits(c.BeforeMode), connector.ChmodBits(c.AfterMode))
 	}
+	// A change with a detail has a mark as its content.
+	if c.Kind != connector.ChangeUpdate || c.Detail != "" || c.Before == nil || c.After == nil || !isText(c.Before) || !isText(c.After) {
+		return res
+	}
+	before, after, hidden, ok := t.shownTexts(c)
+	if !ok {
+		res.Secret = true
+		return res
+	}
+	limit := maxDiffLines
+	if r.FullDiff {
+		limit = 0
+	}
+	res.Diff, res.DiffCut = lineDiff(out.lines(before), out.lines(after), 0, limit)
+	res.Hidden = hidden
+	res.Secret = len(hidden) > 0 || slices.ContainsFunc(res.Diff, func(l DiffLine) bool { return strings.Contains(l.Text, notShown) }) ||
+		len(res.Diff) == 0
 	return res
 }
 

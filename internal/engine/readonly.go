@@ -81,7 +81,9 @@ type reading struct {
 
 	mu    sync.Mutex
 	notes Notes
-	conns []connector.Connector
+	// secrets are what the run decrypted or read (keepSecret).
+	secrets []string
+	conns   []connector.Connector
 }
 
 // openReadOnly makes the run one that only reads, until closeReadOnly. A runner
@@ -180,15 +182,27 @@ func (r *Runner) closeReadOnly() {
 	_ = os.RemoveAll(rd.dir)
 }
 
-// Notes returns what a run that only reads found out beside the changes.
+// Notes returns what a run that only reads found out beside the changes. It has no
+// secret.
 func (r *Runner) Notes() Notes {
 	if r.reading == nil {
 		return Notes{}
 	}
+	out := r.redactor()
 	r.reading.mu.Lock()
 	defer r.reading.mu.Unlock()
 	n := r.reading.notes
-	return Notes{slices.Clone(n.Refusals), slices.Clone(n.Pending), slices.Clone(n.NewHostKeys), slices.Clone(n.Warnings)}
+	res := Notes{slices.Clone(n.Refusals), slices.Clone(n.Pending), slices.Clone(n.NewHostKeys), slices.Clone(n.Warnings)}
+	for i := range res.Refusals {
+		res.Refusals[i].Reason = out.text(res.Refusals[i].Reason)
+	}
+	for i := range res.Pending {
+		res.Pending[i].What = out.text(res.Pending[i].What)
+	}
+	for i := range res.Warnings {
+		res.Warnings[i] = out.text(res.Warnings[i])
+	}
+	return res
 }
 
 // refuse notes an error that stops an apply before its first change.

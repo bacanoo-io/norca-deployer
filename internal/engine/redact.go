@@ -1,0 +1,329 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package engine
+
+import (
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"net/url"
+	"reflect"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/crypto"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// redactor takes the known secrets out of what a run that only reads tells. It is
+// the second line: of the files of a node only that is shown which cannot be a
+// secret (secretfiles.go). What is left are the texts of errors, warnings and
+// steps, with a secret in any place.
+type redactor struct {
+	long *strings.Replacer
+	// words are the short ones. They count only where they stand alone, because
+	// they can be a part of any other word.
+	words []string
+}
+
+const (
+	// minSecretPart is the length from which a secret counts everywhere in a
+	// text, in each of its encodings.
+	minSecretPart = 8
+	// minSecretWord is the length from which it counts as a word. A shorter one
+	// is in every second line, and each gap would tell what it is.
+	minSecretWord = 4
+)
+
+func newRedactor(secrets []string) *redactor {
+	res := &redactor{}
+	var long []string
+	add := func(s string) {
+		if n := utf8.RuneCountInString(s); n >= minSecretPart {
+			long = append(long, s)
+		} else if n >= minSecretWord {
+			res.words = append(res.words, s)
+		}
+	}
+	for _, s := range secrets {
+		s = strings.TrimSpace(s)
+		add(s)
+		for _, e := range encodings(s) {
+			if len(e) >= minSecretPart {
+				add(e)
+			}
+		}
+		// A key or a file with credentials comes line by line too.
+		if strings.Contains(s, "\n") {
+			for line := range strings.Lines(s) {
+				if line = strings.TrimSpace(line); len(line) >= minSecretPart && !strings.HasPrefix(line, "-----") {
+					add(line)
+				}
+			}
+		}
+	}
+	// The longest first, so that one inside another leaves nothing of it.
+	slices.SortFunc(long, func(a, b string) int { return len(b) - len(a) })
+	pairs := make([]string, 0, 2*len(long))
+	for _, s := range slices.Compact(long) {
+		pairs = append(pairs, s, notShown)
+	}
+	res.long = strings.NewReplacer(pairs...)
+	slices.SortFunc(res.words, func(a, b string) int { return len(b) - len(a) })
+	return res
+}
+
+// encodings are the forms in which a node, a shell, an API or a file has a value.
+func encodings(s string) []string {
+	if s == "" {
+		return nil
+	}
+	quoted := strconv.Quote(s)
+	noHTML, _ := json.Marshal(s) // a string can always be encoded
+	res := []string{
+		quoted[1 : len(quoted)-1], string(noHTML[1 : len(noHTML)-1]),
+		strings.ReplaceAll(s, "${", "$${"),
+		strings.TrimSuffix(strings.TrimPrefix(connector.ShellQuote(s), "'"), "'"),
+		strings.TrimSuffix(strings.TrimPrefix(connector.PSQuote(s), "'"), "'"),
+		url.QueryEscape(s), url.PathEscape(s),
+		hex.EncodeToString([]byte(s)), strings.ToUpper(hex.EncodeToString([]byte(s))),
+	}
+	// Base64 of the value alone, and of a longer text that has it in it
+	// ("user:password"): three bytes are four characters, so there are three ways.
+	// The characters at both ends have bits of the neighbours.
+	for skip := range 3 {
+		text := append(make([]byte, skip), s...)
+		for _, enc := range []*base64.Encoding{base64.RawStdEncoding, base64.RawURLEncoding} {
+			full := enc.EncodeToString(text)
+			res = append(res, full[(skip*8+5)/6:len(text)*8/6])
+		}
+	}
+	return res
+}
+
+func isWordRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' }
+
+// replaceWord replaces word where neither side goes on with it.
+func replaceWord(text, word string) string {
+	var b strings.Builder
+	for from := 0; ; {
+		i := strings.Index(text[from:], word)
+		if i < 0 {
+			if from == 0 {
+				return text
+			}
+			b.WriteString(text[from:])
+			return b.String()
+		}
+		i += from
+		end := i + len(word)
+		before, _ := utf8.DecodeLastRuneInString(text[:i])
+		after, _ := utf8.DecodeRuneInString(text[end:])
+		first, _ := utf8.DecodeRuneInString(word)
+		last, _ := utf8.DecodeLastRuneInString(word)
+		if i > 0 && isWordRune(before) && isWordRune(first) || end < len(text) && isWordRune(after) && isWordRune(last) {
+			_, size := utf8.DecodeRuneInString(text[i:])
+			b.WriteString(text[from : i+size])
+			from = i + size
+			continue
+		}
+		b.WriteString(text[from:i] + notShown)
+		from = end
+	}
+}
+
+// secretForms are secrets that nobody has to know to find them. $1 and $2 stay.
+var secretForms = []*regexp.Regexp{
+	// The login and the query of a URL.
+	regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^\s/"'<>@]*(@)`),
+	regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^\s/"'<>@:]*:[^\s"'<>@]*(@)`),
+	regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>?]*\?)[^\s"'<>]+()`),
+	regexp.MustCompile(`()AGE-SECRET-KEY-[0-9A-Za-z]+()`),
+}
+
+// secretTexts are those that only a message can have.
+var secretTexts = []*regexp.Regexp{
+	regexp.MustCompile(`(-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----)[\s\S]*?(-----END [A-Z0-9 ]*-----|$)`),
+	regexp.MustCompile(`(?i)(\bauthorization["']?\s*[:=]\s*)[^\r\n]+()`),
+	regexp.MustCompile(`(?i)((?:password|passwd|passphrase|secret|token|api_?key|access_?key|private_?key|credentials?|encrypt)[\w.-]*` +
+		`(?:["']?\s*=\s*|["']\s*:\s*))(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s"',;)]+)()`),
+}
+
+// line is a line of a file.
+func (r *redactor) line(s string) string {
+	s = r.long.Replace(s)
+	for _, w := range r.words {
+		s = replaceWord(s, w)
+	}
+	for _, re := range secretForms {
+		s = re.ReplaceAllString(s, "${1}"+notShown+"${2}")
+	}
+	return s
+}
+
+// lines is the text of a file.
+func (r *redactor) lines(s string) string {
+	var b strings.Builder
+	for line := range strings.Lines(s) {
+		b.WriteString(r.line(line))
+	}
+	return b.String()
+}
+
+// text is a message: an error, a warning, what a step does. It is safe for a
+// terminal.
+func (r *redactor) text(s string) string {
+	s = r.line(strings.ReplaceAll(s, "\r\n", "\n"))
+	for _, re := range secretTexts {
+		s = re.ReplaceAllString(s, "${1}"+notShown+"${2}")
+	}
+	return printable(s, "\n\t")
+}
+
+// title is a message of one line.
+func (r *redactor) title(s string) string { return printable(r.text(s), "") }
+
+// err is an error with the text without secrets. It still unwraps to the causes.
+func (r *redactor) err(err error) error {
+	if err == nil {
+		return nil
+	}
+	if msg := r.text(err.Error()); msg != err.Error() {
+		return &redactedError{msg: msg, err: err}
+	}
+	return err
+}
+
+// keepSecret notes a value that this run read or decrypted and that no output may
+// have.
+func (rd *reading) keepSecret(values ...string) {
+	rd.mu.Lock()
+	defer rd.mu.Unlock()
+	for _, v := range values {
+		if v != "" && !slices.Contains(rd.secrets, v) {
+			rd.secrets = append(rd.secrets, v)
+		}
+	}
+}
+
+// redactor knows every secret that the run has read until now.
+func (r *Runner) redactor() *redactor {
+	secrets := planSecrets(r.plan)
+	if r.installed != nil {
+		secrets = append(secrets, planSecrets(r.installed.Nodes)...)
+	}
+	secrets = append(secrets, planSecrets(r.decom)...)
+	if r.gossipKey != firstApply {
+		secrets = append(secrets, r.gossipKey)
+	}
+	secrets = append(secrets, r.consulToken, string(r.backupSigning.key))
+	for _, f := range r.admissionFiles {
+		if onlyOwner(f.mode) {
+			secrets = append(secrets, string(f.content))
+		}
+	}
+	for _, auth := range r.dockerAuth {
+		secrets = append(secrets, dockerSecrets(auth)...)
+	}
+	if rd := r.reading; rd != nil {
+		rd.mu.Lock()
+		secrets = append(secrets, rd.secrets...)
+		rd.mu.Unlock()
+	}
+	return newRedactor(secrets)
+}
+
+// dockerSecrets are the credentials in a config.json of Docker.
+func dockerSecrets(file []byte) []string {
+	var content struct {
+		Auths map[string]map[string]any `json:"auths"`
+	}
+	if json.Unmarshal(file, &content) != nil {
+		return []string{string(file)}
+	}
+	var res []string
+	for _, auth := range content.Auths {
+		for name, v := range auth {
+			text, ok := v.(string)
+			if !ok || name == "username" || name == "email" {
+				continue
+			}
+			res = append(res, text)
+			if login, err := base64.StdEncoding.DecodeString(text); name == "auth" && err == nil {
+				_, password, _ := strings.Cut(string(login), ":")
+				res = append(res, password)
+			}
+		}
+	}
+	return res
+}
+
+// secretFieldRe finds the fields of the plan that hold a secret itself, by their
+// key.
+var secretFieldRe = regexp.MustCompile(`(password|passphrase|private_key|secret_key|encryption_key|auth_secret|token)$`)
+
+// planSecrets are the secrets that the plan has in plain text. An encrypted one is
+// known when it is decrypted (keepSecret).
+func planSecrets(v any) []string {
+	var res []string
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		switch {
+		case s == "", s == config.GossipAutoGenerate, strings.HasPrefix(s, crypto.EncryptedPrefix),
+			strings.HasPrefix(s, config.GeneratePrefix), strings.HasPrefix(s, config.NKeySeedPrefix), strings.HasPrefix(s, config.NKeyPublicPrefix):
+		default:
+			res = append(res, s)
+		}
+	}
+	var walk func(v reflect.Value, key string)
+	walk = func(v reflect.Value, key string) {
+		switch v.Kind() {
+		case reflect.String:
+			if secretFieldRe.MatchString(key) {
+				add(v.String())
+			}
+			if strings.Contains(v.String(), "://") {
+				if u, err := url.Parse(v.String()); err == nil && u.User != nil {
+					password, _ := u.User.Password()
+					add(password)
+				}
+			}
+		case reflect.Pointer, reflect.Interface:
+			if !v.IsNil() {
+				walk(v.Elem(), key)
+			}
+		case reflect.Slice, reflect.Array:
+			for i := range v.Len() {
+				walk(v.Index(i), key)
+			}
+		case reflect.Map:
+			for it := v.MapRange(); it.Next(); {
+				// The environment of a script and the items of a secret have names
+				// that the user gives.
+				if (key == "env" || key == "items") && secretNameRe.MatchString(it.Key().String()) {
+					add(it.Value().String())
+				}
+				walk(it.Value(), "")
+			}
+		case reflect.Struct:
+			for i := range v.NumField() {
+				if f := v.Type().Field(i); f.IsExported() {
+					walk(v.Field(i), yamlKey(f))
+				}
+			}
+		}
+	}
+	walk(reflect.ValueOf(v), "")
+	return res
+}
+
+func yamlKey(f reflect.StructField) string {
+	key, _, _ := strings.Cut(f.Tag.Get("yaml"), ",")
+	return key
+}
