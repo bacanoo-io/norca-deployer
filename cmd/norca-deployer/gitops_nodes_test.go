@@ -643,11 +643,16 @@ func TestCheckedNode(t *testing.T) {
 		{"as the plan has it", engine.NodePlan{}, "", false},
 		{"only what each apply does", engine.NodePlan{Changes: []engine.PlanChange{{Kind: "run", What: "x", EveryTime: true}}}, "", false},
 		{"a change", engine.NodePlan{Changes: []engine.PlanChange{{Kind: "update", What: "x"}}}, "", true},
-		{"only a restart", engine.NodePlan{Restart: true, Reason: "an earlier apply left a restart open"}, "", true},
+		{"only an open restart", engine.NodePlan{Restart: true, Reason: "an earlier apply left a restart open"}, "", true},
+		{"the agent does not run", engine.NodePlan{Restart: true, Starts: true, Reason: "the agent does not run"}, "", true},
+		{"an open restart and a change that needs none", engine.NodePlan{Restart: true, Reason: "an earlier apply left a restart open", Changes: []engine.PlanChange{{Kind: "update", What: "x"}}}, "", true},
 		{"not reached", engine.NodePlan{Error: "not reached: x", NotReached: true}, "x", false},
 		{"compared in part", engine.NodePlan{Error: "not compared: x", Changes: []engine.PlanChange{{Kind: "update", What: "x"}}}, "x", false},
 		{"something is not known", engine.NodePlan{Changes: []engine.PlanChange{{Kind: "unknown", What: "x"}, {Kind: "unknown", What: "y"}}}, "x, y", false},
 	} {
+		if open := tt.name == "only an open restart"; checkedNode(&tt.node).RestartOpen != open {
+			t.Errorf("%s: an open restart %t", tt.name, !open)
+		}
 		tt.node.Key, tt.node.CertEnd = "a", end
 		got := checkedNode(&tt.node)
 		if got.Name != "a" || !got.CertEnd.Equal(end) || got.Unknown != tt.unknown || got.NotReached != tt.node.NotReached || (got.Digest != "") != tt.differs || (len(got.Changes) > 0) != tt.differs {

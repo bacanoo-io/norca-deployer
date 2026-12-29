@@ -415,12 +415,13 @@ func TestNodeCheck_RestartOpen(t *testing.T) {
 		"2 nodes compared with the plan, for the first time since the start: none known to differ, 1 with an open restart. " +
 			"An open restart, as while an apply runs, counts when the next check finds it too: b",
 		"2 nodes compared with the plan: 1 differs. Differs: b (the agent restarts: an earlier apply left a restart open)",
+		"2 nodes compared with the plan: 1 differs. Differs: b (the agent restarts: an earlier apply left a restart open)",
 	} {
 		d.nodes.pass(t.Context())
 		if got := d.logger.All()[i].Details; got != want {
 			t.Errorf("entry %s\nwant  %s", got, want)
 		}
-		if got := nodeLines(d)[2]; got != fmt.Sprintf("norca_deployer_nodes_drifted %d", i) {
+		if got := nodeLines(d)[2]; got != fmt.Sprintf("norca_deployer_nodes_drifted %d", min(i, 1)) {
 			t.Errorf("check %d: %s", i+1, got)
 		}
 	}
