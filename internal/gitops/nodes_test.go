@@ -74,7 +74,10 @@ func nodeLines(d *Daemon) []string {
 
 func same(name string) CheckedNode { return CheckedNode{Name: name} }
 func gone(name string) CheckedNode {
-	return CheckedNode{Name: name, Unknown: "not reached: connection refused"}
+	return CheckedNode{Name: name, Unknown: "connection refused", NotReached: true}
+}
+func unread(name string) CheckedNode {
+	return CheckedNode{Name: name, Unknown: "the probe of the node failed"}
 }
 func differs(name, digest string) CheckedNode {
 	return CheckedNode{Name: name, Changes: []string{"update /etc/norca.d/norca.hcl"}, Digest: digest}
@@ -130,10 +133,14 @@ func TestNodeCheck_Transitions(t *testing.T) {
 			{[]CheckedNode{same("a"), same("b")}, back, nil}}},
 		{"another node changes while one that differs is away", []step{
 			{[]CheckedNode{differs("a", "1"), same("b")}, "1 of 2 nodes differs from the plan", []string{"a"}},
-			{[]CheckedNode{gone("a"), differs("b", "1")}, "2 of 2 nodes differ from the plan, 1 of 2 was not reached or not compared", []string{"a", "b"}}}},
+			{[]CheckedNode{gone("a"), differs("b", "1")}, "2 of 2 nodes differ from the plan, 1 of 2 was not reached", []string{"a", "b"}}}},
 		{"well again, but nobody knows it of all", []step{
 			{[]CheckedNode{differs("a", "1"), same("b")}, "1 of 2 nodes differs from the plan", []string{"a"}},
-			{[]CheckedNode{same("a"), gone("b")}, back + ", 1 of 2 was not reached or not compared", nil}}},
+			{[]CheckedNode{same("a"), gone("b")}, back + ", 1 of 2 was not reached", nil}}},
+		{"not reached and not compared", []step{
+			{[]CheckedNode{differs("a", "1"), gone("b"), unread("c"), unread("d")},
+				"1 of 4 nodes differs from the plan, 1 of 4 was not reached, 2 of 4 were not compared", []string{"a"}},
+			{[]CheckedNode{unread("a"), unread("b"), gone("c"), same("d")}, "", nil}}},
 		{"never reached", []step{
 			{[]CheckedNode{gone("a"), gone("b")}, "", nil},
 			{[]CheckedNode{gone("a"), gone("b")}, "", nil}}},
@@ -298,7 +305,7 @@ func TestNodeCheck_Failure(t *testing.T) {
 		sent.take("all")
 		run(true)
 		want := []string{`norca_deployer_node_checks_total{result="error"} 2`, `norca_deployer_node_checks_total{result="ok"} 1`,
-			"norca_deployer_nodes_drifted 1", "norca_deployer_nodes_unreachable 0"}
+			"norca_deployer_nodes_drifted 1", "norca_deployer_nodes_not_compared 0", "norca_deployer_nodes_unreachable 0"}
 		if got := nodeLines(d); !slices.Equal(got, want) {
 			t.Errorf("%q, want %q", got, want)
 		}
@@ -307,6 +314,20 @@ func TestNodeCheck_Failure(t *testing.T) {
 			t.Errorf("an event after a failure between two equal checks: %s", got)
 		}
 	})
+}
+
+// A node that was not reached and one that was reached and not compared to the end have a
+// gauge each: one node without its address can leave a whole datacenter not compared, and
+// that is no outage.
+func TestNodeCheck_Gauges(t *testing.T) {
+	d, _ := nodeDaemon(func(context.Context) (NodeCheckResult, error) {
+		return NodeCheckResult{Nodes: []CheckedNode{same("a"), gone("b"), unread("c"), unread("d"), differs("e", "1")}}, nil
+	})
+	d.nodes.pass(t.Context())
+	want := []string{"norca_deployer_nodes_drifted 1", "norca_deployer_nodes_not_compared 2", "norca_deployer_nodes_unreachable 1"}
+	if got := nodeLines(d)[2:]; !slices.Equal(got, want) {
+		t.Errorf("%q, want %q", got, want)
+	}
 }
 
 // The certificates: one series for each installed node and each file here, never one that
@@ -390,6 +411,9 @@ func TestNodeCheck_ManyNodes(t *testing.T) {
 			u := gone(fmt.Sprintf("away-%05d", i))
 			u.Unknown += strings.Repeat("y", 10_000)
 			res.Nodes = append(res.Nodes, u)
+			u = unread(fmt.Sprintf("part-%05d", i))
+			u.Unknown += strings.Repeat("y", 10_000)
+			res.Nodes = append(res.Nodes, u)
 			res.Notes = append(res.Notes, "note "+strings.Repeat("z", 10_000))
 		}
 		d, sent := nodeDaemon(func(context.Context) (NodeCheckResult, error) { return res, nil },
@@ -402,7 +426,7 @@ func TestNodeCheck_ManyNodes(t *testing.T) {
 			t.Fatal(err)
 		}
 		n := note.Nodes
-		if n.Checked != 20_000 || n.DriftedCount != 10_000 || len(n.Drifted) != 20 || n.UnreachableCount != 10_000 || len(n.Unreachable) != 20 ||
+		if n.Checked != 30_000 || n.DriftedCount != 10_000 || len(n.Drifted) != 20 || n.UnreachableCount != 10_000 || len(n.Unreachable) != 20 || n.NotComparedCount != 10_000 || len(n.NotCompared) != 20 ||
 			len(n.Drifted[0].Changes) != 5 || n.Drifted[0].MoreChanges != 96 || len(body) > 40_000 {
 			t.Errorf("%d bytes: %.3000s", len(body), body)
 		}
@@ -410,7 +434,7 @@ func TestNodeCheck_ManyNodes(t *testing.T) {
 			t.Errorf("%d bytes: ...%s", len(text), text[max(0, len(text)-200):])
 		}
 		e := d.logger.All()[0]
-		if strings.Count(e.Details, "drift-") != 20 || strings.Count(e.Details, "away-") != 20 || strings.Count(e.Details, ", and 9980 more") != 2 || len(e.Details) > 60_000 {
+		if strings.Count(e.Details, "drift-") != 20 || strings.Count(e.Details, "away-") != 20 || strings.Count(e.Details, "part-") != 20 || strings.Count(e.Details, ", and 9980 more") != 3 || len(e.Details) > 60_000 {
 			t.Errorf("%d bytes: %.3000s", len(e.Details), e.Details)
 		}
 	})
@@ -425,12 +449,12 @@ func TestNodeCheck_Entry(t *testing.T) {
 	}{
 		{"all is well", NodeCheckResult{Nodes: []CheckedNode{same("a"), same("b")}}, "2 nodes compared with the plan: none differs"},
 		{"one node", NodeCheckResult{Nodes: []CheckedNode{same("a")}}, "1 node compared with the plan: none differs"},
-		{"some differ", NodeCheckResult{Nodes: []CheckedNode{same("a"), {Name: "b", Changes: []string{"update /x", "the agent restarts: the configuration changes"}, Digest: "1"}, gone("c")},
+		{"some differ", NodeCheckResult{Nodes: []CheckedNode{same("a"), {Name: "b", Changes: []string{"update /x", "the agent restarts: the configuration changes"}, Digest: "1"}, gone("c"), unread("d")},
 			Notes: []string{"new host key of 10.0.0.9: SHA256:abc"}},
-			"3 nodes compared with the plan: 1 differs, 1 not reached or not compared. Differs: b (update /x; the agent restarts: the configuration changes). " +
-				"Not reached or not compared: c (not reached: connection refused). Note: new host key of 10.0.0.9: SHA256:abc"},
+			"4 nodes compared with the plan: 1 differs, 1 not reached, 1 not compared. Differs: b (update /x; the agent restarts: the configuration changes). " +
+				"Not reached: c (connection refused). Not compared: d (the probe of the node failed). Note: new host key of 10.0.0.9: SHA256:abc"},
 		{"none is reached", NodeCheckResult{Nodes: []CheckedNode{gone("a")}},
-			"1 node compared with the plan: none known to differ, 1 not reached or not compared. Not reached or not compared: a (not reached: connection refused)"},
+			"1 node compared with the plan: none known to differ, 1 not reached. Not reached: a (connection refused)"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			d, _ := nodeDaemon(func(context.Context) (NodeCheckResult, error) { return tt.res, nil })

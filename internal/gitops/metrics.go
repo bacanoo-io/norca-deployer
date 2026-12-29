@@ -43,9 +43,9 @@ type Metrics struct {
 	// The nodes (DaemonConfig.NodeCheck). nodeChecks are the checks by their
 	// result, nil without the check. The rest is of the last one that did not
 	// fail, and certificates is nil before it.
-	nodeChecks                     map[string]float64
-	nodesDrifted, nodesUnreachable float64
-	certificates                   map[string]float64 // unix seconds
+	nodeChecks   map[string]float64
+	nodes        nodeCounts
+	certificates map[string]float64 // unix seconds
 }
 
 // labels are the two label values of a counter.
@@ -149,14 +149,13 @@ func (m *Metrics) watchNodes() {
 	m.nodeChecks = map[string]float64{"ok": 0, "error": 0}
 }
 
-// nodesChecked records a check of the nodes: how many differ from the plan and how
-// many were not compared, and the ends of all certificates in place of the ones of the
-// check before.
-func (m *Metrics) nodesChecked(drifted, unreachable int, certificates map[string]float64) {
+// nodesChecked records a check of the nodes: its numbers, and the ends of all
+// certificates in place of the ones of the check before.
+func (m *Metrics) nodesChecked(count nodeCounts, certificates map[string]float64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.nodeChecks["ok"]++
-	m.nodesDrifted, m.nodesUnreachable, m.certificates = float64(drifted), float64(unreachable), certificates
+	m.nodes, m.certificates = count, certificates
 }
 
 func (m *Metrics) nodeCheckFailed() {
@@ -230,10 +229,13 @@ func (m *Metrics) writeNodes(w io.Writer) {
 	if m.certificates == nil {
 		return
 	}
-	family("nodes_drifted", "gauge", "Installed nodes that differed from the plan at the last check.")
-	fmt.Fprintf(w, "norca_deployer_nodes_drifted %s\n", number(m.nodesDrifted))
-	family("nodes_unreachable", "gauge", "Installed nodes that the last check did not reach or could not compare to the end.")
-	fmt.Fprintf(w, "norca_deployer_nodes_unreachable %s\n", number(m.nodesUnreachable))
+	nodes := func(name string, n int, help string) {
+		family(name, "gauge", help)
+		fmt.Fprintf(w, "norca_deployer_%s %d\n", name, n)
+	}
+	nodes("nodes_drifted", m.nodes.differ, "Installed nodes that differed from the plan at the last check.")
+	nodes("nodes_not_compared", m.nodes.uncompared, "Installed nodes that the last check reached and could not compare to the end. The firewall rules of a node can need an address that only another node knows.")
+	nodes("nodes_unreachable", m.nodes.unreached, "Installed nodes that the last check did not reach.")
 	family("certificate_expiry_timestamp_seconds", "gauge", "When a certificate ends, in Unix seconds: of the CAs and clients on the machine of the daemon, and of each installed node.")
 	for _, c := range sortedKeys(m.certificates) {
 		fmt.Fprintf(w, "norca_deployer_certificate_expiry_timestamp_seconds{certificate=%s} %s\n", quote(c), number(m.certificates[c]))

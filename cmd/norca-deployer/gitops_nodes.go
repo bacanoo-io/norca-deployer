@@ -90,10 +90,12 @@ func checkedNode(n *engine.NodePlan) gitops.CheckedNode {
 	case nodeUnchanged:
 	case nodeToChange:
 		res.Changes, res.Digest = nodeDifferences(n)
-	case nodeNotReached, nodeNotCompared:
-		res.Unknown = n.Error
+	case nodeNotReached:
+		res.NotReached, res.Unknown = true, strings.TrimPrefix(n.Error, "not reached: ")
+	case nodeNotCompared:
+		res.Unknown = strings.TrimPrefix(n.Error, "not compared: ")
 		if n.Error == "" {
-			res.Unknown = "not compared: " + strings.Join(uncompared(n), ", ")
+			res.Unknown = strings.Join(uncompared(n), ", ")
 		}
 	}
 	return res

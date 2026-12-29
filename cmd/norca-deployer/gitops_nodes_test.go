@@ -224,8 +224,8 @@ func TestGitOpsDaemon_NodeDrift(t *testing.T) {
 	if err := json.Unmarshal([]byte(event), &note); err != nil {
 		t.Fatal(err)
 	}
-	if note.Event != "node-drifted" || note.Binding != "" || note.Summary != "2 of 5 nodes differ from the plan, 2 of 5 were not reached or not compared" ||
-		note.Nodes == nil || note.Nodes.DriftedCount != 2 || !slices.Equal(note.Nodes.Unreachable, []string{"c3", "c4"}) ||
+	if note.Event != "node-drifted" || note.Binding != "" || note.Summary != "2 of 5 nodes differ from the plan, 1 of 5 was not reached, 1 of 5 was not compared" ||
+		note.Nodes == nil || note.Nodes.DriftedCount != 2 || !slices.Equal(note.Nodes.Unreachable, []string{"c3"}) || !slices.Equal(note.Nodes.NotCompared, []string{"c4"}) ||
 		note.Nodes.Drifted[0].Node != "c1" || note.Nodes.Drifted[0].Changes[0] != "update "+nodeHCL ||
 		note.Nodes.Drifted[1].Node != "c2" || note.Nodes.Drifted[1].Changes[0] != "update /etc/sysctl.d/99-norca-production.conf" {
 		t.Errorf("event %s", event)
@@ -237,15 +237,15 @@ func TestGitOpsDaemon_NodeDrift(t *testing.T) {
 	if len(entries) != 1 || entries[0].Phase != gitops.PhaseNodes || entries[0].DurationMs <= 0 {
 		t.Fatalf("%+v", entries)
 	}
-	for _, want := range []string{"5 nodes compared with the plan: 2 differ, 2 not reached or not compared. Differ: c1 (update " + nodeHCL,
-		"the agent restarts: the configuration changes", "c3 (not reached: ", "c4 (not compared: the probe of the node failed: ", "PASSWORD: [REDACTED]",
+	for _, want := range []string{"5 nodes compared with the plan: 2 differ, 1 not reached, 1 not compared. Differ: c1 (update " + nodeHCL,
+		"the agent restarts: the configuration changes", "Not reached: c3 (connection error: ", "Not compared: c4 (the probe of the node failed: ", "PASSWORD: [REDACTED]",
 		"Note: the host key of ", " is new and was not recorded: SHA256:"} {
 		if !strings.Contains(entries[0].Details, want) {
 			t.Errorf("no %q in %s", want, entries[0].Details)
 		}
 	}
 
-	for _, want := range []string{"\nnorca_deployer_nodes_drifted 2\n", "\nnorca_deployer_nodes_unreachable 2\n", "\nnorca_deployer_node_checks_total{result=\"ok\"} 1\n"} {
+	for _, want := range []string{"\nnorca_deployer_nodes_drifted 2\n", "\nnorca_deployer_nodes_unreachable 1\n", "\nnorca_deployer_nodes_not_compared 1\n", "\nnorca_deployer_node_checks_total{result=\"ok\"} 1\n"} {
 		if !strings.Contains(metrics, want) {
 			t.Errorf("no %q in\n%s", want, metrics)
 		}
@@ -434,7 +434,7 @@ func TestNodeCheck_ManyChecks(t *testing.T) {
 	for i, e := range logger.All() {
 		want := "3 nodes compared with the plan: none differs"
 		if i%2 == 1 {
-			want = "3 nodes compared with the plan: none known to differ, 1 not reached or not compared. "
+			want = "3 nodes compared with the plan: none known to differ, 1 not compared. "
 		}
 		if e.Phase != gitops.PhaseNodes || !strings.HasPrefix(e.Details, want) {
 			t.Errorf("check %d: %+v, want %s", i+1, e, want)
@@ -573,13 +573,13 @@ func TestCheckedNode(t *testing.T) {
 		{"only what each apply does", engine.NodePlan{Changes: []engine.PlanChange{{Kind: "run", What: "x", EveryTime: true}}}, "", false},
 		{"a change", engine.NodePlan{Changes: []engine.PlanChange{{Kind: "update", What: "x"}}}, "", true},
 		{"only a restart", engine.NodePlan{Restart: true, Reason: "an earlier apply left a restart open"}, "", true},
-		{"not reached", engine.NodePlan{Error: "not reached: x", NotReached: true}, "not reached: x", false},
-		{"compared in part", engine.NodePlan{Error: "not compared: x", Changes: []engine.PlanChange{{Kind: "update", What: "x"}}}, "not compared: x", false},
-		{"something is not known", engine.NodePlan{Changes: []engine.PlanChange{{Kind: "unknown", What: "x"}, {Kind: "unknown", What: "y"}}}, "not compared: x, y", false},
+		{"not reached", engine.NodePlan{Error: "not reached: x", NotReached: true}, "x", false},
+		{"compared in part", engine.NodePlan{Error: "not compared: x", Changes: []engine.PlanChange{{Kind: "update", What: "x"}}}, "x", false},
+		{"something is not known", engine.NodePlan{Changes: []engine.PlanChange{{Kind: "unknown", What: "x"}, {Kind: "unknown", What: "y"}}}, "x, y", false},
 	} {
 		tt.node.Key, tt.node.CertEnd = "a", end
 		got := checkedNode(&tt.node)
-		if got.Name != "a" || !got.CertEnd.Equal(end) || got.Unknown != tt.unknown || (got.Digest != "") != tt.differs || (len(got.Changes) > 0) != tt.differs {
+		if got.Name != "a" || !got.CertEnd.Equal(end) || got.Unknown != tt.unknown || got.NotReached != tt.node.NotReached || (got.Digest != "") != tt.differs || (len(got.Changes) > 0) != tt.differs {
 			t.Errorf("%s: %+v", tt.name, got)
 		}
 	}

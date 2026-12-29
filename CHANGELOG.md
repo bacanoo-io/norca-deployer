@@ -36,7 +36,7 @@ GitHub release.
   and at least `10m`. The daemon reports only, and changes nothing on a node. Each check is an entry with the phase
   `NODES` in the log. The new event `node-drifted` is sent when other nodes than before differ, when a node differs in
   another way, and once when none does any more. It belongs to no binding, so a notification with `bindings` does not
-  get it. The metrics are `norca_deployer_nodes_drifted`, `norca_deployer_nodes_unreachable`,
+  get it. The metrics are `norca_deployer_nodes_drifted`, `norca_deployer_nodes_unreachable`, `norca_deployer_nodes_not_compared`,
   `norca_deployer_certificate_expiry_timestamp_seconds` and `norca_deployer_node_checks_total`. The daemon then needs the
   SSH keys of the nodes, the master key and the state of `apply` (`.norca-deployer` and `certs` beside the plan), and
   does not start without a key that it needs. It does not need the key of the CA.

@@ -43,9 +43,10 @@ type NodeCheckResult struct {
 // CheckedNode is a node that was compared with the plan.
 type CheckedNode struct {
 	Name string
-	// Unknown says why it was not reached, or not compared to the end. Then Changes and
-	// Digest say nothing.
-	Unknown string
+	// Unknown says why it was not reached (NotReached), or not compared to the end. Then
+	// Changes and Digest say nothing.
+	Unknown    string
+	NotReached bool
 	// Changes are the differences in words, and Digest stands for them with all that
 	// belongs to them. Both are empty when there is none.
 	Changes []string
@@ -60,13 +61,17 @@ type NodesNote struct {
 	// Checked is how many installed nodes the plan has.
 	Checked int `json:"checked"`
 	// Drifted are the first of the DriftedCount nodes that differ from the plan. One
-	// that is in Unreachable too differed when it was compared the last time.
+	// that is in Unreachable or NotCompared too differed when it was compared the last
+	// time.
 	DriftedCount int           `json:"drifted_count"`
 	Drifted      []DriftedNode `json:"drifted"`
-	// Unreachable are the first of the UnreachableCount nodes that were not reached, or
-	// not compared to the end.
+	// Unreachable are the first of the UnreachableCount nodes that were not reached.
 	UnreachableCount int      `json:"unreachable_count"`
 	Unreachable      []string `json:"unreachable"`
+	// NotCompared are the first of the NotComparedCount nodes that were reached and not
+	// compared to the end.
+	NotComparedCount int      `json:"not_compared_count"`
+	NotCompared      []string `json:"not_compared"`
 }
 
 // DriftedNode is a node that differs from the plan, with the first of its changes.
@@ -92,6 +97,21 @@ type nodeWatch struct {
 	told map[string]string
 }
 
+// nodeCounts are the numbers of a check.
+type nodeCounts struct{ all, differ, unreached, uncompared int }
+
+// unknown is what a text says of the nodes that are not known, "" when there is none.
+func (c nodeCounts) unknown() string {
+	var res string
+	if n := c.unreached; n > 0 {
+		res = fmt.Sprintf(", %d of %d %s not reached", n, c.all, verb(n, "was", "were"))
+	}
+	if n := c.uncompared; n > 0 {
+		res += fmt.Sprintf(", %d of %d %s not compared", n, c.all, verb(n, "was", "were"))
+	}
+	return res
+}
+
 type knownNode struct {
 	changes []string
 	digest  string
@@ -114,18 +134,20 @@ func (w *nodeWatch) pass(ctx context.Context) {
 	}
 
 	w.learn(res.Nodes)
-	var differ, unknown int
+	count := nodeCounts{all: len(res.Nodes)}
 	for i := range res.Nodes {
 		switch n := &res.Nodes[i]; {
+		case n.Unknown != "" && n.NotReached:
+			count.unreached++
 		case n.Unknown != "":
-			unknown++
+			count.uncompared++
 		case n.Digest != "":
-			differ++
+			count.differ++
 		}
 	}
-	w.metrics.nodesChecked(differ, unknown, w.certificateEnds(res.Certificates))
-	w.logger.Log(LogEntry{Trigger: triggerNodes, Phase: PhaseNodes, Details: nodesEntry(&res, differ, unknown), DurationMs: took})
-	w.tell(res.Nodes, unknown)
+	w.metrics.nodesChecked(count, w.certificateEnds(res.Certificates))
+	w.logger.Log(LogEntry{Trigger: triggerNodes, Phase: PhaseNodes, Details: nodesEntry(&res, count), DurationMs: took})
+	w.tell(res.Nodes, count)
 }
 
 // learn takes over what a check found. A node that it did not compare keeps what is known
@@ -146,13 +168,20 @@ func (w *nodeWatch) learn(nodes []CheckedNode) {
 }
 
 // tell sends an event when other nodes than at the last one differ, or in another way.
-func (w *nodeWatch) tell(nodes []CheckedNode, unknown int) {
-	note := &NodesNote{Checked: len(nodes), UnreachableCount: unknown, Drifted: []DriftedNode{}, Unreachable: []string{}}
+func (w *nodeWatch) tell(nodes []CheckedNode, count nodeCounts) {
+	note := &NodesNote{Checked: count.all, Drifted: []DriftedNode{},
+		UnreachableCount: count.unreached, Unreachable: []string{}, NotComparedCount: count.uncompared, NotCompared: []string{}}
 	differ := map[string]string{}
 	for i := range nodes {
 		name := nodes[i].Name
-		if nodes[i].Unknown != "" && len(note.Unreachable) < maxNodesNamed {
-			note.Unreachable = append(note.Unreachable, name)
+		if nodes[i].Unknown != "" {
+			names := &note.NotCompared
+			if nodes[i].NotReached {
+				names = &note.Unreachable
+			}
+			if len(*names) < maxNodesNamed {
+				*names = append(*names, name)
+			}
 		}
 		k := w.known[name]
 		if k.digest == "" {
@@ -174,10 +203,7 @@ func (w *nodeWatch) tell(nodes []CheckedNode, unknown int) {
 	if n := len(differ); n > 0 {
 		summary = fmt.Sprintf("%d of %s %s from the plan", n, countOf(len(nodes), "node"), verb(n, "differs", "differ"))
 	}
-	if unknown > 0 {
-		summary += fmt.Sprintf(", %d of %d %s not reached or not compared", unknown, len(nodes), verb(unknown, "was", "were"))
-	}
-	w.notifier.Notify(Notification{Event: config.NotifyNodeDrifted, Summary: summary, Nodes: note})
+	w.notifier.Notify(Notification{Event: config.NotifyNodeDrifted, Summary: summary + count.unknown(), Nodes: note})
 }
 
 // certificateEnds are the ends of all certificates by the label of their series. There is
@@ -197,19 +223,22 @@ func (w *nodeWatch) certificateEnds(local map[string]time.Time) map[string]float
 }
 
 // nodesEntry is the text of the entry of a check, on one line.
-func nodesEntry(res *NodeCheckResult, differ, unknown int) string {
+func nodesEntry(res *NodeCheckResult, count nodeCounts) string {
 	var b strings.Builder
-	b.WriteString(countOf(len(res.Nodes), "node") + " compared with the plan: ")
+	b.WriteString(countOf(count.all, "node") + " compared with the plan: ")
 	switch {
-	case differ > 0:
-		fmt.Fprintf(&b, "%d %s", differ, verb(differ, "differs", "differ"))
-	case unknown > 0:
+	case count.differ > 0:
+		fmt.Fprintf(&b, "%d %s", count.differ, verb(count.differ, "differs", "differ"))
+	case count.unreached+count.uncompared > 0:
 		b.WriteString("none known to differ")
 	default:
 		b.WriteString("none differs")
 	}
-	if unknown > 0 {
-		fmt.Fprintf(&b, ", %d not reached or not compared", unknown)
+	if count.unreached > 0 {
+		fmt.Fprintf(&b, ", %d not reached", count.unreached)
+	}
+	if count.uncompared > 0 {
+		fmt.Fprintf(&b, ", %d not compared", count.uncompared)
 	}
 	list := func(title string, count int, say func(*CheckedNode) string) {
 		if count == 0 {
@@ -232,14 +261,25 @@ func nodesEntry(res *NodeCheckResult, differ, unknown int) string {
 		}
 		b.WriteString(andMore(count - named))
 	}
-	list(verb(differ, "Differs", "Differ"), differ, func(n *CheckedNode) string {
+	list(verb(count.differ, "Differs", "Differ"), count.differ, func(n *CheckedNode) string {
 		if n.Unknown != "" || n.Digest == "" {
 			return ""
 		}
 		shown, more := shownChanges(n.Changes)
 		return strings.Join(shown, "; ") + andMore(more)
 	})
-	list("Not reached or not compared", unknown, func(n *CheckedNode) string { return oneLine(n.Unknown, maxReasonBytes) })
+	list("Not reached", count.unreached, func(n *CheckedNode) string {
+		if !n.NotReached {
+			return ""
+		}
+		return oneLine(n.Unknown, maxReasonBytes)
+	})
+	list("Not compared", count.uncompared, func(n *CheckedNode) string {
+		if n.NotReached {
+			return ""
+		}
+		return oneLine(n.Unknown, maxReasonBytes)
+	})
 	for i, note := range res.Notes {
 		if i == maxNodesNamed {
 			fmt.Fprintf(&b, ". %d more notes", len(res.Notes)-i)
