@@ -773,7 +773,7 @@ func (r *Runner) secretStore() *state.Store {
 	if r.store != nil {
 		return r.store
 	}
-	return state.OpenReadOnly(r.plan, r.vault)
+	return state.New(r.plan, r.vault)
 }
 
 // errNoCAKey is the error of what needs the key of a CA whose key file does not

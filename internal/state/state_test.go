@@ -169,7 +169,7 @@ func TestReadUserSecretDoesNotRewrite(t *testing.T) {
 // new file is 0600.
 func TestWriteSecretReplacesTheFile(t *testing.T) {
 	for _, vault := range []*crypto.Vault{nil, testVault(t)} {
-		s := &Store{Dir: t.TempDir(), vault: vault, writable: true}
+		s := &Store{Dir: t.TempDir(), vault: vault}
 		path := s.Path("management-token")
 		if _, err := s.WriteSecret(path, "old-token"); err != nil {
 			t.Fatal(err)

@@ -82,6 +82,9 @@ func (s *Store) GeneratedValue(name string, size int) (string, error) {
 	if v, ok, err := s.ReadSecret(path); err != nil || ok {
 		return v, err
 	}
+	if err := s.mayMake("the generated value " + name); err != nil {
+		return "", err
+	}
 	raw := make([]byte, size)
 	if _, err := rand.Read(raw); err != nil {
 		return "", err
@@ -99,6 +102,9 @@ func (s *Store) NKeySeed(name string) (string, error) {
 	path := s.Path("nkeys/" + name)
 	if v, ok, err := s.ReadSecret(path); err != nil || ok {
 		return v, err
+	}
+	if err := s.mayMake("the NKey " + name); err != nil {
+		return "", err
 	}
 	kp, err := nkeys.CreateUser()
 	if err != nil {

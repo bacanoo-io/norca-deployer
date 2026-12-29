@@ -10,6 +10,7 @@ package state
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -20,13 +21,16 @@ import (
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
+// ErrReadOnly is the error of a write to a store that is open for reading.
+var ErrReadOnly = errors.New("the state directory is open for reading only")
+
 // Store is the state directory of one deployment plan.
 type Store struct {
 	Dir   string
 	vault *crypto.Vault
-	// writable is set by Open: ReadSecret may then encrypt a plain secret
-	// in place. A store of OpenReadOnly never changes a file by reading.
-	writable bool
+	// readOnly is set by OpenReadOnly: every write is ErrReadOnly, no value is
+	// made, and ReadSecret leaves a plain secret as it is.
+	readOnly bool
 	// Out receives what the store says; nil is the standard output.
 	Out io.Writer
 }
@@ -38,19 +42,35 @@ func (s *Store) out() io.Writer {
 	return s.Out
 }
 
-// Open returns the store of a plan and creates its directory.
-func Open(plan *config.DeploymentPlan, vault *crypto.Vault) (*Store, error) {
-	dir := filepath.Join(plan.BaseDir(), config.StateDirName)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, fmt.Errorf("failed to create state directory %s: %w", dir, err)
-	}
-	return &Store{Dir: dir, vault: vault, writable: true}, nil
+// New returns the store of a plan. Its directory is made by the first write.
+func New(plan *config.DeploymentPlan, vault *crypto.Vault) *Store {
+	return &Store{Dir: filepath.Join(plan.BaseDir(), config.StateDirName), vault: vault}
 }
 
-// OpenReadOnly returns the store of a plan without creating its directory
-// (for commands that do not change anything).
+// Open returns the store of a plan and creates its directory.
+func Open(plan *config.DeploymentPlan, vault *crypto.Vault) (*Store, error) {
+	s := New(plan, vault)
+	if err := os.MkdirAll(s.Dir, 0700); err != nil {
+		return nil, fmt.Errorf("failed to create state directory %s: %w", s.Dir, err)
+	}
+	return s, nil
+}
+
+// OpenReadOnly returns the store of a plan for a command that changes nothing:
+// a write is ErrReadOnly.
 func OpenReadOnly(plan *config.DeploymentPlan, vault *crypto.Vault) *Store {
-	return &Store{Dir: filepath.Join(plan.BaseDir(), config.StateDirName), vault: vault}
+	s := New(plan, vault)
+	s.readOnly = true
+	return s
+}
+
+// mayMake is the error of a value that no apply made yet, in a store that is
+// open for reading: nothing is made then, not even to be thrown away.
+func (s *Store) mayMake(what string) error {
+	if s.readOnly {
+		return fmt.Errorf("%s is not made yet: %w", what, ErrReadOnly)
+	}
+	return nil
 }
 
 // Path returns a path inside the state directory.
@@ -64,12 +84,12 @@ func (s *Store) KnownHostsPath() string { return s.Path("known_hosts") }
 
 // ReadSecret reads a secret file of the deployer; encrypted content is
 // decrypted. A file in plain text, stored before there was a master key, is
-// encrypted in place when the store has a master key and may write (Open,
-// not OpenReadOnly), so that a master key made later protects every secret
+// encrypted in place when the store has a master key and may write (it is not
+// one of OpenReadOnly), so that a master key made later protects every secret
 // and not only the ones written after it.
 func (s *Store) ReadSecret(path string) (string, bool, error) {
 	val, encrypted, ok, err := s.readSecret(path)
-	if err != nil || !ok || encrypted || s.vault == nil || !s.writable {
+	if err != nil || !ok || encrypted || s.vault == nil || s.readOnly {
 		return val, ok, err
 	}
 	if _, err := s.WriteSecret(path, val); err != nil {
@@ -117,6 +137,9 @@ func (s *Store) readSecret(path string) (val string, encrypted, ok bool, err err
 // is replaced as a whole (writeFileAtomic): a failed write keeps the old
 // content.
 func (s *Store) WriteSecret(path, val string) (plain bool, err error) {
+	if s.readOnly {
+		return false, fmt.Errorf("%s: %w", path, ErrReadOnly)
+	}
 	out := val
 	if s.vault != nil {
 		if out, err = s.vault.Encrypt(val); err != nil {
@@ -179,6 +202,9 @@ func (s *Store) GossipKey(configured string) (string, error) {
 		path := s.Path("gossip.key")
 		if key, ok, err := s.ReadSecret(path); err != nil || ok {
 			return key, err
+		}
+		if err := s.mayMake("the gossip key"); err != nil {
+			return "", err
 		}
 		raw := make([]byte, 32)
 		if _, err := rand.Read(raw); err != nil {

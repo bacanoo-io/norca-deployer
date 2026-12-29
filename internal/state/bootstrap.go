@@ -25,6 +25,9 @@ func (s *Store) PendingBootstrapSecret(managementPath string) (string, error) {
 	if v, ok, err := s.ReadSecret(path); err != nil || ok {
 		return v, err
 	}
+	if err := s.mayMake("the ACL bootstrap secret"); err != nil {
+		return "", err
+	}
 	secret, err := newUUID()
 	if err != nil {
 		return "", err
