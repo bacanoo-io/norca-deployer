@@ -237,7 +237,7 @@ func TestGitOpsDaemon_NodeDrift(t *testing.T) {
 	if len(entries) != 1 || entries[0].Phase != gitops.PhaseNodes || entries[0].DurationMs <= 0 {
 		t.Fatalf("%+v", entries)
 	}
-	for _, want := range []string{"5 nodes compared with the plan: 2 differ, 1 not reached, 1 not compared. Differ: c1 (update " + nodeHCL,
+	for _, want := range []string{"5 nodes compared with the plan, for the first time since the start: 2 differ, 1 not reached, 1 not compared. Differ: c1 (update " + nodeHCL,
 		"the agent restarts: the configuration changes", "Not reached: c3 (connection error: ", "Not compared: c4 (the probe of the node failed: ", "PASSWORD: [REDACTED]",
 		"Note: the host key of ", " is new and was not recorded: SHA256:"} {
 		if !strings.Contains(entries[0].Details, want) {
@@ -282,7 +282,7 @@ func TestGitOpsDaemon_NodesUnchanged(t *testing.T) {
 	before := c.tree()
 	d := startDaemon(t, c)
 	waitFor(t, "check", func() bool { return len(d.entries()) > 0 })
-	if e := d.entries()[0]; e.Details != "2 nodes compared with the plan: none differs" {
+	if e := d.entries()[0]; e.Details != "2 nodes compared with the plan, for the first time since the start: none differs" {
 		t.Errorf("%+v", e)
 	}
 	if m := d.get("/metrics"); !strings.Contains(m, "\nnorca_deployer_nodes_drifted 0\n") || !strings.Contains(m, "\nnorca_deployer_nodes_unreachable 0\n") {
@@ -435,6 +435,9 @@ func TestNodeCheck_ManyChecks(t *testing.T) {
 		want := "3 nodes compared with the plan: none differs"
 		if i%2 == 1 {
 			want = "3 nodes compared with the plan: none known to differ, 1 not compared. "
+		}
+		if i == 0 {
+			want = "3 nodes compared with the plan, for the first time since the start: none differs"
 		}
 		if e.Phase != gitops.PhaseNodes || !strings.HasPrefix(e.Details, want) {
 			t.Errorf("check %d: %+v, want %s", i+1, e, want)

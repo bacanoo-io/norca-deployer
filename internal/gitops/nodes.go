@@ -98,7 +98,11 @@ type nodeWatch struct {
 }
 
 // nodeCounts are the numbers of a check.
-type nodeCounts struct{ all, differ, unreached, uncompared int }
+type nodeCounts struct {
+	all, differ, unreached, uncompared int
+	// first: no check since the start of the daemon compared the nodes before.
+	first bool
+}
 
 // unknown is what a text says of the nodes that are not known, "" when there is none.
 func (c nodeCounts) unknown() string {
@@ -133,8 +137,8 @@ func (w *nodeWatch) pass(ctx context.Context) {
 		return
 	}
 
+	count := nodeCounts{all: len(res.Nodes), first: w.known == nil}
 	w.learn(res.Nodes)
-	count := nodeCounts{all: len(res.Nodes)}
 	for i := range res.Nodes {
 		n := &res.Nodes[i]
 		switch {
@@ -228,7 +232,11 @@ func (w *nodeWatch) certificateEnds(local map[string]time.Time) map[string]float
 // that did when it was compared the last time.
 func (w *nodeWatch) entry(res *NodeCheckResult, count nodeCounts) string {
 	var b strings.Builder
-	b.WriteString(countOf(count.all, "node") + " compared with the plan: ")
+	b.WriteString(countOf(count.all, "node") + " compared with the plan")
+	if count.first {
+		b.WriteString(", for the first time since the start")
+	}
+	b.WriteString(": ")
 	switch {
 	case count.differ > 0:
 		fmt.Fprintf(&b, "%d %s", count.differ, verb(count.differ, "differs", "differ"))

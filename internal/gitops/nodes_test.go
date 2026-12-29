@@ -341,7 +341,7 @@ func TestNodeCheck_DiffersAndAway(t *testing.T) {
 		entry   string
 	}{
 		{[]CheckedNode{differs("a", "1"), same("b")}, "1",
-			"2 nodes compared with the plan: 1 differs. Differs: a (update /etc/norca.d/norca.hcl)"},
+			"2 nodes compared with the plan, for the first time since the start: 1 differs. Differs: a (update /etc/norca.d/norca.hcl)"},
 		{[]CheckedNode{gone("a"), same("b")}, "1",
 			"2 nodes compared with the plan: 1 differs, 1 not reached. Differs: a (update /etc/norca.d/norca.hcl). Not reached: a (connection refused)"},
 		{[]CheckedNode{unread("a"), gone("b")}, "1",
@@ -358,6 +358,23 @@ func TestNodeCheck_DiffersAndAway(t *testing.T) {
 		}
 		if got := nodeLines(d)[2]; got != "norca_deployer_nodes_drifted "+tt.drifted {
 			t.Errorf("%s: %s", tt.entry, got)
+		}
+	}
+}
+
+// The first comparison since the start says that it is the first: what the daemon knew
+// before is gone, so a node that is well again now makes no event.
+func TestNodeCheck_First(t *testing.T) {
+	var fail error
+	d, _ := nodeDaemon(func(context.Context) (NodeCheckResult, error) { return NodeCheckResult{Nodes: []CheckedNode{same("a")}}, fail })
+	for i, want := range []string{"The nodes were not compared with the plan",
+		"1 node compared with the plan, for the first time since the start: none differs", "1 node compared with the plan: none differs"} {
+		if fail = nil; i == 0 {
+			fail = errors.New("no plan")
+		}
+		d.nodes.pass(t.Context())
+		if got := d.logger.All()[i].Details; got != want {
+			t.Errorf("check %d: %s, want %s", i+1, got, want)
 		}
 	}
 }
@@ -479,14 +496,14 @@ func TestNodeCheck_Entry(t *testing.T) {
 		res  NodeCheckResult
 		want string
 	}{
-		{"all is well", NodeCheckResult{Nodes: []CheckedNode{same("a"), same("b")}}, "2 nodes compared with the plan: none differs"},
-		{"one node", NodeCheckResult{Nodes: []CheckedNode{same("a")}}, "1 node compared with the plan: none differs"},
+		{"all is well", NodeCheckResult{Nodes: []CheckedNode{same("a"), same("b")}}, "2 nodes compared with the plan, for the first time since the start: none differs"},
+		{"one node", NodeCheckResult{Nodes: []CheckedNode{same("a")}}, "1 node compared with the plan, for the first time since the start: none differs"},
 		{"some differ", NodeCheckResult{Nodes: []CheckedNode{same("a"), {Name: "b", Changes: []string{"update /x", "the agent restarts: the configuration changes"}, Digest: "1"}, gone("c"), unread("d")},
 			Notes: []string{"new host key of 10.0.0.9: SHA256:abc"}},
-			"4 nodes compared with the plan: 1 differs, 1 not reached, 1 not compared. Differs: b (update /x; the agent restarts: the configuration changes). " +
+			"4 nodes compared with the plan, for the first time since the start: 1 differs, 1 not reached, 1 not compared. Differs: b (update /x; the agent restarts: the configuration changes). " +
 				"Not reached: c (connection refused). Not compared: d (the probe of the node failed). Note: new host key of 10.0.0.9: SHA256:abc"},
 		{"none is reached", NodeCheckResult{Nodes: []CheckedNode{gone("a")}},
-			"1 node compared with the plan: none known to differ, 1 not reached. Not reached: a (connection refused)"},
+			"1 node compared with the plan, for the first time since the start: none known to differ, 1 not reached. Not reached: a (connection refused)"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			d, _ := nodeDaemon(func(context.Context) (NodeCheckResult, error) { return tt.res, nil })
