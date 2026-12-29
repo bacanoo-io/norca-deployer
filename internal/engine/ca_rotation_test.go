@@ -662,6 +662,81 @@ func TestCARotationFiles_KeyOfAKilledRun(t *testing.T) {
 	}
 }
 
+// A change that fails leaves the files as they were, and no temporary file with a part of them.
+func TestLocalCADisk_Errors(t *testing.T) {
+	dir := t.TempDir()
+	disk := localCADisk{newRotationCase(t, nil, false).files().store}
+	writeFiles(t, dir, map[string]string{"file": "text", "taken/file": "text"})
+	before := onlyBelow(dirTree(t, dir), filepath.Join(dir, "taken"))
+	taken := filepath.Join(dir, "taken") // no file can have the name of a directory
+	for name, change := range map[string]func() error{
+		"write":    func() error { return disk.write(taken, []byte("new"), 0o600) },
+		"writeKey": func() error { return disk.writeKey(taken, []byte("new")) },
+		"rename":   func() error { return disk.rename(filepath.Join(dir, "file"), taken) },
+		"remove":   func() error { return disk.remove(taken) },
+	} {
+		if err := change(); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+	sameTree(t, before, onlyBelow(dirTree(t, dir), taken))
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 2 {
+		t.Errorf("got %q, %v", entries, err)
+	}
+	if err := disk.remove(filepath.Join(dir, "none")); err != nil {
+		t.Errorf("a file that is not there: %v", err)
+	}
+}
+
+// doubtfulDisk changes a file and then reports an error, as a disk that fails when it is flushed.
+type doubtfulDisk struct {
+	caDisk
+
+	path     string // the file with the error
+	noRemove bool
+}
+
+func (d doubtfulDisk) write(path string, data []byte, perm os.FileMode) error {
+	err := d.caDisk.write(path, data, perm)
+	if path == d.path {
+		err = errors.Join(err, errStopped)
+	}
+	return err
+}
+
+func (d doubtfulDisk) remove(path string) error {
+	if d.noRemove && path == d.path {
+		return errStopped
+	}
+	return d.caDisk.remove(path)
+}
+
+// The state can be on the disk although its write has an error. The key goes only when the state
+// is not there any more: a state without its key would be a next CA that nobody can use.
+func TestCARotationFiles_PrepareWithADoubtfulState(t *testing.T) {
+	for _, noRemove := range []bool{false, true} {
+		c := newRotationCase(t, nil, false)
+		f := c.files()
+		f.disk = doubtfulDisk{f.disk, f.state, noRemove}
+		if err := f.prepare(c.rot, c.next.KeyPEM); !errors.Is(err, errStopped) {
+			t.Fatal(err)
+		}
+		rot, err := c.files().read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (rot != nil) != noRemove {
+			t.Fatalf("the state stays %t: got %+v", noRemove, rot)
+		}
+		if rot == nil {
+			c.settled(t, "", false)
+		} else if _, err := c.files().nextCA(rot); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
 // A part of a backup can bring back the file that had the new key. The key that the rotation uses
 // stays, and the end of the rotation removes both.
 func TestCARotationFiles_NewKeyComesBack(t *testing.T) {

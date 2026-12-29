@@ -511,9 +511,13 @@ func sameLocalFile(a, b string) bool {
 func (f caRotationFiles) prepare(rot *caRotation, nextKey []byte) error {
 	newKey := f.newKey(rot)
 	if err := f.disk.writeKey(newKey, nextKey); err != nil {
-		return fmt.Errorf("failed to save the key of the next CA: %w", err)
+		return errors.Join(fmt.Errorf("failed to save the key of the next CA: %w", err), f.disk.remove(newKey))
 	}
 	if err := f.write(rot); err != nil {
+		// The state can be there all the same. While it is, its key stays.
+		if gone := f.disk.remove(f.state); gone != nil {
+			return errors.Join(err, gone)
+		}
 		return errors.Join(err, f.disk.remove(newKey))
 	}
 	return f.settle(rot)
@@ -691,7 +695,9 @@ func (f caRotationFiles) end(rot *caRotation) error {
 }
 
 // caDisk are the changes of a rotation on the disk. Each one is done as a whole or not at
-// all, also when the power fails. The tests stop between them.
+// all, also when the power fails, and is on the disk before the next one begins. The nodes
+// follow the state, so it must not go back after a power failure. A change that has an error can
+// be done all the same. The tests stop between them.
 type caDisk interface {
 	write(path string, data []byte, perm os.FileMode) error
 	// writeKey writes a private file, encrypted when there is a master key.
@@ -720,17 +726,15 @@ func (localCADisk) write(path string, data []byte, perm os.FileMode) error {
 	if err := writeNewFile(tmp, data, perm); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := state.MoveFile(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
-	syncDir(filepath.Dir(path))
 	return nil
 }
 
 func (d localCADisk) writeKey(path string, key []byte) error {
 	_, err := d.store.WriteSecret(path, string(key))
-	syncDir(filepath.Dir(path))
 	return err
 }
 
@@ -738,31 +742,17 @@ func (localCADisk) rename(from, to string) error {
 	if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
 		return err
 	}
-	if err := os.Rename(from, to); err != nil {
-		return err
-	}
-	syncDir(filepath.Dir(to))
-	if filepath.Dir(from) != filepath.Dir(to) {
-		syncDir(filepath.Dir(from))
-	}
-	return nil
+	return state.MoveFile(from, to)
 }
 
 func (localCADisk) remove(path string) error {
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
 		return err
 	}
-	syncDir(filepath.Dir(path))
-	return nil
-}
-
-// syncDir keeps the order of the changes in a directory when the power fails. Windows and some
-// file systems cannot do it, and keep the order by themselves or not at all.
-func syncDir(dir string) {
-	if d, err := os.Open(dir); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
+	return state.SyncDir(filepath.Dir(path))
 }
 
 // errFileLocked is the error of a lock that another process has.

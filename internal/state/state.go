@@ -231,7 +231,7 @@ func writeFileAtomic(path string, data []byte) (err error) {
 	if err = f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return MoveFile(tmp, path)
 }
 
 // GossipKey resolves the gossip encryption key of the plan: empty means no
