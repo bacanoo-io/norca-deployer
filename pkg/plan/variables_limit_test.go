@@ -227,6 +227,10 @@ func TestVariables_LimitUsesNoMemory(t *testing.T) {
 		return int(after.TotalAlloc - before.TotalAlloc)
 	}
 
+	// A copy of the list needs more than 2 MB, and one of the text 16 MiB. The regular expressions
+	// need some 100 kB now and then: with -race they often lose the memory that they keep.
+	const little = 1 << 20
+
 	list := &yaml.Node{Kind: yaml.SequenceNode}
 	for range maxVariables.items + 1 {
 		list.Content = append(list.Content, textNode("a"))
@@ -241,7 +245,7 @@ func TestVariables_LimitUsesNoMemory(t *testing.T) {
 	} {
 		v := &variables{values: map[string]*yaml.Node{"list": list, "text": text}, used: map[string]bool{}}
 		var err error
-		if n := allocated(func() { err = f(v) }); err == nil || n > 100_000 {
+		if n := allocated(func() { err = f(v) }); err == nil || n > little {
 			t.Errorf("%s: %d bytes before the error %v", name, n, err)
 		}
 	}
