@@ -99,6 +99,20 @@ func sameTree(t *testing.T, before, after map[string]string) {
 type readCluster struct {
 	plan  *config.DeploymentPlan
 	hosts map[string]*previewHost
+	// wrap, when set, changes the connection of a limited run to a host.
+	wrap func(host string, conn connector.Connector) connector.Connector
+}
+
+// connection is the one of a limited run to a host. A host that is nil does not answer.
+func (c *readCluster) connection(host string) (connector.Connector, error) {
+	switch h := c.hosts[host]; {
+	case h == nil:
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("no route to host")}
+	case c.wrap != nil:
+		return c.wrap(host, h), nil
+	default:
+		return h, nil
+	}
 }
 
 func newReadCluster(t *testing.T, text string) *readCluster {

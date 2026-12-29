@@ -297,7 +297,7 @@ You can repeat the flag, and the nodes of all values count. The first line of th
 
 The whole plan file is loaded and checked. Then the selected nodes are prepared and restarted by the same rules as always: servers one at a time while the others are healthy, and clients in batches. `--force-restart` restarts the selected nodes only.
 
-`apply` also connects to the servers that you did not select, but it only reads them. If one of them does not answer, the run stops, as an `apply` without `--limit` does. It does not connect to a client that you did not select, except to read an address that a firewall rule of a selected node needs and that the list of installed nodes does not have yet.
+`apply` also connects to the servers that you did not select, but it only reads them. See [When a server does not answer](#when-a-server-does-not-answer) for what happens if one of them is down. The run does not connect to a client that you did not select, except to read an address that a firewall rule of a selected node needs and that the list of installed nodes does not have yet.
 
 The last stage does not run. So a limited `apply` changes nothing in the cluster: no ACLs, namespaces, secrets, Rigger stack or GitOps bindings. It also decommissions no node. The flag `--adopt` is about that stage and does not go with `--limit`.
 
@@ -332,9 +332,23 @@ With `release.source: local-path` or `host-package` there is no version to compa
 
 You can upgrade one server alone. The run then warns that the servers have different releases, so upgrade the others soon.
 
+### When a server does not answer
+
+If you select only clients, a server that does not answer does not stop the run. So you can repair a client while one of three servers is down. This needs a cluster that works: more than half of the servers in the plan must answer, and one of them must know a leader. The same rule holds for a server that stops answering while the run makes its checks.
+
+The run prints a warning with the name of the server, and names it again at the end. Nobody knows the release of this server, so the run needs the flag `--yes`. If another server is known to be older than the release of the plan, the run stops also with `--yes`.
+
+If a server does not answer, the run stops in these cases:
+
+- You select a server. A server that also runs a client counts as a server.
+- Half or more of the servers in the plan do not answer. In a plan with one or two servers, one is enough.
+- No server that answers knows a leader.
+
+A server that answers with an error always stops the run, for example if its host key changed or if it refuses the login. Another machine can have its address then.
+
 ### plan and status with --limit
 
-`plan --limit` shows what an `apply` with the same `--limit` will change, and it stops at the same checks. It compares only the selected nodes. The part `Cluster` says that it is left out, and has only the certificates and keys beside the plan file, which each `apply` looks after. With `--detailed-exitcode` the exit code is about the selected nodes. `plan` has no flag `--yes`, so for a release without a version to compare it shows the check that `--yes` passes.
+`plan --limit` shows what an `apply` with the same `--limit` will change, and it stops at the same checks. It compares only the selected nodes. The part `Cluster` says that it is left out, and has only the certificates and keys beside the plan file, which each `apply` looks after. With `--detailed-exitcode` the exit code is about the selected nodes. `plan` has no flag `--yes`, so for a release without a version to compare, or with a server that does not answer, it shows the check that `--yes` passes.
 
 To compare the versions, `plan --limit` and `apply --limit` ask the servers that are not selected. For the moment of the request, a private file with the stored management token is on each of them.
 

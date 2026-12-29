@@ -48,9 +48,10 @@ GitHub release.
 - `--limit` for `apply`, `plan` and `status` selects nodes by name, or by `role`, `datacenter` and `node_pool`. A limited
   `apply` changes only these nodes and nothing in the cluster, and its end names what is left. It never starts a
   cluster, and it stops when a client would get a newer release than a server runs. If nobody can compare the
-  releases, it needs `--yes`. `plan --limit` shows what that `apply` will change, `status --limit` limits the lines of
-  the nodes and of their certificates, and the JSON documents name the nodes in `limited_to`. See
-  [Change only some nodes](doc/how-apply-works.md#change-only-some-nodes).
+  releases, it needs `--yes`. A run about clients goes on with a warning and `--yes` when a server does not answer, if
+  most servers of the plan answer and one of them knows a leader. `plan --limit` shows what that `apply` will change,
+  `status --limit` limits the lines of the nodes and of their certificates, and the JSON documents name the nodes in
+  `limited_to`. See [Change only some nodes](doc/how-apply-works.md#change-only-some-nodes).
 - `node_drift_interval` in the `gitops` block: `gitops daemon` compares the installed nodes with the plan, as
   `norca-deployer plan` does, when it starts and again this long after the end of each check. It is off without the
   key, and at least `10m`. The daemon reports only, and changes nothing on a node. Each check is an entry with the

@@ -65,6 +65,61 @@ func TestLimit_Apply(t *testing.T) {
 	}
 }
 
+// A client is repaired while one of three servers does not answer. Nobody can compare its release,
+// so the run needs --yes, and a plan says so with the words of the apply. With two such servers
+// the run stops in any case.
+func TestLimit_SilentServer(t *testing.T) {
+	c := newFakeServers(t, readHead, 3, 1, nil)
+	for _, h := range c.nodes {
+		h.set(func(cmd string) (string, uint32, bool) {
+			return httpOK + `["127.0.0.1:4647","127.0.0.2:4647","127.0.0.3:4647"]`, 0, strings.Contains(cmd, "/v1/status/peers")
+		})
+	}
+	c.apply()
+	good := c.nodes["c1"].content(nodeHCL)
+	c.nodes["c1"].edit(t, nodeHCL, good, "")
+	stop := func(name string) {
+		c.nodes[name].Stop()
+		c.nodes[name].Break()
+	}
+	refused := func(says string, args ...string) {
+		t.Helper()
+		c.forgetWrites()
+		code, _, stderr, _ := c.applyWith(append(args, "--limit", "c1")...)
+		if code != exitError || !strings.Contains(stderr, says) {
+			t.Errorf("exit code %d, stderr %q, want %q", code, stderr, says)
+		}
+		for name := range c.nodes {
+			if got := c.writesOf(name); len(got) > 0 {
+				t.Errorf("the refused run wrote on %s: %q", name, got)
+			}
+		}
+		code, stdout, _ := c.readPlan("--limit", "c1", "--detailed-exitcode")
+		if code != exitBlocked || !strings.Contains(stdout, "\nAn apply stops:\n  ! ") || !strings.Contains(stdout, says) {
+			t.Errorf("the plan: exit code %d, want %q in\n%s", code, says, stdout)
+		}
+	}
+
+	stop("s2")
+	refused("release.source local-path has no version to compare; the server s2 does not answer.\n")
+	if _, _, stderr := c.readPlan("--limit", "c1"); !strings.Contains(stderr, "the server s2 does not answer, and the run goes on without it") {
+		t.Errorf("the plan has no warning: %q", stderr)
+	}
+	code, _, stderr, said := c.applyWith("--limit", "c1", "--yes")
+	if code != exitOK || stderr != "" || c.nodes["c1"].content(nodeHCL) != good {
+		t.Errorf("exit code %d, stderr %q\n%s", code, stderr, said)
+	}
+	for _, want := range []string{"[WARN] the server s2 does not answer, and the run goes on without it, as 2 of 3 servers answer and the cluster has a leader: ",
+		"\n    Left out: s1, s2, s3\n    Without an answer: s2. "} {
+		if !strings.Contains(said, want) {
+			t.Errorf("no %q in:\n%s", want, said)
+		}
+	}
+
+	stop("s3")
+	refused("Here 1 of 3 servers answers", "--yes")
+}
+
 // A command line that has no meaning ends before anything is read.
 func TestLimit_Usage(t *testing.T) {
 	for _, tt := range []struct{ args, says string }{
@@ -257,7 +312,8 @@ Status: all is well.
 // The help of each command names the values, and what is left out.
 func TestLimit_Help(t *testing.T) {
 	for command, want := range map[string][]string{
-		"apply":  {"--limit", "role=client,datacenter=dc2", "--start-stopped-cluster", "--yes", "Nothing is changed on another node or in the cluster"},
+		"apply": {"--limit", "role=client,datacenter=dc2", "--start-stopped-cluster", "--yes", "Nothing is changed on another node or in the cluster",
+			"goes on without a server that does not answer"},
 		"plan":   {"--limit", "role=client,datacenter=dc2", "With --limit, plan shows what an apply with the same --limit would change"},
 		"status": {"--limit", "role=client,datacenter=dc2", "With --limit, the lines of the nodes and of their certificates are those of the selected nodes"},
 	} {

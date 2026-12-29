@@ -48,10 +48,11 @@ func (c *readCluster) limitedApply(t *testing.T, set func(*Runner), limit ...str
 	res.connect = func(n *config.NodeConfig) (connector.Connector, error) {
 		mu.Lock()
 		defer mu.Unlock()
-		if c.hosts[n.Host] == nil {
-			return nil, errors.New("no route to host")
+		conn, err := c.connection(n.Host)
+		if err != nil {
+			return nil, err
 		}
-		res.logs[n.Host] = &commandLog{Connector: c.hosts[n.Host]}
+		res.logs[n.Host] = &commandLog{Connector: conn}
 		return res.logs[n.Host], nil
 	}
 	res.out = captureStdout(t, func() { res.err = res.Apply(t.Context()) })
@@ -628,7 +629,7 @@ func TestApply_InstalledServersAllStopped(t *testing.T) {
 	}
 
 	run := c.limitedApply(t, nil)
-	for _, want := range []string{"no server of the plan runs", "s1, s2, s3", "--start-stopped-cluster", "nodes-eu.json"} {
+	for _, want := range []string{"no server of the plan runs", "s1, s2, s3", "--start-stopped-cluster", "it starts the servers and keeps the records of the cluster", "nodes-eu.json"} {
 		if run.err == nil || !strings.Contains(run.err.Error(), want) {
 			t.Fatalf("err %v, want %q", run.err, want)
 		}
@@ -697,20 +698,6 @@ func TestNewerRelease(t *testing.T) {
 	}
 }
 
-// A server that does not answer stops a limited run as it stops a full one, also when the run is
-// not about it: nobody knows then whether the cluster is healthy.
-func TestApplyLimit_ServerNotReached(t *testing.T) {
-	c, _ := appliedThreeServers(t, threeServersPlan)
-	c.hosts["10.0.0.2"] = nil
-	run := c.limitedApply(t, nil, "c1")
-	if run.err == nil || !strings.Contains(run.err.Error(), "nothing was changed") || !strings.Contains(run.err.Error(), "node [10.0.0.2]: ") {
-		t.Errorf("err %v", run.err)
-	}
-	if got := run.logs["10.0.0.4"].changes(); len(got) > 0 {
-		t.Errorf("c1 was changed: %q", got)
-	}
-}
-
 // A server that answers no more when it is asked whether its agent runs is not one that stopped.
 func TestApplyLimit_ServerHangs(t *testing.T) {
 	c, _ := appliedThreeServers(t, threeServersPlan)
@@ -721,30 +708,6 @@ func TestApplyLimit_ServerHangs(t *testing.T) {
 	run := c.limitedApply(t, nil, "s2")
 	if run.err == nil || !strings.Contains(run.err.Error(), "cannot tell whether the server s2 runs (nothing was changed)") {
 		t.Errorf("err %v", run.err)
-	}
-}
-
-// A server that is only read holds up the run for the time limit of a question, and no longer.
-func TestApplyLimit_ServerStopsAnswering(t *testing.T) {
-	c, _ := appliedThreeServers(t, threeServersPlan)
-	setReadLimit(t, 500*time.Millisecond)
-	end := make(chan struct{})
-	defer close(end)
-	c.hosts["10.0.0.2"].before = func(what string) {
-		if strings.HasPrefix(what, "systemctl is-active") {
-			select {
-			case <-end:
-			case <-time.After(30 * time.Second): // so that a run without a limit fails and does not hang
-			}
-		}
-	}
-	begin := time.Now()
-	run := c.limitedApply(t, nil, "c1")
-	if run.err == nil || !strings.Contains(run.err.Error(), "cannot tell whether the server s2 runs (nothing was changed)") {
-		t.Errorf("err %v", run.err)
-	}
-	if took := time.Since(begin); took > 20*time.Second {
-		t.Errorf("the run took %v", took)
 	}
 }
 

@@ -75,7 +75,7 @@ func (c *readCluster) countConnections(r *Runner, gone ...string) map[string]int
 		if slices.Contains(gone, n.Host) {
 			return nil, errors.New("no route to host")
 		}
-		return c.hosts[n.Host], nil
+		return c.connection(n.Host)
 	}
 	return res
 }

@@ -54,7 +54,10 @@ With --limit, apply prepares and restarts only the selected nodes, for example t
 one machine. Nothing is changed on another node or in the cluster: no ACLs, namespaces,
 secrets, stacks or bindings, and no node is decommissioned. The servers are read all the
 same, as at least one must run, and as the others must be healthy before a server restarts.
-At its end the run says what is left, which an apply without --limit does.
+A run about clients goes on without a server that does not answer, if most servers of the
+plan answer and one of them knows a leader. It needs --yes then, as nobody knows the
+release of that server. At its end the run says what is left, which an apply without
+--limit does.
 
 ` + limitHelp + `
 

@@ -237,6 +237,10 @@ type target struct {
 	// stops is why the decommission stops at it before it changes something.
 	leaves *config.DecommissionNode
 	stops  error
+	// silent: a run about clients found that this server does not answer (leaveSilent).
+	silent bool
+	// unknownRelease: checkClientRelease counted it as such a server.
+	unknownRelease bool
 	// lost: the connection broke while a run that only reads compared the node.
 	lost bool
 	// compared: such a run is done with the node.
@@ -482,20 +486,24 @@ func (r *Runner) pendingToken(masters []*target) {
 	}
 }
 
+// unreadServers is the refusal for servers that cannot be read, before the first change.
+func (r *Runner) unreadServers(err error) error {
+	if r.reading != nil { // nobody tried to provision
+		return fmt.Errorf("a server cannot be read, and an apply changes nothing then: %w", err)
+	}
+	return fmt.Errorf("master node provisioning failed (nothing was changed): %w", err)
+}
+
 // checksBeforeChange are the checks between the probe of the nodes and the first
 // change, in their order. An apply stops at the first error. A run that only
 // reads goes through all of them.
 func (r *Runner) checksBeforeChange(masters, all []*target) []func() error {
-	return []func() error{
+	checks := []func() error{
 		func() error {
-			err := collect(masters)
-			switch {
-			case err == nil:
-				return nil
-			case r.reading != nil: // nobody tried to provision
-				return fmt.Errorf("a server cannot be read, and an apply changes nothing then: %w", err)
+			if err := collect(answeringMasters(masters)); err != nil {
+				return r.unreadServers(err)
 			}
-			return fmt.Errorf("master node provisioning failed (nothing was changed): %w", err)
+			return nil
 		},
 		func() error { return r.checkLimited(all) },
 		func() error { return r.checkFacts(all) },
@@ -518,6 +526,10 @@ func (r *Runner) checksBeforeChange(masters, all []*target) []func() error {
 			return nil
 		},
 	}
+	if r.Selection != nil && len(takingPart(masters)) == 0 {
+		return r.checksWithoutSilent(masters, all, checks)
+	}
+	return checks
 }
 
 // stopBeforePostCluster is the end of an apply interrupted before the

@@ -429,7 +429,7 @@ func (r *Runner) checkLimited(all []*target) error {
 	}
 	var servers []*target
 	for _, t := range all {
-		if t.isMaster && t.err == nil { // without an answer of one an apply does not come here
+		if t.isMaster && t.err == nil { // a run about a server does not come here without an answer of all
 			servers = append(servers, t)
 		}
 	}
@@ -448,6 +448,9 @@ func (r *Runner) checkLimited(all []*target) error {
 		return err
 	}
 	if len(servers) > 0 && !slices.ContainsFunc(servers, func(t *target) bool { return t.wasRunning }) {
+		if len(silentServers(all)) > 0 { // nobody knows whether these run
+			return r.silentRefusal(slices.DeleteFunc(slices.Clone(all), func(t *target) bool { return !t.isMaster }), "no server that answers runs")
+		}
 		return errNoServerRuns
 	}
 	return r.checkClientRelease(all)
@@ -487,9 +490,11 @@ func (r *Runner) checkServersInstalled(all, servers []*target) error {
 // and so does a run about the servers and clients.
 func (r *Runner) checkClientRelease(all []*target) error {
 	var servers []*target
+	silent := silentServers(all)
 	clients := false
 	for _, t := range all {
 		clients = clients || !t.isMaster && !t.leftOut
+		t.unknownRelease = t.silent
 		if t.leftOut && t.err == nil && t.wasRunning {
 			servers = append(servers, t)
 		}
@@ -515,6 +520,9 @@ func (r *Runner) checkClientRelease(all []*target) error {
 				older = append(older, fmt.Sprintf("%s (v%s)", key, strings.TrimPrefix(versions[i], "v")))
 			}
 		}
+	}
+	for _, key := range silent {
+		unknown = append(unknown, "the server "+key+" does not answer")
 	}
 	const order = "Servers are upgraded before clients"
 	switch {
@@ -649,6 +657,9 @@ func (r *Runner) endLimited(all []*target, added []string) {
 	r.printf("==> [5/5] The last stage is left out with --limit (ACL, decommission, secrets, Rigger stack & GitOps).\n")
 	if len(out) > 0 {
 		r.printf("    Left out: %s\n", fewNames(out))
+	}
+	if silent := silentServers(all); len(silent) > 0 {
+		r.printf("    Without an answer: %s. The cluster can lose fewer servers until that is repaired.\n", fewNames(silent))
 	}
 	added = slices.DeleteFunc(slices.Clone(added), func(key string) bool {
 		return !slices.ContainsFunc(all, func(t *target) bool { return t.settled && config.NodeKey(t.node) == key })

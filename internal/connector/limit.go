@@ -8,10 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"slices"
 	"sync"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 )
 
 // closeLimit is how long the close of a limited connection may take.
@@ -131,6 +134,31 @@ func OfReading(err error) bool {
 		}
 	}
 	return false
+}
+
+// Silent says that err is that of a node which does not answer: nothing takes the connection, or it
+// broke, or an answer did not come in time. An answer that is a fault is none, such as a host key
+// that changed or a login that was refused, and so is the end of the run.
+func Silent(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	// The bastion answered. It says that it cannot reach the node, or that it does not try.
+	if open, ok := errors.AsType[*ssh.OpenChannelError](err); ok {
+		return open.Reason == ssh.ConnectionFailed
+	}
+	// Not each net.Error: a file of this machine that is missing is one too (syscall.Errno).
+	if _, ok := errors.AsType[*net.OpError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[*ssh.ExitMissingError](err); ok {
+		return true
+	}
+	faults := []error{errNoAnswer, errNodeGone, context.DeadlineExceeded}
+	if !errors.Is(err, errNoSFTP) { // a node without the SFTP server ends its session, and answers
+		faults = append(faults, io.EOF, io.ErrUnexpectedEOF, net.ErrClosed)
+	}
+	return slices.ContainsFunc(faults, func(fault error) bool { return errors.Is(err, fault) })
 }
 
 // outcome is what an operation gave.

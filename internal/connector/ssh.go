@@ -207,7 +207,7 @@ func newSSHConnector(opts SSHOptions) (*SSHConnector, error) {
 		if watch.gone() {
 			err = noAnswer(addr, err)
 		}
-		return nil, fmt.Errorf("failed to initialize SFTP subsystem (%s): %w", addr, err)
+		return nil, fmt.Errorf("%w (%s): %w", errNoSFTP, addr, err)
 	}
 
 	sc := &SSHConnector{
@@ -329,6 +329,9 @@ func (s *SSHConnector) named(err *error) {
 }
 
 var errNodeGone = errors.New("does not answer any more")
+
+// errNoSFTP is the fault of a node that took the login and gives no SFTP session.
+var errNoSFTP = errors.New("failed to initialize SFTP subsystem")
 
 // noAnswer is the error of a node that its watch gave up. The bastion works
 // then, so it is not named.
