@@ -31,9 +31,10 @@ func resolveNode(n *yaml.Node) *yaml.Node {
 	return nil
 }
 
-// mappingPairs returns the keys of a mapping with their values, and in the
-// place of a merge key (<<: *base, or a list of anchors) the keys of the
-// mappings it merges: they are keys of this mapping as much as its own.
+// mappingPairs returns the keys of a mapping with their values, and after its
+// own ones the keys of the mappings that it merges (<<: *base, or a list of
+// anchors): they are keys of this mapping as much as its own. Of two pairs with
+// the same key the first one counts, as in the decoder.
 func mappingPairs(node *yaml.Node) []keyPair {
 	var res []keyPair
 	seen := map[*yaml.Node]bool{}
@@ -44,12 +45,16 @@ func mappingPairs(node *yaml.Node) []keyPair {
 			return
 		}
 		seen[n] = true
+		var merged []*yaml.Node
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			k, v := n.Content[i], n.Content[i+1]
-			if k.ShortTag() != mergeTag {
-				res = append(res, keyPair{key: k, value: v})
+			if k.ShortTag() == mergeTag {
+				merged = append(merged, v)
 				continue
 			}
+			res = append(res, keyPair{key: k, value: v})
+		}
+		for _, v := range merged {
 			if v = resolveNode(v); v != nil && v.Kind == yaml.SequenceNode {
 				for _, item := range v.Content {
 					add(item)

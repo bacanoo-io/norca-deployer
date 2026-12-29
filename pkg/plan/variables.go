@@ -1,0 +1,485 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package plan
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/hashicorp/hcl/hcl/ast"
+	"github.com/hashicorp/hcl/hcl/token"
+	"gopkg.in/yaml.v3"
+)
+
+// A plan can write a value once in its variables block and use it in many
+// places as "${var.name}". The references are replaced while the plan and the
+// files of its inventory directory are read, before a value is compared with
+// the type of its key. After that nothing knows about variables.
+
+// variablesKey is the key of the block of a plan with its variables.
+const variablesKey = "variables"
+
+// variableForms says what a variable can hold.
+const variableForms = "a variable is a text, a number, true, false, or a list of these"
+
+// variableName is what the name of a variable looks like.
+const variableName = `[A-Za-z_][A-Za-z0-9_-]*`
+
+var (
+	variableNameRe = regexp.MustCompile(`^` + variableName + `$`)
+
+	// referenceRe is a reference at the start of a text.
+	referenceRe = regexp.MustCompile(`^\$\{var\.(` + variableName + `)\}`)
+
+	// referenceStartRe is where somebody meant a reference, a right or a
+	// wrong one. With a second $ before it, it is a text: that $ goes away,
+	// and the rest stays.
+	referenceStartRe = regexp.MustCompile(`\$?\$\{\s*var\s*\.`)
+)
+
+// variables are the values of the variables block of a plan. A nil *variables
+// replaces nothing: it is the one of a file that is no part of a plan.
+type variables struct {
+	// values are the values by their names: scalars and lists of scalars,
+	// with the text that was written. It is nil without a block.
+	values map[string]*yaml.Node
+	// used are the names that some text referred to.
+	used map[string]bool
+}
+
+// variablesOf reads the variables block of a YAML or JSON plan.
+func variablesOf(doc *yaml.Node) (*variables, error) {
+	v := &variables{used: map[string]bool{}}
+
+	pairs := mappingPairs(doc)
+
+	at := slices.IndexFunc(pairs, func(kv keyPair) bool { return kv.key.Value == variablesKey })
+	if at < 0 {
+		return v, nil
+	}
+
+	block := resolveNode(pairs[at].value)
+	if !isNull(block) && block.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("%s: expected a block", atLine(variablesKey, pairs[at].key.Line))
+	}
+
+	v.values = map[string]*yaml.Node{}
+
+	if err := givenTwice(block); err != nil {
+		return nil, err
+	}
+
+	// An own key comes before a merged one, and it is the one that counts.
+	for _, kv := range mappingPairs(block) {
+		name := resolveNode(kv.key).Value
+		if _, ok := v.values[name]; ok {
+			continue
+		}
+
+		if err := v.add(name, kv.value, kv.key.Line); err != nil {
+			return nil, err
+		}
+	}
+
+	return v, nil
+}
+
+// givenTwice refuses a name that a block has twice. The decoder, which does
+// it for the other keys of a plan, never sees the block.
+func givenTwice(block *yaml.Node) error {
+	if block == nil || block.Kind != yaml.MappingNode {
+		return nil
+	}
+
+	lines := map[string]int{}
+
+	for i := 0; i+1 < len(block.Content); i += 2 {
+		k := block.Content[i]
+		if k.ShortTag() == mergeTag {
+			continue
+		}
+
+		name := resolveNode(k).Value
+		if first, ok := lines[name]; ok {
+			return fmt.Errorf("%s: given 2 times (lines %d and %d)", join(variablesKey, name), first, k.Line)
+		}
+
+		lines[name] = k.Line
+	}
+
+	return nil
+}
+
+// variablesOfHCL reads the variables block of an HCL plan and takes it out of
+// the file. The decoder of HCL would turn the numbers into other ones than are
+// written: 0755 into 493, and 1.10 into 1.1.
+func variablesOfHCL(file *ast.File) (*variables, error) {
+	v := &variables{used: map[string]bool{}}
+
+	list, ok := file.Node.(*ast.ObjectList)
+	if !ok {
+		return v, nil
+	}
+
+	var blocks, rest []*ast.ObjectItem
+
+	for _, item := range list.Items {
+		if len(item.Keys) > 0 && hclKey(item.Keys[0]) == variablesKey {
+			blocks = append(blocks, item)
+		} else {
+			rest = append(rest, item)
+		}
+	}
+
+	if len(blocks) == 0 {
+		return v, nil
+	}
+
+	list.Items = rest
+	v.values = map[string]*yaml.Node{}
+
+	for _, block := range blocks {
+		// variables "net" { ... }, and in JSON a block of blocks only.
+		if len(block.Keys) > 1 {
+			return nil, v.add(hclKey(block.Keys[1]), &yaml.Node{Kind: yaml.MappingNode}, 0)
+		}
+	}
+
+	if len(blocks) > 1 {
+		return nil, fmt.Errorf("%s: block given %d times", variablesKey, len(blocks))
+	}
+
+	body, ok := blocks[0].Val.(*ast.ObjectType)
+	if !ok {
+		return nil, fmt.Errorf("%s: expected a block", variablesKey)
+	}
+
+	for _, item := range body.List.Items {
+		name := hclKey(item.Keys[0])
+		if _, ok := v.values[name]; ok {
+			return nil, fmt.Errorf("%s: given 2 times (lines %d and %d)", join(variablesKey, name), v.values[name].Line, item.Pos().Line)
+		}
+
+		value := &yaml.Node{Kind: yaml.MappingNode} // net "label" { ... }
+
+		if len(item.Keys) == 1 {
+			var err error
+			if value, err = hclValue(item.Val); err != nil {
+				return nil, fmt.Errorf("%s: %w", join(variablesKey, name), err)
+			}
+		}
+
+		if err := v.add(name, value, 0); err != nil {
+			return nil, err
+		}
+
+		v.values[name].Line = item.Pos().Line
+	}
+
+	return v, nil
+}
+
+// hclKey is a key or a label of HCL.
+func hclKey(k *ast.ObjectKey) string {
+	name, err := hclText(k.Token)
+	if err != nil {
+		return ""
+	}
+
+	return name
+}
+
+// hclValue is a value of HCL as a node, with its numbers as they are written.
+func hclValue(val ast.Node) (*yaml.Node, error) {
+	switch val := val.(type) {
+	case *ast.ObjectType:
+		return &yaml.Node{Kind: yaml.MappingNode}, nil
+	case *ast.ListType:
+		res := &yaml.Node{Kind: yaml.SequenceNode}
+
+		for _, item := range val.List {
+			n, err := hclValue(item)
+			if err != nil {
+				return nil, err
+			}
+
+			res.Content = append(res.Content, n)
+		}
+
+		return res, nil
+	case *ast.LiteralType:
+		switch {
+		case val.Token.Type != token.STRING && val.Token.Type != token.HEREDOC:
+			return &yaml.Node{Kind: yaml.ScalarNode, Value: val.Token.Text}, nil
+		case val.Token.Text == "": // the null of a plan in JSON
+			return nil, nil
+		}
+
+		text, err := hclText(val.Token)
+		if err != nil {
+			return nil, err
+		}
+
+		return textNode(text), nil
+	}
+
+	return nil, fmt.Errorf("the value cannot be read: %s", variableForms)
+}
+
+// hclText is the text of a token. The library panics, with the text in the
+// message, at an escape that it has let through before (\400).
+func hclText(t token.Token) (text string, err error) {
+	defer func() {
+		if recover() != nil {
+			err = errors.New("the text has an escape that HCL does not know")
+		}
+	}()
+
+	text, ok := t.Value().(string)
+	if !ok {
+		return t.Text, nil
+	}
+
+	return text, nil
+}
+
+// add tests a variable and keeps it. line is where its name is, 0 where the
+// format does not tell it.
+func (v *variables) add(name string, value *yaml.Node, line int) error {
+	if !variableNameRe.MatchString(name) {
+		return fmt.Errorf("%s: %q is not the name of a variable: a name begins with a letter or _, then it has letters, digits, _ and -",
+			atLine(variablesKey, line), name)
+	}
+
+	path := join(variablesKey, name)
+	from := resolveNode(value)
+
+	if from == nil || from.Kind != yaml.SequenceNode {
+		res, err := variableScalar(from, atLine(path, line))
+		if err != nil {
+			return err
+		}
+
+		v.values[name] = res
+
+		return nil
+	}
+
+	list := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+
+	for i, item := range from.Content {
+		itemLine := 0
+		if item != nil {
+			itemLine = item.Line
+		}
+
+		at := atLine(fmt.Sprintf("%s[%d]", path, i), itemLine)
+
+		n := resolveNode(item)
+		if n != nil && n.Kind == yaml.SequenceNode {
+			return fmt.Errorf("%s: the value is a list in a list: %s", at, variableForms)
+		}
+
+		res, err := variableScalar(n, at)
+		if err != nil {
+			return err
+		}
+
+		list.Content = append(list.Content, res)
+	}
+
+	v.values[name] = list
+
+	return nil
+}
+
+// variableScalar is a value of a variable, or an item of its list, in a form
+// that every place can take: a text in quotes, a number or a boolean as it is
+// written. An error does not show the value.
+func variableScalar(n *yaml.Node, at string) (*yaml.Node, error) {
+	switch {
+	case isNull(n):
+		return nil, fmt.Errorf("%s: the variable has no value: %s", at, variableForms)
+	case n.Kind != yaml.ScalarNode:
+		return nil, fmt.Errorf("%s: the value is a block: %s", at, variableForms)
+	}
+
+	tag := n.ShortTag()
+
+	switch tag {
+	case "!!str", "!!timestamp": // a date is a text here
+		if referenceStartRe.MatchString(n.Value) {
+			return nil, fmt.Errorf("%s: a variable cannot use another variable: write the whole value here", at)
+		}
+
+		return textNode(n.Value), nil
+	case "!!int", "!!float", "!!bool":
+		res := &yaml.Node{Kind: yaml.ScalarNode, Tag: tag, Value: n.Value}
+
+		// With a written tag the value can be another one: !!int abc.
+		if err := res.Decode(new(any)); err == nil {
+			return res, nil
+		}
+	}
+
+	// Any other tag can be the start of an unquoted password.
+	if !strings.HasPrefix(tag, "!!") {
+		tag = "of another format"
+	}
+
+	return nil, fmt.Errorf("%s: the value has the tag %s: %s", at, tag, variableForms)
+}
+
+// replace returns what stands in place of a text: a longer text, or the value
+// of a variable with its type. It is false for a text that stays as it is.
+// path names the key in an error, and inList is true for an item of a list.
+// An error shows no value.
+func (v *variables) replace(text, path string, inList bool) (*yaml.Node, bool, error) {
+	if v == nil || !referenceStartRe.MatchString(text) {
+		return nil, false, nil
+	}
+
+	var res strings.Builder
+
+	rest := text
+
+	for {
+		at := referenceStartRe.FindStringIndex(rest)
+		if at == nil {
+			res.WriteString(rest)
+
+			return textNode(res.String()), true, nil
+		}
+
+		res.WriteString(rest[:at[0]])
+
+		if strings.HasPrefix(rest[at[0]:], "$$") {
+			res.WriteString(rest[at[0]+1 : at[1]])
+			rest = rest[at[1]:]
+
+			continue
+		}
+
+		rest = rest[at[0]:]
+
+		ref := referenceRe.FindStringSubmatch(rest)
+		if ref == nil {
+			return nil, false, fmt.Errorf("%s: %q is not a reference to a variable: the form is ${var.name}, without spaces, "+
+				"and a name has only letters, digits, _ and -. For a text that stays as it is, write $${ in place of ${", path, shownReference(rest))
+		}
+
+		value, err := v.value(ref[1])
+		if err != nil {
+			return nil, false, fmt.Errorf("%s: %w", path, err)
+		}
+
+		form := formOfValue(value)
+
+		switch {
+		case ref[0] == text && inList && value.Kind == yaml.SequenceNode:
+			return nil, false, fmt.Errorf("%s: the variable %q is a list, and a list cannot be an item of a list: write %q in place of the whole list",
+				path, ref[1], ref[0])
+		case ref[0] == text:
+			return cloneNode(value), true, nil
+		case form != formText && form != formNumber:
+			return nil, false, fmt.Errorf("%s: the variable %q is %s, and only a text or a number can be a part of a longer text", path, ref[1], form)
+		}
+
+		res.WriteString(value.Value)
+		rest = rest[len(ref[0]):]
+	}
+}
+
+// value is the value of a variable, which counts as used from now on.
+func (v *variables) value(name string) (*yaml.Node, error) {
+	if value, ok := v.values[name]; ok {
+		v.used[name] = true
+
+		return value, nil
+	}
+
+	has := "the plan has no variables block"
+
+	if v.values != nil {
+		has = "the variables block of the plan is empty"
+	}
+
+	if len(v.values) > 0 {
+		var names []string
+		for _, n := range slices.Sorted(maps.Keys(v.values)) {
+			names = append(names, fmt.Sprintf("%q", n))
+		}
+
+		has = "it has " + strings.Join(names, ", ")
+	}
+
+	return nil, fmt.Errorf("the plan has no variable %q (%s)", name, has)
+}
+
+// unused are the names that no text referred to, in order.
+func (v *variables) unused() []string {
+	if v == nil {
+		return nil
+	}
+
+	var res []string
+
+	for _, name := range slices.Sorted(maps.Keys(v.values)) {
+		if !v.used[name] {
+			res = append(res, name)
+		}
+	}
+
+	return res
+}
+
+// The forms of a value, for the messages.
+const (
+	formText   = "a text"
+	formNumber = "a number"
+	formBool   = "true or false"
+	formList   = "a list"
+)
+
+// formOfValue says what the value of a variable is, without the value.
+func formOfValue(n *yaml.Node) string {
+	if n.Kind == yaml.SequenceNode {
+		return formList
+	}
+
+	switch n.ShortTag() {
+	case "!!str":
+		return formText
+	case "!!bool":
+		return formBool
+	}
+
+	return formNumber
+}
+
+// shownReference is a wrong reference for an error: up to its end, or only its
+// beginning when the end is on another line or far away. There it is more
+// likely a text of another kind, which can be a secret.
+func shownReference(text string) string {
+	const limit = 40
+
+	if end := strings.IndexAny(text, "}\n"); end > 0 && end < limit && text[end] == '}' {
+		return text[:end+1]
+	}
+
+	return "${var."
+}
+
+// atLine names a key in an error, with its line where the format tells it.
+func atLine(path string, line int) string {
+	if line == 0 {
+		return where(path)
+	}
+
+	return fmt.Sprintf("%s (line %d)", where(path), line)
+}
