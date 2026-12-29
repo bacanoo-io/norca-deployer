@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/bacanoo-io/norca-deployer/internal/artifacts"
@@ -50,6 +51,8 @@ type equivHost struct {
 	// fresh fails the checks of the steps.
 	fresh bool
 	probe string
+	// closed counts the calls of Close.
+	closed atomic.Int32
 	// windows: the node has PowerShell and no POSIX shell (refuses).
 	windows bool
 	// cmds are the commands as they were run.
@@ -263,7 +266,10 @@ func (h *equivHost) MkdirAll(p string, mode os.FileMode) error {
 	return nil
 }
 
-func (h *equivHost) Close() error { return nil }
+func (h *equivHost) Close() error {
+	h.closed.Add(1)
+	return nil
+}
 
 // equivArtifacts makes a fake norca binary and CNI archive and points the
 // release and the CNI plugins of a plan that would download them there.
