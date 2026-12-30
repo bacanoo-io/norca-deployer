@@ -154,8 +154,12 @@ func (h *fakeNode) run(line string) (string, uint32) {
 		}
 	case strings.HasPrefix(cmd, "rm -f "):
 		delete(h.files, shellWords(cmd)[2])
+	case strings.HasPrefix(cmd, "for norca_proc in /proc/"): // no agent runs
+		return "norca-end\n", 0
 	case strings.Contains(cmd, "/v1/agent/health"):
 		return httpOK + `{"server":{"ok":true},"client":{"ok":true}}`, 0
+	case strings.Contains(cmd, "'GET' '/v1/nodes?filter="):
+		return httpOK + "[]", 0
 	case strings.Contains(cmd, "/v1/status/leader"):
 		return httpOK + `"127.0.0.1:4647"`, 0
 	case strings.Contains(cmd, "/v1/status/peers"):
