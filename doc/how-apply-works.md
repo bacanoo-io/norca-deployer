@@ -19,7 +19,7 @@
 - Loads or generates the gossip key.
 - Checks each login with an [SSH agent or a certificate](configuration.md#ssh-agent-and-certificates). If the agent does not answer or a certificate ended, for example, the run stops **before it connects a machine**.
 - Connects to every node and finds out what it is: the family of its operating system, its package manager, its init system and how commands get root (`sudo` or `doas`). Each node prints a `Host:` line. Then the plan is checked against the nodes: the block of `host_packages` of each node's package manager, the package of `release.source: host-package`, the interpreter of the scripts. A node that cannot be reached or driven, or a plan that does not fit a node, stops the run **before anything changes** (a client that cannot be reached is reported and skipped, as before).
-- Reads the address of each node in the cluster, if the plan names a network card for it. The run stops here if the card of `cluster_interface` is not there or has no IPv4 address, and if two nodes have the same address (see [The address of a node](networking-and-tuning.md#the-address-of-a-node)).
+- Reads the address of each node in the cluster, if the plan names a network card or a range for it. The run stops here if the card of `cluster_interface` is not there or has no IPv4 address, if a machine has not exactly one card with an address in `cluster_network`, and if two nodes have the same address (see [The address of a node](networking-and-tuning.md#the-address-of-a-node)).
 - Compares the CA of the nodes with its own (see **Lost state** under [Local state](#local-state)).
 - Resolves the artifacts for the platforms of the nodes (operating system, architecture, C library): the Norca binary and the CNI archive are downloaded once, verified with SHA-256 and cached in `.norca-deployer/cache/`. So are the files of [`programs`](host-packages-and-scripts.md#programs). A wrong `release.version`, a checksum that does not match or no network stops the run **before anything changes** on a node.
 
@@ -257,7 +257,7 @@ The document has these keys, beside those of the plan file:
 | Key | Content |
 | --- | --- |
 | `nodes[]` | One entry for each node: `key`, `host`, `role`, `status`, `restart` and `starts` with the `reason`, `changes[]`, and an `error` for a node that was not reached or not compared |
-| `nodes[].address`, `address_from`, `address_before` | Only for a node whose address is on a network card: the address, the card or the reason for another address, and the address that the node had before if that was another one. `plan --offline` has only `address_from`, for example `wg0, read at apply` |
+| `nodes[].address`, `address_from`, `address_before` | Only for a node whose address is on a network card: the address, the card or the reason for another address, and the address that the node had before if that was another one. `plan --offline` has only `address_from`, for example `wg0, read at apply` or `10.8.0.0/16, read at apply` |
 | `nodes[].changes[]` | `kind` (`create`, `update`, `delete`, `mode`, `run` or `unknown`), `what`, `detail` and `diff[]`. `every_time` marks what each `apply` does again, and `secret` marks a difference that is not shown. For a node that leaves, the first change is the node itself (`delete`, or `refused` if an `apply` stops there), and the others are what goes from its machine |
 | `cluster_changes[]` | `kind`, `name` and `detail` of each object. The kind `refused` marks an object at which an `apply` stops |
 | `refusals[]` | The reasons for which an `apply` stops |

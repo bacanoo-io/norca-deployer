@@ -95,6 +95,8 @@ network:
   interface_prefix: wg              # Nodes without cluster_address: their address is on the first
                                     # interface whose name starts with "wg" (e.g. a WireGuard VPN).
   # interface_suffix: vpn           # Or match the end of the interface name.
+  # cluster_network: 10.8.0.0/16    # In place of both, if the provider names the cards: the address
+                                    # in this range. It counts for scaled machines too.
   ports:
     http: 4646
     rpc: 4647
@@ -456,6 +458,7 @@ inventory:
     - host: 203.0.113.10            # SSH address.
       hostname: norca-server-01     # Node name.
       cluster_address: 10.8.0.10    # Address the other nodes use (VPN); or: cluster_interface: wg0
+                                    # (you name the card), cluster_network: 10.8.0.0/16 (the provider does).
       connection:
         mode: ssh
         ssh_user: devops

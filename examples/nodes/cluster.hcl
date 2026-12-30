@@ -85,6 +85,8 @@ tuning {
 network {
   bind_address     = "0.0.0.0"
   interface_prefix = "wg"              # Nodes without cluster_address: their address is on the first "wg*" card.
+  # If the provider names the cards, take the range of the private network in place of the name:
+  # cluster_network = "10.8.0.0/16"
 
   ports {
     http = 4646
@@ -494,7 +496,8 @@ inventory {
   masters {
     host            = "203.0.113.10"
     hostname        = "norca-server-01"
-    cluster_address = "10.8.0.10"      # Address the other nodes use (VPN); or: cluster_interface = "wg0".
+    cluster_address = "10.8.0.10"      # Address the other nodes use (VPN); or: cluster_interface = "wg0"
+                                       # (you name the card), cluster_network = "10.8.0.0/16" (the provider does).
 
     connection {
       mode         = "ssh"

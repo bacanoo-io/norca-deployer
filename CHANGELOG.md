@@ -95,6 +95,15 @@ GitHub release.
   nodes whose address on a card is in none of the `cluster_cidrs` when `default_deny` is on. `plan --offline` and
   `validate -o json` say `wg0, read at apply`. See
   [The address of a node](doc/networking-and-tuning.md#the-address-of-a-node).
+- `cluster_network`, for machines whose provider gives the network card its name: the IPv4 range of the cluster network, for
+  example `10.8.0.0/16`, in place of `cluster_interface`. The address of a node is the one of the machine in this range, and
+  `plan` shows the card that has it. The run stops before its first change when a machine has no address there, or has
+  addresses there on more than one card. `network.cluster_network` is one line for all nodes, and cannot stand beside
+  the other keys of `network` for the card. It counts for the machines of the node scaling operator too: their agent
+  told the servers the first private address of the machine until now. An agent that finds no address in the range
+  stops with a message, and its service starts it again. A change from `cluster_interface` to `cluster_network` with the
+  same address restarts each agent once. See
+  [The address of a scaled machine](doc/node-scaling-machines.md#the-address-of-a-scaled-machine).
 - `client_settings.driver_options` (also in `client_defaults` and `node_scaling.client`): what jobs may ask of the
   drivers, which Norca refuses by default. `docker` has `allow_privileged`, `allow_devices`, `allow_seccomp_profiles`,
   `allow_credential_specs` (Windows), `allow_caps`, `allow_runtimes` and `volumes.enabled`, and the limits

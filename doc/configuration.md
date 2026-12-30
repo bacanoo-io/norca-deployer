@@ -271,7 +271,8 @@ See [Networking and tuning](networking-and-tuning.md#firewall) for the firewall 
 | `ports.bus` / `ports.bus_cluster` | `4649` / `4650` | Ports of the system bus of the servers (NATS embedded in Norca): consumers, and the routes between the servers |
 | `ports.bus_leafnode` | `4652` | Port of the leaf nodes of the system bus, written and opened with `bus.leafnodes` |
 | `ports.alloc_migrate` | `4651` | Port of the direct migration of allocation data between the clients of a datacenter (`client.alloc_migrate.port`, written when not 4651); opened between the clients of one datacenter only, see [Networking and tuning](networking-and-tuning.md#firewall) |
-| `interface_prefix` | | The address of each node in the cluster is on the first interface whose name starts with this. For nodes without `cluster_address` and `cluster_interface`; see [The address of a node](networking-and-tuning.md#the-address-of-a-node) |
+| `cluster_network` | | The IPv4 range of the cluster network, for example `10.8.0.0/16`: the address of each node is the one of the machine in this range. For nodes without `cluster_address`, `cluster_interface` and `cluster_network` of their own, and for the machines of the node scaling operator. Not beside the keys for a card below; see [The address of a node](networking-and-tuning.md#the-address-of-a-node) |
+| `interface_prefix` | | The address of each node in the cluster is on the first interface whose name starts with this. For nodes without `cluster_address`, `cluster_interface` and `cluster_network`; see [The address of a node](networking-and-tuning.md#the-address-of-a-node) |
 | `interface_suffix` | | Same, matching the end of the name |
 | `vpn.enabled` | `false` | Use the interface settings below in the same way, when neither of the two above is set |
 | `vpn.interface_name` | | Exact interface name (e.g. `wg0`) |
@@ -959,8 +960,9 @@ Each server or client entry:
 | `hostname` | | Node name (unique) |
 | `platform` | `linux` | `linux` or `windows` |
 | `arch` | `amd64` | `amd64`, `arm64`, `arm` or `386` |
-| `cluster_address` | | Address used by the other nodes. It counts before `cluster_interface`, the keys `interface_prefix`, `interface_suffix` and `vpn` of `network`, and `host`, in this order. See [The address of a node](networking-and-tuning.md#the-address-of-a-node) |
+| `cluster_address` | | Address used by the other nodes. It counts before `cluster_interface` or `cluster_network`, the keys `cluster_network`, `interface_prefix`, `interface_suffix` and `vpn` of `network`, and `host`, in this order. See [The address of a node](networking-and-tuning.md#the-address-of-a-node) |
 | `cluster_interface` | | The network card with that address, for example `wg0`. The name is exact. The deployer reads the address there |
+| `cluster_network` | | The IPv4 range of the network with that address, for example `10.8.0.0/16`, for machines whose provider gives the card its name. The deployer looks for the address in this range. A node has only one of `cluster_interface` and `cluster_network` |
 | `datacenter` | `metadata.datacenter` | Datacenter of the node |
 | `connection` | | See below |
 | `server_settings` | | Servers only |

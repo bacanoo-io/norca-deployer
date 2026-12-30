@@ -107,6 +107,8 @@ clients {
 
 `cluster_interface` is the network card with the address that the other nodes use. So the entry of a machine needs only its `host`, and the deployer reads the other address on the machine (see [The address of a node](networking-and-tuning.md#the-address-of-a-node)). A machine whose card has another name sets its own `cluster_interface`, and one with a special address sets `cluster_address`, which counts more.
 
+If the provider gives the cards their names, take `cluster_network = "10.8.0.0/16"` in place of `cluster_interface`: the address is then the one of the machine in this range. One file of defaults can have only one of the two keys. A more specific place replaces the other key of a more general one: a node with its own `cluster_interface` takes its card, also if the defaults have `cluster_network`, and the other way round. If the range is the same for all regions, `network.cluster_network` in the plan is one line for all of them.
+
 ### Which value counts
 
 A later place in this list wins over an earlier one:
