@@ -450,6 +450,25 @@ func (c *caCluster) rotate(o RotateCAOptions) {
 	}
 }
 
+// cancel gives the rotation up. The command must not ask when the nodes answer and the directory
+// has one region.
+func (c *caCluster) cancel() {
+	c.t.Helper()
+	r, _ := c.newRun()
+	regions, err := newCARotationFiles(c.plan, state.OpenReadOnly(c.plan, c.vault), true).regionNames()
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if _, err := r.CancelCARotation(c.t.Context(), func(found []string, _ string) bool {
+		if len(regions) == 1 {
+			c.t.Errorf("it asks, and found %q", found)
+		}
+		return true
+	}); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
 // step is the step on the disk, "" without a rotation.
 func (c *caCluster) step() caStep {
 	c.t.Helper()

@@ -563,7 +563,11 @@ func (f caRotationFiles) advance(rot *caRotation, to caStep) error {
 	}
 	changed := *rot
 	changed.Step = to
-	changed.NotBegun = to == caCancel && rot.Step == caPrepared
+	return f.begin(rot, changed)
+}
+
+// begin writes a step and makes its files.
+func (f caRotationFiles) begin(rot *caRotation, changed caRotation) error {
 	if err := f.write(&changed); err != nil {
 		return err
 	}
@@ -571,13 +575,57 @@ func (f caRotationFiles) advance(rot *caRotation, to caStep) error {
 	return f.settle(rot)
 }
 
-// cancel gives the rotation up. When no node has the next CA, that is the end of it, and
-// otherwise the next apply takes that CA from the nodes.
-func (f caRotationFiles) cancel(rot *caRotation) error {
-	if err := f.advance(rot, caCancel); err != nil || !rot.NotBegun {
+// cancel gives the rotation up. When no apply began it, that is the end of it. Otherwise, also when
+// a node has the next CA all the same (onNodes), the next apply takes that CA from the nodes.
+func (f caRotationFiles) cancel(rot *caRotation, onNodes bool) error {
+	if onNodes || rot.Step != caPrepared {
+		return f.advance(rot, caCancel)
+	}
+	if err := f.settle(rot); err != nil {
+		return err
+	}
+	changed := *rot
+	changed.Step, changed.NotBegun = caCancel, true
+	if err := f.begin(rot, changed); err != nil {
 		return err
 	}
 	return f.end(rot)
+}
+
+// canJump is the reason why the directory cannot take a later step from the nodes: it needs the
+// key of the next CA, and at the last step the plan has to name that CA.
+func (f caRotationFiles) canJump(rot *caRotation, to caStep) error {
+	if _, err := f.withKey(&pki.CertificateAuthority{CertPEM: rot.NextPEM}, f.nextKey); err != nil {
+		return fmt.Errorf("the key of the next CA: %w", err)
+	}
+	if to == caDrop && rot.Configured {
+		return f.planHasNext(rot)
+	}
+	return nil
+}
+
+// jump goes to a later step that the nodes have, also over a step that this copy of the directory
+// does not know. Nobody knows then how far the regions are, so each of them has to do the step
+// again, which costs nothing on a node that has it.
+func (f caRotationFiles) jump(rot *caRotation, to caStep) error {
+	regions, err := f.regionNames()
+	if err != nil {
+		return err
+	}
+	if err := f.settle(rot); err != nil {
+		return err
+	}
+	if err := f.canJump(rot, to); err != nil {
+		return err
+	}
+	for _, region := range regions {
+		if err := f.writeRegion(region, rot.newRegion()); err != nil {
+			return err
+		}
+	}
+	changed := *rot
+	changed.Step = to
+	return f.begin(rot, changed)
 }
 
 // settle makes the files those of the step. It can stop anywhere, and the next one goes on.

@@ -15,9 +15,10 @@ import (
 	"github.com/bacanoo-io/norca-pki"
 )
 
+// rotatePlan has nodes that do not answer.
 const rotatePlan = "metadata: {name: prod, region: eu}\nrelease: {version: v0.2.0}\nsecurity: {tls_enabled: true}\n" +
-	"keyring: {seal: shares}\ninventory:\n  masters:\n    - {host: 10.0.0.1, hostname: s1}\n    - {host: 10.0.0.2, hostname: s2}\n" +
-	"    - {host: 10.0.0.3, hostname: s3}\n"
+	"keyring: {seal: shares}\ninventory:\n  masters:\n    - {host: 127.0.0.1, hostname: s1, connection: {ssh_port: 1}}\n" +
+	"    - {host: 127.0.0.2, hostname: s2, connection: {ssh_port: 1}}\n    - {host: 127.0.0.3, hostname: s3, connection: {ssh_port: 1}}\n"
 
 // rotateDir is a directory with a plan and the CA of an earlier apply.
 func rotateDir(t *testing.T, text string) (dir, plan string) {
@@ -107,8 +108,17 @@ func TestPkiRotateCA(t *testing.T) {
 	}
 	wantText(t, "stderr", stderr, "begun already", next)
 
-	code, stdout, stderr = execute(t, "pki", "rotate-ca", "-c", plan, "--cancel")
-	if code != exitOK {
+	// Nobody knows whether a node uses the next CA.
+	code, _, stderr = execute(t, "pki", "rotate-ca", "-c", plan, "--cancel")
+	if code != exitError {
+		t.Fatalf("cancel without an answer: exit %d", code)
+	}
+	wantText(t, "the question", stderr, "no node of the region", "Cancel it? [y/N]", "nothing was changed")
+	if _, err := os.Stat(nextKey); err != nil {
+		t.Error(err)
+	}
+	code, stdout, stderr = execute(t, "pki", "rotate-ca", "-c", plan, "--cancel", "--yes")
+	if code != exitOK || strings.Contains(stderr, "[y/N]") {
 		t.Fatalf("cancel: exit %d, %q", code, stderr)
 	}
 	wantText(t, "cancel", stdout, "[OK]", "cancelled", `next CA: "`+next+`", valid until `+end, "SHA-256 fingerprint", "are kept")
@@ -153,6 +163,51 @@ func TestPkiRotateCA_WarnsAboutTheNextCA(t *testing.T) {
 	wantText(t, "stdout", stdout, "\n[WARN] The next CA ends on "+ca.Certificate.NotAfter.Format(time.DateOnly))
 }
 
+// The nodes trust the next CA alone, and the directory is a copy from before the first step.
+func TestPkiRotateCA_StepFromNodes(t *testing.T) {
+	c := newFakeCluster(t, "metadata: {name: prod, region: eu}\nsecurity: {tls_enabled: true}\n", 1, nil)
+	writeCA(t, filepath.Join(c.dir, "certs", "norca-ca"), "prod")
+	run := func(args ...string) (code int, stdout, stderr string) {
+		t.Helper()
+		return execute(t, append([]string{"pki", "rotate-ca", "-c", c.plan}, args...)...)
+	}
+	if code, _, stderr := run("--step-from-nodes"); code != exitError || !strings.Contains(stderr, "no rotation") {
+		t.Fatalf("without a rotation: exit %d, %q", code, stderr)
+	}
+	if code, _, stderr := run(); code != exitOK {
+		t.Fatal(stderr)
+	}
+	next, err := os.ReadFile(filepath.Join(c.dir, "certs", "norca-ca-next.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range c.nodes {
+		h.put("/etc/norca.d/tls/ca.pem", string(next))
+	}
+	before := c.tree()
+	code, stdout, stderr := run("--step-from-nodes")
+	if code != exitError || stdout != "" {
+		t.Errorf("without an answer: exit %d, %q", code, stdout)
+	}
+	wantText(t, "the question", stderr, `(step "drop"): s1, c1`, `has the step "prepared". Write "drop" into it? [y/N]`, "nothing was changed")
+	if code, _, stderr := run("--cancel", "--yes"); code != exitError || !strings.Contains(stderr, "agents use the next CA already: s1, c1") {
+		t.Errorf("cancel: exit %d, %q", code, stderr)
+	}
+	for name, text := range c.tree() {
+		if before[name] != text {
+			t.Errorf("%s was changed", name)
+		}
+	}
+	code, stdout, stderr = run("--step-from-nodes", "--yes")
+	if code != exitOK || strings.Contains(stderr, "[y/N]") {
+		t.Fatalf("exit %d, %q", code, stderr)
+	}
+	wantText(t, "stdout", stdout, `[OK]`, `at the step "drop" now`, "Apply the plan of each region again", "SHA-256 fingerprint")
+	if _, stdout, _ = run("--show"); !strings.Contains(stdout, `at the step "drop"`) {
+		t.Errorf("show: %q", stdout)
+	}
+}
+
 func TestPkiRotateCA_Usage(t *testing.T) {
 	_, plan := rotateDir(t, rotatePlan)
 	key, err := os.ReadFile(filepath.Join("certs", "norca-ca-key.pem"))
@@ -162,7 +217,7 @@ func TestPkiRotateCA_Usage(t *testing.T) {
 	for _, args := range [][]string{
 		{"x"}, {"--show", "--cancel"}, {"--show", "--yes"}, {"--show", "--lost-key"}, {"--show", "--immediately"}, {"--show", "--ca-cert", "a", "--ca-key", "b"},
 		{"--cancel", "--lost-key"}, {"--cancel", "--immediately"}, {"--ca-cert", "a"}, {"--ca-key", "a"},
-		{"--yes"}, {"--yes", "--lost-key"}, {"--cancel", "--yes"},
+		{"--yes"}, {"--yes", "--lost-key"}, {"--cancel", "--step-from-nodes"}, {"--step-from-nodes", "--immediately"}, {"--show", "--step-from-nodes"},
 		{"--ca-cert", "a", "--ca-key", string(key)},
 	} {
 		code, stdout, stderr := execute(t, append([]string{"pki", "rotate-ca", "-c", plan}, args...)...)
@@ -252,7 +307,7 @@ func TestPkiRotateCA_Immediately(t *testing.T) {
 	if _, stderr, err := run("yes\n"); err == nil || !strings.Contains(err.Error(), "begun already") || stderr != "" {
 		t.Errorf("a second one: %v, asked %q", err, stderr)
 	}
-	if code, _, stderr := execute(t, "pki", "rotate-ca", "-c", plan, "--cancel"); code != exitOK {
+	if code, _, stderr := execute(t, "pki", "rotate-ca", "-c", plan, "--cancel", "--yes"); code != exitOK {
 		t.Fatal(stderr)
 	}
 	if _, stderr, err = run("", "--yes"); err != nil || stderr != "" {

@@ -5,6 +5,7 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -23,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/crypto"
 	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -74,6 +76,16 @@ func readRotation(t *testing.T, plan *config.DeploymentPlan, vault *crypto.Vault
 func onlyBelow(tree map[string]string, dir string) map[string]string {
 	maps.DeleteFunc(tree, func(path, _ string) bool { return !strings.HasPrefix(path, dir) })
 	return tree
+}
+
+// rotateOrCancel begins a rotation, or gives it up. No node answers, so a cancel asks.
+func rotateOrCancel(plan *config.DeploymentPlan, vault *crypto.Vault, cancel bool) (*CARotationReport, error) {
+	if !cancel {
+		return RotateCA(plan, vault, RotateCAOptions{}, time.Now())
+	}
+	r := NewRunner(plan, vault)
+	r.connect = func(*config.NodeConfig) (connector.Connector, error) { return nil, errors.New("away") }
+	return r.CancelCARotation(context.Background(), func([]string, string) bool { return true })
 }
 
 func TestRotateCA(t *testing.T) {
@@ -147,7 +159,7 @@ func TestRotateCA(t *testing.T) {
 			}
 			sameTree(t, before, dirTree(t, plan.BaseDir()))
 			// The end of it leaves what was there, and an empty lock.
-			if res, err = RotateCA(plan, vault, RotateCAOptions{Cancel: true}, now); err != nil || !res.Ended || res.Next != show.Next {
+			if res, err = rotateOrCancel(plan, vault, true); err != nil || !res.Ended || res.Next != show.Next {
 				t.Fatalf("cancel: %+v, %v", res, err)
 			}
 			entries, err := os.ReadDir(filepath.Dir(certPath))
@@ -429,7 +441,8 @@ func TestRotateCA_Refuses(t *testing.T) {
 			}
 		}, []string{"norca-ca-key.pem", "--lost-key"}},
 		{"cancel with others", false, func(_ *testing.T, c *rotateCase) { c.o.Cancel, c.o.LostKey = true, true }, []string{"--cancel"}},
-		{"cancel without a rotation", false, func(_ *testing.T, c *rotateCase) { c.o.Cancel = true }, []string{"no rotation"}},
+		{"the step of the nodes with others", false, func(_ *testing.T, c *rotateCase) { c.o.FromNodes, c.o.Immediately = true, true }, []string{"--step-from-nodes"}},
+		{"cancel and the step of the nodes", false, func(_ *testing.T, c *rotateCase) { c.o.FromNodes, c.o.Cancel = true, true }, []string{"do not go together"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := &rotateCase{vault: testVault(t)}
@@ -618,7 +631,7 @@ func TestRotateCA_Regions(t *testing.T) {
 	if !slices.Equal(res.Regions, want) || len(res.Waits) > 0 {
 		t.Errorf("regions %q, waits for %q", res.Regions, res.Waits)
 	}
-	if _, err := RotateCA(plan, vault, RotateCAOptions{Cancel: true}, time.Now()); err != nil {
+	if _, err := rotateOrCancel(plan, vault, true); err != nil {
 		t.Fatal(err)
 	}
 	// A list that nobody can read can be one of a region with nodes.
@@ -671,7 +684,7 @@ func TestRotateCA_Cancel(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			res, err := RotateCA(c.plan, nil, RotateCAOptions{Cancel: true}, time.Now())
+			res, err := rotateOrCancel(c.plan, nil, true)
 			if tt.want == nil {
 				if err != nil {
 					t.Errorf("%s: %v", tt.step, err)
@@ -779,7 +792,7 @@ func TestRotateCA_AfterACancelThatStopped(t *testing.T) {
 			c := newRotationCase(t, nil, false).at(t, caPrepared)
 			f := c.files()
 			f.disk = &stoppingDisk{f.disk, writes}
-			if err := f.cancel(c.rot); err == nil {
+			if err := f.cancel(c.rot, false); err == nil {
 				if writes < 3 {
 					t.Fatalf("a cancel has only %d changes", writes)
 				}
@@ -789,14 +802,14 @@ func TestRotateCA_AfterACancelThatStopped(t *testing.T) {
 				other := newRotationCase(t, nil, false).at(t, caPrepared)
 				f := other.files()
 				f.disk = &stoppingDisk{f.disk, writes}
-				if err := f.cancel(other.rot); err == nil {
+				if err := f.cancel(other.rot, false); err == nil {
 					t.Fatal("the cancel did not stop")
 				}
 				if rot, err := other.files().read(); rot != nil || err != nil {
 					t.Errorf("after %d changes: an apply reads %+v, %v", writes, rot, err)
 				}
 			}
-			res, err := RotateCA(c.plan, nil, RotateCAOptions{Cancel: cancel}, time.Now())
+			res, err := rotateOrCancel(c.plan, nil, cancel)
 			if err != nil {
 				t.Errorf("after %d changes, cancel %t: %v", writes, cancel, err)
 				continue
@@ -820,9 +833,9 @@ func TestRotateCA_Locked(t *testing.T) {
 	}
 	defer unlock()
 	before := dirTree(t, c.plan.BaseDir())
-	for _, o := range []RotateCAOptions{{}, {Cancel: true}} {
-		if _, err := RotateCA(c.plan, nil, o, time.Now()); !errors.Is(err, errFileLocked) {
-			t.Errorf("%+v: %v", o, err)
+	for _, cancel := range []bool{false, true} {
+		if _, err := rotateOrCancel(c.plan, nil, cancel); !errors.Is(err, errFileLocked) {
+			t.Errorf("cancel %t: %v", cancel, err)
 		}
 	}
 	if res, err := ShowCARotation(c.plan, nil); err != nil || res.Step != "prepared" {
@@ -867,9 +880,9 @@ func TestRotateCA_AnotherCA(t *testing.T) {
 	other, key := testCA(t, func(*x509.Certificate) {})
 	writeFiles(t, c.plan.BaseDir(), map[string]string{ownCACert: other, ownCAKey: key})
 	c.nameCA(ownCACert, ownCAKey)
-	for _, o := range []RotateCAOptions{{}, {Cancel: true}} {
-		if _, err := RotateCA(c.plan, nil, o, time.Now()); err == nil || !strings.Contains(err.Error(), "another CA") {
-			t.Errorf("%+v: %v", o, err)
+	for _, cancel := range []bool{false, true} {
+		if _, err := rotateOrCancel(c.plan, nil, cancel); err == nil || !strings.Contains(err.Error(), "another CA") {
+			t.Errorf("cancel %t: %v", cancel, err)
 		}
 	}
 	if readRotation(t, c.plan, nil).Step != caPrepared {

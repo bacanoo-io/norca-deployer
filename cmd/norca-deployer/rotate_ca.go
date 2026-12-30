@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -25,8 +26,8 @@ func newRotateCACmd() *cobra.Command {
 		Args:  usageArgs(cobra.NoArgs),
 		Short: "Prepare, show or cancel a rotation of the cluster CA",
 		Long: "Prepares the rotation of the cluster CA. It makes the next CA in certs/ next to the plan and\n" +
-			"connects no node. The CA of today stays in use. The files of the next CA and the state of the\n" +
-			"rotation (ca-rotation.json) are only in this directory, so keep a backup of it.\n\n" +
+			"connects no node for that. The CA of today stays in use. The files of the next CA and the state\n" +
+			"of the rotation (ca-rotation.json) are only in this directory, so keep a backup of it.\n\n" +
 			"Each apply then does one step on all nodes, with a rolling restart of the agents:\n" +
 			"  trust  the nodes trust both CAs, and the old one signs\n" +
 			"  issue  the next CA signs\n" +
@@ -34,7 +35,14 @@ func newRotateCACmd() *cobra.Command {
 			"The next step begins when every node has the last one, in all regions with a list of installed\n" +
 			"nodes in this directory. --show says which nodes are missing. An apply that comes too early does\n" +
 			"its normal work. Before the step issue, --cancel gives the rotation up, and the next apply takes\n" +
-			"the next CA from the nodes. The next CA and its key go to certs/retired/, and are never deleted.\n\n" +
+			"the next CA from the nodes. The next CA and its key go to certs/retired/, and are never deleted.\n" +
+			"--cancel looks at the nodes first: it refuses if an agent uses the next CA already, and asks if\n" +
+			"no node answers or if it does not know the nodes of another region.\n\n" +
+			"--step-from-nodes is for an older copy of this directory that is all you have left. It reads the\n" +
+			"CA files of the nodes of the region, asks, and writes their step into ca-rotation.json. Every\n" +
+			"server and more than half of all nodes have to answer, all with one step that is later than the\n" +
+			"one in the file, and the key of the next CA has to be here. Then apply the plan again, and the\n" +
+			"plan of each other region too.\n\n" +
 			"The machines outside the plan have to follow each step too: those of node scaling, and clients that\n" +
 			"somebody joined by hand. An apply names those that are behind. See apply --help for\n" +
 			"--replace-machines and --ca-rotation-confirm.\n\n" +
@@ -74,6 +82,9 @@ func newRotateCACmd() *cobra.Command {
 				}
 				return nil
 			}
+			if o.Cancel || o.FromNodes {
+				return changeRotation(cmd, engine.NewRunner(plan, vault), o)
+			}
 			res, err := engine.RotateCA(plan, vault, o, time.Now())
 			if errors.Is(err, engine.ErrNotAgreed) {
 				if !confirmWith(cmd, immediatelyQuestion(plan)) {
@@ -85,25 +96,11 @@ func newRotateCACmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			switch {
-			case res.Ended:
-				fmt.Fprintln(out, "[OK] The rotation of the cluster CA is cancelled. No node knew the next CA.")
-				printCA(out, "next CA:", res.Next)
-				printRetired(out, res)
-				return nil
-			case o.Cancel:
-				fmt.Fprintln(out, "[OK] The rotation of the cluster CA is given up. The next apply takes the next CA from the nodes.")
-			default:
-				fmt.Fprintln(out, "[OK] The rotation of the cluster CA is prepared. No node knows about it.")
-			}
+			fmt.Fprintln(out, "[OK] The rotation of the cluster CA is prepared. No node knows about it.")
 			printCARotation(out, res)
-			if o.Cancel {
-				printRetired(out, res)
-			} else {
-				fmt.Fprintln(out, "  A plan in another directory that names this CA is not in this list of regions, and the rotation does not reach its nodes.")
-				fmt.Fprintln(out, "  Keep a backup of this directory: the next CA and its key are nowhere else.")
-				fmt.Fprintln(out, "  The next apply begins the rotation, and each apply does one step of three. Each step restarts the agents.")
-			}
+			fmt.Fprintln(out, "  A plan in another directory that names this CA is not in this list of regions, and the rotation does not reach its nodes.")
+			fmt.Fprintln(out, "  Keep a backup of this directory: the next CA and its key are nowhere else.")
+			fmt.Fprintln(out, "  The next apply begins the rotation, and each apply does one step of three. Each step restarts the agents.")
 			if res.Immediately {
 				fmt.Fprintln(out, "[WARN] This version of norca-deployer does one step in each apply, also with --immediately: apply three times")
 			}
@@ -113,12 +110,55 @@ func newRotateCACmd() *cobra.Command {
 	fl := cmd.Flags()
 	fl.BoolVar(&show, "show", false, "Show the rotation and change nothing")
 	fl.BoolVar(&o.Cancel, "cancel", false, "Give up the rotation")
+	fl.BoolVar(&o.FromNodes, "step-from-nodes", false, "Take the step of the rotation from the nodes, for an older copy of this directory")
 	fl.StringVar(&o.CACert, "ca-cert", "", "Certificate file of the next CA, for a CA that the plan names")
 	fl.StringVar(&o.CAKey, "ca-key", "", "Key file of the next CA, for a CA that the plan names")
 	fl.BoolVar(&o.LostKey, "lost-key", false, "Nobody has the key of the CA of today")
 	fl.BoolVar(&o.Immediately, "immediately", false, "All steps in one apply, for a stolen key: machines that are not in the plan lose the cluster")
-	fl.BoolVar(&o.Yes, "yes", false, "Do not ask before --immediately")
+	fl.BoolVar(&o.Yes, "yes", false, "Do not ask before --immediately, --cancel and --step-from-nodes")
 	return cmd
+}
+
+// changeRotation runs --cancel or --step-from-nodes. Both look at the nodes before they change the
+// files.
+func changeRotation(cmd *cobra.Command, runner *engine.Runner, o engine.RotateCAOptions) error {
+	out, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
+	ctx, stop := interruptReading(cmd.Context(), stderr)
+	stop = sync.OnceFunc(stop)
+	defer stop()
+	ask := func(found []string, question string) bool {
+		stop() // the question ends with an interrupt as each other one does
+		planText{w: stderr, full: true}.hostKeys(runner.Notes().NewHostKeys)
+		for _, line := range found {
+			fmt.Fprintf(stderr, "  %s\n", line)
+		}
+		return o.Yes || confirmWith(cmd, question+" [y/N]")
+	}
+	if o.FromNodes {
+		res, err := runner.StepFromNodes(ctx, ask)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "[OK] The rotation of the cluster CA is at the step %q now, as on the nodes. Apply the plan of each region again.\n", res.Step)
+		printCARotation(out, res)
+		return nil
+	}
+	res, err := runner.CancelCARotation(ctx, ask)
+	switch {
+	case err != nil:
+		return err
+	case res.Ended:
+		fmt.Fprintln(out, "[OK] The rotation of the cluster CA is cancelled. No apply gave the next CA to a node.")
+		printCA(out, "next CA:", res.Next)
+		for _, w := range res.Warnings {
+			fmt.Fprintf(out, "[WARN] %s\n", w)
+		}
+	default:
+		fmt.Fprintln(out, "[OK] The rotation of the cluster CA is given up. The next apply takes the next CA from the nodes.")
+		printCARotation(out, res)
+	}
+	printRetired(out, res)
+	return nil
 }
 
 // immediatelyQuestion says what a rotation without waiting costs.

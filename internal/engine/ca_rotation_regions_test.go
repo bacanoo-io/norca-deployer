@@ -347,7 +347,7 @@ func TestRotateCA_AfterAnEndThatStopped(t *testing.T) {
 		if err := f.end(c.rot); !errors.Is(err, errStopped) {
 			t.Fatal(err)
 		}
-		res, err := RotateCA(c.plan, nil, RotateCAOptions{Cancel: cancel}, time.Now())
+		res, err := rotateOrCancel(c.plan, nil, cancel)
 		if cancel {
 			if !errors.Is(err, errNoCARotation) {
 				t.Errorf("cancel: %+v, %v", res, err)

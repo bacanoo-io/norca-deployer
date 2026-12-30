@@ -146,7 +146,7 @@ func stoppedApply(t *testing.T, c *caCluster, step caStep, kill *killer) bool {
 	_, next := c.caPEMs()
 	nextKey := c.nextKey()
 	if step == caCancel {
-		c.rotate(RotateCAOptions{Cancel: true})
+		c.cancel()
 		next, nextKey = []byte(old), oldKey
 	}
 	c.kill = kill
@@ -220,7 +220,7 @@ func TestApplyRotation_NodeScalingCancel(t *testing.T) {
 	c.to(caTrust)
 	old, _ := c.caPEMs()
 	c.operate()
-	c.rotate(RotateCAOptions{Cancel: true})
+	c.cancel()
 	c.applied()
 	c.want("")
 	c.scalesWith(old)
@@ -361,7 +361,7 @@ func TestApplyRotation_SideBySide(t *testing.T) {
 				t.Fatalf("the rotation does not end: %q", c.step())
 			}
 			if step := c.step(); cancel && step == caTrust {
-				c.rotate(RotateCAOptions{Cancel: true})
+				c.cancel()
 				next = old
 			}
 			var wg sync.WaitGroup
@@ -488,7 +488,7 @@ func TestApplyRotation_NewNode(t *testing.T) {
 		nextKey := c.nextKey()
 		if step == caCancel {
 			nextKey = strings.TrimSpace(readFile(t, filepath.Join(c.plan.BaseDir(), "certs", "norca-ca-key.pem")))
-			c.rotate(RotateCAOptions{Cancel: true})
+			c.cancel()
 			next = old
 		}
 		c.addNode("10.0.0.13", "c3")
@@ -526,15 +526,37 @@ func TestApplyRotation_OldCopy(t *testing.T) {
 			t.Errorf("%s: the nodes were changed, and %q started", step, c.starts)
 		}
 
-		// If the copy is all that is left, the error says how to go on with it.
-		state := filepath.Join(dir, "certs", caRotationFile)
+		// If the copy is all that is left, a cancel must not take the CA that signs from the cluster,
+		// and the error says how to go on.
 		shown := map[caStep]caStep{caPrepared: caIssue, caTrust: caDrop, caIssue: caDrop}[step]
 		_, next := c.caPEMs()
 		nextKey := c.nextKey()
-		contains(t, err.Error(), fmt.Sprintf(`correct "step" from %q to %q`, step, shown), state)
-		writeFiles(t, dir, map[string]string{"certs/" + caRotationFile: strings.Replace(readFile(t, state),
-			fmt.Sprintf(`"step": %q`, step), fmt.Sprintf(`"step": %q`, shown), 1)})
-		c.ends("corrected from "+string(step), next, nextKey)
+		contains(t, err.Error(), "`norca-deployer pki rotate-ca --step-from-nodes`", filepath.Join(dir, "certs", caRotationFile))
+		never := func(found []string, question string) bool {
+			t.Errorf("%s: it asks %q, and found %q", step, question, found)
+			return true
+		}
+		r, _ := c.newRun()
+		if _, err := r.CancelCARotation(t.Context(), never); err == nil || step != caIssue && !strings.Contains(err.Error(), "--step-from-nodes") {
+			t.Errorf("%s: cancel: %v", step, err)
+		}
+		sameTree(t, onlyBelow(before, "certs"), onlyBelow(dirTree(t, dir), "certs"))
+		r, _ = c.newRun()
+		if _, err := r.StepFromNodes(t.Context(), func([]string, string) bool { return false }); !errors.Is(err, errNotWanted) {
+			t.Errorf("%s: the user says no: %v", step, err)
+		}
+		sameTree(t, onlyBelow(before, "certs"), onlyBelow(dirTree(t, dir), "certs"))
+		r, _ = c.newRun()
+		res, err := r.StepFromNodes(t.Context(), func(found []string, question string) bool {
+			contains(t, strings.Join(found, "\n"), fmt.Sprintf("(step %q): s1, s2, s3, c1, c2", shown))
+			contains(t, question, `"`+string(step)+`"`, `"`+string(shown)+`"`)
+			return true
+		})
+		if err != nil || res.Step != string(shown) {
+			t.Fatalf("%s: %+v, %v", step, res, err)
+		}
+		c.want(shown)
+		c.ends("from "+string(step), next, nextKey)
 	}
 }
 

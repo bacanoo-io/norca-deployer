@@ -342,23 +342,17 @@ func TestCheckClusterCA_Rotation(t *testing.T) {
 				}
 			}
 			// Only the CAs of a later step tell which step the state should have.
-			shown, ofLater := map[string]caStep{"old next": caTrust, "next old": caIssue, "next": caDrop}[name]
-			hint := fmt.Sprintf(`correct "step" from %q to %q in `, step, shown)
-			if has := err != nil && strings.Contains(err.Error(), "correct "); has != (ofLater && step != caCancel) || has && !strings.Contains(err.Error(), hint) {
+			const hint = "norca-deployer pki rotate-ca --step-from-nodes"
+			ofLater := slices.Contains([]string{"old next", "next old", "next"}, name)
+			if has := err != nil && strings.Contains(err.Error(), hint); has != (ofLater && step != caCancel) {
 				t.Errorf("%s: a node with %q: %v", step, name, err)
 			}
 			diskOf(ts[0])[nodeCAFile] = pems["other"]
-			if err := r.checkClusterCA(ts); err == nil || strings.Contains(err.Error(), "correct ") {
+			if err := r.checkClusterCA(ts); err == nil || strings.Contains(err.Error(), hint) {
 				t.Errorf("%s: a node with %q and one with another CA: %v", step, name, err)
 			}
 		}
-		if step == caPrepared { // the nodes are between two steps
-			ts := c.nodes()
-			diskOf(ts[0])[nodeCAFile], diskOf(ts[1])[nodeCAFile] = pems["next old"], pems["old next"]
-			if err := r.checkClusterCA(ts); err == nil || !strings.Contains(err.Error(), `from "prepared" to "issue"`) {
-				t.Errorf("nodes of two steps: %v", err)
-			}
-		}
+
 		// A node that cannot tell, and one that nobody reached.
 		ts := c.nodes()
 		diskOf(ts[0])[nodeCAFile] = pems["other"]

@@ -396,7 +396,7 @@ func TestCARotationFiles_StopAtEveryPoint(t *testing.T) {
 					case move.from == "":
 						err = f.prepare(now.rot, c.next.KeyPEM)
 					case move.to == caCancel:
-						err = f.cancel(now.rot)
+						err = f.cancel(now.rot, false)
 					default:
 						err = f.advance(now.rot, move.to)
 					}
@@ -801,7 +801,7 @@ func TestCARotationFiles_LeavesTheUsersFiles(t *testing.T) {
 					f := c.files()
 					change := func() error { return f.advance(c.rot, step) }
 					if step == caCancel {
-						change = func() error { return f.cancel(c.rot) }
+						change = func() error { return f.cancel(c.rot, false) }
 					}
 					if err := change(); err != nil {
 						t.Fatal(err)
@@ -1018,7 +1018,7 @@ func TestCARotationFiles_NextCAHasEnded(t *testing.T) {
 				}
 				sameTree(t, before, dirTree(t, c.plan.BaseDir()))
 				if move.to != caDrop {
-					if err := c.files().cancel(c.rot); err != nil {
+					if err := c.files().cancel(c.rot, false); err != nil {
 						t.Errorf("cancel: %v", err)
 					}
 				}
@@ -1307,7 +1307,7 @@ func TestCARotationFiles_ReadOnly(t *testing.T) {
 		f := c.reader()
 		for name, change := range map[string]func(rot *caRotation) error{
 			"prepare": func(rot *caRotation) error { return f.prepare(rot, c.next.KeyPEM) },
-			"write":   f.write, "settle": f.settle, "cancel": f.cancel, "end": f.end,
+			"write":   f.write, "settle": f.settle, "cancel": func(rot *caRotation) error { return f.cancel(rot, false) }, "end": f.end,
 			"advance": func(rot *caRotation) error { return f.advance(rot, caTrust) },
 			"rename":  func(*caRotation) error { return f.moveOver(f.key, f.nextKey) },
 			"remove":  func(*caRotation) error { return f.removeOwn(f.key) },

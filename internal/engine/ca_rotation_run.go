@@ -186,7 +186,6 @@ func caPath(t *target) string { return joinPath(t.paths, t.paths.TLSDir, "ca.pem
 func (r *Runner) compareCAs(ts []*target) error {
 	step := r.rotation.Step
 	var others, behind []string
-	var ahead caLevel // the latest one of the nodes, if all others are ahead of the step
 	foreign := false
 	for _, t := range ts {
 		var fits bool
@@ -205,13 +204,13 @@ func (r *Runner) compareCAs(ts []*target) error {
 			behind = append(behind, text)
 		} else {
 			others = append(others, text)
-			ahead, foreign = max(ahead, t.caLevel), foreign || t.caLevel == caForeign
+			foreign = foreign || t.caLevel == caForeign
 		}
 	}
 	if len(others) > 0 {
 		hint := ""
 		if !foreign && step != caCancel { // no node is ahead of a rotation that was given up
-			hint = r.stepOfTheNodes(ahead)
+			hint = "\n - if this copy is all that is left of the directory, " + stepFromNodesHint(r.caRotationFiles()) + ". Then apply again"
 		}
 		return r.wrongCAs("the nodes have other CAs than", others, hint)
 	}
@@ -224,18 +223,6 @@ func (r *Runner) compareCAs(ts []*target) error {
 	r.printf("    [WARN] Nodes have older CAs than the step %q of the rotation of the cluster CA needs, as after a restore of a machine. "+
 		"They have lost the cluster, and this apply gives them the files of the step:\n     - %s\n", step, strings.Join(behind, "\n     - "))
 	return nil
-}
-
-// stepOfTheNodes says how to go on with an older copy of the directory when there is no newer one.
-// It has the keys of both CAs since the rotation was prepared, so only the step is wrong.
-func (r *Runner) stepOfTheNodes(level caLevel) string {
-	for _, step := range []caStep{caTrust, caIssue, caDrop} {
-		if step.level() == level {
-			return fmt.Sprintf("\n - if this copy is all that is left of the directory, correct \"step\" from %q to %q in %s, as the CAs of "+
-				"the nodes are those of that step, and apply again", r.rotation.Step, step, r.caRotationFiles().state)
-		}
-	}
-	return ""
 }
 
 // giveNodesTheCA says how the user confirms the step for machines that came back from a copy: with

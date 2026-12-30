@@ -21,7 +21,8 @@ import (
 	"github.com/bacanoo-io/norca-pki"
 )
 
-// The command pki rotate-ca. It changes files on this machine only, and connects no node.
+// The command pki rotate-ca. It changes files on this machine only. What connects the nodes is in
+// ca_nodes.go.
 
 // RotateCAOptions are the settings of pki rotate-ca.
 type RotateCAOptions struct {
@@ -33,8 +34,9 @@ type RotateCAOptions struct {
 	Immediately, Yes bool
 	// LostKey: nobody has the key of the CA any more.
 	LostKey bool
-	// Cancel gives up the rotation that was prepared.
-	Cancel bool
+	// Cancel gives up the rotation that was prepared (Runner.CancelCARotation), and FromNodes takes
+	// its step from the nodes (Runner.StepFromNodes).
+	Cancel, FromNodes bool
 }
 
 // CARotationReport is a rotation of the cluster CA for a user.
@@ -138,14 +140,16 @@ func ShowCARotation(plan *config.DeploymentPlan, vault *crypto.Vault) (*CARotati
 }
 
 // RotateCA prepares the rotation of the cluster CA: it makes the next CA, or takes the one of
-// the options, and writes the state. The CA of today stays the one of the cluster. With Cancel
-// it gives up a rotation. A rotation that could not end well is refused here, before a node
-// knows about it.
+// the options, and writes the state. The CA of today stays the one of the cluster. A rotation
+// that could not end well is refused here, before a node knows about it.
 //
 // With Immediately and without Yes the error is ErrNotAgreed when nothing else is in the way.
 func RotateCA(plan *config.DeploymentPlan, vault *crypto.Vault, o RotateCAOptions, now time.Time) (*CARotationReport, error) {
 	if err := o.Check(); err != nil {
 		return nil, err
+	}
+	if o.Cancel || o.FromNodes {
+		return nil, errors.New("a change of a rotation is no new one")
 	}
 	files := newCARotationFiles(plan, state.New(plan, vault), false)
 	if noLocalFile(files.state) { // the files of a rotation that runs have these names
@@ -156,9 +160,7 @@ func RotateCA(plan *config.DeploymentPlan, vault *crypto.Vault, o RotateCAOption
 	certPath, _, _ := caPaths(plan)
 	switch {
 	case !plan.Security.TLSEnabled:
-		return nil, errors.New("the cluster has no CA to rotate: security.tls_enabled is not set in the plan")
-	case o.Cancel && files.none():
-		return nil, errNoCARotation
+		return nil, errNoTLS
 	case files.none() && noLocalFile(certPath):
 		return nil, fmt.Errorf("there is no CA to rotate: %s does not exist, and the first apply makes it", certPath)
 	}
@@ -167,17 +169,12 @@ func RotateCA(plan *config.DeploymentPlan, vault *crypto.Vault, o RotateCAOption
 		return nil, err
 	}
 	defer unlock()
-	rot, err := files.readEnded()
-	if rot != nil && rot.ended && (!o.Cancel || !rot.NotBegun) {
-		rot = nil // what the last apply finished is no rotation any more
-	}
+	rot, err := files.read()
 	switch {
 	case err != nil:
 		return nil, err
 	case rot != nil && rot.other:
-		return nil, fmt.Errorf("the plan has another CA (%s) than the rotation in %s, which goes %s", certPath, files.state, rot.describe())
-	case o.Cancel:
-		return files.giveUp(rot)
+		return nil, files.errOtherCA(rot)
 	case rot != nil:
 		return nil, errCARotationRuns(rot, files.state)
 	}
@@ -240,7 +237,14 @@ func (rot *caRotation) warnings(now time.Time) []string {
 var ErrNotAgreed = errors.New("--immediately cuts off every machine that is not in the plan, and nobody agreed to it: " +
 	"answer the question with yes, or give --yes")
 
-var errNoCARotation = errors.New("there is no rotation of the cluster CA")
+var (
+	errNoCARotation = errors.New("there is no rotation of the cluster CA")
+	errNoTLS        = errors.New("the cluster has no CA to rotate: security.tls_enabled is not set in the plan")
+)
+
+func (f caRotationFiles) errOtherCA(rot *caRotation) error {
+	return fmt.Errorf("the plan has another CA (%s) than the rotation in %s, which goes %s", f.planCert, f.state, rot.describe())
+}
 
 func errCARotationRuns(rot *caRotation, path string) error {
 	return fmt.Errorf("a rotation of the cluster CA has begun already on %s and is at the step %q (%s): %s%s",
@@ -261,12 +265,14 @@ func (o RotateCAOptions) Check() error {
 		return err
 	}
 	switch {
-	case o.Cancel && (o.CACert != "" || o.CAKey != "" || o.Immediately || o.LostKey):
-		return errors.New("--cancel gives up a rotation and goes with no option of a new one")
+	case o.Cancel && o.FromNodes:
+		return errors.New("--cancel and --step-from-nodes do not go together")
+	case (o.Cancel || o.FromNodes) && (o.CACert != "" || o.CAKey != "" || o.Immediately || o.LostKey):
+		return errors.New("--cancel and --step-from-nodes change a rotation and go with no option of a new one")
 	case (o.CACert == "") != (o.CAKey == ""):
 		return errors.New("--ca-cert and --ca-key name the two files of the next CA, and one of them is missing")
-	case o.Yes && !o.Immediately:
-		return errors.New("--yes goes with --immediately only")
+	case o.Yes && !o.Immediately && !o.Cancel && !o.FromNodes:
+		return errors.New("--yes goes with --immediately, --cancel and --step-from-nodes only")
 	}
 	return nil
 }
@@ -281,27 +287,6 @@ func (o RotateCAOptions) notACopy(copies ...string) error {
 		}
 	}
 	return nil
-}
-
-// giveUp ends a rotation that no node knows about, or lets the next apply take the next CA from
-// the nodes.
-func (f caRotationFiles) giveUp(rot *caRotation) (*CARotationReport, error) {
-	switch {
-	case rot == nil:
-		return nil, errNoCARotation
-	case rot.ended:
-		return f.reportCancel(rot)
-	case rot.Step == caCancel:
-		return nil, fmt.Errorf("the rotation of the cluster CA is given up already (%s), and the next apply ends it: it went %s",
-			f.state, rot.describe())
-	case !slices.Contains(caStepsAfter[rot.Step], caCancel):
-		return nil, fmt.Errorf("the rotation of the cluster CA cannot be cancelled any more: at the step %q the agents have "+
-			"certificates of the next CA. It goes %s", rot.Step, rot.describe())
-	}
-	if err := f.cancel(rot); err != nil {
-		return nil, err
-	}
-	return f.reportCancel(rot)
 }
 
 func (f caRotationFiles) reportCancel(rot *caRotation) (*CARotationReport, error) {
