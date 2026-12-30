@@ -62,10 +62,11 @@ type Facts struct {
 	FstabMode uint32
 	Disks     []Disk
 	Entries   map[string]*EntryFacts
-	// UUIDs are those that blkid finds on the disks, the partitions and the
-	// volumes of the node, by their names.
-	UUIDs    map[string]string
-	complete bool
+	// UUIDs are the other disks, partitions and volumes with a UUID of an entry, by their
+	// names. With UUIDsUnknown nobody can say whether there are any.
+	UUIDs        map[string]string
+	UUIDsUnknown bool
+	complete     bool
 }
 
 // EntryFacts are what the probe read for one entry.
@@ -107,6 +108,8 @@ type EntryFacts struct {
 type Request struct {
 	Name, Device, Mount string
 	Empty               bool
+	// UUID is the one of the record, "" for none.
+	UUID string
 }
 
 // probeText is the part of the probe for the node: its tools and its disks.
@@ -137,9 +140,7 @@ limited lsblk -d -n -b -P -o NAME,SIZE,MODEL,SERIAL,WWN 2>/dev/null | sed 's/^/l
 
 // entriesText is the part of the probe for the entries.
 const entriesText = `
-fs_uuids | sed 's/^/uuid /'
-
-# probe NAME LINK DIR EMPTY reads what an entry needs.
+# probe NAME LINK DIR EMPTY UUID reads what an entry needs. UUID is the one of its record.
 probe() {
   echo "entry $1"
   p_point=$(mount_point "$3") || echo "mounts unknown"
@@ -172,6 +173,13 @@ probe() {
     2) ;;
     *) echo "blkid it ended with $p_rc $(printf '%s' "$p_tags" | text)" ;;
     esac
+    for p_uuid in $(printf '%s\n' "$p_tags" | sed -n 's/^UUID=//p') $5; do
+      if p_twins=$(twins "$p_name" "$p_uuid"); then
+        for p_one in $p_twins; do echo "uuid $p_one $p_uuid"; done
+      else
+        echo "uuids unknown"
+      fi
+    done
     # The format has the lock of the disk, also if its apply is gone.
     if command -v flock >/dev/null 2>&1 && ! (exec 8<"$p_dev" && flock -n -s 8) 2>/dev/null; then echo locked; fi
     if [ "$4" = yes ] && [ -z "$p_mounts" ]; then disk_checks "$p_dev"; fi
@@ -196,7 +204,7 @@ func probeCommand(at roots, fstab string, reqs []Request) string {
 		if r.Empty {
 			empty = "yes"
 		}
-		b.WriteString("probe " + q(r.Name) + " " + q(r.Device) + " " + q(r.Mount) + " " + empty + "\n")
+		b.WriteString("probe " + q(r.Name) + " " + q(r.Device) + " " + q(r.Mount) + " " + empty + " " + q(r.UUID) + "\n")
 	}
 	b.WriteString("echo 'end of the disks'")
 	body := b.String()
@@ -288,6 +296,13 @@ func Parse(out string, reqs []Request) (*Facts, error) {
 			}
 			e = nil
 			continue
+		case "uuid":
+			name, uuid, _ := strings.Cut(rest, " ")
+			f.UUIDs[name] = uuid
+			continue
+		case "uuids":
+			f.UUIDsUnknown = true
+			continue
 		}
 		if e == nil {
 			f.line(key, rest)
@@ -318,9 +333,6 @@ func (f *Facts) line(key, rest string) {
 		}
 	case "disk":
 		f.Disks = append(f.Disks, Disk{Name: rest})
-	case "uuid":
-		name, uuid, _ := strings.Cut(rest, " ")
-		f.UUIDs[name] = uuid
 	case "wwn", "serial":
 		name, id, _ := strings.Cut(rest, " ")
 		if d := f.disk(name); d != nil {

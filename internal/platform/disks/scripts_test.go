@@ -46,6 +46,15 @@ if [ -e $dir/wipefs.out ]; then cat $dir/wipefs.out; exit "$(cat $dir/wipefs.rc)
 	"blockdev": `case "$1" in --version) echo "blockdev from util-linux 2.40"; exit 0 ;; esac
 if [ -e $dir/blockdev.rc ]; then exit 1; fi`,
 	"lsblk": `case "$1" in --version) echo "lsblk from util-linux 2.40"; exit 0 ;; esac
+if [ "$4" = KNAME,UUID ]; then # as udev knows them
+  if [ -e $dir/lsblk.rc ]; then exit 1; fi
+  for file in $dir/fs $dir/fs.*; do
+    case "$file" in *'*') continue ;; */fs) name=sdb ;; *) name=${file##*/fs.} ;; esac
+    if [ -d "$dir/sys/class/block/$name" ]; then echo "$name $(cat "$dir/udev.$name" 2>/dev/null || cat "$file")"; fi
+  done
+  echo "sdz "
+  exit 0
+fi
 echo 'NAME="sdb" SIZE="4194304" MODEL="Big\x20Disk" SERIAL="S1" WWN="0x5000c500a1b2c3d4"'`,
 	"flock": `echo "flock $*" >>$dir/calls
 if [ -e $dir/flock.rc ]; then exit 1; fi
@@ -233,7 +242,7 @@ func (n *fakeNode) entry() *Entry {
 func (n *fakeNode) probe() *Facts {
 	n.t.Helper()
 	e := n.entry()
-	reqs := []Request{{Name: e.Name, Device: e.Device, Mount: e.Mount, Empty: true}}
+	reqs := []Request{{Name: e.Name, Device: e.Device, Mount: e.Mount, Empty: true, UUID: uuidA}}
 	out, err := n.run(probeCommand(n.roots(), n.posix+"/fstab", reqs))
 	if err != nil {
 		n.t.Fatalf("%v\n%s", err, out)
@@ -752,17 +761,34 @@ func TestTwins(t *testing.T) {
 		}
 		n.write("proc/self/mountinfo", rootMount)
 		disk("sde1", uuidA)
-		disk("sdf", uuidA)
-		n.write("sys/class/block/sdf/size", "0\n")
+		disk("sdf", uuidB)
+		n.write("udev.sdf", uuidA) // it had this file system before
 		disk("sdg", uuidA)
 		n.write("sys/class/block/sdg/hidden", "1\n")
 		n.write("calls", "")
 		if out, err := mount(); err == nil || !strings.Contains(out, "and also on sde1: nothing was mounted") || strings.Contains(n.read("calls"), "mount ") {
 			t.Errorf("two disks: %v\n%s", err, out)
 		}
-		want := map[string]string{"sda1": "of-the-system", "sdb": uuidA, "sdc": uuidB, "sdd": uuidA, "dm-7": uuidA, "sde1": uuidA}
-		if got := n.probe().UUIDs; !maps.Equal(got, want) {
+		n.write("calls", "")
+		if got, want := n.probe().UUIDs, map[string]string{"sde1": uuidA}; !maps.Equal(got, want) {
 			t.Errorf("the probe says %v", got)
+		}
+		// A device that does not answer must not hold up the node, so nobody reads the others.
+		if calls := n.read("calls"); strings.Contains(calls, "/dev/sdc") || strings.Contains(calls, "/dev/sda1") {
+			t.Errorf("the calls:\n%s", calls)
+		}
+		// Another disk has the UUID of the record, and that of the entry is empty.
+		n.sh("rm '" + n.posix + "/fs'")
+		if got, want := n.probe().UUIDs, map[string]string{"sde1": uuidA}; !maps.Equal(got, want) {
+			t.Errorf("the probe says %v", got)
+		}
+		n.write("fs", uuidA)
+		n.write("lsblk.rc", "1")
+		if out, err := mount(); err == nil || !strings.Contains(out, "cannot be read: nothing was mounted") {
+			t.Errorf("without an answer of lsblk: %v\n%s", err, out)
+		}
+		if f := n.probe(); !f.UUIDsUnknown || len(f.UUIDs) > 0 {
+			t.Errorf("without an answer of lsblk: %+v", f)
 		}
 	})
 }

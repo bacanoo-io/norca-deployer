@@ -135,6 +135,9 @@ func decide(c *config.StorageConfig, rec *Entry, known Known, f *Facts, e *Entry
 		return stop("the disk %s (%s) cannot be read, so it counts as a disk with data: blkid: %s", c.Device, e.Device, e.BlkidError)
 	}
 
+	if f.UUIDsUnknown {
+		return stop(uuidsUnknown)
+	}
 	if rec != nil && !ours && !rec.Formatted {
 		if others := f.others(e, rec.UUID); len(others) > 0 {
 			return stop("an earlier apply chose the UUID %s for this entry, and the disk %s has it now: a format finished after the apply had stopped, "+
@@ -199,6 +202,8 @@ func decide(c *config.StorageConfig, rec *Entry, known Known, f *Facts, e *Entry
 	return res
 }
 
+const uuidsUnknown = "nobody can say whether another disk of the node has the same UUID, because lsblk gave no answer"
+
 const replaced = "If the disk was replaced and its data is not needed, give the entry another name: the deployer then takes it for a new one"
 
 // leastXFS is the size below which mkfs.xfs refuses a disk. A plan has to say it
@@ -235,6 +240,9 @@ func (f *Facts) others(e *EntryFacts, uuid string) []string {
 // onlyOne refuses a UUID that the node has twice. /etc/fstab names a file system
 // by its UUID, so the next start of the node could mount the wrong one.
 func (f *Facts) onlyOne(e *EntryFacts, uuid string) error {
+	if f.UUIDsUnknown {
+		return errors.New(uuidsUnknown)
+	}
 	others := f.others(e, uuid)
 	if len(others) == 0 {
 		return nil

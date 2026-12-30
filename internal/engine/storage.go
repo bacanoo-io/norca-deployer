@@ -73,7 +73,11 @@ func (r *Runner) readStorage(t *target) error {
 	}
 	reqs := make([]disks.Request, 0, len(s.want))
 	for _, c := range s.want {
-		reqs = append(reqs, disks.Request{Name: c.Name, Device: c.Device, Mount: c.Mount, Empty: true})
+		req := disks.Request{Name: c.Name, Device: c.Device, Mount: c.Mount, Empty: true}
+		if rec := disks.Find(s.known.Entries, c.Name); rec != nil {
+			req.UUID = rec.UUID
+		}
+		reqs = append(reqs, req)
 	}
 	s.facts, err = disks.Probe(t.conn, reqs)
 	return err

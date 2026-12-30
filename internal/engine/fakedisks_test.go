@@ -76,7 +76,7 @@ func withDisks(h *previewHost, links ...string) *fakeDisks {
 }
 
 var (
-	probeLineRe = regexp.MustCompile(`(?m)^probe '([^']+)' '([^']+)' '([^']+)' (yes|no)$`)
+	probeLineRe = regexp.MustCompile(`(?m)^probe '([^']+)' '([^']+)' '([^']+)' (yes|no) '([^']*)'$`)
 	varLineRe   = regexp.MustCompile(`(?m)^(link|uuid|dir)='([^']+)'$`)
 	recordRe    = regexp.MustCompile(`(?m)^old='([^']*)'\nnew='([^']*)'$`)
 	placesRe    = regexp.MustCompile(`(?m)^places_of '([^']+)'$`)
@@ -236,11 +236,6 @@ func (f *fakeDisks) read(cmd string) string {
 		line("serial %s %s", d.name, d.serial)
 		line(`lsblk NAME="%s" SIZE="2000398934016" MODEL="ACME Disk" SERIAL="%s" WWN=""`, d.name, d.serial)
 	}
-	for _, d := range f.disks {
-		if d.uuid != "" && !slices.Contains(f.missing, "blkid") && probeLineRe.MatchString(cmd) {
-			line("uuid %s %s", d.name, d.uuid)
-		}
-	}
 	for _, m := range probeLineRe.FindAllStringSubmatch(cmd, -1) {
 		name, link, dir := m[1], m[2], m[3]
 		line("entry %s", name)
@@ -275,6 +270,11 @@ func (f *fakeDisks) read(cmd string) string {
 				line("mountedat %s", at)
 			}
 			noBlkid := slices.Contains(f.missing, "blkid")
+			for _, o := range f.disks {
+				if o != d && o.uuid != "" && !noBlkid && (o.uuid == d.uuid || o.uuid == m[5]) {
+					line("uuid %s %s", o.name, o.uuid)
+				}
+			}
 			if d.uuid != "" && !noBlkid {
 				line("tag UUID=%s", d.uuid)
 				line("tag TYPE=%s", d.fs)

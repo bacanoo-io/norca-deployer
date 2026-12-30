@@ -187,7 +187,8 @@ fi
 now=$(limited blkid -p -o value -s UUID "$disk")
 if [ "$now" != "$uuid" ]; then refuse "$link ($disk) has the UUID $now, not $uuid"; fi
 # /etc/fstab names the file system by its UUID: with two of them nobody can say which one is mounted.
-others=$(twins "${disk##*/}" "$uuid" | text)
+others=$(twins "${disk##*/}" "$uuid") || refuse "the UUIDs of the other disks cannot be read: nothing was mounted"
+others=$(printf '%s' "$others" | text)
 if [ -n "$others" ]; then refuse "the node has the file system $uuid on $disk and also on $others: nothing was mounted"; fi
 at=$(mount_point "$dir") || refuse "the mounts of the node cannot be read"
 number=$(cat "$norca_sys/class/block/${disk##*/}/dev")

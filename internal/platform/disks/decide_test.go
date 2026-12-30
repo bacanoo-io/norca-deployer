@@ -349,6 +349,7 @@ func TestDecide(t *testing.T) {
 func TestDecide_OneUUIDOneDisk(t *testing.T) {
 	const other = "/dev/disk/by-id/scsi-1"
 	adopt := func(c *config.StorageConfig) { c.Adopt = true }
+	unknown := func(f *Facts) { f.UUIDsUnknown = true }
 	mounted := func(f *Facts) {
 		f.Entries["vms"].Under = "locked"
 		f.Entries["vms"].At = &MountPoint{Number: "8:16", Root: "/", Type: "xfs", Source: "/dev/sdb"}
@@ -377,6 +378,9 @@ func TestDecide_OneUUIDOneDisk(t *testing.T) {
 		"a copy of one to take over":     {facts: xfsFacts(uuidA), plan: adopt, uuids: map[string]string{"sdb": uuidA, "sdc": uuidA}, err: "have the same file system"},
 		"a copy of one that is mounted":  {facts: xfsFacts(uuidA), plan: adopt, change: mounted, uuids: map[string]string{"sdc": uuidA}, err: "have the same file system"},
 		"a copy, and all is mounted":     {facts: xfsFacts(uuidA), known: []Entry{record(uuidA, true)}, change: mounted, uuids: map[string]string{"sdc": uuidA}, action: Keep, uuid: uuidA, warns: true},
+		"no answer about the others":     {facts: xfsFacts(uuidA), known: []Entry{record(uuidA, true)}, change: unknown, err: "lsblk gave no answer"},
+		"no answer, and an empty disk":   {facts: emptyFacts(), change: unknown, err: "lsblk gave no answer"},
+		"no answer, and all is mounted":  {facts: xfsFacts(uuidA), known: []Entry{record(uuidA, true)}, change: func(f *Facts) { mounted(f); unknown(f) }, action: Keep, uuid: uuidA, warns: true},
 		"the single paths of the disk":   {facts: xfsFacts(uuidA), known: []Entry{record(uuidA, true)}, uuids: map[string]string{"sdb": uuidA, "sdx": uuidA}, change: func(f *Facts) { f.Entries["vms"].Below = []string{"sdb", "sdx"} }, action: Mount, uuid: uuidA},
 		"other file systems of the node": {facts: xfsFacts(uuidA), known: []Entry{record(uuidA, true)}, uuids: map[string]string{"sdb": uuidA, "sda1": uuidB}, action: Mount, uuid: uuidA},
 	} {

@@ -253,18 +253,6 @@ fs_uuid() {
   done
 }
 
-# fs_uuids prints the name and the UUID of each disk, partition and volume of the
-# node that has one.
-fs_uuids() {
-  for i_dir in "$norca_sys"/class/block/*; do
-    i_name=${i_dir##*/}
-    case "$i_name" in ram* | zram* | sr* | '*') continue ;; esac
-    if [ "$(cat "$i_dir/size" 2>/dev/null)" = 0 ] || [ "$(cat "$i_dir/hidden" 2>/dev/null)" = 1 ]; then continue; fi
-    i_uuid=$(dev_uuid "$i_name")
-    if [ -n "$i_uuid" ]; then echo "$i_name $i_uuid"; fi
-  done
-}
-
 # below NAME prints the disks and volumes that a volume is directly on, the disk
 # for a partition, and all_below NAME also those that these are on.
 below() {
@@ -289,13 +277,18 @@ all_below() {
   done
 }
 
-# twins NAME UUID prints the other disks of the node with this UUID. The single
-# paths of a disk and the disks of a volume are no other ones.
+# twins NAME UUID prints the other disks, partitions and volumes of the node with this
+# UUID. The single paths of a disk and the disks of a volume are no other ones. It
+# fails if nobody can say so. lsblk asks udev, so a disk that does not answer any more
+# does not hold it up. Only one that udev names is read: udev can be late.
 twins() {
   t_own=" $(all_below "$1" | tr '\n' ' ') $1 "
-  fs_uuids | while read -r t_name t_uuid; do
+  t_all=$(limited lsblk -n -r -o KNAME,UUID 2>/dev/null) || return 1
+  printf '%s\n' "$t_all" | tr / '!' | sort -u | while read -r t_name t_uuid; do
+    if [ "$t_uuid" != "$2" ]; then continue; fi
     case "$t_own" in *" $t_name "*) continue ;; esac
-    if [ "$t_uuid" = "$2" ]; then echo "$t_name"; fi
+    if [ "$(cat "$norca_sys/class/block/$t_name/hidden" 2>/dev/null)" = 1 ]; then continue; fi
+    if [ "$(dev_uuid "$t_name")" = "$2" ]; then echo "$t_name"; fi
   done
 }
 
