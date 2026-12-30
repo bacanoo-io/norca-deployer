@@ -541,7 +541,7 @@ func (r *Runner) hostKeys(mode, knownHostsFile string, forwarded bool) connector
 // noLocalFile says that the file of an earlier apply or of the user is not
 // there.
 func noLocalFile(path string) bool {
-	_, err := os.Stat(path) //nolint:gosec // G703: a file of the state directory, or one that the operator names
+	_, err := os.Stat(path) //nolint:gosec,nolintlint // G703: a file of the state directory, or one that the operator names. Only the analysis on Windows sees it
 	return errors.Is(err, os.ErrNotExist)
 }
 
