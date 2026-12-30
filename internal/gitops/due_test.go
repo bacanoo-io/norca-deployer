@@ -618,6 +618,10 @@ func TestDue_RequestOfAnEarlierProcess(t *testing.T) {
 				tc.change(&f.b)
 			}
 			f.start(t)
+			f.SetPreparer(func(_ context.Context, b config.GitOpsBinding) (*RunSetup, error) {
+				f.later(time.Second) // a run starts later than its event came
+				return &RunSetup{Binding: b, Client: f.norca}, nil
+			})
 			tc.event(t, f)
 			f.settle(t)
 			f.wantApplied(t, "the runs", append([]string{"v1"}, tc.want...)...)
@@ -626,6 +630,35 @@ func TestDue_RequestOfAnEarlierProcess(t *testing.T) {
 			}
 			f.poll(t)
 			f.wantApplied(t, "the next poll", append([]string{"v1"}, tc.want...)...)
+		})
+	}
+}
+
+// A push or a changed binding at a rejected version does not run, so it serves no request:
+// the sync that a person asked for runs in its place.
+func TestDue_ARequestBesideARejectedVersion(t *testing.T) {
+	const head = "the head of the branch"
+	for name, event := range map[string]func(f *follower){
+		"a push": func(f *follower) {
+			f.Schedule("b", &WebhookEvent{Event: "push", Ref: "refs/heads/" + f.repo.branch, Branch: f.repo.branch})
+		},
+		"a changed binding": func(f *follower) { f.changed(t) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFollower(t)
+			f.b.Webhook = &config.WebhookConfig{SecretKey: "s"}
+			f.RegisterBinding(f.b)
+			f.reject(t, f.repo.head)
+			f.debounce = time.Hour
+			ask(t, f.Reconciler, &f.b, RunRequest{Sync: "s1"})
+			f.kill()
+			f.start(t)
+			event(f)
+			f.settle(t)
+			f.wantApplied(t, "the run", head)
+			if st := f.status(t); st.SyncRequestServed != "s1" || st.RejectedCommit != "" {
+				t.Fatalf("status %+v", st)
+			}
 		})
 	}
 }

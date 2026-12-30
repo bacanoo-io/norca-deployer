@@ -1041,7 +1041,7 @@ func TestReconciler_RequestWithdrawn(t *testing.T) {
 				t.Fatalf("scheduled %v, err %v for a withdrawn request", ok, err)
 			}
 			st, err := store.Load(t.Context(), b)
-			if err != nil || st.pendingRequest().asks() || st.SyncRequestServed != "s0" {
+			if err != nil || st.pendingRequest().asks() || !st.SyncRequestedAt.IsZero() || st.SyncRequestServed != "s0" {
 				t.Fatalf("status %+v, err %v; want nothing pending and nothing new served", st, err)
 			}
 		})

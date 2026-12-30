@@ -603,14 +603,11 @@ func (r *Reconciler) ScheduleRequest(ctx context.Context, name string, req RunRe
 	return true, nil
 }
 
-// servesRequest reports whether a run does what a sync request asks for: it
+// servesRequest reports whether a run that is no sync does what a sync request asks for: it
 // applies the head of the branch or ref of the plan, read after the request was
 // recorded. A poll read the head before, and outside the change window a run that
 // no person started only plans.
 func (r *Reconciler) servesRequest(b *config.GitOpsBinding, trigger string, event *WebhookEvent) bool {
-	if trigger == TriggerManual && !event.isFollowed() {
-		return true
-	}
 	if ref, _ := chosenRef(b, event); ref != "" || trigger == triggerPoll {
 		return false
 	}
@@ -924,19 +921,21 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 	notifier := env.notifier
 	// What a person asked of the binding and no run has ended yet. It is read from
 	// the status only, so nothing is asked of the servers for a request that is not
-	// recorded. A run of something else than the request asks for does not serve it:
-	// the run of the request goes first.
+	// recorded. A run of something else than the request asks for does not serve it, nor
+	// one that does not start: the run of the request goes first.
 	req := st.pendingRequest()
-	serves := r.servesRequest(&binding, trigger, event)
+	runs, why := st.ShouldRun(getEventCommit(event), binding.MaxFailures(), r.now())
+	bySync := trigger == TriggerManual && !event.isFollowed()
+	serves := bySync || (runs && r.servesRequest(&binding, trigger, event))
 	if !serves && trigger != triggerHeal && st.requestDue(r.now()) && (event == nil || !event.gaveWay) {
 		log("TRIGGER", "The pending "+req.String()+" runs first", nil)
 		r.giveWay(&binding, trigger, event)
 		return nil
 	}
-	if ok, why := st.ShouldRun(getEventCommit(event), binding.MaxFailures(), r.now()); !ok {
+	if !runs {
 		// A changed Binding is no word about the version either, so it does not run a
 		// rejected one. It runs one that failed: its run is due.
-		if trigger != TriggerManual || st.Paused || event.isFollowed() {
+		if !bySync || st.Paused {
 			log("SKIPPED", why, nil)
 			// A paused binding does not run, and its pause is a person's too:
 			// the requests end here, and are asked again after the pause.
@@ -954,7 +953,7 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 	}
 	// gitops sync goes back to the branch of the plan, once it runs: one that
 	// a pause skips changes nothing.
-	if trigger == TriggerManual && !event.isFollowed() {
+	if bySync {
 		if event != nil && event.ofRequest && !st.SyncRequestedAt.IsZero() {
 			event.accepted = st.SyncRequestedAt
 		}

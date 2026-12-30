@@ -485,6 +485,8 @@ GitHub release.
 
 ### Fixed
 
+- A push of a version that was rejected, and a changed `Binding` at one, no longer hold up a sync request that waits
+  for its run. They run nothing, so the sync runs in their place, and not only at the next poll.
 - A sync request of a `Binding` that could run only later, for example because the Git host was away, no longer takes
   back a tag or branch that was pushed after the request. It runs the branch of the plan once, and the binding goes on
   with the push. The status has a new field `syncRequestedAt`.
