@@ -38,6 +38,8 @@ SSH must allow a forwarded port on the servers, because the backup goes into the
 
 Without `--from`, the command reads the first destination of the [`backup`](configuration.md#backup) section. For another destination, or if the plan has no such section, name the place with `--from s3://BUCKET/PREFIX` or `--from file:///DIRECTORY`.
 
+If the command cannot read this destination, or if it has no backup of the region, the command stops and changes nothing. It does not take another destination by itself, because the newest backup there can be another one. The error names the other destinations of the plan, each with the command that restores from it. Choose one, and run its command.
+
 For an S3 store, the `norca` program of your machine reads the backup:
 
 - If the bucket is one of the plan, the command uses the endpoint, the region, the CA (`ca_file`) and the [login](configuration.md#the-login-of-a-destination) of this destination. It reads the login before the first change, so a wrong file or a missing master key changes nothing.

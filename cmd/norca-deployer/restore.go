@@ -5,12 +5,47 @@ package main
 
 import (
 	"fmt"
+	"slices"
+	"strings"
+	"unicode"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/engine"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
+
+// restoreAgain is the command line of a restore with the backups of another place. The flags for the
+// S3 store stay out: they were for the place before.
+func restoreAgain(cmd *cobra.Command, from string) string {
+	words := []string{"norca-deployer restore"}
+	add := func(name, value string) {
+		if strings.ContainsFunc(value, func(r rune) bool {
+			return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("-_./:=@,+", r)
+		}) || value == "" {
+			value = connector.ShellQuote(value)
+		}
+		words = append(words, "--"+name, value)
+	}
+	cmd.Flags().Visit(func(f *pflag.Flag) {
+		if slices.Contains([]string{"from", "s3-region", "credentials-file", "profile", "ca-file"}, f.Name) {
+			return
+		}
+		if list, ok := f.Value.(pflag.SliceValue); ok {
+			for _, value := range list.GetSlice() {
+				add(f.Name, value)
+			}
+		} else if f.Value.String() == f.NoOptDefVal {
+			words = append(words, "--"+f.Name)
+		} else {
+			add(f.Name, f.Value.String())
+		}
+	})
+	add("from", from)
+	return strings.Join(words, " ")
+}
 
 // newRestoreCmd builds the `restore` command.
 func newRestoreCmd() *cobra.Command {
@@ -75,6 +110,7 @@ The management token of the old cluster comes from the state directory, or from 
 					return false
 				}
 			}
+			o.Again = func(from string) string { return restoreAgain(cmd, from) }
 			if err := runner.Restore(gentle, o, ask); err != nil {
 				return fmt.Errorf("restore failed: %w", err)
 			}

@@ -464,11 +464,15 @@ func (s *restoreRun) destination() (*url.URL, error) {
 		return nil, errors.New("the plan has no backup section, so --from must name the backups of the region")
 	}
 	// Each destination has all backups, and nobody here knows which one is the best.
-	d := &all[0]
+	return s.address(&all[0]), nil
+}
+
+// address is that of the backups of the region in a destination of the plan.
+func (s *restoreRun) address(d *config.BackupDestinationConfig) *url.URL {
 	if !d.IsS3() {
-		return fileURL(path.Join(filepath.ToSlash(d.Path), s.prefixIn(d))), nil
+		return fileURL(path.Join(filepath.ToSlash(d.Path), s.prefixIn(d)))
 	}
-	return &url.URL{Scheme: "s3", Host: d.Bucket, Path: strings.TrimSuffix("/"+s.prefixIn(d), "/")}, nil
+	return &url.URL{Scheme: "s3", Host: d.Bucket, Path: strings.TrimSuffix("/"+s.prefixIn(d), "/")}
 }
 
 // fileURL is the address of a directory of this machine, as the norca program reads it.
@@ -543,6 +547,9 @@ func (s *restoreRun) fetch(ctx context.Context) (err error) {
 		return err
 	}
 	if err := s.sourceMounted(ctx, from); err != nil {
+		if s.o.From == "" && ctx.Err() == nil {
+			err = fmt.Errorf("%w%s", err, s.otherDestinations())
+		}
 		return err
 	}
 	r.printf("    Copying the backup from %s and checking it...\n", from)
@@ -561,7 +568,7 @@ func (s *restoreRun) fetch(ctx context.Context) (err error) {
 	if err != nil {
 		err = fmt.Errorf("the backup cannot be copied from %s: %w", from, err)
 		if s.o.From == "" && ctx.Err() == nil {
-			err = fmt.Errorf("%w\n%s", err, s.whereBackupsAre())
+			err = fmt.Errorf("%w\n%s%s", err, s.whereBackupsAre(), s.otherDestinations())
 		}
 		return err
 	}

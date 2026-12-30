@@ -536,7 +536,7 @@ func (c *lostCluster) options() RestoreOptions {
 	if err := os.WriteFile(id, []byte("AGE-SECRET-KEY-1ABC\n"), 0o600); err != nil {
 		c.t.Fatal(err)
 	}
-	return RestoreOptions{Backup: "latest", AgeIdentity: id, AllowUnsigned: true}
+	return RestoreOptions{Backup: "latest", AgeIdentity: id, AllowUnsigned: true, Again: func(from string) string { return "AGAIN --from " + from }}
 }
 
 type restoreResult struct {

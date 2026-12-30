@@ -67,6 +67,8 @@ type RestoreOptions struct {
 	RPCPortClosed bool
 	// AcceptNewHostKey are the nodes that were built again, and may show another host key.
 	AcceptNewHostKey []string
+	// Again is the command line of this restore with the backups of another address.
+	Again func(from string) string
 }
 
 // restoreTools are what a restore uses on this machine (replaced in tests).

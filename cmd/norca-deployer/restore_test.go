@@ -10,6 +10,20 @@ import (
 	"testing"
 )
 
+// The command for another destination has what the user gave, but not what was for the store before.
+func TestRestoreAgain(t *testing.T) {
+	cmd := newRestoreCmd()
+	cmd.Flags().StringVarP(new(string), "config", "c", "", "")
+	if err := cmd.ParseFlags([]string{"-c", "my plan.hcl", "--backup=latest", "--from", "s3://a/b", "--allow-unsigned", "--accept-new-host-key", "s1", "--accept-new-host-key", "s2",
+		"--credentials-file", "x", "--profile", "x", "--s3-region", "x", "--ca-file", "x"}); err != nil {
+		t.Fatal(err)
+	}
+	const want = "norca-deployer restore --accept-new-host-key s1 --accept-new-host-key s2 --allow-unsigned --backup latest --config 'my plan.hcl' --from file:///mnt/nas"
+	if got := restoreAgain(cmd, "file:///mnt/nas"); got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
+
 // The flags come to the restore, which looks at them before it connects to a node.
 func TestRestoreCommand(t *testing.T) {
 	dir := t.TempDir()

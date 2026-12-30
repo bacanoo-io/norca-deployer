@@ -277,6 +277,54 @@ func TestRestore_DirectoryNotMounted(t *testing.T) {
 	})
 }
 
+// The newest backup of another destination can be another one, so a person chooses it.
+func TestRestore_OtherDestinations(t *testing.T) {
+	const choose = "newest backup can be another one"
+	others := []string{choose,
+		"\n - far:\n     AGAIN --from s3://far/x/eu\n",
+		"\n - nas (this machine needs the directory):\n     AGAIN --from file:///mnt/nas/norca/eu\n",
+		"\n - role (the plan has no login for it: put one into the environment, or add --credentials-file):\n     AGAIN --from s3://role/norca/eu\n",
+		"\n - twin: --from cannot name it, because dr has the same bucket and prefix. To use it, put it first in the plan\nChoose one, and run its command",
+	}
+	cluster := func(t *testing.T) *lostCluster {
+		c := newLostCluster(t, restorePlan)
+		c.plan.Backup.Destinations = []config.BackupDestinationConfig{
+			{Name: "far", Type: "s3", Bucket: "far", Prefix: "x/${region}/", Auth: &config.BackupAuthConfig{Type: config.BackupAuthKeys, AccessKey: "AKFindMe", SecretKey: "SecretFindMe"}},
+			{Name: "nas", Type: "directory", Path: "/mnt/nas"},
+			{Name: "role", Type: "s3", Bucket: "role", Auth: &config.BackupAuthConfig{Type: config.BackupAuthNode}},
+			{Name: "twin", Type: "s3", Bucket: "backups", Endpoint: "https://twin.example.com"},
+		}
+		return c
+	}
+	check := func(t *testing.T, c *lostCluster, res restoreResult, calls int, want ...string) {
+		t.Helper()
+		if res.err == nil || len(c.calls) != calls || c.changes != 0 {
+			t.Fatalf("%v, calls %q, %d changes", res.err, c.calls, c.changes)
+		}
+		for _, w := range want {
+			if !strings.Contains(res.err.Error()+"\n", w) {
+				t.Errorf("no %q in %v", w, res.err)
+			}
+		}
+		if len(want) == 0 && strings.Contains(res.err.Error(), choose) || strings.Contains(res.err.Error(), "FindMe") {
+			t.Errorf("got %v", res.err)
+		}
+	}
+	for _, fault := range []string{"no route to host", "the region eu has no backup"} {
+		c := cluster(t)
+		c.failCall = func([]string) error { return errors.New(fault) }
+		check(t, c, c.restore(nil), 1, append(others, fault)...)
+		c.calls = nil
+		check(t, c, c.restore(func(o *RestoreOptions) { o.From = "s3://far/x/eu" }), 1)
+		c.calls, c.plan.Backup.Destinations = nil, nil
+		check(t, c, c.restore(nil), 1)
+	}
+	c := cluster(t)
+	c.plan.Backup.Destination = config.BackupDestinationConfig{Name: "dr", Type: "directory", Path: "/srv/backups"}
+	c.missingMount = func(string) (string, error) { return "/srv", nil }
+	check(t, c, c.restore(nil), 0, "not mounted now", choose, "--credentials-file):\n     AGAIN --from s3://backups/norca/eu\nChoose one")
+}
+
 // The question works on this machine, for a directory that is there and one that is not.
 func TestMissingMount(t *testing.T) {
 	for _, dir := range []string{filepath.ToSlash(t.TempDir()), "/not-there-at-all/x"} {
