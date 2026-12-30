@@ -28,7 +28,7 @@ These clusters are refused, with a message that says why:
 - A server cannot be read. A plan needs all servers.
 - The cluster runs without TLS, and you give a CA. An `apply` cannot turn on TLS on one node after the other.
 - TLS is not the same for all nodes, or a node has only one of `tls.http` and `tls.rpc`. Turn on both on all nodes by hand first. Set `tls.rpc_upgrade_mode` on all nodes until the last one has TLS. You can also turn off TLS on all nodes.
-- A [rotation of the CA](ca-rotation.md) is in progress: a node trusts several CAs, or the nodes have different ones. End the rotation in the directory of the plan that began it. If that directory is lost, the message says what to do by hand.
+- A [rotation of the CA](ca-rotation.md) is in progress: a node trusts several CAs, or the nodes have different ones. End the rotation in the directory of the plan that began it. If that directory is lost, the message says what to do by hand. A CA file with a chain, for example a root and an intermediate CA, is refused too, because the deployer can use only one CA.
 - The cluster has ACLs, and the token is not a management token.
 - The region has a name that no plan can have, for example one with a space.
 - The servers that you give are from several regions. Import each region alone.

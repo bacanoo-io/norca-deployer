@@ -835,7 +835,7 @@ func TestRead_RotationOfTheCA(t *testing.T) {
 		}
 		_, err := Read(t.Context(), c.options(), c.connect)
 		_, refused := errors.AsType[*RefusedError](err)
-		if refused != (test.want != "") || !refused && err != nil || refused && (!strings.Contains(err.Error(), test.want) || !strings.Contains(err.Error(), "rotate-ca --show")) {
+		if refused != (test.want != "") || !refused && err != nil || refused && (!strings.Contains(err.Error(), test.want) || !strings.Contains(err.Error(), "rotate-ca --show") || !strings.Contains(err.Error(), "The deployer can use only one CA")) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

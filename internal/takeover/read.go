@@ -351,7 +351,9 @@ func (c *Cluster) refused() error {
 		reasons = append(reasons, what+". This is so in the middle of a rotation of the CA, and an apply would cut nodes off. End the rotation first. "+
 			"With the directory of the plan that began it, run norca-deployer apply there until norca-deployer pki rotate-ca --show says that no rotation runs. "+
 			"Without that directory, do the rest by hand: give the CA file with all CAs to each node, then each node a certificate of the CA that stays, and at the end a CA file with only that one. "+
-			"Restart the agents one after the other after each of the three")
+			"Restart the agents one after the other after each of the three. "+
+			"Or the file has a chain, for example a root and an intermediate CA, and no rotation runs. The deployer can use only one CA: "+
+			"give each node a certificate of one CA that signs directly, and a CA file with that one alone")
 	}
 	if len(reasons) > 0 {
 		return &RefusedError{reasons}
