@@ -15,7 +15,6 @@ import (
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/disks"
-	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -31,6 +30,8 @@ type nodeStorage struct {
 	// known are the entries of the record on the node and of the one in the
 	// list of installed nodes.
 	known disks.Known
+	// record is the text of the record on the node.
+	record string
 	// facts are nil if the run did not ask for the disks.
 	facts *disks.Facts
 	// fstab is read only for a node that has or gets a file system.
@@ -48,11 +49,11 @@ func (r *Runner) readStorage(t *target) error {
 	if t.isWindows() || t.facts != nil && t.facts.Platform == "windows" {
 		return nil
 	}
-	rec, err := disks.ReadRecord(t.conn)
+	rec, text, err := disks.ReadRecord(t.conn)
 	if err != nil {
 		return err
 	}
-	s := &nodeStorage{}
+	s := &nodeStorage{record: text}
 	s.known.Entries, s.known.Conflicts = disks.Merge(rec.Entries, r.notedStorage(t.node))
 	t.storage = s
 	if !t.leftOut {
@@ -596,11 +597,17 @@ func (r *Runner) saveStorage(t *target) error {
 	if err := r.noteStorage(t, entries); err != nil {
 		return err
 	}
-	rec := disks.Record{Entries: entries}
-	st := rec.Step()
-	if t.preview() == nil {
-		return r.runSteps(t, "storage", []step.Step{st})
+	if t.preview() != nil {
+		return nil
 	}
+	rec := &disks.Record{Entries: entries}
+	if rec.Text() == t.storage.record {
+		return nil
+	}
+	if err := r.runDisk(t, "the record of the file systems", disks.RecordCommand(t.storage.record, rec)); err != nil {
+		return err
+	}
+	t.storage.record = rec.Text()
 	return nil
 }
 
@@ -694,7 +701,7 @@ func (s *nodeStorage) released(plan *config.DeploymentPlan, t *target) []disks.E
 // lines in /etc/fstab count too: when both records are lost, they still say that
 // purge_data must not delete what is mounted there.
 func (r *Runner) leavingStorage(conn connector.Connector, d *config.DecommissionNode) ([]disks.Entry, error) {
-	rec, err := disks.ReadRecord(conn)
+	rec, _, err := disks.ReadRecord(conn)
 	if err != nil {
 		return nil, fmt.Errorf("%w (nothing was deleted)", err)
 	}

@@ -31,6 +31,43 @@ disk=$(readlink -f "$link") || disk=
 if [ ! -L "$link" ] || [ -z "$disk" ] || ! is_block "$disk"; then refuse "the disk $link is not there any more"; fi
 `
 
+// RecordCommand writes the record on the node. Somebody else can have applied from
+// another computer since this run read the record, and what that apply wrote
+// must not be lost: without it nobody knows that a disk was formatted. So the script takes
+// a lock and writes only if the record still has the text that this run knows.
+func RecordCommand(text string, rec *Record) string {
+	return recordCommand(nodeRoots, RecordPath, text, rec)
+}
+
+func recordCommand(at roots, record, text string, rec *Record) string {
+	q := connector.ShellQuote
+	body := "record=" + q(record) + "\nold=" + q(strings.TrimRight(text, "\n")) + "\nnew=" + q(strings.TrimRight(rec.Text(), "\n")) + "\n" + `
+umask 077
+mkdir -p "${record%/*}" || refuse "${record%/*} cannot be made"
+exec 8<"${record%/*}"
+take_lock 8 || refuse "another apply writes the record $record: nothing was changed. Apply again when it has ended"
+now=
+if [ -e "$record" ]; then now=$(cat "$record") || refuse "the record $record cannot be read"; fi
+if [ "$now" != "$old" ]; then
+  refuse "another apply changed the record $record since this one read it, so its disks are not touched. Apply again"
+fi
+{ printf '%s\n' "$new" >"$record.new" && mv -f "$record.new" "$record"; } 2>/dev/null || refuse "the record $record cannot be written"
+`
+	return "# storage: write the record\n" + changeHead + at.vars() + step.UsedFunctions(functions+lockFunctions, body) + body
+}
+
+const lockFunctions = `
+# take_lock NUMBER takes the lock of an open file, for which it waits half a minute.
+take_lock() {
+  o_tries=0
+  until flock -n -x "$1"; do
+    o_tries=$((o_tries + 1))
+    if [ "$o_tries" -ge 30 ]; then return 1; fi
+    sleep 1
+  done
+}
+`
+
 // FormatCommand makes the file system of an entry on an empty disk. It takes the
 // lock of the disk, does all checks of an empty disk again, and only then calls
 // the tool, without its option to force. mkfs.xfs then looks for an old file system
@@ -48,12 +85,7 @@ func formatCommand(at roots, record string, e *Entry) string {
 	}
 	body := "link=" + q(e.Device) + "\nuuid=" + q(e.UUID) + "\nrecord=" + q(record) + "\nempty=" + q(allOK()) + "\n" + disk + `
 exec 9<"$disk"
-tries=0
-until flock -n -x 9; do
-  tries=$((tries + 1))
-  if [ "$tries" -ge 30 ]; then refuse "another program holds the lock of $disk"; fi
-  sleep 1
-done
+take_lock 9 || refuse "another program holds the lock of $disk"
 if [ "$(readlink -f "$link")" != "$disk" ]; then refuse "$link leads to another disk now"; fi
 grep -qF "\"$uuid\"" "$record" || refuse "the record $record does not have the UUID $uuid, so nothing is formatted"
 found=$(disk_checks "$disk")
@@ -67,7 +99,7 @@ now=$(limited blkid -p -o value -s UUID "$disk")
 if [ "$now" != "$uuid" ]; then refuse "$link ($disk) has the UUID $now after the format, not $uuid"; fi
 log "$link formatted as ` + e.Filesystem + ` (UUID $uuid)"
 `
-	return "# storage: format an empty disk\n" + changeHead + at.vars() + step.UsedFunctions(functions, body) + body
+	return "# storage: format an empty disk\n" + changeHead + at.vars() + step.UsedFunctions(functions+lockFunctions, body) + body
 }
 
 // lockDir makes a directory in which nobody can write while nothing is mounted

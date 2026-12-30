@@ -7,11 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path"
 	"slices"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
-	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -39,18 +37,19 @@ type Record struct {
 	Entries []Entry `json:"entries"`
 }
 
-// ReadRecord reads the record of a node, an empty one if it has none.
-func ReadRecord(conn connector.Connector) (*Record, error) {
-	fail := func(err error) (*Record, error) {
-		return nil, fmt.Errorf("the record of the file systems %s cannot be read: %w", RecordPath, err)
+// ReadRecord reads the record of a node, an empty one if it has none. text is what
+// the file has, for RecordCommand.
+func ReadRecord(conn connector.Connector) (rec *Record, text string, err error) {
+	fail := func(err error) (*Record, string, error) {
+		return nil, "", fmt.Errorf("the record of the file systems %s cannot be read: %w", RecordPath, err)
 	}
 	ok, err := conn.FileExists(RecordPath)
 	if err != nil {
 		return fail(err)
 	}
-	rec := &Record{}
+	rec = &Record{}
 	if !ok {
-		return rec, nil
+		return rec, "", nil
 	}
 	data, err := conn.ReadFile(RecordPath)
 	if err != nil {
@@ -66,20 +65,16 @@ func ReadRecord(conn connector.Connector) (*Record, error) {
 		return fail(fmt.Errorf("%w. It says which disks were formatted. If you delete it, "+
 			"the deployer knows them only by its list of installed nodes, and without that it asks for adopt: true", err))
 	}
-	return rec, nil
+	return rec, string(data), nil
 }
 
-// Step writes the record.
-func (r *Record) Step() step.Step {
+// Text is the record as it is on the node.
+func (r *Record) Text() string {
 	data, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		panic(fmt.Sprintf("the record of the file systems: %v", err)) // strings and booleans always marshal
 	}
-	return step.Step{
-		Name:  "storage record",
-		Dirs:  []step.Dir{{Path: path.Dir(RecordPath), Mode: 0o700}},
-		Files: []step.File{{Path: RecordPath, Mode: 0o600, Content: append(data, '\n')}},
-	}
+	return string(data) + "\n"
 }
 
 // Find is the entry of a name, nil for none.

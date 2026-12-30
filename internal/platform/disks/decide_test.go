@@ -204,7 +204,7 @@ func TestDecide(t *testing.T) {
 			change: []func(e *EntryFacts){func(e *EntryFacts) { e.NoDevice = "the node has no such link" }},
 		},
 		"chosen, and another file system is there": {
-			facts: xfsFacts(uuidB), known: []Entry{record(uuidA, false)}, err: "is not empty",
+			facts: xfsFacts(uuidB), known: []Entry{record(uuidA, false)}, err: "set adopt: true",
 		},
 		"no record, a file system": {facts: xfsFacts(uuidA), err: "set adopt: true"},
 		"adopt":                    {facts: xfsFacts(uuidA), plan: adopt, action: Adopt, uuid: uuidA},

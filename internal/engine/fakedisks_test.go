@@ -39,7 +39,9 @@ type fakeDisks struct {
 	formats []string
 	// fail makes a script fail whose first line has it.
 	fail string
-	log  []string // the first lines of the scripts that change something
+	// records counts how often the record was written.
+	records int
+	log     []string // the first lines of the scripts that change something
 }
 
 const byID = "/dev/disk/by-id/"
@@ -73,6 +75,7 @@ func withDisks(h *previewHost, links ...string) *fakeDisks {
 var (
 	probeLineRe = regexp.MustCompile(`(?m)^probe '([^']+)' '([^']+)' '([^']+)' (yes|no)$`)
 	varLineRe   = regexp.MustCompile(`(?m)^(link|uuid|dir)='([^']+)'$`)
+	recordRe    = regexp.MustCompile(`(?m)^old='([^']*)'\nnew='([^']*)'$`)
 	leavesRe    = regexp.MustCompile(`(?m)^storage_leaves '([^']+)' '([^']+)'$`)
 )
 
@@ -93,6 +96,21 @@ func (f *fakeDisks) answer(cmd string) (string, error, bool) {
 			return "", errors.New("a timeout"), true
 		}
 		return f.read(cmd), nil, true
+	case header == "# storage: write the record":
+		f.wrote()
+		now, _ := f.h.file(disks.RecordPath)
+		switch m := recordRe.FindStringSubmatch(cmd); {
+		case m == nil:
+			return refuse("the script has no record")
+		case f.fail == "record":
+			return refuse("the record cannot be written")
+		case strings.TrimSpace(string(now)) != m[1]:
+			return refuse("another apply changed the record")
+		default:
+			f.records++
+			f.setFile(disks.RecordPath, m[2]+"\n")
+		}
+		return "", nil, true
 	case strings.Contains(cmd, "apt-get -q -y") && strings.Contains(cmd, "util-linux"), strings.Contains(cmd, "apt-get -q -y") && strings.Contains(cmd, "xfsprogs"):
 		f.changes("install")
 		f.missing = nil

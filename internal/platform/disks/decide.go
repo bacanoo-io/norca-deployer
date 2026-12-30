@@ -117,7 +117,7 @@ func decide(c *config.StorageConfig, rec *Entry, known Known, f *Facts, e *Entry
 		return Decision{Err: err}
 	}
 	hasData, notEmpty := empty(c, rec, e)
-	if tools := missing(f, "timeout", "awk", "readlink", "ls", "lsblk", "blkid", "mount", "umount"); len(tools) > 0 {
+	if tools := missing(f, "timeout", "awk", "readlink", "ls", "lsblk", "blkid", "flock", "mount", "umount"); len(tools) > 0 {
 		// With a record or adopt the data can be the right file system, and only
 		// the tools can tell.
 		if hasData && rec == nil && !c.Adopt {
@@ -172,7 +172,7 @@ func decide(c *config.StorageConfig, rec *Entry, known Known, f *Facts, e *Entry
 		return stop("the disk %s (%s) has %d MiB, which is too small for xfs (the least is %d MiB): take filesystem: ext4, or a larger disk",
 			c.Device, e.Device, e.Size>>20, leastXFS>>20)
 	}
-	if tools := missing(f, "od", "dd", "flock", "wipefs", "blockdev", MkfsTool(c.Filesystem)); len(tools) > 0 {
+	if tools := missing(f, "od", "dd", "wipefs", "blockdev", MkfsTool(c.Filesystem)); len(tools) > 0 {
 		return Decision{Action: NeedsTools, Missing: tools, Entry: entryOf(c, rec, "")}
 	}
 	if notEmpty != nil {
@@ -366,7 +366,7 @@ func empty(c *config.StorageConfig, rec *Entry, e *EntryFacts) (hasData bool, er
 func dataError(c *config.StorageConfig, rec *Entry, e *EntryFacts, found string) error {
 	text := fmt.Sprintf("the disk %s (%s) is not empty: %s. The deployer formats empty disks only, and no option changes that. ", c.Device, e.Device, found)
 	switch {
-	case rec != nil:
+	case rec != nil && (e.Tags["UUID"] == "" || e.Tags["TYPE"] == ""):
 		text += "An earlier apply chose this disk and stopped, perhaps in the middle of the format. If nobody else wrote to it since then, clean it by hand and apply again"
 	case e.Tags["UUID"] != "" && e.Tags["TYPE"] != "":
 		text += "If this file system is the one that you want, set adopt: true. If nobody needs what is on the disk, clean it by hand"

@@ -129,7 +129,7 @@ func TestApply_Storage(t *testing.T) {
 		}
 	}
 	for _, f := range nodes {
-		f.log = nil
+		f.log, f.records = nil, 0
 	}
 	c.applyKeep(t)
 	for host, f := range nodes {
@@ -137,9 +137,12 @@ func TestApply_Storage(t *testing.T) {
 			t.Errorf("%s: the second apply did %v", host, f.log)
 		}
 		for _, e := range c.hosts[host].events {
-			if strings.HasPrefix(e, "> write "+disks.FstabPath) || strings.HasPrefix(e, "> write "+disks.RecordPath) {
+			if strings.HasPrefix(e, "> write "+disks.FstabPath) {
 				t.Errorf("%s: the second apply did %s", host, e)
 			}
+		}
+		if f.records > 0 {
+			t.Errorf("%s: the second apply wrote the record", host)
 		}
 		for _, cmd := range c.hosts[host].cmds {
 			if strings.Contains(cmd, "systemctl restart norca") {
@@ -570,6 +573,54 @@ func TestApply_StorageCopyOnAnotherNode(t *testing.T) {
 	}
 }
 
+// Two people apply at the same time from two computers. The one who comes later does
+// not write over the record of the first one, whose file system may have data already.
+func TestApply_StorageTwoOperators(t *testing.T) {
+	c, nodes := newStorageCluster(t)
+	f, server := nodes[storageClient], nodes[storageServer]
+	first := disks.Entry{Name: "vms", Device: f.disks[1].link, UUID: "u-first", Filesystem: "xfs", Mount: "/srv/vms", Formatted: true}
+	other := disks.Entry{Name: "more", Device: f.disks[0].link, UUID: "u-more", Filesystem: "xfs", Mount: "/srv/more", Formatted: true}
+	theirs := disks.Record{Entries: []disks.Entry{first, other}}
+	// It happens after the checks of this run and before it writes to the client.
+	c.hosts[storageServer].before = func(string) {
+		server.mu.Lock()
+		defer server.mu.Unlock()
+		if _, ok := f.h.file(disks.RecordPath); len(server.formats) == 0 || ok {
+			return
+		}
+		f.mu.Lock()
+		f.disks[1].uuid, f.disks[1].fs = first.UUID, "xfs"
+		f.mu.Unlock()
+		f.setFile(disks.RecordPath, theirs.Text())
+	}
+	c.applyFails(t, "another apply changed the record")
+	if data, _ := f.h.file(disks.RecordPath); string(data) != theirs.Text() || len(f.formats) > 0 || len(f.log) > 0 {
+		t.Errorf("the client did %v, and the record is\n%s", f.log, data)
+	}
+	c.applyKeep(t)
+	if f.mounts["/srv/vms"] != f.disks[1] || len(f.formats) > 0 {
+		t.Errorf("mounted %v, formatted %v", f.mounts, f.formats)
+	}
+	if rec := c.storageRecord(t, storageClient, "c1"); len(rec) == 0 || rec[0] != first {
+		t.Errorf("the record is %+v", rec)
+	}
+}
+
+// The record beside the plan comes before the one on the node: it is left when a
+// node is lost right after a format.
+func TestApply_StorageListComesFirst(t *testing.T) {
+	c, nodes := newStorageCluster(t)
+	nodes[storageClient].fail = "record"
+	c.applyFails(t, "the record cannot be written")
+	list := c.installed(t).Nodes["c1"]
+	if list == nil || len(list.Storage) != 1 || list.Storage[0].UUID == "" || list.Storage[0].Formatted {
+		t.Errorf("the list has %+v", list)
+	}
+	if len(nodes[storageClient].log) > 0 {
+		t.Errorf("without a record the client did %v", nodes[storageClient].log)
+	}
+}
+
 // Nobody can compare a disk with those of a node that was not read. Then a run of
 // all nodes takes no disk, and a limited one takes over no file system.
 func TestApply_StorageUnknownNodes(t *testing.T) {
@@ -715,7 +766,7 @@ func TestDecommission_Storage(t *testing.T) {
 		d.mounts[mount] = d.disks[0]
 		e := disks.Entry{Name: "vms", Device: byID + "data", UUID: "u-1", Filesystem: "xfs", Mount: mount, Formatted: true}
 		rec := disks.Record{Entries: []disks.Entry{e}}
-		d.setFile(disks.RecordPath, string(rec.Step().Files[0].Content))
+		d.setFile(disks.RecordPath, rec.Text())
 		text, err := disks.Fstab("", rec.Entries, true)
 		if err != nil {
 			t.Fatal(err)

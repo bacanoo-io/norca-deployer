@@ -406,6 +406,53 @@ func TestFormatCommand_Refuses(t *testing.T) {
 	})
 }
 
+func TestRecordCommand(t *testing.T) {
+	before, after := &Record{Entries: []Entry{record(uuidA, false)}}, &Record{Entries: []Entry{record(uuidA, true)}}
+	for name, tc := range map[string]struct {
+		change func(n *fakeNode)
+		old    string
+		want   string // of the error
+	}{
+		"no record yet": {},
+		"a change":      {change: func(n *fakeNode) { n.write("state/storage", before.Text()) }, old: before.Text()},
+		"another one wrote it": {change: func(n *fakeNode) { n.write("state/storage", before.Text()) },
+			want: "another apply changed the record"},
+		"another one wrote it while this one waits": {change: func(n *fakeNode) {
+			n.write("theirs", before.Text())
+			n.write("on-lock", "cp $dir/theirs $dir/state/storage")
+		}, want: "another apply changed the record"},
+		"the record is gone":           {old: before.Text(), want: "another apply changed the record"},
+		"another program has the lock": {change: func(n *fakeNode) { n.write("flock.rc", "1") }, want: "another apply writes the record"},
+		"it cannot be written":         {change: func(n *fakeNode) { n.mkdir("state/storage.new") }, want: "cannot be written"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			shelltest.Each(t, func(t *testing.T, shell []string) {
+				t.Parallel()
+				n := newFakeNode(t, shell)
+				if tc.change != nil {
+					tc.change(n)
+				}
+				had := n.read("state/storage")
+				out, err := n.run(recordCommand(n.roots(), n.posix+"/state/storage", tc.old, after))
+				if (err != nil) != (tc.want != "") || !strings.Contains(out, tc.want) {
+					t.Errorf("%v\n%s", err, out)
+				}
+				want := after.Text()
+				if tc.want != "" {
+					want = had
+				}
+				if name == "another one wrote it while this one waits" {
+					want = before.Text()
+				}
+				if got := n.read("state/storage"); got != want {
+					t.Errorf("the record is\n%s", got)
+				}
+			})
+		})
+	}
+}
+
 // No command of the package forces a tool.
 func TestNoForce(t *testing.T) {
 	for _, fs := range []string{"xfs", "ext4"} {

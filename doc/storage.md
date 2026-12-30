@@ -121,7 +121,7 @@ If a command for the checks or for the format is missing on a node, the deployer
 
 Then `apply` does this on each node, before all other changes of the node:
 
-1. It chooses the UUID of the file system and writes it into its two records. One is in the [list of installed nodes](adding-and-removing-nodes.md#the-list-of-installed-nodes), and the other is `/var/lib/norca-deployer/storage` on the node.
+1. It chooses the UUID of the file system and writes it into its two records. One is in the [list of installed nodes](adding-and-removing-nodes.md#the-list-of-installed-nodes), and the other is `/var/lib/norca-deployer/storage` on the node. If another `apply` changed the record on the node since this one read it, this one stops and does not touch the disk. Apply again then.
 2. It formats the disk.
 3. It writes a line for the file system into a marked part of `/etc/fstab`. The line has the UUID and the option `nofail`, so the node also starts without the disk.
 4. It locks the directory below the mount with the mode 0000 and the immutable flag (`chattr +i`), so nobody can fill the disk of the system by mistake while the file system is not mounted.
