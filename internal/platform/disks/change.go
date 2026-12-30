@@ -512,42 +512,14 @@ delete_dir() {
   fi
 }
 
-# delete_tree DIR deletes a directory in which nothing is mounted. A btrfs subvolume (it has the
-# inode 256) has a device number of its own without a mount, so find leaves it. A task chose the
-# names in the directory, so find gives each one to the other shell as it is: in a text, a name
-# with a line break would be the path of something else.
+# delete_tree DIR deletes a directory in which nothing is mounted. find does not go into a btrfs
+# subvolume, because this has a device number of its own. It stays, and so does the directory. The
+# search for one (it has the inode 256) is only for the message: a task chose the names.
 delete_tree() {
-  if find "$1" -xdev -depth -delete 2>/dev/null && [ ! -d "$1" ]; then return; fi
-  # find puts the path in place of each {} of what it runs, also in the middle of a text. So the
-  # text of the script, which has one, is a variable that the other shell reads.
-  # shellcheck disable=SC2016 # the other shell expands them
-  norca_tree='
-    top=$(pwd -P && echo .) || exit
-    top=${top%??}
-    up=${1%/*}
-    name=${1##*/}
-    # Somebody can have put a link in the way since find saw the path. So this goes to the
-    # directory above, looks where it is, and takes only the name from there on.
-    cd -P "$up/" 2>/dev/null && here=$(pwd -P && echo .) || exit
-    here=${here%??}
-    if [ "${here%/}" != "${top%/}${up#.}" ] || [ -L "./$name" ] || [ ! -d "./$name" ]; then exit; fi
-    if [ "$(stat -f -c %t "./$name")" != 9123683e ]; then exit; fi
-    # The top of a btrfs that somebody mounted since has the inode 256 too.
-    if ! n_dir=${here%/}/$name awk "$norca_awk" "$norca_proc/self/mountinfo" 2>/dev/null; then
-      echo "error something is mounted in $(printf %s "$here/$name" | tr "\n\t" "  "), or nobody can say so: it is not deleted"
-      exit
-    fi
-    find "./$name" -xdev -depth -delete 2>/dev/null
-    if [ ! -d "./$name" ]; then exit; fi
-    find "./$name" -xdev -mindepth 1 -type d -inum 256 -exec sh -c "eval \"\$norca_tree\"" sh {} \;
-    find "./$name" -xdev -depth -delete
-  '
-  # shellcheck disable=SC2016 # the variables are those of awk
-  norca_awk='` + placeAwk + ` $5 == "/" { root = 1 } $5 == d || index($5, d "/") == 1 { there = 1 } END { exit there || !root }'
-  export norca_tree norca_awk norca_proc
-  # shellcheck disable=SC2016
-  (cd -P "${1%/*}/" 2>/dev/null && find "./${1##*/}" -xdev -mindepth 1 -type d -inum 256 -exec sh -c 'eval "$norca_tree"' sh {} \; 2>/dev/null)
-  if [ -e "$1" ] || [ -L "$1" ]; then find "$1" -xdev -depth -delete; fi
+  if find "$1" -xdev -depth -delete; then return; fi
+  if [ -d "$1" ] && [ "$(stat -f -c %t "$1")" = 9123683e ] && [ -n "$(find "$1" -xdev -mindepth 1 -type d -inum 256 2>/dev/null)" ]; then
+    echo "error $1 is not deleted completely, because a btrfs subvolume is in it, and the deployer does not delete subvolumes. Look for them (btrfs subvolume list -o $1), delete them by hand, and apply again"
+  fi
 }
 
 # storage_fstab FILE removes the lines of the deployer. They stay if their end

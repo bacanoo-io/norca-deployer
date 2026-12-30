@@ -129,15 +129,7 @@ if [ -z "$from" ]; then echo "find starts at $start" >>$dir/outside; exit 1; fi
 if [ ! -e $dir/subvolumes ]; then exec $real "$@"; fi
 case " $* " in
 *" -inum 256 "*)
-  while [ "$1" != 256 ]; do shift; done
-  shift
-  if [ -e $dir/swap ]; then # somebody changes the tree after find saw it
-    . $dir/swap
-    if [ "$1" != -exec ]; then echo "$dir/${found#./}"; exit; fi
-    shift
-    exec "$1" "$2" "$3" "$4" "$found"
-  fi
-  exec $real "$start" -mindepth 1 -type d -name '*@sub*' -prune "$@"
+  exec $real "$start" -mindepth 1 -type d -name '*@sub*' -prune
   ;;
 esac
 if [ -d "$start" ] && [ ! -L "$start" ]; then
@@ -1125,19 +1117,26 @@ func TestDeleteDir(t *testing.T) {
 			t.Errorf("a link that goes: %s", out)
 		}
 
-		// Subvolumes of btrfs, but nothing else that find leaves.
+		// What find leaves stays. For a subvolume of btrfs, the user learns why.
 		n.write("lib/a/@sub/x/file", "")
 		n.write("lib/a/file", "")
 		n.write("subvolumes", "")
-		if del(""); !n.has("lib/a/@sub/x/file") || n.has("lib/a/file") {
-			t.Error("a directory on another file system")
+		if out := del(""); !n.has("lib/a/@sub/x/file") || n.has("lib/a/file") || strings.Contains(out, "btrfs") {
+			t.Errorf("a directory on another file system: %s", out)
 		}
 		n.write("fstype", "9123683e\n")
-		if out := del(""); out != "" || n.has("lib") {
+		lib := n.posix + "/lib"
+		want := "error " + lib + " is not deleted completely, because a btrfs subvolume is in it, and the deployer does not delete subvolumes. Look for them (btrfs subvolume list -o " + lib + ")"
+		if out := del(""); !n.has("lib/a/@sub/x/file") || !strings.Contains(out, want) || n.has("outside") {
 			t.Errorf("a subvolume: %s", out)
 		}
+		// Something else was in the way, and there is no subvolume.
+		n.stub("find", `case " $* " in *" -delete "*) echo "find: cannot delete" >&2; exit 1 ;; esac`)
+		if out := del(""); strings.Contains(out, "btrfs") {
+			t.Errorf("no subvolume: %s", out)
+		}
 	})
-	if s := uninstallScript(nodeRoots, DeleteLine(nil, "/x", "")); strings.Contains(s, "rm -r") || len(regexp.MustCompile(`find "[^"]+" `).FindAllString(s, -1)) != strings.Count(s, " -xdev ") || strings.Count(s, " -delete") != 5 {
+	if s := uninstallScript(nodeRoots, DeleteLine(nil, "/x", "")); strings.Contains(s, "rm -r") || len(regexp.MustCompile(`find "[^"]+" `).FindAllString(s, -1)) != strings.Count(s, " -xdev ") || strings.Count(s, " -delete") != 2 {
 		t.Errorf("a deletion can leave the file system:\n%s", s)
 	}
 }
@@ -1188,63 +1187,44 @@ func TestDeleteDir_Names(t *testing.T) {
 	shelltest.Each(t, func(t *testing.T, shell []string) {
 		t.Parallel()
 		n := newFakeNode(t, shell)
-		n.write("subvolumes", "")
-		n.write("fstype", "9123683e\n")
 		n.write("home@sub/file", "")
 		n.write("file", "")
 		n.stub("x", ": >'"+n.posix+"/ran'") // a name has it in $( )
-		for _, name := range oddNames() {
-			n.makeFile(n.posix + "/lib/" + name + "/@sub" + name)
+		fill := func(end string) {
+			for _, name := range oddNames() {
+				n.makeFile(n.posix + "/lib/" + name + "/" + end + name)
+			}
+			// As lines, this is the directory beside.
+			n.makeFile(n.posix + "/lib/a\n" + n.posix + "/home" + end)
 		}
-		n.makeFile(n.posix + "/lib/$(x)/@sub$(x)/$(x)/@sub$(x)") // one in another one
-		// As lines, this is the directory beside.
-		n.makeFile(n.posix + "/lib/a\n" + n.posix + "/home@sub")
-		out, err := n.run(uninstallScript(n.roots(), DeleteLine(nil, n.posix+"/lib", "")))
-		if err != nil || out != "" || n.has("lib") {
-			t.Errorf("the directory is there: %t, %v\n%s", n.has("lib"), err, out)
+		del := func() string {
+			out, err := n.run(uninstallScript(n.roots(), DeleteLine(nil, n.posix+"/lib", "")))
+			if err != nil {
+				t.Errorf("%v\n%s", err, out)
+			}
+			if !n.has("home@sub/file") || !n.has("file") || n.has("outside") {
+				t.Errorf("something outside of the directory is gone, or was to go: %s", n.read("outside"))
+			}
+			if n.has("ran") {
+				t.Error("the shell runs a name")
+			}
+			return out
 		}
-		if !n.has("home@sub/file") || !n.has("file") || n.has("outside") {
-			t.Errorf("something outside of the directory is gone, or was to go: %s", n.read("outside"))
+		fill("")
+		if out := del(); out != "" || n.has("lib") {
+			t.Errorf("the directory is there: %t\n%s", n.has("lib"), out)
 		}
-		if n.has("ran") {
-			t.Error("the shell runs a name")
+		// Subvolumes stay, and no name of a task is in the message.
+		n.write("subvolumes", "")
+		n.write("fstype", "9123683e\n")
+		fill("@sub")
+		out := del()
+		_, said, found := strings.Cut(out, "error ")
+		said, _, _ = strings.Cut(said, "\n")
+		if !found || !n.has("lib") || !strings.Contains(said, "a btrfs subvolume is in it") || strings.Contains(said, "@sub") {
+			t.Errorf("the directory is there: %t\n%s", n.has("lib"), out)
 		}
 	})
-}
-
-// Between the search of a subvolume and its deletion the tree can change.
-func TestDeleteDir_TreeChanges(t *testing.T) {
-	for name, tc := range map[string]struct{ swap, mount, says string }{
-		"a link above":           {swap: "rm -rf $dir/lib/a; ln -s $dir/home $dir/lib/a"},
-		"a link in its place":    {swap: "rm -rf $dir/lib/a/@sub; ln -s $dir/home/@sub $dir/lib/a/@sub"},
-		"a mount in its place":   {mount: "/lib/a/@sub", says: "error something is mounted in DIR/lib/a/@sub,"},
-		"a mount in it":          {mount: "/lib/a/@sub/x", says: "error something is mounted in DIR/lib/a/@sub"},
-		"nobody knows any mount": {swap: ": >$dir/proc/self/mountinfo", says: "error something is mounted in DIR/lib/a/@sub"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			shelltest.Each(t, func(t *testing.T, shell []string) {
-				t.Parallel()
-				n := newFakeNode(t, shell)
-				n.write("subvolumes", "")
-				n.write("fstype", "9123683e\n")
-				n.write("home/@sub/file", "")
-				n.write("lib/a/@sub/file", "")
-				swap := "found=./lib/a/@sub; rm $dir/swap; export MSYS=winsymlinks:sys\n" + tc.swap + "\n"
-				if tc.mount != "" {
-					swap += "echo '31 20 0:50 / " + n.posix + tc.mount + " rw - btrfs /dev/sdx rw' >>$dir/proc/self/mountinfo\n"
-				}
-				n.write("swap", swap)
-				out, _ := n.run(uninstallScript(n.roots(), DeleteLine(nil, n.posix+"/lib", "")))
-				if !n.has("home/@sub/file") {
-					t.Errorf("what the link leads to is gone\n%s", out)
-				}
-				if tc.says != "" && (!n.has("lib/a/@sub/file") || !strings.Contains(out, strings.ReplaceAll(tc.says, "DIR", n.posix))) {
-					t.Errorf("the file is there: %t\n%s", n.has("lib/a/@sub/file"), out)
-				}
-			})
-		})
-	}
 }
 
 func TestPlaceAwk(t *testing.T) {
