@@ -372,8 +372,14 @@ func (r reader) labels(res, raw *yaml.Node, k *agentKey, where string) error {
 	}
 	for _, b := range blocks {
 		for i := 0; i < len(b.Content); i += 2 {
-			label := b.Content[i]
-			v, err := r.block(b.Content[i+1], k, where+"."+label.Value)
+			label, v := b.Content[i], b.Content[i+1]
+			if v.Kind == yaml.ScalarNode {
+				// The block has no label. The agent takes each of its keys for one, with the
+				// key in it.
+				v = r.node(yaml.MappingNode, v.Line)
+				v.Content = b.Content[i : i+2]
+			}
+			v, err := r.block(v, k, where+"."+label.Value)
 			if err != nil {
 				return err
 			}
