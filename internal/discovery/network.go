@@ -39,8 +39,9 @@ func ResolveNodeAddress(plan *config.DeploymentPlan, node *config.NodeConfig) st
 // (internal/engine), so the two change together. Each network has an exclude of its own: go-sockaddr adds
 // an address once for each network of a list that does not have it.
 //
-// The template of a range gives a sentence when no address is there. It is no address, so the agent stops,
-// and its error has the sentence. With an empty result a client would start without an address.
+// If the run stops without the card or the network, the agent stops too: the template then gives a sentence.
+// It is no address, so the error of the agent has it. With an empty result a client would start with a wrong
+// address. The keys of network that name a card have no sentence, as the run goes on with host for them.
 func cardTemplate(card config.Card, port string) string {
 	by, name := "name", "^"+regexp.QuoteMeta(card.Name)+"$"
 	switch {
@@ -54,10 +55,14 @@ func cardTemplate(card config.Card, port string) string {
 	}
 	address := fmt.Sprintf(`GetAllInterfaces | include %q %q | include "type" "IPv4" | exclude "network" "127.0.0.0/8" | `+
 		`exclude "network" "169.254.0.0/16" | limit 1 | attr "address"`, by, name)
-	if card.Network.IsValid() {
-		return fmt.Sprintf(`{{ with %s }}{{ . }}%s{{ else }}this machine has no address in the network %s{{ end }}`, address, port, card)
+	if !card.Required {
+		return "{{ " + address + " }}" + port
 	}
-	return "{{ " + address + " }}" + port
+	where := "in the network " + card.String()
+	if !card.Network.IsValid() {
+		where = fmt.Sprintf("on the network card {{ %q }}", card.Name) // a name can have braces
+	}
+	return fmt.Sprintf(`{{ with %s }}{{ . }}%s{{ else }}this machine has no address %s{{ end }}`, address, port, where)
 }
 
 // networkPattern is a regular expression for the addresses of a range. The "network" of go-sockaddr is no

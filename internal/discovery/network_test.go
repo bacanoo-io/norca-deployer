@@ -20,11 +20,20 @@ func template(re string) string {
 		`exclude "network" "169.254.0.0/16" | limit 1 | attr "address" }}`
 }
 
-// rangeTemplate is that of the range 10.8.0.0/16. Without an address it gives a text that no agent takes
-// for one.
+// orSentence is a template that gives a sentence without an address. No agent takes it for one.
+func orSentence(template, port, sentence string) string {
+	pipe := strings.TrimSuffix(template, " }}")
+	return strings.Replace(pipe, "{{ ", "{{ with ", 1) + " }}{{ . }}" + port + "{{ else }}this machine has no address " + sentence + "{{ end }}"
+}
+
+// rangeTemplate is that of the range 10.8.0.0/16.
 func rangeTemplate(port string) string {
-	pipe := strings.TrimSuffix(strings.Replace(template(`^10\\.8\\.`), `"name"`, `"address"`, 1), " }}")
-	return strings.Replace(pipe, "{{ ", "{{ with ", 1) + " }}{{ . }}" + port + "{{ else }}this machine has no address in the network 10.8.0.0/16{{ end }}"
+	return orSentence(strings.Replace(template(`^10\\.8\\.`), `"name"`, `"address"`, 1), port, "in the network 10.8.0.0/16")
+}
+
+// cardTemplateOf is that of cluster_interface, for its name as a regular expression and as a text of Go.
+func cardTemplateOf(re, quoted, port string) string {
+	return orSentence(template(re), port, "on the network card {{ "+quoted+" }}")
 }
 
 // Each pair of the sources of an address: the first one counts.
@@ -35,7 +44,7 @@ func TestResolveNodeAddress_Order(t *testing.T) {
 		want string
 	}{
 		{"cluster_address", func(_ *config.DeploymentPlan, n *config.NodeConfig) { n.ClusterAddress = "10.9.0.1" }, "10.9.0.1"},
-		{"cluster_interface", func(_ *config.DeploymentPlan, n *config.NodeConfig) { n.ClusterInterface = "wg0" }, template("^wg0$")},
+		{"cluster_interface", func(_ *config.DeploymentPlan, n *config.NodeConfig) { n.ClusterInterface = "wg0" }, cardTemplateOf("^wg0$", `"wg0"`, "")},
 		{"cluster_network", func(_ *config.DeploymentPlan, n *config.NodeConfig) { n.ClusterNetwork = "10.8.0.0/16" }, rangeTemplate("")},
 		{"network", func(p *config.DeploymentPlan, _ *config.NodeConfig) { p.Network.InterfacePrefix = "tun" }, template("^tun")},
 		{"host", func(*config.DeploymentPlan, *config.NodeConfig) {}, "10.0.0.1"},
@@ -57,7 +66,10 @@ func TestResolveNodeAddress_Order(t *testing.T) {
 				if got := ResolveNodeAddress(plan, node); got != want {
 					t.Errorf("%s and %s:\n got  %s\n want %s", first.name, second.name, got, want)
 				}
-				if want += ":4647"; first.name == "cluster_network" {
+				switch want += ":4647"; first.name {
+				case "cluster_interface":
+					want = cardTemplateOf("^wg0$", `"wg0"`, ":4647")
+				case "cluster_network":
 					want = rangeTemplate(":4647")
 				}
 				if got := ResolveAdvertiseAddress(plan, node, 4647); got != want {
@@ -117,19 +129,27 @@ func TestResolveAdvertiseAddress_Card(t *testing.T) {
 		card string // cluster_interface
 		cfg  config.NetworkConfig
 		want string
+		// quoted is the name in the sentence of cluster_interface. The agent of the other keys gets no
+		// sentence: the run goes on with host for them.
+		quoted string
 	}{
 		{name: "prefix", cfg: config.NetworkConfig{InterfacePrefix: "wg"}, want: "^wg"},
 		{name: "suffix", cfg: config.NetworkConfig{InterfaceSuffix: ".vpn"}, want: `\\.vpn$`},
 		{name: "prefix of the VPN", cfg: vpn(config.VPNConfig{InterfacePrefix: "w+"}), want: `^w\\+`},
 		{name: "suffix of the VPN", cfg: vpn(config.VPNConfig{InterfaceSuffix: "0"}), want: "0$"},
 		{name: "exact name of the VPN", cfg: vpn(config.VPNConfig{InterfaceName: "wg0"}), want: "^wg0$"},
-		{name: "a dot", card: "eth0.100", want: `^eth0\\.100$`},
-		{name: "a colon", card: "br:1", want: "^br:1$"},
-		{name: "a space and signs", card: "vEthernet (a+b)", want: `^vEthernet \\(a\\+b\\)$`},
-		{name: "a quote and braces", card: `a"}}b`, want: `^a\"\\}\\}b$`},
+		{name: "a dot", card: "eth0.100", want: `^eth0\\.100$`, quoted: `"eth0.100"`},
+		{name: "a colon", card: "br:1", want: "^br:1$", quoted: `"br:1"`},
+		{name: "a space and signs", card: "vEthernet (a+b)", want: `^vEthernet \\(a\\+b\\)$`, quoted: `"vEthernet (a+b)"`},
+		{name: "braces that open", card: `{{x{`, want: `^\\{\\{x\\{$`, quoted: `"{{x{"`},
+		{name: "a quote and braces", card: `a"}}b`, want: `^a\"\\}\\}b$`, quoted: `"a\"}}b"`},
 	} {
 		plan, node := &config.DeploymentPlan{Network: tt.cfg}, &config.NodeConfig{Host: "10.0.0.1", ClusterInterface: tt.card}
-		if got, want := ResolveAdvertiseAddress(plan, node, 4647), template(tt.want)+":4647"; got != want {
+		want := template(tt.want) + ":4647"
+		if tt.quoted != "" {
+			want = cardTemplateOf(tt.want, tt.quoted, ":4647")
+		}
+		if got := ResolveAdvertiseAddress(plan, node, 4647); got != want {
 			t.Errorf("%s:\n got  %s\n want %s", tt.name, got, want)
 		}
 	}

@@ -378,12 +378,13 @@ func TestApply_AddressOfCard(t *testing.T) {
 					server := host == "10.0.0.1" || host == "10.0.0.2"
 
 					// The agent: a template for its own address, and the addresses of all servers.
-					own := `{{ GetAllInterfaces | include \"name\" \"^wg0$\" | include \"type\" \"IPv4\" | exclude \"network\" \"127.0.0.0/8\" | ` +
-						`exclude \"network\" \"169.254.0.0/16\" | limit 1 | attr \"address\" }}`
+					own := `{{ with GetAllInterfaces | include \"name\" \"^wg0$\" | include \"type\" \"IPv4\" | exclude \"network\" \"127.0.0.0/8\" | ` +
+						`exclude \"network\" \"169.254.0.0/16\" | limit 1 | attr \"address\" }}{{ . }}`
+					none := `{{ else }}this machine has no address on the network card {{ \"wg0\" }}{{ end }}"`
 					if h.windows {
-						own = strings.Replace(own, "wg0", "Ethernet 2", 1)
+						own, none = strings.Replace(own, "wg0", "Ethernet 2", 1), strings.Replace(none, "wg0", "Ethernet 2", 1)
 					}
-					want := []string{`http = "127.0.0.1 ` + own + `"`, `rpc  = "` + own + `"`, `serf = "` + own + `:4648"`}
+					want := []string{`http = "127.0.0.1 ` + own + none, `rpc  = "` + own + none, `serf = "` + own + `:4648` + none}
 					if server {
 						want = append(want, `"10.8.0.1:4648"`, `"10.8.0.2:4648"`)
 					}
