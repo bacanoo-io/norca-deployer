@@ -173,6 +173,11 @@ A restore needs an answer from every server of the plan. If the machine of a ser
 
 ### A backup without its root keys
 
+If an admission webhook or an admission policy refuses a write of a Variable, the command also stops in step 9. Every restore writes at least the mark of the Rigger stack there. Do one of these:
+
+- If it is a webhook, take it out of `admission.webhooks` in the plan, and run the restore again. The first server then gets a configuration without it. After the restore, put the webhook back into the plan and run `apply`.
+- If it is an admission policy that came back with the backup, delete the policy with the command that the error shows, and run the restore again. After the restore, write the policy again.
+
 The servers encrypt some data with root keys, and a backup has these keys in its keyring. A backup can have no keyring, or lack single keys. Step 2 shows both cases as a warning. Nobody can read what a lost key encrypted: the Variables, the values of the Consul KV, and the private keys of the CAs that the servers keep. The secret store has a key of its own, so its secrets can be read when step 8 succeeds.
 
 If the active root key is lost, the restored servers refuse to write a Variable. So step 9 makes one new root key. The bindings whose status cannot be read get a new status, which is paused. After the restore, write the lost Variables and the lost values again. The report names what is lost.

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -49,7 +50,7 @@ func (s *restoreRun) pause(context.Context) error {
 		}
 	}
 	if err := gitops.PauseAll(ctx, store, bindings, reason, s.backup.lacksKeys()); err != nil {
-		return err
+		return s.refusedWrite(err)
 	}
 	var paused []string
 	for _, b := range bindings {
@@ -60,11 +61,24 @@ func (s *restoreRun) pause(context.Context) error {
 		return err
 	}
 	if err := s.holdStack(ctx, store.Client); err != nil {
-		return err
+		return s.refusedWrite(err)
 	}
 	s.st.Paused = append(paused, objects...)
 	r.printf("    [OK] %d bindings are paused, and no apply puts a Rigger stack over the restored releases\n", len(s.st.Paused))
 	return nil
+}
+
+// refusedWrite is the error of a Variable that the servers did not write, with the way on when their
+// admission refused it. No client runs a job yet, so a webhook that is a job cannot answer.
+func (s *restoreRun) refusedWrite(err error) error {
+	if !strings.Contains(err.Error(), "admission webhook") && !strings.Contains(err.Error(), "denied by admission control") {
+		return err
+	}
+	return fmt.Errorf("%w\nThe other servers were not started. Without this Variable, an apply could put a newer state over the restored one.\n"+
+		"  - If a webhook refuses it or gives no answer (no client runs a job yet), take the webhook out of admission.webhooks in the plan, and run the restore again. "+
+		"After the restore, put it back and apply.\n"+
+		"  - If an admission policy of the backup refuses it, delete this policy, and run the restore again. After the restore, write the policy again:\n%s",
+		err, s.norcaByHand("admission-policy delete", "NAME"))
 }
 
 // pauseObjects pauses the Binding objects of the operator, and names them with their owners.

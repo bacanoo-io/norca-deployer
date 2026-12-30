@@ -462,6 +462,16 @@ func paused(t *testing.T, text string) string {
 	return "not paused"
 }
 
+// refuseWrites answers each write of a Variable with a refusal while it holds.
+func (c *lostCluster) refuseWrites(answer string, holds func() bool) {
+	c.more = func(_, cmd string) (string, error, bool) {
+		if m := apiCallRe.FindStringSubmatch(cmd); m != nil && m[1] == "PUT" && strings.Contains(m[2], "/v1/var/") && holds() {
+			return answer, errors.New("exit status 1"), true
+		}
+		return "", nil, false
+	}
+}
+
 // call is the norca program of this machine.
 func (c *lostCluster) call(_ context.Context, _ string, access toolAccess, args ...string) (string, []string, error) {
 	c.mu.Lock()
@@ -1999,6 +2009,51 @@ func TestRestore_SealShares(t *testing.T) {
 		asked++
 		switch {
 		case asked < 3:
+// A webhook for Variables refuses the pause of each binding and the mark of the stack. The error
+// says how a person goes on, and that way ends the restore.
+func TestRestore_VariablesRefused(t *testing.T) {
+	const webhook = "admission:\n  webhooks:\n    - {name: check, url: \"http://check.example:8080/v\", resources: [variable]}\n"
+	const answer = "< HTTP/1.1 500 Internal Server Error\nadmission webhook \"check\" failed: connection refused"
+	for name, statuses := range map[string]bool{"a binding": true, "only the stack": false} {
+		t.Run(name, func(t *testing.T) {
+			c := newLostCluster(t, restorePlan+webhook)
+			if !statuses {
+				c.statuses = map[string]string{}
+			}
+			c.refuseWrites(answer, func() bool {
+				return strings.Contains(string(c.hosts["10.0.0.1"].files[agentConfig]), "check.example")
+			})
+			res := c.restore(nil)
+			if res.err == nil || slices.Contains(c.events, "open 10.0.0.1") || c.unfinished().Begun != stepPause {
+				t.Fatalf("%v, events %q", res.err, c.events)
+			}
+			contains(t, res.err.Error(), `webhook "check" failed`, "out of admission.webhooks in the plan, and run the restore again", "put it back and apply",
+				"norca admission-policy delete -address=", " NAME")
+			c.plan.Admission = nil
+			if res := c.restore(nil); res.err != nil {
+				t.Fatal(res.err)
+			}
+			c.complete()
+		})
+	}
+
+	// Any other refusal has another way out, or ends by itself.
+	c := newLostCluster(t, restorePlan)
+	c.refuseWrites("< HTTP/1.1 500 Internal Server Error\nNo cluster leader", func() bool { return true })
+	if res := c.restore(nil); res.err == nil || strings.Contains(res.err.Error(), "admission") {
+		t.Errorf("%v", res.err)
+	}
+}
+
+// An admission policy that came back with the backup can refuse the mark too.
+func TestRestore_PolicyRefuses(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	c.refuseWrites("< HTTP/1.1 403 Forbidden\nvariable write denied by admission control: no writes", func() bool { return true })
+	if res := c.restore(nil); res.err == nil || !strings.Contains(res.err.Error(), "norca admission-policy delete -address=") {
+		t.Errorf("%v", res.err)
+	}
+}
+
 			return `{"Servers":[{"Sealed":true}]}`
 		case asked < 5:
 			return `{"Config":{"Rewrap":{"ID":"x"}},"Servers":[{"Sealed":false,"Initialized":true}]}`

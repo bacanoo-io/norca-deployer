@@ -374,7 +374,7 @@ func (s *restoreRun) access(local string) toolAccess {
 
 // norcaByHand is a command of norca that a person runs on another machine against the first server. Its
 // files are those of this machine. The token is not in it, as a list of processes shows the arguments.
-func (s *restoreRun) norcaByHand(command string) string {
+func (s *restoreRun) norcaByHand(command string, args ...string) string {
 	host := s.first.node.Host
 	if host == "" || strings.EqualFold(s.first.node.Connection.Mode, "local") {
 		host = s.first.node.Address()
@@ -390,7 +390,7 @@ func (s *restoreRun) norcaByHand(command string) string {
 			words = append(words, f[0]+f[1])
 		}
 	}
-	res := "        " + strings.Join(words, " ")
+	res := "        " + strings.Join(append(words, args...), " ")
 	if a.Token != "" {
 		res += "\n    Before that, put the management token of the old cluster into the environment variable NORCA_TOKEN"
 	}
