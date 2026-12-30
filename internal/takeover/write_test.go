@@ -537,6 +537,14 @@ func TestReport_Special(t *testing.T) {
 		"drop-ins": {func(w *writer) {
 			w.cluster.Nodes = []Node{{Name: "s1", Service: Service{DropIns: []string{"/a.conf", "/b.conf"}}}, {Name: "s2", Service: Service{DropIns: []string{"/a.conf"}}}, {Name: "s3", Error: "x", Service: Service{DropIns: []string{"/a.conf"}}}}
 		}, "stay, and win over the service of the deployer: `/a.conf` on s1, s2; `/b.conf` on s1"},
+		"leaves on a stop": {func(w *writer) {
+			w.cluster.Nodes = []Node{{Name: "s1", Platform: "linux"}, {Name: "s2", Platform: "linux"}, {Name: "w1", Platform: "windows"}, {Name: "w2", Platform: "windows"}}
+			w.rest = []Rest{{Node: "s1", Key: "leave_on_terminate", Value: "true"}, {Node: "s2", Key: "leave_on_interrupt", Value: "true"}, {Node: "w1", Key: "leave_on_interrupt", Value: "true"}, {Node: "w2", Key: "leave_on_terminate", Value: "true"},
+				{Node: "s2", Key: "leave_on_terminate", Value: "false"}}
+		}, "- At the first apply s1, w1 leave the cluster"},
+		"distrusted": {func(w *writer) {
+			w.rest = []Rest{{Node: "s1", Key: "tls.distrusted_ca_file", Value: "/etc/x.pem"}}
+		}, "- After the first apply s1 trust the CAs again that `tls.distrusted_ca_file` (`/etc/x.pem`) names."},
 		"added":             {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "x", Value: "1", Added: true}} }, "## Settings that an apply adds"},
 		"without a place":   {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "x", Value: "1"}} }, "## Settings without a place in the plan"},
 		"client of the API": {func(w *writer) { w.plan.Security.VerifyHTTPSClient, w.res.NoCAKey = true, "x" }, "begin the rotation of the CA before the first apply"},

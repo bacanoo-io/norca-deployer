@@ -288,6 +288,11 @@ func (w *writer) cannot(r *reportWriter) {
 			counted(len(left), "node was", "nodes were"), someNodes(left), inventoryDir, w.cluster.Region)
 	}
 	w.backupLogin(r)
+	w.leaving(r)
+	for _, s := range together(some(w.rest, func(r Rest) bool { return r.Key == "tls.distrusted_ca_file" && !r.Added })) {
+		r.item("After the first apply %s trust the CAs again that `tls.distrusted_ca_file` (%s) names. Before it, copy this file to this directory and name it in `security.pki.distrusted_ca_files`.",
+			someNodes(s.nodes), inCode(s.Value))
+	}
 	if acl := w.plan.Security.ACL; acl != nil && acl.Enabled && w.options.Token == "" {
 		r.item("The cluster has ACLs, and no token was given. An apply skips the steps that need one.")
 	}
@@ -315,6 +320,29 @@ func (w *writer) backupLogin(r *reportWriter) {
 		r.item("The login of the backup destination %[2]s goes on %[1]s with the first apply, because the plan cannot keep it encrypted. The backups stop then, "+
 			"unless the service finds a login elsewhere. Give it one before: the variables `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` with `EnvironmentFile=` in a drop-in of systemd, from a file that only root can read, "+
 			"or the role of the machine. After the apply, look if a new backup is there.", someNodes(s.nodes), inCode(s.Key))
+	}
+}
+
+// leaving names the agents that leave the cluster when the first apply restarts them, because of
+// the configuration that they run with. The deployer stops an agent with SIGTERM, and Windows
+// gives it an interrupt.
+func (w *writer) leaving(r *reportWriter) {
+	key := map[string]string{}
+	for _, n := range w.cluster.Nodes {
+		if key[n.Name] = "leave_on_terminate"; n.Platform == "windows" {
+			key[n.Name] = "leave_on_interrupt"
+		}
+	}
+	var nodes []string
+	for _, s := range w.rest {
+		if s.Key == key[s.Node] && s.Value == "true" && !s.Added {
+			nodes = append(nodes, s.Node)
+		}
+	}
+	if len(nodes) > 0 {
+		r.item("At the first apply %s leave the cluster for a moment, because `leave_on_terminate` (`leave_on_interrupt` on Windows) is on in the configuration that they run with. "+
+			"A server is out of Raft until it is back, and the others need a leader without it. So apply only when all servers are healthy. "+
+			"A client with `drain_on_shutdown` moves its jobs away before it stops. The plan does not have the setting, so a later apply does not do this.", someNodes(nodes))
 	}
 }
 
