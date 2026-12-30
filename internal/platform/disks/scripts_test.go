@@ -920,6 +920,11 @@ func TestUninstall_KeepsTheData(t *testing.T) {
 		stays  bool // the data; else it is deleted
 	}{
 		"nothing is mounted": {},
+		// Nobody can unmount it, and the block has no file system there.
+		"the system disk has no UUID": {change: func(n *fakeNode) {
+			mounted(n, "8:16 / /srv/vms xfs", "8:1 /x /lib ext4")
+			n.write("fs.sda1", "")
+		}, data: "/lib"},
 		// A test has no real mount: what is deleted here is the directory below it.
 		"on the disk":               {change: func(n *fakeNode) { mounted(n, "8:16 / /srv/vms xfs") }},
 		"a second mount at data":    {change: func(n *fakeNode) { mounted(n, "8:16 / /srv/vms xfs", "8:16 /data /lib xfs") }, data: "/lib", err: "is still mounted at DIR/lib", stays: true},

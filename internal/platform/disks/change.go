@@ -437,9 +437,12 @@ storage_clear() {
     echo "error the mounts of the node cannot be read, so $2 is not deleted: find out why, and apply again"
     exit 1
   fi
+  # A file system of the storage block is never the one at /, and nobody can unmount that.
+  k_top=" $(printf '%s\n' "$k_near" | sed -n 's|=[^=]*=/$||p' | tr '\n' ' ')"
   for k_one in $k_near; do
     k_num=${k_one%%=*}
     k_at=${k_one#*=}
+    case "$k_top" in *" $k_num "*) continue ;; esac
     # The storage block has no other types.
     case "${k_at%%=*}" in xfs | ext[234]) ;; *) continue ;; esac
     k_at=${k_at#*=}
