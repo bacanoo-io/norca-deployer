@@ -1468,23 +1468,33 @@ func TestApplyRotation_BehindFirst(t *testing.T) {
 	}
 }
 
-// stopsBeforeRestart is an apply that gets an interrupt when a server that was restored has the
-// files of the step, and its agent did not restart.
-func (c *caCluster) stopsBeforeRestart(host string) {
+// stopsBeforeRestart is an apply that gets an interrupt when the servers that were restored have the
+// files of the step, and their agents did not restart. The servers get their files at the same time, so
+// the last one of them makes the interrupt.
+func (c *caCluster) stopsBeforeRestart(hosts ...string) {
 	c.t.Helper()
 	ctx, cancel := context.WithCancel(c.t.Context())
 	defer cancel()
-	h, was := c.hosts[host], c.caFiles()[host]
-	answer := h.answer
-	h.answer = func(cmd string) (string, error, bool) {
-		if strings.HasPrefix(cmd, "systemctl is-active --quiet norca") {
-			if data, _ := h.file(nodeCAFile); string(data) != was {
-				cancel()
+	var mu sync.Mutex
+	ready := map[string]bool{}
+	files := c.caFiles()
+	for _, host := range hosts {
+		h, was := c.hosts[host], files[host]
+		answer := h.answer
+		h.answer = func(cmd string) (string, error, bool) {
+			if strings.HasPrefix(cmd, "systemctl is-active --quiet norca") {
+				if data, _ := h.file(nodeCAFile); string(data) != was {
+					mu.Lock()
+					if ready[host] = true; len(ready) == len(hosts) {
+						cancel()
+					}
+					mu.Unlock()
+				}
 			}
+			return answer(cmd)
 		}
-		return answer(cmd)
+		defer func() { h.answer = answer }()
 	}
-	defer func() { h.answer = answer }()
 	if _, err := c.runUntil(ctx); !errors.Is(err, context.Canceled) {
 		c.t.Fatal(err)
 	}
@@ -1543,7 +1553,7 @@ func TestApplyRotation_StopBeforeTheRestart(t *testing.T) {
 			for _, f := range restore {
 				f()
 			}
-			c.stopsBeforeRestart("10.0.0.3")
+			c.stopsBeforeRestart(tt.restored...)
 			f := newCARotationFiles(c.plan, state.New(c.plan, nil), true)
 			rot, err := f.read()
 			if err != nil {
