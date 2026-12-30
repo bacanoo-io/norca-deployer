@@ -297,3 +297,60 @@ func (c failingCopy) CopyFile(src io.Reader, dest string, mode os.FileMode) erro
 	_ = c.shellConn.CopyFile(src, dest, mode)
 	return errors.New("the disk is full")
 }
+
+// A run that was cut off left files of its own beside these, and one can be a private key. Files of
+// a run that works now, and those of others, stay.
+func TestRemoteFiles_Clean(t *testing.T) {
+	const id = "0123456789abcdef"
+	left := []string{"ca.pem.norca-" + id, "ca.pem.norca-" + id + "-new", "ca.pem" + keptSuffix + "-" + id}
+	others := []string{"ca.pem", "ca.pem" + keptSuffix, "ca.pem" + openSuffix, "ca.pem.norca-" + id + "0", "ca.pem.norca-x", "b.pem.norca-" + id}
+	young := "ca.pem.norca-aaaaaaaaaaaaaaaa"
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		c := newShellConn(t, shell)
+		m := remoteFiles{conn: c}
+		m.clean(c.path("ca.pem"))
+		old := time.Now().Add(-3 * time.Hour)
+		for _, name := range append(slices.Clone(left), others...) {
+			c.write(name, name, 0o600)
+			if err := os.Chtimes(filepath.Join(c.dir, name), old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+		c.write(young, "", 0o600)
+		m.clean(c.path("none"), c.path("ca.pem"))
+		want := append(slices.Clone(others), young)
+		slices.Sort(want)
+		if names := c.names(); !slices.Equal(names, want) {
+			t.Errorf("the directory has %q, want %q", names, want)
+		}
+	})
+}
+
+// commandLengths notes the longest command of a machine with Windows, as its shell gets it.
+type commandLengths struct {
+	connector.Connector
+	longest int
+}
+
+func (c *commandLengths) ExecuteCommand(cmd string) (string, error) {
+	c.longest = max(c.longest, len(connector.PowerShellCommand(cmd)))
+	return "", nil
+}
+
+func TestRemoteFiles_WindowsLength(t *testing.T) {
+	c := &commandLengths{Connector: connector.NewFakeConnector()}
+	m := remoteFiles{c, true}
+	dir := `C:\Program Files\` + strings.Repeat("d", 100) + `\`
+	paths := []string{dir + "ca.pem", dir + "client.pem", dir + "client-key.pem"}
+	if err := m.keep(paths...); err != nil {
+		t.Fatal(err)
+	}
+	m.clean(paths...)
+	_, _ = m.look(paths[2])
+	if err := m.replace(remoteFile{path: paths[2], there: true}, nil, paths[0]+openSuffix); err != nil {
+		t.Fatal(err)
+	}
+	if c.longest == 0 || c.longest >= 8191 {
+		t.Errorf("the longest command has %d characters, and cmd.exe takes 8191", c.longest)
+	}
+}

@@ -153,7 +153,7 @@ func (c clusterCAs) foreignText(foreign []*x509.Certificate) string {
 	}
 	var alike, others []string
 	for _, cert := range foreign {
-		if slices.ContainsFunc(c.trusted, func(ca *x509.Certificate) bool { return ca.Subject.CommonName == cert.Subject.CommonName }) {
+		if slices.ContainsFunc(c.trusted, func(ca *x509.Certificate) bool { return firstName(ca) == firstName(cert) }) {
 			alike = append(alike, describeCA(cert))
 		} else {
 			others = append(others, describeCA(cert))
@@ -168,6 +168,13 @@ func (c clusterCAs) foreignText(foreign []*x509.Certificate) string {
 		text += ". A CA with the name of this cluster can be an earlier one of it, whose file is lost. If the cluster does not need it any more, take it out by hand"
 	}
 	return text
+}
+
+var nextNameRe = regexp.MustCompile(` [0-9]{4}(-[0-9]+)?$`)
+
+// firstName is the name of a CA without the year that a rotation adds to it.
+func firstName(ca *x509.Certificate) string {
+	return nextNameRe.ReplaceAllString(ca.Subject.CommonName, "")
 }
 
 var retiredCARe = regexp.MustCompile(`^norca-ca-[0-9a-f]{16}\.pem$`)

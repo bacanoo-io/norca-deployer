@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
@@ -119,26 +121,62 @@ func (m remoteFiles) look(path string) (remoteFile, error) {
 	return f, nil
 }
 
-// keep puts a copy of each file beside it, in the place of an older copy. All of them are of one
-// moment then, so a client can go back to them together.
+// keep puts a copy of each file beside it, in the place of an older copy. The old copies go together
+// at the end, so all of them are of one moment, and a client can go back to them.
 func (m remoteFiles) keep(paths ...string) error {
-	cmd := "set -e"
-	if m.windows {
-		cmd = windowsStops
-	}
+	var copies, moves, tmps []string
 	for _, p := range paths {
 		from, tmp, to := m.quote(p), m.quote(p+keptSuffix+"-"+callName()), m.quote(p+keptSuffix)
+		tmps = append(tmps, tmp)
 		if m.windows {
-			cmd += "\nNew-Item -ItemType File -Path " + tmp + " | Out-Null; " + sameRights(from, tmp) +
-				"\n[IO.File]::WriteAllBytes(" + tmp + ", [IO.File]::ReadAllBytes(" + from + ")); Move-Item -Force -LiteralPath " + tmp + " -Destination " + to
+			copies = append(copies, "New-Item -ItemType File -Path "+tmp+" | Out-Null; "+sameRights(from, tmp)+
+				"\n[IO.File]::WriteAllBytes("+tmp+", [IO.File]::ReadAllBytes("+from+"))")
+			moves = append(moves, "Move-Item -Force -LiteralPath "+tmp+" -Destination "+to)
 		} else {
-			cmd += "\ncp -p " + from + " " + tmp + " && mv -f " + tmp + " " + to + " || { rm -f " + tmp + "; exit 1; }"
+			copies = append(copies, "cp -p "+from+" "+tmp)
+			moves = append(moves, "mv -f "+tmp+" "+to)
 		}
 	}
-	if out, err := connector.Change(m.conn, "a copy of "+strings.Join(paths, ", ")+" is kept", cmd); err != nil {
-		return fmt.Errorf("a copy of the old file cannot be kept: %w (output: %s)", err, strings.TrimSpace(out))
+	// cmd.exe, the usual shell of SSH on Windows, takes 8191 characters. So each copy is a command.
+	commands := []string{windowsStops + strings.Join(moves, "; ")}
+	for i := len(copies) - 1; m.windows && i >= 0; i-- {
+		commands = slices.Insert(commands, 0, windowsStops+copies[i])
+	}
+	undo := windowsStops + "Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath " + strings.Join(tmps, ", ")
+	if !m.windows {
+		undo = "rm -f " + strings.Join(tmps, " ")
+		commands = []string{"set -e\n" + strings.Join(slices.Concat(copies, moves), "\n")}
+	}
+	for _, cmd := range commands {
+		if out, err := connector.Change(m.conn, "a copy of "+strings.Join(paths, ", ")+" is kept", cmd); err != nil {
+			_, _ = connector.Change(m.conn, "the copies that are not whole are removed", undo)
+			return fmt.Errorf("a copy of the old file cannot be kept: %w (output: %s)", err, strings.TrimSpace(out))
+		}
 	}
 	return nil
+}
+
+// clean removes the files of its own that an earlier run left beside these when its connection
+// broke: one of them can be a private key. Those of a run that works now are younger. It is no
+// reason to stop when that fails.
+func (m remoteFiles) clean(paths ...string) {
+	const hex = "[0-9a-f]"
+	var cmd strings.Builder
+	if m.windows {
+		for _, p := range paths {
+			dir, name := p[:strings.LastIndexAny(p, `\\/`)+1], p[strings.LastIndexAny(p, `\\/`)+1:]
+			fmt.Fprintf(&cmd, "Get-ChildItem -Force -File -ErrorAction SilentlyContinue -LiteralPath %s | Where-Object { $_.Name -match %s -and "+
+				"$_.LastWriteTime -lt (Get-Date).AddHours(-1) } | Remove-Item -Force -ErrorAction SilentlyContinue\n",
+				m.quote(dir), m.quote(`^`+regexp.QuoteMeta(name)+`\.(norca|before-send-ca)-`+hex+`{16}(-new)?$`))
+		}
+	} else {
+		id := strings.Repeat(hex, 16)
+		for _, p := range paths {
+			fmt.Fprintf(&cmd, "for norca_old in %[1]s.norca-%[2]s %[1]s.norca-%[2]s-new %[1]s%[3]s-%[2]s; do\n"+
+				"  if [ -f \"$norca_old\" ]; then find \"$norca_old\" -mmin +60 -exec rm -f {} \\; 2>/dev/null || :; fi\ndone\n", m.quote(p), id, keptSuffix)
+		}
+	}
+	_, _ = connector.Change(m.conn, "files of an earlier run that was cut off are removed", cmd.String())
 }
 
 // sameRights gives a file of Windows the access list of another one. SetAccessControl writes only

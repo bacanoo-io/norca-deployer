@@ -6,6 +6,7 @@ package engine
 import (
 	"bytes"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
 	"os"
 	"path/filepath"
@@ -188,6 +189,13 @@ func TestForeignText(t *testing.T) {
 	got := cas.foreignText(append(foreign, earlier))
 	if !strings.Contains(got, "stay: "+describeCA(earlier)) || !strings.Contains(got, "take it out by hand") {
 		t.Errorf("got %q", got)
+	}
+	// A rotation gives the next CA a year, so an earlier one has another name.
+	for _, names := range [][2]string{{"prod Root CA", "prod Root CA 2026"}, {"prod Root CA 2026", "prod Root CA"}, {"prod Root CA 2026-2", "prod Root CA 2026"}} {
+		cas := clusterCAs{trusted: []*x509.Certificate{{Subject: pkix.Name{CommonName: names[0]}}}}
+		if got := cas.foreignText([]*x509.Certificate{{Subject: pkix.Name{CommonName: names[1]}}}); !strings.Contains(got, "by hand") {
+			t.Errorf("%q: got %q", names, got)
+		}
 	}
 	if got := cas.foreignText(foreign[:1]); !strings.HasPrefix(got, "1 certificate there is") || strings.Contains(got, "by hand") {
 		t.Errorf("got %q", got)
