@@ -147,7 +147,7 @@ func TestAllocMigrateFirewallUnresolvedAddress(t *testing.T) {
 // rules come before it: they can say why.
 func TestConfigureFirewall_DenyRefused(t *testing.T) {
 	plan := loadPlan(t, allocMigratePlan)
-	plan.Tuning.ApplyFirewallRules, plan.Tuning.Firewall = true, &config.FirewallConfig{DefaultDeny: true}
+	plan.Tuning.ApplyFirewallRules, plan.Tuning.Firewall = true, &config.FirewallConfig{DefaultDeny: true, ExtraPorts: []config.FirewallPort{{Port: "9100", Roles: []string{config.RoleMaster}}}}
 	r := NewRunner(plan, nil)
 	node := migTargets(plan, nil)[0]
 	conn := connector.NewFakeConnector()
@@ -155,7 +155,7 @@ func TestConfigureFirewall_DenyRefused(t *testing.T) {
 		switch {
 		case strings.HasPrefix(cmd, "command -v ufw >/dev/null && ufw status"):
 			return "Status: active", nil, true
-		case strings.HasPrefix(cmd, "ufw allow 4646/tcp"), cmd == "ufw default deny incoming":
+		case strings.HasPrefix(cmd, "ufw allow 9100/tcp"), cmd == "ufw default deny incoming":
 			return "ERROR: no lock", errors.New("exit status 1"), true
 		}
 		return "", nil, true
@@ -166,7 +166,7 @@ func TestConfigureFirewall_DenyRefused(t *testing.T) {
 	if err == nil || err.Error() != "firewall: default_deny: ufw default deny incoming: ERROR: no lock" {
 		t.Errorf("err %v", err)
 	}
-	if strings.Count(out, "[WARN]") != 1 || !strings.Contains(out, "[WARN] [10.0.0.1] firewall (ufw): ufw allow 4646/tcp") {
+	if strings.Count(out, "[WARN]") != 1 || !strings.Contains(out, "[WARN] [10.0.0.1] firewall (ufw): ufw allow 9100/tcp") {
 		t.Errorf("output:\n%s", out)
 	}
 }
