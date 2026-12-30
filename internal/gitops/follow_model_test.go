@@ -187,7 +187,7 @@ func followSequence(t *testing.T, repo *releaseRepo, rnd *rand.Rand) {
 				check(false, "daemon %d: push %s without servers, killed", i, v)
 			}
 		case 11:
-			f.ScheduleFollowed("b")
+			f.changed(t)
 			f.settle(t)
 			check(true, "daemon %d: changed spec", i)
 		case 12:

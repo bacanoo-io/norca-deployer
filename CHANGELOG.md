@@ -485,6 +485,8 @@ GitHub release.
 
 ### Fixed
 
+- A changed `Binding` object runs also when a push or another run comes first, and when its version failed before. The
+  push took the place of the run and was then left out, so a repaired `Binding` stayed `Failed`.
 - When the change window of a GitOps binding opens and the Git host or the status cannot be read, the run waits for the
   next poll, or for one minute. The run applied the tip of the branch or tag, also when its version was rejected.
 - A run of a GitOps binding that ends before it knows its commit is tried again. The Git host was away, a secret or

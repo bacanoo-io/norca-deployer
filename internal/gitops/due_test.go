@@ -10,9 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/go-git/go-git/v6/plumbing"
 
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -306,4 +309,146 @@ func TestDue_WindowWithoutTheStatus(t *testing.T) {
 	f.store.failLoad.Store(false)
 	f.open(t, f.now().Add(time.Minute))
 	f.wantApplied(t, "with the status", "v2")
+}
+
+// A changed Binding runs with whatever runs next, also when a push takes the place of
+// its run, and also at a commit that failed and is not retried.
+func TestDue_ChangedBinding(t *testing.T) {
+	v2 := &WebhookEvent{Event: "push", Ref: "refs/tags/v2", Tag: "v2"}
+	for _, tc := range []struct {
+		name   string
+		events func(t *testing.T, f *follower)
+	}{
+		{"alone", func(t *testing.T, f *follower) { f.changed(t) }},
+		{"then a push of the version", func(t *testing.T, f *follower) { f.changed(t); f.Schedule("b", v2) }},
+		{"after a push of the version", func(t *testing.T, f *follower) { f.Schedule("b", v2); f.changed(t) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFollower(t)
+			one := 1
+			f.b.Policy.MaxFailures = &one
+			f.RegisterBinding(f.b)
+			f.push(t, "v1")
+			f.norca.applies = []fakeAnswer{refusedApply, {}}
+			f.push(t, "v2")
+			if st := f.status(t); st.Phase != PhaseDegraded {
+				t.Fatalf("status %+v", st)
+			}
+
+			f.debounce = 50 * time.Millisecond
+			tc.events(t, f)
+			f.settle(t)
+			f.wantApplied(t, "the changed binding", "v1", "v2", "v2")
+			f.later(time.Hour)
+			f.poll(t)
+			f.wantApplied(t, "the next poll", "v1", "v2", "v2")
+			if st := f.status(t); st.Phase != PhaseInSync {
+				t.Fatalf("status %+v", st)
+			}
+		})
+	}
+}
+
+// The Binding names another branch now, and a push to the one before stands in the
+// place of its run. The push is left out, and the change runs without a poll.
+func TestDue_ChangedBindingAfterAPushThatIsLeftOut(t *testing.T) {
+	for _, first := range []string{"the push", "the change"} {
+		t.Run(first, func(t *testing.T) {
+			f := newFollower(t)
+			f.b.Webhook.FilterTags = nil
+			f.RegisterBinding(f.b)
+			f.sync(t)
+			if err := f.repo.repo.Storer.SetReference(plumbing.NewHashReference("refs/heads/next", plumbing.NewHash(f.repo.v2))); err != nil {
+				t.Fatal(err)
+			}
+
+			f.debounce = 50 * time.Millisecond
+			push := &WebhookEvent{Event: "push", Ref: "refs/heads/" + f.repo.branch, Branch: f.repo.branch}
+			repo := *f.b.Forgejo
+			repo.Branch = "next"
+			f.b.Forgejo = &repo
+			if first == "the push" {
+				f.Schedule("b", push)
+				f.RegisterBinding(f.b)
+				f.changed(t)
+			} else {
+				f.RegisterBinding(f.b)
+				f.changed(t)
+				f.Schedule("b", push)
+			}
+			f.settle(t)
+			f.wantApplied(t, "the changed binding", "the head of the branch", "v2")
+			if st := f.status(t); st.asked() {
+				t.Fatalf("a run is still due: %+v", st)
+			}
+		})
+	}
+}
+
+// A binding that changes while a run is under way needs a run of its own: before the
+// run has read the status, after it, and while the servers apply.
+func TestDue_BindingChangesDuringARun(t *testing.T) {
+	for _, when := range []string{"prepare", "apply"} {
+		for _, polled := range []bool{false, true} {
+			t.Run(when+map[bool]string{true: ", the event is lost"}[polled], func(t *testing.T) {
+				f := newFollower(t)
+				f.push(t, "v1")
+				var once sync.Once
+				change := func() {
+					once.Do(func() {
+						f.b.Values = map[string]any{"count": 2}
+						f.RegisterBinding(f.b)
+						f.changed(t)
+						if polled {
+							// The process forgets the event, as one that stops.
+							f.mu.Lock()
+							defer f.mu.Unlock()
+							f.Reconciler.mu.Lock()
+							defer f.Reconciler.mu.Unlock()
+							d := f.debouncers["b"]
+							d.timer.Stop()
+							d.pending, d.waiting = nil, false
+						}
+					})
+				}
+				f.debounce = time.Hour
+				if !polled {
+					f.debounce = time.Millisecond
+				}
+				if when == "prepare" {
+					f.SetPreparer(func(_ context.Context, b config.GitOpsBinding) (*RunSetup, error) {
+						change()
+						return &RunSetup{Binding: b, Client: f.norca}, nil
+					})
+				} else {
+					f.norca.logs = func(context.Context, int) *fakeAnswer { change(); return nil }
+				}
+				if err := f.ReconcileBinding(t.Context(), "b", triggerWebhook, &WebhookEvent{Event: "push", Tag: "v2"}); err != nil {
+					t.Fatal(err)
+				}
+				f.debounce = time.Millisecond
+				f.settle(t)
+				f.poll(t)
+				f.wantApplied(t, "the change", "v1", "v2", "v2")
+				if got := f.norca.asked(); !strings.Contains(string(got[len(got)-1].ValuesJSON), `"count":2`) {
+					t.Fatalf("the last run has the values %s", got[len(got)-1].ValuesJSON)
+				}
+				f.poll(t)
+				f.wantApplied(t, "the next poll", "v1", "v2", "v2")
+			})
+		}
+	}
+}
+
+// A change that the status cannot take starts nothing and is an error: the operator
+// brings it again.
+func TestDue_ChangedBindingIsNotRecorded(t *testing.T) {
+	f := newFollower(t)
+	f.push(t, "v1")
+	f.store.failSave.Store(true)
+	if err := f.ScheduleFollowed(t.Context(), "b"); !errors.Is(err, errNoStore) {
+		t.Fatalf("got %v", err)
+	}
+	f.settle(t)
+	f.wantApplied(t, "without a record", "v1")
 }

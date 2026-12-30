@@ -214,6 +214,14 @@ func (f *follower) sync(t *testing.T) {
 	f.settle(t)
 }
 
+// changed is what the operator does with a changed Binding.
+func (f *follower) changed(t *testing.T) {
+	t.Helper()
+	if err := f.ScheduleFollowed(t.Context(), "b"); err != nil {
+		t.Error(err)
+	}
+}
+
 func (f *follower) poll(t *testing.T) {
 	t.Helper()
 	f.PollOnce(t.Context(), "b")
@@ -731,7 +739,7 @@ func TestFollow_WhatRunsAStoppedTagAgain(t *testing.T) {
 	for _, filters := range []bool{true, false} {
 		t.Run(fmt.Sprintf("good before, resume, filters %t", filters), func(t *testing.T) {
 			f := newFollower(t)
-			version, again := "v1", func() { f.ScheduleFollowed("b"); f.settle(t) }
+			version, again := "v1", func() { f.changed(t); f.settle(t) }
 			if filters {
 				f.push(t, "v1")
 			} else {
@@ -933,7 +941,7 @@ func TestFollow_ABranchThatNoLongerCounts(t *testing.T) {
 			if opts := FollowOptions(&f.b, f.status(t)); opts.Branch != "production" {
 				t.Fatalf("apply takes the branch %q", opts.Branch)
 			}
-			f.ScheduleFollowed("b")
+			f.changed(t)
 			f.settle(t)
 			f.poll(t)
 			f.wantApplied(t, "the changed plan", "v1", "v2")
@@ -983,7 +991,7 @@ func TestFollow_ATagThatNoLongerCounts(t *testing.T) {
 				f.push(t, "v1")
 				f.replan(t, tc.change(t, f))
 
-				f.ScheduleFollowed("b")
+				f.changed(t)
 				f.settle(t)
 				f.poll(t)
 				f.ScheduleTrigger("b", triggerWindow, nil)
@@ -1084,7 +1092,7 @@ func TestFollow_EventsWithinTheDebounceTime(t *testing.T) {
 			"sync":     func() { f.ScheduleTrigger("b", TriggerManual, nil) },
 			"push":     func() { f.Schedule("b", &WebhookEvent{Event: "push", Tag: "v2", CommitSHA: f.repo.v1}) },
 			"main":     func() { f.Schedule("b", &WebhookEvent{Event: "push", Branch: f.repo.branch, CommitSHA: f.repo.v1}) },
-			"followed": func() { f.ScheduleFollowed("b") },
+			"followed": func() { f.changed(t) },
 			"window":   func() { f.ScheduleTrigger("b", triggerWindow, nil) },
 			"poll": func() {
 				f.ScheduleTrigger("b", triggerPoll, &WebhookEvent{Event: "poll", Tag: "v1", CommitSHA: f.repo.v1})
@@ -1173,7 +1181,7 @@ func TestFollow_ASyncRequestAndAChangedSpec(t *testing.T) {
 				t.Fatal(ok, err)
 			}
 		},
-		func() { f.ScheduleFollowed("b") })
+		func() { f.changed(t) })
 	f.wantApplied(t, "the sync", "v1", "the head of the branch")
 	if st := f.status(t); st.SyncRequestServed != "s1" || st.FollowedRef != "" {
 		t.Fatalf("status %+v", st)

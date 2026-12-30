@@ -450,7 +450,7 @@ func (st *BindingStatus) NeedsRun(head string, maxFailures int, now time.Time) b
 
 	// The commit's deployments wait for approval: a run would submit it
 	// again.
-	if st.Phase == PhaseAwaitingApproval && head == st.ApprovalCommit {
+	if st.Phase == PhaseAwaitingApproval && head == st.ApprovalCommit && !st.asked() {
 		return false
 	}
 

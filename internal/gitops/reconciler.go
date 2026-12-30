@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -305,10 +306,11 @@ func (r *Reconciler) updateStatus(ctx context.Context, b *config.GitOpsBinding, 
 // write of the status makes the run due, and gitops sync goes to the branch of the
 // plan then too.
 func (r *Reconciler) owe(b *config.GitOpsBinding, event *WebhookEvent) {
-	if event == nil || event.Event != eventFollowed {
-		ref, _ := chosenRef(b, event)
-		r.chooseForRun(b, ref)
+	if event != nil && event.Event == eventFollowed {
+		return // the status has it (ScheduleFollowed)
 	}
+	ref, _ := chosenRef(b, event)
+	r.chooseForRun(b, ref)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.owed[b.Name]++
@@ -671,8 +673,13 @@ func (r *Reconciler) fire(name string, d *debouncer) {
 		defer close(done)
 		defer cancel(nil)
 		// The outcome is in the log and the status.
-		if (!recheck || r.stillNeeded(runCtx, name, event)) && (trigger != triggerWebhook || r.stillPushed(runCtx, name, event, chose)) {
+		switch {
+		case recheck && !r.stillNeeded(runCtx, name, event):
+		case trigger != triggerWebhook || r.stillPushed(runCtx, name, event, chose):
 			_ = r.reconcile(runCtx, name, trigger, event)
+		case r.asked(runCtx, name):
+			// The push stood in the place of a run of a changed binding.
+			_ = r.reconcile(runCtx, name, TriggerManual, &WebhookEvent{Event: eventFollowed})
 		}
 
 		r.mu.Lock()
@@ -752,6 +759,7 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 
 	// The secrets of the binding, the client of its stacks and the notifier
 	// of its events, as this run has them.
+	registered := binding
 	env := r.prepare(ctx, binding)
 	binding = env.binding
 
@@ -792,7 +800,12 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 			st = cur
 		}
 	}
-	asked := st.RunAsked // the run takes what was asked for until now
+	// The run takes what was asked for until now, with the binding as it is now:
+	// one that changed since the start of the run still needs a run.
+	asked := st.RunAsked
+	if now, ok := r.binding(bindingName); !ok || !reflect.DeepEqual(now, registered) {
+		asked = st.RunTaken
+	}
 	metrics, _ := r.observers()
 	// The opening of the change window and a changed Binding name no tag or
 	// branch: the run takes the one that the binding follows.

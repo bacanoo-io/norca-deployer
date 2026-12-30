@@ -211,8 +211,33 @@ const eventFollowed = "followed"
 // ScheduleFollowed runs a binding by hand (TriggerManual) at the tag or
 // branch that it follows: a changed Binding runs the version that it has. It
 // is not gitops sync, which goes back to the branch of the plan.
-func (r *Reconciler) ScheduleFollowed(name string) {
+//
+// The status has first that a run is due. So the change is not lost when a push takes
+// the place of this run, or when the run ends early: whatever runs next takes the
+// binding as it is then, at a commit that failed too. With an error nothing is due.
+func (r *Reconciler) ScheduleFollowed(ctx context.Context, name string) error {
+	b, ok := r.binding(name)
+	if !ok {
+		return fmt.Errorf("binding %q not found", name)
+	}
+	if _, err := r.updateStatus(ctx, &b, func(st *BindingStatus) {
+		st.ask()
+		st.ConsecutiveFailures = 0 // they are of the binding as it was
+	}); err != nil {
+		return fmt.Errorf("gitops binding %s: the run of the changed binding is not recorded, so it is not started: %w", name, err)
+	}
 	r.ScheduleTrigger(name, TriggerManual, &WebhookEvent{Event: eventFollowed})
+	return nil
+}
+
+// asked reports whether the status of a binding says that a run is due.
+func (r *Reconciler) asked(ctx context.Context, name string) bool {
+	b, ok := r.binding(name)
+	if !ok {
+		return false
+	}
+	st, err := r.updateStatus(ctx, &b, nil)
+	return err == nil && st.asked()
 }
 
 // RollbackHead is the commit at which a rollback holds a binding until
