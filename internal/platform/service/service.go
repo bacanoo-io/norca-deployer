@@ -61,6 +61,9 @@ type Unit struct {
 	// NoStopTimeout lets a stop take any time: a drain on shutdown
 	// without a deadline.
 	NoStopTimeout bool
+	// NotAtBoot: the agent runs only when somebody starts it, and not after a restart of the
+	// machine.
+	NotAtBoot bool
 }
 
 // DefaultStopTimeout is the stop timeout of an agent that does not drain its
@@ -180,6 +183,22 @@ const (
 // is built) the unit is enabled the way systemctl does it, with the link
 // of its WantedBy target.
 func (Systemd) InstallSteps(paths *storage.ResolvedPaths, unit Unit) []step.Step {
+	atBoot := step.Step{
+		Name: "norca service enabled",
+		Check: "if command -v systemctl >/dev/null 2>&1; then\n  systemctl is-enabled --quiet " + Name + " 2>/dev/null\nelse\n" +
+			"  [ \"$(readlink " + wantsLink + " 2>/dev/null || true)\" = " + UnitPath + " ]\nfi",
+		Apply: "if command -v systemctl >/dev/null 2>&1; then\n  systemctl enable --quiet " + Name + "\n  log \"" + Name + " enabled\"\nelse\n" +
+			"  mkdir -p " + wantsDir + "\n  ln -sfn " + UnitPath + " " + wantsLink + "\n" +
+			"  log \"systemctl not found: " + Name + " enabled with the link " + wantsLink + "\"\nfi",
+	}
+	if unit.NotAtBoot {
+		atBoot = step.Step{
+			Name:  "norca service not enabled",
+			Check: "[ ! -L " + wantsLink + " ]",
+			Apply: "if command -v systemctl >/dev/null 2>&1; then\n  systemctl disable --quiet " + Name + "\nelse\n  rm -f " + wantsLink + "\nfi\n" +
+				"log \"" + Name + " does not start with the machine\"",
+		}
+	}
 	return []step.Step{
 		{
 			Name:  "systemd unit",
@@ -189,14 +208,7 @@ func (Systemd) InstallSteps(paths *storage.ResolvedPaths, unit Unit) []step.Step
 			Apply:   "if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then\n  systemctl daemon-reload\nfi",
 			Restart: true,
 		},
-		{
-			Name: "norca service enabled",
-			Check: "if command -v systemctl >/dev/null 2>&1; then\n  systemctl is-enabled --quiet " + Name + " 2>/dev/null\nelse\n" +
-				"  [ \"$(readlink " + wantsLink + " 2>/dev/null || true)\" = " + UnitPath + " ]\nfi",
-			Apply: "if command -v systemctl >/dev/null 2>&1; then\n  systemctl enable --quiet " + Name + "\n  log \"" + Name + " enabled\"\nelse\n" +
-				"  mkdir -p " + wantsDir + "\n  ln -sfn " + UnitPath + " " + wantsLink + "\n" +
-				"  log \"systemctl not found: " + Name + " enabled with the link " + wantsLink + "\"\nfi",
-		},
+		atBoot,
 	}
 }
 
@@ -276,7 +288,11 @@ var _ Manager = Windows{}
 
 // InstallSteps implements Manager: the service with its command line and
 // its restart on failure; a new or changed command line is a change.
-func (Windows) InstallSteps(paths *storage.ResolvedPaths, _ Unit) []step.Step {
+func (Windows) InstallSteps(paths *storage.ResolvedPaths, unit Unit) []step.Step {
+	startup := "Automatic"
+	if unit.NotAtBoot {
+		startup = "Manual"
+	}
 	image := connector.PSQuote(WindowsImagePath(paths))
 	return []step.Step{{
 		Name:       "windows service",
@@ -284,9 +300,9 @@ func (Windows) InstallSteps(paths *storage.ResolvedPaths, _ Unit) []step.Step {
 		Lines:      true,
 		Restart:    true,
 		Apply: windowsServiceScript(image, `
-  New-Service -Name norca -DisplayName 'Norca Orchestration Agent' -BinaryPathName `+image+` -StartupType Automatic | Out-Null`, `
+  New-Service -Name norca -DisplayName 'Norca Orchestration Agent' -BinaryPathName `+image+` -StartupType `+startup+` | Out-Null`, `
     Set-ItemProperty -Path $key -Name ImagePath -Value `+image, `
-  Set-Service -Name norca -StartupType Automatic`) + `
+  Set-Service -Name norca -StartupType `+startup) + `
 sc.exe failure norca reset= 86400 actions= restart/5000/restart/10000// | Out-Null`,
 		Preview: windowsServiceScript(image, "", "", ""),
 	}}

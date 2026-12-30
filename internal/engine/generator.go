@@ -24,6 +24,10 @@ type GenOptions struct {
 	ConsulToken string
 	// BackupTrustedKeys are the public keys (PEM) of backup.signing.
 	BackupTrustedKeys []string
+	// RestoreFirstServer is for the server that gets the state of a backup: it makes a cluster of
+	// its own, looks for no other server, takes no backup, which would replace the newest one with
+	// an empty state, and runs no job.
+	RestoreFirstServer bool
 }
 
 // retryJoin writes a server_join block with the servers of the plan, its
@@ -159,7 +163,11 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 		// bootstrap_expect = 1, and counts only voters).
 		role := node.ServerSettings.Role
 		if role == "" || role == config.ServerRoleVoter {
-			sb.WriteString(fmt.Sprintf("  bootstrap_expect = %d\n", node.ServerSettings.BootstrapExpect))
+			expect := node.ServerSettings.BootstrapExpect
+			if opts.RestoreFirstServer {
+				expect = 1
+			}
+			sb.WriteString(fmt.Sprintf("  bootstrap_expect = %d\n", expect))
 		}
 		if role != "" && role != config.ServerRoleVoter {
 			sb.WriteString(fmt.Sprintf("  role             = %q\n", role))
@@ -176,10 +184,12 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 
 		// Server join list (Serf)
 		sb.WriteString("\n")
-		retryJoin(&sb, plan, plan.Network.Ports.Serf)
+		if !opts.RestoreFirstServer {
+			retryJoin(&sb, plan, plan.Network.Ports.Serf)
+		}
 
 		// Embedded Backup configuration
-		if plan.Backup != nil && plan.Backup.Enabled {
+		if plan.Backup != nil && plan.Backup.Enabled && !opts.RestoreFirstServer {
 			writeBackup(&sb, plan.Backup, paths, opts.BackupTrustedKeys)
 		}
 		writeMetricsStore(&sb, plan.MetricsStore)
@@ -192,7 +202,7 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 	}
 
 	// Client block
-	if !isMaster || (node.ClientSettings != nil) {
+	if !isMaster || node.ClientSettings != nil && !opts.RestoreFirstServer {
 		cs := node.ClientSettings
 		if cs == nil {
 			cs = &config.ClientSettings{}

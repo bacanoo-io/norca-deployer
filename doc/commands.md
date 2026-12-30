@@ -61,6 +61,7 @@ Errors go to stderr as `[ERROR] ...`. A command with `-o json` prints a JSON doc
 | [`pki rotate-ca`](#pki-rotate-ca) | Prepare, show or cancel a rotation of the cluster CA |
 | [`pki rotate-link-root`](#pki-rotate-link-root) | Start a rotation of the link root of region links (`security.region_links.ca` `AUTO_GENERATE`) |
 | [`plan`](#plan) | Show what apply would change on each node and in the cluster, and change nothing |
+| [`restore`](#restore) | Build the cluster again from a backup, after the loss of all servers |
 | [`secret`](#secret) | Manage encrypted credentials and Master Key |
 | [`secret create-key`](#secret-create-key) | Generate a new 256-bit AES Master Key file (`.norca-deployer.key`) |
 | [`secret encrypt`](#secret-encrypt) | Encrypt a text for the plan, or a whole file (`!enc:v1:aes-gcm:...`) |
@@ -546,6 +547,40 @@ norca-deployer plan [flags]
 | `--offline` | Connect to nothing: show the content of the plan and the nodes that earlier applies installed |
 | `-o, --output <string>` | Output format: text or json. Default: `text` |
 | `--token-file <string>` | File with the ACL token for the requests to the servers (default: `NORCA_TOKEN`, then the stored management token) |
+
+## restore
+
+restore leads from empty servers to the state of a backup. It is for a region that lost all its servers. The machines of the plan must be there, and the servers among them must be empty. It refuses a server that runs an agent or has the state of a cluster. To go back in time in a cluster that lives, use norca operator backup restore `-full`.
+
+The first step copies the backup to this machine and checks all of it: its checksums, its signature, its region, its Norca version and the identity. Then the command shows the backup and what follows, and asks. No machine is changed before the answer.
+
+The first server starts alone, and the command closes its RPC port for every other machine. A client that survived would drop its tasks if it reached a server without a state. The backup goes into this server from this machine, through SSH. The identity and the login to the store never leave this machine. When the state is there and proved, the port opens, the other servers join, and the clients get their files.
+
+Every task on a client that survived stops and starts again. The data in `ephemeral_disk` is lost. Data in a host volume or a CSI volume stays.
+
+If a run fails or is interrupted, run the same command again. It goes on with the same backup. No apply runs in this directory until the restore is over.
+
+The login to an S3 store comes from the environment (`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, or `MINIO_ACCESS_KEY` and `MINIO_SECRET_KEY`), or from `--credentials-file`. The management token of the old cluster comes from the state directory, or from `--token-file`.
+
+```sh
+norca-deployer restore [flags]
+```
+
+| Flag | Description |
+| --- | --- |
+| `--accept-new-host-key <string>` | A node that was built again and has a new SSH host key (repeatable) |
+| `--age-identity <string>` | The file with the age identity that opens the backup |
+| `--allow-unsigned` | Go on when the plan has no `backup.signing.trusted_keys`, so that nobody checks who wrote the backup |
+| `--backup <string>` | The ID of the backup, or latest. A restore that is not over goes on with its backup |
+| `--ca-file <string>` | A file with the CAs to trust for the S3 endpoint |
+| `--credentials-file <string>` | An AWS shared credentials file |
+| `--from <string>` | The backups of the region, or the folder of one: `s3://BUCKET/PREFIX` or `file:///DIRECTORY` (default: the destination in the plan) |
+| `--norca-binary <string>` | The norca program of this machine, of the version of the plan (default: the one on the PATH, or the release of the plan) |
+| `--profile <string>` | The profile in the credentials file |
+| `--rpc-port-closed` | You closed the RPC port of the first server for every other machine, as nothing on the server can do it |
+| `--s3-region <string>` | The region of the bucket |
+| `--token-file <string>` | A file with the management token of the cluster from the time of the backup (default: the one in the state directory) |
+| `--yes` | Do not ask. The backup and what follows are shown all the same |
 
 ## secret
 

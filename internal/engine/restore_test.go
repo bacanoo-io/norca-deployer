@@ -1,0 +1,1395 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package engine
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/bacanoo-io/norca-pki"
+
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
+	"github.com/bacanoo-io/norca-deployer/internal/state"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+const (
+	restorePlan = `
+metadata: {name: prod, region: eu}
+release: {version: v0.2.0}
+security:
+  tls_enabled: true
+  gossip_encryption_key: AUTO_GENERATE
+  acl: {enabled: true, auto_bootstrap: true, management_token_output: token.txt}
+backup:
+  enabled: true
+  schedule: "0 * * * *"
+  destination: {name: dr, type: s3, bucket: backups, endpoint: "https://s3.example.com"}
+  encryption: {recipients: [age1abc]}
+inventory:
+  masters:
+    - {host: 10.0.0.1, hostname: s1}
+    - {host: 10.0.0.2, hostname: s2}
+    - {host: 10.0.0.3, hostname: s3}
+  clients:
+    - {host: 10.0.0.4, hostname: c1}
+`
+	restoreToken  = "11111111-2222-3333-4444-555555555555"
+	restoredID    = "20261224T140000Z-1834567"
+	otherBackupID = "20261223T140000Z-1834000"
+	// The accessors of the token in the empty server and in the backup.
+	newAccessor, oldAccessor = "new-accessor", "old-accessor"
+)
+
+// lostCluster are the machines of a plan after the loss of all servers: new ones for the servers,
+// and clients that survived. The directory of the plan has the state of the old cluster.
+type lostCluster struct {
+	*readCluster
+	t  *testing.T
+	mu sync.Mutex
+	// first is the server that gets the backup.
+	first string
+	// agents are the hosts whose agent runs, by what it started with.
+	agents map[string]string
+	// boots are the hosts whose agent starts with the machine.
+	boots map[string]bool
+	// accessor is what the first server knows of the token, "" for nothing.
+	accessor string
+	// restored: the first server has the state of the backup. unknownToken: the backup does not
+	// know the token.
+	restored, unknownToken bool
+	// tokenType is the type of the token in the backup.
+	tokenType string
+	// silent: the norca program says that all is well and did nothing.
+	silent bool
+	// noFirewall: nothing on the first server can close a port.
+	noFirewall bool
+	// lives: the clients find a leader there.
+	lives string
+	// seal answers for the seal of the first server.
+	seal func() string
+	// more answers a request before the cluster does.
+	more func(host, cmd string) (string, error, bool)
+
+	// events are the changes that matter, in their order. One that breaks the rules has a "!".
+	events []string
+	calls  []string // the calls of the norca program
+	access []toolAccess
+	facts  string
+	// failCall fails a call of the norca program after its work.
+	failCall func(args []string) error
+	// breakAt ends the run at a change: before it, or after it with the answer lost.
+	breakAt    int
+	breakAfter bool
+	changes    int
+	lost       bool
+	asked      []string
+	answerNo   bool
+}
+
+func newLostCluster(t *testing.T, plan string) *lostCluster {
+	t.Helper()
+	fastPolls(t)
+	c := &lostCluster{readCluster: newReadCluster(t, plan), t: t, first: "10.0.0.1", agents: map[string]string{}, boots: map[string]bool{}}
+	c.facts = `{"ID": "` + restoredID + `", "Region": "` + c.plan.Metadata.Region + `", "StartedAt": "2026-12-24T14:00:00Z", "NorcaVersion": "0.2.0",
+		"RaftIndex": 1834567, "Size": 5000, "HasKeyring": true, "MissingKeys": [],
+		"EphemeralDiskJobs": [{"Namespace": "default", "JobID": "cache", "TaskGroup": "redis", "Sticky": true}]}`
+	c.seal = func() string { return `{"Servers":[{"Initialized":true}]}` }
+	for host, h := range c.hosts {
+		h.answer = func(cmd string) (string, error, bool) { return c.answer(host, h, cmd) }
+	}
+	for i := range c.plan.Inventory.Clients {
+		c.agents[c.plan.Inventory.Clients[i].Host] = "the old cluster"
+	}
+	if err := os.MkdirAll(filepath.Join(c.plan.BaseDir(), ".norca-deployer"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(c.plan.BaseDir(), "token.txt"), []byte(restoreToken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// change is an event that changes a machine. It is false when the connection ends before it.
+func (c *lostCluster) change(event string) bool {
+	c.changes++
+	if c.changes == c.breakAt && !c.breakAfter {
+		c.lost = true
+		return false
+	}
+	c.lost = c.changes == c.breakAt
+	if event != "" {
+		c.events = append(c.events, event)
+	}
+	return true
+}
+
+func (c *lostCluster) bad(event string) { c.events = append(c.events, "! "+event) }
+
+func (c *lostCluster) portClosed() bool {
+	i := len(c.events) - 1
+	return i >= 0 && c.events[i] == "close "+c.first
+}
+
+func (c *lostCluster) answer(host string, h *previewHost, cmd string) (string, error, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	broken := errors.New("the connection is lost")
+	if c.lost {
+		return "", broken, true
+	}
+	done := func(out string) (string, error, bool) {
+		if c.lost {
+			return "", broken, true
+		}
+		return out, nil, true
+	}
+	refused := func(text string) (string, error, bool) { return text, errors.New("exit status 1"), true }
+	if c.more != nil {
+		if out, err, ok := c.more(host, cmd); ok {
+			return out, err, ok
+		}
+	}
+	runs := c.agents[host] != ""
+	switch {
+	case strings.Contains(cmd, "echo 'norca closed'"):
+		if c.noFirewall {
+			return done("norca open\nnothing here closes a port\n")
+		}
+		if !c.change("close " + host) {
+			return "", broken, true
+		}
+		return done("norca closed\n")
+	case opensPort(cmd):
+		if !c.change("open " + host) {
+			return "", broken, true
+		}
+		h.remove(closedPortFile)
+		return done("norca removed\n")
+	case strings.Contains(cmd, "systemctl restart norca"):
+		file, _ := h.file(agentConfig)
+		alone := strings.Contains(string(file), "bootstrap_expect = 1\n") && !strings.Contains(string(file), "retry_join") && !strings.Contains(string(file), "backup {")
+		how := "start " + host
+		if alone {
+			how += " alone"
+		}
+		if host < "10.0.0.4" && !strings.Contains(string(file), "  encrypt          = \"") {
+			c.bad("a server starts without a gossip key")
+		}
+		if note, _ := h.file(closedPortFile); alone && (note == nil || !c.portClosed() && !c.noFirewall) {
+			c.bad("a server without a closed port starts")
+		}
+		if strings.HasPrefix(host, "10.0.0.") && host < "10.0.0.4" && !alone && !c.restored {
+			c.bad("a server starts with its normal file before the backup is there")
+		}
+		if !c.change(how) {
+			return "", broken, true
+		}
+		c.agents[host] = how
+		h.mu.Lock()
+		h.dirs["/var/lib/norca/server/raft"] = true
+		h.mu.Unlock()
+		return done("")
+	case strings.Contains(cmd, "systemctl stop norca"):
+		if !c.change("stop " + host) {
+			return "", broken, true
+		}
+		delete(c.agents, host)
+		return done("")
+	case strings.HasPrefix(cmd, "systemctl is-active --quiet norca"):
+		if !runs {
+			return refused("")
+		}
+		return done("")
+	case strings.HasPrefix(cmd, "# check: norca service enabled"):
+		return done(map[bool]string{true: "norca-step yes\n", false: "norca-step no\n"}[c.boots[host]])
+	case strings.HasPrefix(cmd, "# check: norca service not enabled"):
+		return done(map[bool]string{false: "norca-step yes\n", true: "norca-step no\n"}[c.boots[host]])
+	case strings.HasPrefix(cmd, "# apply: norca service enabled"), strings.HasPrefix(cmd, "# apply: norca service not enabled"):
+		if !c.change("") {
+			return "", broken, true
+		}
+		c.boots[host] = strings.HasPrefix(cmd, "# apply: norca service enabled")
+		return done("")
+	case strings.Contains(cmd, "'version'"):
+		return done("Norca v0.2.0\nBuildDate 2026-12-01\n")
+	case !strings.Contains(cmd, "/v1/") && !strings.Contains(cmd, "'acl' 'bootstrap'"):
+		return "", nil, false
+	case !runs:
+		return refused("connection refused")
+	case host == "10.0.0.4" && strings.Contains(cmd, leaderPath):
+		if c.lives == "" && len(c.agents) == 1 || c.agents[host] == "the old cluster" && c.lives == "" {
+			return refused("< HTTP/1.1 500 Internal Server Error\nNo Norca servers")
+		}
+		return done(answer200 + `"` + c.lives + `"`)
+	case strings.Contains(cmd, "'acl' 'bootstrap'"):
+		if c.accessor != "" {
+			return refused("Error bootstrapping: ACL bootstrap already done (reset index: 4)")
+		}
+		if !c.change("bootstrap") {
+			return "", broken, true
+		}
+		c.accessor = newAccessor
+		return done(`{"SecretID": "` + restoreToken + `"}`)
+	case strings.Contains(cmd, selfPath):
+		if c.accessor == "" || c.restored && c.unknownToken {
+			return refused("< HTTP/1.1 403 Forbidden\nACL token not found")
+		}
+		return done(answer200 + `{"AccessorID": "` + c.accessor + `", "Type": "` + cmp.Or(c.tokenType, "management") + `"}`)
+	case strings.Contains(cmd, "/v1/jobs?"):
+		return done(answer200 + map[bool]string{true: `[{"ID": "web"}]`, false: "[]"}[c.restored])
+	case strings.Contains(cmd, sealPath):
+		return done(answer200 + c.seal())
+	case strings.Contains(cmd, "/v1/status/peers"):
+		var peers []string
+		for _, a := range slices.Sorted(maps.Keys(c.agents)) {
+			if a < "10.0.0.4" {
+				peers = append(peers, `"`+a+`:4647"`)
+			}
+		}
+		return done(answer200 + "[" + strings.Join(peers, ",") + "]")
+	case strings.Contains(cmd, "/v1/operator/raft/configuration"):
+		return done(allVote(c.plan))
+	}
+	return healthyAgent(cmd)
+}
+
+// call is the norca program of this machine.
+func (c *lostCluster) call(_ context.Context, _ string, access toolAccess, args ...string) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	line := strings.Join(args, " ")
+	c.calls, c.access = append(c.calls, line), append(c.access, access)
+	if i := slices.Index(args, "-copy-to"); i >= 0 {
+		if err := os.MkdirAll(args[i+1], 0o700); err != nil {
+			return "", err
+		}
+		if len(c.agents) > 1 && c.lives == "" && len(c.events) == 0 {
+			c.bad("a server runs before the backup was checked")
+		}
+		if c.failCall != nil {
+			if err := c.failCall(args); err != nil {
+				return "", err
+			}
+		}
+		return c.facts, nil
+	}
+	if c.agents[c.first] == "" {
+		return "", errors.New("connection refused")
+	}
+	if c.restored && !slices.Contains(args, "-force") {
+		c.bad("the backup is restored twice")
+	}
+	if c.silent {
+		return "", nil
+	}
+	if !c.change("restore") {
+		return "", errors.New("connection reset")
+	}
+	c.restored, c.accessor = true, oldAccessor
+	if c.failCall != nil {
+		if err := c.failCall(args); err != nil {
+			return "", err
+		}
+	}
+	if c.lost {
+		return "", errors.New("connection reset")
+	}
+	return "Restored the state of the backup\n", nil
+}
+
+func (c *lostCluster) options() RestoreOptions {
+	id := filepath.Join(c.plan.BaseDir(), "identity.txt")
+	if err := os.WriteFile(id, []byte("AGE-SECRET-KEY-1ABC\n"), 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+	return RestoreOptions{Backup: "latest", AgeIdentity: id, AllowUnsigned: true}
+}
+
+type restoreResult struct {
+	out string
+	err error
+}
+
+// restore is one run of the command.
+func (c *lostCluster) restore(set func(*RestoreOptions)) restoreResult {
+	c.t.Helper()
+	o := c.options()
+	if set != nil {
+		set(&o)
+	}
+	r := c.restoreRunner()
+	var res restoreResult
+	res.out = captureStdout(c.t, func() {
+		res.err = r.Restore(c.t.Context(), o, func(_ []string, question string) bool {
+			c.asked = append(c.asked, question)
+			return !c.answerNo
+		})
+	})
+	c.lost = false
+	if said := res.out + fmt.Sprint(res.err); strings.Contains(said, restoreToken) {
+		c.t.Errorf("the token is in the output:\n%s", said)
+	}
+	return res
+}
+
+func (c *lostCluster) restoreRunner() *Runner {
+	r := NewRunner(c.plan, nil)
+	r.connect = func(n *config.NodeConfig) (connector.Connector, error) { return c.connection(n.Host) }
+	r.tools = restoreTools{
+		find:    func(context.Context, string) (string, error) { return "/usr/bin/norca", nil },
+		version: func(context.Context, string) (string, error) { return "0.2.0", nil },
+		call:    c.call,
+		forward: func(context.Context, connector.Connector, string) (string, func(), error) {
+			return "127.0.0.1:41234", func() {}, nil
+		},
+	}
+	return r
+}
+
+func (c *lostCluster) applyNow() error {
+	r := c.restoreRunner()
+	r.Out = io.Discard
+	return r.Apply(c.t.Context())
+}
+
+func (c *lostCluster) store() *state.Store { return state.New(c.plan, nil) }
+
+// unfinished is the restore in the state directory.
+func (c *lostCluster) unfinished() *state.Restore {
+	c.t.Helper()
+	st, err := c.store().LoadRestore(c.plan.Metadata.Region)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return st
+}
+
+// complete checks a cluster after a restore that came to its end.
+func (c *lostCluster) complete() {
+	c.t.Helper()
+	for _, e := range c.events {
+		if strings.HasPrefix(e, "!") {
+			c.t.Errorf("broke a rule: %q", c.events)
+		}
+	}
+	for _, m := range c.plan.Inventory.Masters {
+		file, _ := c.hosts[m.Host].file(agentConfig)
+		if !c.boots[m.Host] || c.agents[m.Host] != "start "+m.Host || !strings.Contains(string(file), "retry_join") || !strings.Contains(string(file), "backup {") {
+			c.t.Errorf("%s: starts with the machine %v, runs %q with\n%s", m.Host, c.boots[m.Host], c.agents[m.Host], file)
+		}
+		if note, _ := c.hosts[m.Host].file(closedPortFile); note != nil {
+			c.t.Errorf("the port of %s is still closed", m.Host)
+		}
+	}
+	if !c.restored {
+		c.t.Error("no backup was restored")
+	}
+	if st := c.unfinished(); st != nil {
+		c.t.Errorf("the restore is not over: %+v", st)
+	}
+	store := c.store()
+	if id, err := store.EndedRestore(c.plan.Metadata.Region); id == "" || err != nil {
+		c.t.Errorf("no restore ended: %v", err)
+	}
+	if _, err := os.Stat(store.RestoreDir(c.plan.Metadata.Region)); !errors.Is(err, fs.ErrNotExist) {
+		c.t.Errorf("the copy of the backup is left: %v", err)
+	}
+}
+
+func TestRestore(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	before := []string{"acl-policies", "secrets"}
+	for _, kind := range before {
+		if err := os.WriteFile(c.store().Path(kind), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res := c.restore(nil)
+	if res.err != nil {
+		t.Fatalf("%v\n%s", res.err, res.out)
+	}
+	c.complete()
+	want := []string{"close 10.0.0.1", "close 10.0.0.1", "start 10.0.0.1 alone", "bootstrap", "restore", "open 10.0.0.1",
+		"start 10.0.0.2", "start 10.0.0.3", "start 10.0.0.1", "start 10.0.0.4"}
+	if !slices.Equal(c.events, want) {
+		t.Errorf("events %q\nwant   %q", c.events, want)
+	}
+	for _, kind := range before {
+		if _, err := os.Stat(c.store().Path(kind)); err == nil {
+			t.Errorf("%s of the old cluster is still in force", kind)
+		}
+	}
+
+	dir := filepath.Join(c.store().RestoreDir("eu"), "copy")
+	id := c.options().AgeIdentity
+	calls := []string{
+		"operator backup restore-bootstrap -region eu -age-identity " + id + " -from s3://backups/norca/eu/ -copy-to " + dir + " -json -endpoint https://s3.example.com",
+		"operator backup restore-bootstrap -region eu -age-identity " + id + " -from " + fileURL(dir).String() + "/2026/12/24/" + restoredID,
+	}
+	if !slices.Equal(c.calls, calls) {
+		t.Errorf("calls %q\nwant  %q", c.calls, calls)
+	}
+	if a := c.access[0]; a.Token != "" || a.Addr != "" || a.noStore {
+		t.Errorf("the copy got %+v", a)
+	}
+	a := c.access[1]
+	if a.Token != restoreToken || a.Addr != "https://127.0.0.1:41234" || a.ServerName != "server.eu.norca" || filepath.Base(a.CACert) != "norca-ca.pem" || !a.noStore {
+		t.Errorf("the restore got %+v", a)
+	}
+	for _, line := range []string{"Backup " + restoredID + " of the region eu, taken on 2026-12-24 14:00 UTC by Norca 0.2.0, 5000 bytes",
+		"[WARN] Nobody checked who wrote this backup", "The first server is s1. The servers after it: s2, s3", "default/cache redis", "Stop every GitOps daemon"} {
+		if !strings.Contains(res.out, line) {
+			t.Errorf("the output has no %q:\n%s", line, res.out)
+		}
+	}
+	if len(c.asked) != 1 {
+		t.Errorf("asked %q", c.asked)
+	}
+
+	var known map[string]*state.InstalledNode
+	c.changeList(t, func(nodes map[string]*state.InstalledNode) { known = maps.Clone(nodes) })
+	for _, name := range []string{"s1", "s2", "s3", "c1"} {
+		if e := known[name]; e == nil || !e.Installed() {
+			t.Errorf("the state directory does not know that %s runs: %+v", name, e)
+		}
+	}
+	c.events = nil
+	c.noLongerNew()
+	if err := c.applyNow(); err != nil || len(c.events) != 0 {
+		t.Errorf("the apply after it: %v, %q", err, c.events)
+	}
+}
+
+// A run that ends before a change of a machine is completed by the next one, whichever change that
+// is.
+func TestRestore_StopBeforeEachStep(t *testing.T) { stopAtEachStep(t, false) }
+
+// The same with a change that was done, whose answer was lost.
+func TestRestore_StopAfterEachStep(t *testing.T) { stopAtEachStep(t, true) }
+
+func stopAtEachStep(t *testing.T, after bool) {
+	t.Helper()
+	for at := 1; ; at++ {
+		c := newLostCluster(t, restorePlan)
+		c.breakAt, c.breakAfter = at, after
+		res := c.restore(nil)
+		if c.changes < at {
+			if at < 14 || res.err != nil {
+				t.Errorf("a restore has %d changes only, or fails: %v", c.changes, res.err)
+			}
+			return
+		}
+		if st := c.unfinished(); res.err == nil || st == nil || !strings.Contains(res.err.Error(), "Run the same command again") {
+			t.Fatalf("%d: the first run: %+v, %v", at, st, res.err)
+		}
+		if err := c.applyNow(); err == nil || !strings.Contains(err.Error(), "is not over") {
+			t.Fatalf("%d: an apply in between: %v", at, err)
+		}
+		c.breakAt = 0
+		second := c.restore(func(o *RestoreOptions) { o.Backup = "" })
+		if second.err != nil {
+			t.Fatalf("%d: the second run: %v\n%s\nthe first one: %v\nevents %q", at, second.err, second.out, res.err, c.events)
+		}
+		c.complete()
+		if t.Failed() {
+			t.Fatalf("%d: the first run ended with: %v\nevents %q", at, res.err, c.events)
+		}
+	}
+}
+
+// The first step finds what is wrong, before a server starts and before a machine changes.
+func TestRestore_Refused(t *testing.T) {
+	note := func(id string) []byte {
+		return []byte("restore " + id + "\nregion eu\nsince 2026-12-30T09:15:00Z\nport 4647\nprogram nft\n")
+	}
+	raft := func(c *lostCluster, host string) { c.hosts[host].dirs["/var/lib/norca/server/raft"] = true }
+	for name, tt := range map[string]struct {
+		plan string
+		lost func(*lostCluster)
+		set  func(*RestoreOptions)
+		want string
+	}{
+		"a server runs":              {lost: func(c *lostCluster) { c.agents["10.0.0.2"] = "old" }, want: "s2 runs an agent"},
+		"the first server runs":      {lost: func(c *lostCluster) { c.agents["10.0.0.1"] = "old" }, want: "operator backup restore -full"},
+		"a server has a state":       {lost: func(c *lostCluster) { raft(c, "10.0.0.3") }, want: "s3 has the state of a cluster in /var/lib/norca/server/raft"},
+		"a client has a leader":      {lost: func(c *lostCluster) { c.lives = "10.9.9.9:4647" }, want: "the client c1 has a leader at 10.9.9.9:4647"},
+		"a server does not answer":   {lost: func(c *lostCluster) { c.hosts["10.0.0.2"] = nil }, want: "needs an answer of every server"},
+		"the restore of another one": {lost: func(c *lostCluster) { c.hosts["10.0.0.1"].files[closedPortFile] = note("ffff") }, want: "the restore ffff of the region eu"},
+		"nobody checks the origin":   {set: func(o *RestoreOptions) { o.AllowUnsigned = false }, want: "--allow-unsigned"},
+		"no token":                   {lost: func(c *lostCluster) { _ = os.Remove(filepath.Join(c.plan.BaseDir(), "token.txt")) }, want: "--token-file"},
+		"an empty token file":        {set: func(o *RestoreOptions) { o.TokenFile = o.AgeIdentity + ".not" }, want: "it has no token"},
+		"no identity":                {set: func(o *RestoreOptions) { o.AgeIdentity = "" }, want: "--age-identity is missing"},
+		"no such identity":           {set: func(o *RestoreOptions) { o.AgeIdentity = "nowhere" }, want: "does not exist"},
+		"no backup named":            {set: func(o *RestoreOptions) { o.Backup = "" }, want: "--backup is missing"},
+		"no ID":                      {set: func(o *RestoreOptions) { o.Backup = "../../etc" }, want: "is no ID of a backup"},
+		"two backups":                {set: func(o *RestoreOptions) { o.From = "file:///srv/2026/12/24/" + restoredID }, want: "--backup says latest"},
+		"a login in the address":     {set: func(o *RestoreOptions) { o.From = "s3://user:pass@bucket/x" }, want: "has a login in it"},
+		"another address":            {set: func(o *RestoreOptions) { o.From = "https://example.com" }, want: "use s3://"},
+		"no such node":               {set: func(o *RestoreOptions) { o.AcceptNewHostKey = []string{"s9"} }, want: "no node with this name"},
+		"no backup section":          {plan: strings.Replace(restorePlan, "backup:\n  enabled: true", "nothing:\n  enabled: true", 1), want: "--from must name"},
+		"the copy fails": {lost: func(c *lostCluster) {
+			c.failCall = func([]string) error { return errors.New("age: no identity matched any of the recipients") }
+		}, want: "no identity matched"},
+		"the copy does not come": {lost: func(c *lostCluster) {
+			c.failCall = func([]string) error { return errors.New("no route to host") }
+		}, want: "--from file:///DIRECTORY"},
+		"the CA of another cluster": {lost: func(c *lostCluster) { c.hosts["10.0.0.2"].files["/etc/norca.d/tls/ca.pem"] = otherCA(t) }, want: "set up with another CA"},
+		"a client does not say it": {lost: func(c *lostCluster) {
+			noPatience(t, c.readCluster)
+			c.more = func(host, cmd string) (string, error, bool) {
+				return "connection refused", errors.New("exit status 1"), host == "10.0.0.4" && strings.Contains(cmd, leaderPath)
+			}
+		}, want: "Stop its agent, and run the restore again: its tasks go on"},
+		"a client is gone": {lost: func(c *lostCluster) {
+			gone := false
+			c.more = func(host, cmd string) (string, error, bool) {
+				gone = gone || host == "10.0.0.4" && strings.Contains(cmd, "is-active --quiet norca")
+				return "", errors.New("the connection is lost"), gone && host == "10.0.0.4"
+			}
+		}, want: "the client c1: "},
+		"another region": {lost: func(c *lostCluster) { c.facts = strings.Replace(c.facts, `"eu"`, `"us"`, 1) }, want: `of the region "us"`},
+		"another backup": {set: func(o *RestoreOptions) { o.Backup = otherBackupID }, want: "is not the wanted one"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			plan := restorePlan
+			if tt.plan != "" {
+				plan = strings.Replace(restorePlan, restorePlan[strings.Index(restorePlan, "backup:"):strings.Index(restorePlan, "inventory:")], "", 1)
+			}
+			c := newLostCluster(t, plan)
+			if tt.lost != nil {
+				tt.lost(c)
+			}
+			files := map[string]map[string][]byte{}
+			for host, h := range c.hosts {
+				if h != nil {
+					files[host] = filesOf(h)
+				}
+			}
+			res := c.restore(tt.set)
+			if res.err == nil || !strings.Contains(res.err.Error(), tt.want) {
+				t.Fatalf("err = %v, want %q\n%s", res.err, tt.want, res.out)
+			}
+			if len(c.events) != 0 || c.changes != 0 || len(c.asked) != 0 {
+				t.Errorf("events %q, %d changes, asked %q", c.events, c.changes, c.asked)
+			}
+			for host, h := range c.hosts {
+				if h != nil && !maps.EqualFunc(files[host], filesOf(h), slices.Equal[[]byte]) {
+					t.Errorf("%s was written", host)
+				}
+			}
+			if c.unfinished() != nil {
+				t.Error("a restore began")
+			}
+			if _, err := os.Stat(c.store().RestoreDir("eu")); err == nil {
+				t.Error("a copy of the backup is left")
+			}
+		})
+	}
+}
+
+// The user says no: nothing is left, and the next run asks again.
+func TestRestore_NotWanted(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	c.answerNo = true
+	if res := c.restore(nil); !errors.Is(res.err, errNotWanted) || len(c.events) != 0 || c.unfinished() != nil {
+		t.Fatalf("%v, %q", res.err, c.events)
+	}
+	if _, err := os.Stat(c.store().RestoreDir("eu")); err == nil {
+		t.Error("the copy of the backup is left")
+	}
+}
+
+// A second run keeps the backup of the first one, also when a newer one is the latest by then.
+func TestRestore_KeepsBackup(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	c.breakAt = 5
+	if res := c.restore(nil); res.err == nil {
+		t.Fatal("the run did not break")
+	}
+	c.breakAt = 0
+	if res := c.restore(func(o *RestoreOptions) { o.Backup = otherBackupID }); res.err == nil || !strings.Contains(res.err.Error(), "goes on with this backup only") {
+		t.Fatalf("another backup: %v", res.err)
+	}
+	// The copy is gone: the run gets the same backup again.
+	if err := os.RemoveAll(c.store().RestoreDir("eu")); err != nil {
+		t.Fatal(err)
+	}
+	c.calls = nil
+	if res := c.restore(nil); res.err != nil {
+		t.Fatal(res.err)
+	}
+	if !strings.Contains(c.calls[0], "-from s3://backups/norca/eu/2026/12/24/"+restoredID+" ") {
+		t.Errorf("the copy: %s", c.calls[0])
+	}
+	c.complete()
+}
+
+// What a later run finds of the first server decides whether it is the one of this restore.
+func TestRestore_FirstServerLater(t *testing.T) {
+	begin := func(t *testing.T, begun int) (*lostCluster, *previewHost) {
+		c := newLostCluster(t, restorePlan)
+		c.failCall = func(args []string) error {
+			if slices.Contains(args, "-copy-to") {
+				return nil
+			}
+			return errors.New("no space left on device")
+		}
+		if res := c.restore(nil); res.err == nil {
+			t.Fatal("the run did not fail")
+		}
+		c.failCall = nil
+		st := c.unfinished()
+		if begun > 0 {
+			st.Begun, st.Done = begun, begun-1
+			if err := c.store().SaveRestore(st); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return c, c.hosts["10.0.0.1"]
+	}
+	t.Run("the plan has another order", func(t *testing.T) {
+		c, _ := begin(t, 0)
+		c.plan.Inventory.Masters[0], c.plan.Inventory.Masters[1] = c.plan.Inventory.Masters[1], c.plan.Inventory.Masters[0]
+		if res := c.restore(nil); res.err != nil {
+			t.Fatal(res.err)
+		}
+		c.complete()
+	})
+	t.Run("the plan does not have it", func(t *testing.T) {
+		c, _ := begin(t, 0)
+		c.plan.Inventory.Masters = c.plan.Inventory.Masters[1:]
+		c.changeList(t, func(nodes map[string]*state.InstalledNode) { delete(nodes, "s1") })
+		if res := c.restore(nil); res.err == nil || !strings.Contains(res.err.Error(), "the server s1, which the plan does not have any more") {
+			t.Fatal(res.err)
+		}
+	})
+	t.Run("its file is gone", func(t *testing.T) {
+		c, h := begin(t, 0)
+		delete(h.files, closedPortFile)
+		delete(c.agents, "10.0.0.1")
+		if res := c.restore(nil); res.err != nil {
+			t.Fatal(res.err)
+		}
+		c.complete()
+	})
+	t.Run("another agent runs there", func(t *testing.T) {
+		c, h := begin(t, stepPrepare)
+		delete(h.files, closedPortFile)
+		if res := c.restore(nil); res.err == nil || !strings.Contains(res.err.Error(), "s1 runs an agent") {
+			t.Fatal(res.err)
+		}
+	})
+	t.Run("it lost its state after the others came", func(t *testing.T) {
+		c, h := begin(t, stepOpen)
+		clear(h.dirs)
+		if res := c.restore(nil); res.err == nil || !strings.Contains(res.err.Error(), "has lost its state after the other servers could join it") {
+			t.Fatal(res.err)
+		}
+	})
+	t.Run("the copy is of another backup", func(t *testing.T) {
+		c, _ := begin(t, 0)
+		c.calls = nil
+		if err := os.WriteFile(filepath.Join(c.store().RestoreDir("eu"), factsFile), []byte(`{"ID": "`+otherBackupID+`"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if res := c.restore(nil); res.err != nil || !strings.Contains(c.calls[0], "-copy-to") {
+			t.Fatalf("%v, %q", res.err, c.calls)
+		}
+	})
+}
+
+// A client whose agent stands still keeps its tasks and reaches nobody.
+func TestRestore_ClientStopped(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	delete(c.agents, "10.0.0.4")
+	if res := c.restore(nil); res.err != nil {
+		t.Fatal(res.err)
+	}
+	c.complete()
+}
+
+// The first server was built again while the restore was not over: the restore begins there again.
+func TestRestore_FirstServerRebuilt(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	c.failCall = func(args []string) error {
+		if slices.Contains(args, "-copy-to") {
+			return nil
+		}
+		return errors.New("no space left on device")
+	}
+	if res := c.restore(nil); res.err == nil {
+		t.Fatal("the run did not fail")
+	}
+	c.failCall, c.restored, c.accessor, c.events = nil, false, "", nil
+	delete(c.agents, "10.0.0.1")
+	h := c.hosts["10.0.0.1"]
+	clear(h.files)
+	clear(h.dirs)
+	res := c.restore(nil)
+	if res.err != nil || !strings.Contains(res.out, "The first server s1 has no state any more") {
+		t.Fatalf("%v\n%s", res.err, res.out)
+	}
+	c.complete()
+}
+
+// All servers stop while the others join. The one with the state of the backup starts first.
+func TestRestore_AllServersStop(t *testing.T) {
+	for stopped, want := range map[string]string{"10.0.0.2": "start 10.0.0.1", "10.0.0.3": "start 10.0.0.1"} {
+		c := newLostCluster(t, restorePlan)
+		c.more = func(host, cmd string) (string, error, bool) {
+			if host == stopped && strings.Contains(cmd, "systemctl restart norca") {
+				return "no power", errors.New("exit status 1"), true
+			}
+			return "", nil, false
+		}
+		if res := c.restore(nil); res.err == nil || c.unfinished().Begun != stepOpen {
+			t.Fatalf("the first run: %v", res.err)
+		}
+		c.more, c.events = nil, nil
+		clear(c.agents)
+		if res := c.restore(nil); res.err != nil {
+			t.Fatalf("%v\n%s", res.err, res.out)
+		}
+		c.complete()
+		if starts := slices.DeleteFunc(c.events, func(e string) bool { return !strings.HasPrefix(e, "start") }); starts[0] != want {
+			t.Errorf("the servers start in the order %q", starts)
+		}
+	}
+}
+
+// A server that left the plan can still run, with the clients of the region.
+func TestRestore_ServerThatLeft(t *testing.T) {
+	const left = "  decommission:\n    - {host: 10.0.0.9, hostname: s9, role: master, connection: {ssh_user: root}%s}\n"
+	for name, tt := range map[string]struct{ more, runs, want string }{
+		"runs":         {"", "old", "s9, which the plan decommissions, runs an agent"},
+		"does not run": {"", "", ""},
+		"no answer":    {"", "gone", "set unreachable: true"},
+		"gone":         {", unreachable: true", "gone", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newLostCluster(t, restorePlan+fmt.Sprintf(left, tt.more))
+			h := newPreviewHost(c.plan, "amd64", debianProbe)
+			h.answer = func(cmd string) (string, error, bool) { return c.answer("10.0.0.9", h, cmd) }
+			if c.hosts["10.0.0.9"] = h; tt.runs == "gone" {
+				c.hosts["10.0.0.9"] = nil
+			} else if tt.runs != "" {
+				c.agents["10.0.0.9"] = tt.runs
+			}
+			c.answerNo = true
+			res := c.restore(nil)
+			if tt.want == "" && !errors.Is(res.err, errNotWanted) || tt.want != "" && !strings.Contains(fmt.Sprint(res.err), tt.want) {
+				t.Errorf("%v, want %q", res.err, tt.want)
+			}
+		})
+	}
+}
+
+// Only a voter can be a cluster of its own. It comes before the others also when it is not the
+// first one of the plan.
+func TestRestore_FirstVoter(t *testing.T) {
+	c := newLostCluster(t, strings.Replace(restorePlan, "hostname: s1}", "hostname: s1, server_settings: {role: standby}}", 1))
+	c.first = "10.0.0.2"
+	c.breakAt, c.breakAfter = 9, true
+	for c.unfinished() == nil || c.unfinished().Begun < stepOpen {
+		c.lost, c.changes = false, 0
+		if res := c.restore(nil); res.err == nil {
+			t.Fatal("the run did not break")
+		}
+		c.breakAt++
+	}
+	c.breakAt, c.events = 0, nil
+	clear(c.agents)
+	if res := c.restore(nil); res.err != nil {
+		t.Fatalf("%v\n%s", res.err, res.out)
+	}
+	c.complete()
+	if starts := slices.DeleteFunc(c.events, func(e string) bool { return !strings.HasPrefix(e, "start") }); starts[0] != "start 10.0.0.2" {
+		t.Errorf("the servers start in the order %q", starts)
+	}
+}
+
+// A plan without ACLs has no token that tells the empty state from the one of the backup.
+func TestRestore_NoACL(t *testing.T) {
+	c := newLostCluster(t, strings.Replace(restorePlan, "acl: {enabled: true, auto_bootstrap: true, management_token_output: token.txt}", "acl: {enabled: false}", 1))
+	record := c.store().Path("namespaces")
+	if err := os.WriteFile(record, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fails := true
+	c.failCall = func(args []string) error {
+		if fails && !slices.Contains(args, "-copy-to") {
+			return errors.New("the connection is lost")
+		}
+		return nil
+	}
+	if res := c.restore(nil); res.err == nil {
+		t.Fatal("the run did not fail")
+	}
+	fails = false
+	if _, err := os.Stat(record); err == nil {
+		t.Error("a record of the old cluster is still in force")
+	}
+	if res := c.restore(nil); res.err != nil || !strings.Contains(res.out, "has the state of the backup already") {
+		t.Fatalf("%v\n%s", res.err, res.out)
+	}
+	c.complete()
+}
+
+// The exit status of the norca program is not enough.
+func TestRestore_NotProved(t *testing.T) {
+	for want, set := range map[string]func(*lostCluster){
+		"still has its empty state":           func(c *lostCluster) { c.silent = true },
+		"the token is one of the type client": func(c *lostCluster) { c.tokenType = "client" },
+	} {
+		c := newLostCluster(t, restorePlan)
+		set(c)
+		if res := c.restore(nil); res.err == nil || !strings.Contains(res.err.Error(), want) || slices.Contains(c.events, "open 10.0.0.1") {
+			t.Errorf("%s: %v, %q", want, res.err, c.events)
+		}
+	}
+}
+
+// The norca program only sees that its connection ended. The way through SSH says why.
+func TestRestore_ConnectionLost(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	r := c.restoreRunner()
+	calls := 0
+	r.tools.forward = func(context.Context, connector.Connector, string) (string, func(), error) {
+		calls++
+		if calls == 1 { // nobody listens yet, and that says nothing about the way
+			return "", nil, errors.New("connection refused")
+		}
+		if calls == 3 {
+			return "", nil, errors.New("the SSH server closed the connection")
+		}
+		return "127.0.0.1:41234", func() {}, nil
+	}
+	c.failCall = func(args []string) error {
+		if slices.Contains(args, "-copy-to") {
+			return nil
+		}
+		return errors.New("unexpected EOF")
+	}
+	var err error
+	captureStdout(t, func() { err = r.Restore(t.Context(), c.options(), func([]string, string) bool { return true }) })
+	if err == nil || !strings.Contains(err.Error(), "unexpected EOF (the SSH server closed the connection)") {
+		t.Error(err)
+	}
+}
+
+// The rule and the file of a restore that ended do not stop the next one.
+func TestRestore_AfterAnother(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	if err := os.WriteFile(c.store().AfterRestorePath("eu"), []byte("ffff\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c.hosts["10.0.0.2"].files[closedPortFile] = []byte("restore ffff\nregion eu\nsince 2026-12-30T09:15:00Z\nport 4647\nprogram nft\n")
+	if res := c.restore(nil); res.err != nil || c.events[0] != "open 10.0.0.2" {
+		t.Fatalf("%v, %q", res.err, c.events)
+	}
+	c.complete()
+}
+
+// Nothing on the first server closes the port. The user does it, and says so.
+func TestRestore_RPCPortClosed(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	c.noFirewall = true
+	res := c.restore(nil)
+	if res.err == nil || !strings.Contains(res.err.Error(), "--rpc-port-closed") || c.agents["10.0.0.1"] != "" {
+		t.Fatalf("%v, %q", res.err, c.events)
+	}
+	if note, err := firewall.ReadClosed(c.hosts["10.0.0.1"], false); note == nil || err != nil {
+		t.Errorf("the server does not say that a restore has it: %v", err)
+	}
+	res = c.restore(func(o *RestoreOptions) { o.RPCPortClosed = true })
+	if res.err != nil || !strings.Contains(res.out, "you say that no other machine reaches the port 4647 of s1") {
+		t.Fatalf("%v\n%s", res.err, res.out)
+	}
+	c.complete()
+}
+
+// The state directory is lost: the token comes from a file, and the clients get the new CA.
+func TestRestore_WithoutLocalState(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	c.hosts["10.0.0.4"].files["/etc/norca.d/tls/ca.pem"] = otherCA(t)
+	if err := os.Remove(filepath.Join(c.plan.BaseDir(), "token.txt")); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(file, []byte(restoreToken+"\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res := c.restore(func(o *RestoreOptions) { o.TokenFile = file })
+	if res.err != nil || !strings.Contains(res.out, "These clients trust another CA than the one of this directory. They cannot come back before step 11: c1") {
+		t.Fatalf("%v\n%s", res.err, res.out)
+	}
+	c.complete()
+	if token, _, err := c.store().ReadSecret(filepath.Join(c.plan.BaseDir(), "token.txt")); token != restoreToken {
+		t.Errorf("the token is not kept: %v", err)
+	}
+}
+
+// The agent of the first server stops, and its port is closed once more, before a second run
+// touches the node: an update of the machine can have loaded other rules.
+func TestRestore_ClosesAgain(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	fails := true
+	c.failCall = func(args []string) error {
+		if fails && !slices.Contains(args, "-copy-to") {
+			return errors.New("the connection is lost")
+		}
+		return nil
+	}
+	if res := c.restore(nil); res.err == nil {
+		t.Fatal("the run did not fail")
+	}
+	c.events, fails = nil, false
+	if res := c.restore(nil); res.err != nil {
+		t.Fatal(res.err)
+	}
+	c.complete()
+	if want := []string{"stop 10.0.0.1", "close 10.0.0.1", "close 10.0.0.1", "start 10.0.0.1 alone", "open 10.0.0.1"}; !slices.Equal(c.events[:5], want) {
+		t.Errorf("events %q, want %q first", c.events, want)
+	}
+}
+
+// Two runs at the same time, and a restore during a rotation of the CA.
+func TestRestore_NotNow(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	unlock, err := lockFile(c.store().Path("restore-eu.lock"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := c.restore(nil)
+	unlock()
+	if res.err == nil || !strings.Contains(res.err.Error(), "another restore of this region runs now") {
+		t.Errorf("two at a time: %v", res.err)
+	}
+
+	rotating := newCACluster(t)
+	rotating.rotate(RotateCAOptions{})
+	rotating.plan.Backup = c.plan.Backup
+	c.plan = rotating.plan
+	if res := c.restore(nil); res.err == nil || !strings.Contains(res.err.Error(), "a rotation of the cluster CA is not over") {
+		t.Errorf("a rotation: %v", res.err)
+	}
+}
+
+// The token is not one of the backup: the command says so, and the right one goes on.
+func TestRestore_UnknownToken(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	c.unknownToken = true
+	fails := true
+	c.failCall = func(args []string) error {
+		if fails && !slices.Contains(args, "-copy-to") {
+			return errors.New("the connection is lost")
+		}
+		return nil
+	}
+	if res := c.restore(nil); res.err == nil || !strings.Contains(res.err.Error(), "the connection is lost") {
+		t.Fatalf("the first run: %v", res.err)
+	}
+	fails = false
+	for range 2 {
+		res := c.restore(nil) // the server has the state of the backup from the run before
+		if res.err == nil || !strings.Contains(res.err.Error(), "the backup does not know the management token") {
+			t.Fatalf("a run after it: %v", res.err)
+		}
+		if slices.Contains(c.events, "open 10.0.0.1") {
+			t.Error("the port was opened")
+		}
+	}
+	c.unknownToken = false // as with the right --token-file
+	if res := c.restore(nil); res.err != nil {
+		t.Fatal(res.err)
+	}
+	c.complete()
+}
+
+// A run between the bootstrap and the restore of the state has another token than the one before.
+// That is not taken for the state of the backup.
+func TestRestore_OtherTokenFile(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	stop := func([]string) error { return errors.New("no space left on device") }
+	c.more = func(_, cmd string) (string, error, bool) {
+		return "< HTTP/1.1 403 Forbidden\nACL token not found", errors.New("exit status 1"), c.accessor != "" && strings.Contains(cmd, selfPath)
+	}
+	if res := c.restore(nil); !errors.Is(res.err, errOtherToken) && !strings.Contains(fmt.Sprint(res.err), "does not know the token of its bootstrap") {
+		t.Fatalf("the bootstrap: %v", res.err)
+	}
+	if res := c.restore(nil); !errors.Is(res.err, errOtherToken) || c.restored {
+		t.Fatalf("the bootstrap again: %v", res.err)
+	}
+	st := c.unfinished()
+	st.Begun, st.Done, st.Accessor = stepSeal, stepSeal, newAccessor
+	if err := c.store().SaveRestore(st); err != nil {
+		t.Fatal(err)
+	}
+	if res := c.restore(nil); !errors.Is(res.err, errOtherToken) || c.restored {
+		t.Fatalf("the restore: %v", res.err)
+	}
+	c.more, c.failCall = nil, func(args []string) error {
+		if !slices.Contains(args, "-copy-to") {
+			return stop(args)
+		}
+		return nil
+	}
+	if res := c.restore(nil); res.err == nil || !strings.Contains(res.err.Error(), "no space left") {
+		t.Fatalf("the right token: %v", res.err)
+	}
+}
+
+// The key of the secret store comes after the state. A run that ended between them does both
+// again.
+func TestRestore_WithoutKey(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	recovers := true
+	c.failCall = func(args []string) error {
+		if slices.Contains(args, "-copy-to") {
+			return nil
+		}
+		return errors.New("the state is restored, but the key of the secret store is not")
+	}
+	c.seal = func() string {
+		return fmt.Sprintf(`{"Servers":[{"Initialized":true,"SecretCoreInitialized":true,"SecretCoreActive":%t,"SecretCoreRecovery":%t}]}`, !recovers, recovers)
+	}
+	if res := c.restore(nil); res.err == nil {
+		t.Fatal("the run did not fail")
+	}
+	c.failCall = func(args []string) error {
+		recovers = recovers && !slices.Contains(args, "-force")
+		return nil
+	}
+	if res := c.restore(nil); res.err != nil || !strings.HasSuffix(c.calls[len(c.calls)-1], " -force") {
+		t.Fatalf("%v, %q", res.err, c.calls)
+	}
+	c.complete()
+}
+
+// A backup without a keyring has no key for the store of the secrets, so a second run does not
+// put the state there once more.
+func TestRestore_NoKeyring(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	c.facts = strings.Replace(c.facts, `"HasKeyring": true`, `"HasKeyring": false`, 1)
+	fails := true
+	c.failCall = func(args []string) error {
+		if fails && !slices.Contains(args, "-copy-to") {
+			return errors.New("the connection is lost")
+		}
+		return nil
+	}
+	c.seal = func() string {
+		return `{"Servers":[{"Initialized":true,"SecretCoreInitialized":true,"SecretCoreRecovery":true}]}`
+	}
+	if res := c.restore(nil); res.err == nil || !strings.Contains(res.out, "The backup has no keyring") {
+		t.Fatalf("the first run: %v", res.err)
+	}
+	calls := len(c.calls)
+	fails = false
+	c.restore(nil)
+	if len(c.calls) != calls {
+		t.Errorf("the state was restored again: %q", c.calls[calls:])
+	}
+}
+
+// The shares of the new server are made by people. The restore waits for them, and says what to
+// do.
+func TestRestore_SealShares(t *testing.T) {
+	c := newLostCluster(t, strings.Replace(restorePlan, "backup:\n", "keyring: {seal: shares}\nbackup:\n", 1))
+	asked := 0
+	c.seal = func() string {
+		asked++
+		switch {
+		case asked < 3:
+			return `{"Servers":[{"Sealed":true}]}`
+		case asked < 5:
+			return `{"Config":{"Rewrap":{"ID":"x"}},"Servers":[{"Sealed":false,"Initialized":true}]}`
+		case asked < 7:
+			return `{"Servers":[{"Sealed":true,"Initialized":true}]}`
+		}
+		return `{"Servers":[{"Initialized":true}]}`
+	}
+	res := c.restore(nil)
+	if res.err != nil {
+		t.Fatal(res.err)
+	}
+	for _, line := range []string{"norca operator keyring rewrap -to shares", "norca operator unseal"} {
+		if strings.Count(res.out, line) != 1 {
+			t.Errorf("%q comes %d times:\n%s", line, strings.Count(res.out, line), res.out)
+		}
+	}
+	c.complete()
+
+	// The other servers are sealed after their start too. The next one waits for them.
+	c = newLostCluster(t, strings.Replace(restorePlan, "backup:\n", "keyring: {seal: shares}\nbackup:\n", 1))
+	sealed := map[string]int{"10.0.0.2": 3, "10.0.0.3": 3}
+	c.more = func(host, cmd string) (string, error, bool) {
+		if sealed[host] == 0 || !strings.Contains(cmd, sealPath) {
+			return "", nil, false
+		}
+		sealed[host]--
+		return answer200 + `{"Servers":[{"Sealed":true,"Initialized":true}]}`, nil, true
+	}
+	if res := c.restore(nil); res.err != nil || sealed["10.0.0.2"]+sealed["10.0.0.3"] != 0 || strings.Count(res.out, "is sealed. Waiting") != 2 {
+		t.Errorf("%v, %v\n%s", res.err, sealed, res.out)
+	}
+
+	// The first server restarts in a second run, and is sealed again.
+	c = newLostCluster(t, strings.Replace(restorePlan, "backup:\n", "keyring: {seal: shares}\nbackup:\n", 1))
+	c.failCall = func(args []string) error {
+		if !slices.Contains(args, "-copy-to") {
+			return errors.New("the connection is lost")
+		}
+		return nil
+	}
+	if res := c.restore(nil); res.err == nil {
+		t.Fatal("the run did not fail")
+	}
+	looks := 0
+	c.failCall = nil
+	c.seal = func() string {
+		looks++
+		return fmt.Sprintf(`{"Servers":[{"Sealed":%t,"Initialized":true}]}`, looks < 3)
+	}
+	if res := c.restore(nil); res.err != nil || !strings.Contains(res.out, "It is sealed.") {
+		t.Errorf("the second run: %v\n%s", res.err, res.out)
+	}
+}
+
+// Two regions share a directory. The restore of one leaves the state and the apply of the other
+// alone.
+func TestRestore_SecondRegion(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	c.breakAt = 5
+	if res := c.restore(nil); res.err == nil {
+		t.Fatal("the run did not break")
+	}
+	c.plan.Metadata.Region = "us"
+	if err := c.restoreRunner().refuseRestoreOf(t); err != nil {
+		t.Errorf("the other region: %v", err)
+	}
+	if st := c.unfinished(); st != nil {
+		t.Errorf("the other region has %+v", st)
+	}
+	c.plan.Metadata.Region = "eu"
+	c.breakAt = 0
+	if res := c.restore(nil); res.err != nil {
+		t.Fatal(res.err)
+	}
+	c.complete()
+}
+
+// refuseRestoreOf is what an apply of the plan asks first.
+func (r *Runner) refuseRestoreOf(t *testing.T) error {
+	t.Helper()
+	store, err := state.Open(r.plan, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.store = store
+	return r.refuseInRestore()
+}
+
+// Rebuilt servers have new host keys. All of them are listed, and each needs its flag.
+func TestRestore_NewHostKeys(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	r := c.restoreRunner()
+	otherType := false
+	r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
+		if n.Host == "10.0.0.3" || slices.Contains(r.acceptHostKeys, n.Hostname) {
+			return c.connection(n.Host)
+		}
+		if otherType && n.Host == "10.0.0.2" {
+			return nil, errors.New("ssh: handshake failed: ssh: no common algorithm for host key; we offered: [ssh-ed25519], peer offered: [ssh-rsa]")
+		}
+		return nil, fmt.Errorf("ssh: handshake failed: %w", &connector.ChangedHostKeyError{Host: n.Host, Fingerprint: "SHA256:" + n.Hostname})
+	}
+	run := func(accept ...string) (out string, err error) {
+		o := c.options()
+		o.AcceptNewHostKey = accept
+		out = captureStdout(t, func() { err = r.Restore(t.Context(), o, func([]string, string) bool { return false }) })
+		return out, err
+	}
+	_, err := run("s1")
+	if err == nil || !strings.Contains(err.Error(), "\n - s2 shows the key SHA256:s2\n - c1 shows the key SHA256:c1\n") || strings.Contains(err.Error(), "s1 shows") {
+		t.Errorf("the servers: %v", err)
+	}
+	otherType = true
+	if _, err = run("s1"); err == nil || !strings.Contains(err.Error(), "\n - s2 has no key of the recorded type any more\n") {
+		t.Errorf("a key of another type: %v", err)
+	}
+	out, err := run("s1", "s2")
+	if !errors.Is(err, errNotWanted) || !strings.Contains(out, "[WARN] The client c1 shows the key SHA256:c1") {
+		t.Errorf("a client only: %v\n%s", err, out)
+	}
+}
+
+// The SSH server of the first server forbids the way to the API. That is found before a server
+// starts, and not when the state of the backup should go there.
+func TestRestore_NoForwarding(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	r := c.restoreRunner()
+	r.tools.forward = func(context.Context, connector.Connector, string) (string, func(), error) {
+		return "", nil, fmt.Errorf("the port: %w", connector.ErrNoForwarding)
+	}
+	var err error
+	captureStdout(t, func() { err = r.Restore(t.Context(), c.options(), nil) })
+	if err == nil || !strings.Contains(err.Error(), "AllowTcpForwarding") || c.changes != 0 {
+		t.Errorf("%v, %q", err, c.events)
+	}
+}
+
+func TestRestore_From(t *testing.T) {
+	for _, tt := range []struct {
+		dest             config.BackupDestinationConfig
+		from, id, result string
+	}{
+		{config.BackupDestinationConfig{Type: "s3", Bucket: "b"}, "", "latest", "s3://b/norca/eu/"},
+		{config.BackupDestinationConfig{Type: "s3", Bucket: "b", Prefix: "/x/${region}/"}, "", restoredID, "s3://b/x/eu/2026/12/24/" + restoredID},
+		{config.BackupDestinationConfig{Type: "s3", Bucket: "b", Prefix: "/"}, "", "latest", "s3://b/"},
+		{config.BackupDestinationConfig{Type: "directory", Path: "/srv/my backups"}, "", "latest", "file:///srv/my%20backups/norca/eu/"},
+		{config.BackupDestinationConfig{}, "file:///C:/copy/eu/", restoredID, "file:///C:/copy/eu/2026/12/24/" + restoredID},
+		{config.BackupDestinationConfig{}, "s3://c/2026/12/24/" + restoredID + "/", "", "s3://c/2026/12/24/" + restoredID},
+		{config.BackupDestinationConfig{}, "s3://c/2026/12/24/" + restoredID, restoredID, "s3://c/2026/12/24/" + restoredID},
+	} {
+		plan := &config.DeploymentPlan{Metadata: config.MetadataConfig{Region: "eu"}, Backup: &config.BackupConfig{Destination: tt.dest}}
+		s := &restoreRun{r: &Runner{plan: plan}, o: RestoreOptions{From: tt.from, Backup: tt.id}}
+		if u, err := s.from(); err != nil || u.String() != tt.result {
+			t.Errorf("%+v: %v, %v", tt, u, err)
+		}
+	}
+	for dir, want := range map[string]string{`C:/x y`: "file:///C:/x%20y", "//host/share/x": "file://host/share/x", "/srv": "file:///srv"} {
+		if got := fileURL(dir).String(); got != want {
+			t.Errorf("%s: %s, want %s", dir, got, want)
+		}
+	}
+}
+
+// Nothing in the state directory of a restore is a secret.
+func TestRestore_StateHasNoSecret(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	c.breakAt = 5
+	c.restore(nil)
+	data, err := os.ReadFile(c.store().RestorePath("eu"))
+	if err != nil || strings.Contains(string(data), restoreToken) {
+		t.Fatalf("%v: %s", err, data)
+	}
+	var st state.Restore
+	if err := json.Unmarshal(data, &st); err != nil || st.ID == "" || st.First != "s1" || st.Backup != restoredID || time.Since(st.StartedAt) > time.Hour {
+		t.Errorf("%+v, %v", st, err)
+	}
+	conn := c.hosts["10.0.0.1"]
+	note, err := firewall.ReadClosed(conn, false)
+	if err != nil || note == nil || note.ID != st.ID || !note.Since.Equal(st.StartedAt) {
+		t.Errorf("the first server knows %+v, %v", note, err)
+	}
+	for _, call := range c.calls {
+		if strings.Contains(call, restoreToken) || strings.Contains(call, "AGE-SECRET") {
+			t.Errorf("a secret in the arguments: %s", call)
+		}
+	}
+}
+
+func otherCA(t *testing.T) []byte {
+	t.Helper()
+	ca, err := pki.NewCA("the old cluster", 10, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ca.CertPEM
+}
+
+// A plan in the directory of a restore that is not over says that an apply is refused, and does
+// not take the restore for that of somebody else.
+func TestRestore_PlanSaysIt(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	c.breakAt = 5
+	c.restore(nil)
+	r := c.restoreRunner()
+	r.Out = io.Discard
+	_, err := r.previewNodes(t.Context())
+	refusals := fmt.Sprint(r.Notes().Refusals)
+	if err != nil || !strings.Contains(refusals, "step 7 of 12 did not end") || strings.Contains(refusals, "nothing here says that it is over") {
+		t.Errorf("%v, %s", err, refusals)
+	}
+}
+
+// What the norca program gets from the plan and the flags.
+func TestRestore_Calls(t *testing.T) {
+	key := "-----BEGIN PUBLIC KEY-----\nx\n-----END PUBLIC KEY-----"
+	c := newLostCluster(t, restorePlan)
+	c.plan.Backup.Destination.ForcePathStyle = true
+	r := c.restoreRunner()
+	r.store = c.store()
+	r.backupSigning.trustedKeys = []string{key}
+	s := &restoreRun{r: r, token: restoreToken, tool: "norca", o: RestoreOptions{Backup: restoredID, AgeIdentity: "id"}}
+	s.o.S3.Region, s.o.S3.CredentialsFile, s.o.S3.Profile, s.o.S3.CAFile = "r1", "creds", "p", "ca"
+	if err := s.fetch(t.Context()); err == nil || !strings.Contains(err.Error(), "does not say which") {
+		t.Errorf("a backup without its signer: %v", err)
+	}
+	c.facts = strings.Replace(c.facts, `"Size"`, `"SignedBy": "abc", "Size"`, 1)
+	if err := s.fetch(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	keys := s.copyFile(trustedFile)
+	want := " -from s3://backups/norca/eu/2026/12/24/" + restoredID + " -trusted-keys " + keys + " -copy-to " + s.copyFile(copyDir) +
+		" -json -endpoint https://s3.example.com -force-path-style -s3-region r1 -credentials-file creds -profile p -ca-file ca"
+	if got := c.calls[len(c.calls)-1]; !strings.HasSuffix(got, want) {
+		t.Errorf("the call %s\nwant ... %s", got, want)
+	}
+	if data, err := os.ReadFile(keys); string(data) != key+"\n" || err != nil {
+		t.Errorf("the trusted keys: %q, %v", data, err)
+	}
+	c.plan.Backup.Destination.Type = "directory"
+	s.o.S3.Region, s.o.S3.CredentialsFile, s.o.S3.Profile, s.o.S3.CAFile = "", "", "", ""
+	if args := s.storeArgs(); len(args) != 0 {
+		t.Errorf("a copy of a plan with a directory gets %q", args)
+	}
+
+	c.plan.Security.TLSEnabled = false
+	if a := s.access("127.0.0.1:1"); a.Addr != "http://127.0.0.1:1" || a.CACert != "" || a.ServerName != "" || a.Token != restoreToken {
+		t.Errorf("without TLS: %+v", a)
+	}
+	c.plan.Security.TLSEnabled, c.plan.Security.VerifyHTTPSClient = true, true
+	if a := s.access("127.0.0.1:1"); a.ClientCert == "" || a.ClientKey == "" {
+		t.Errorf("with client certificates: %+v", a)
+	}
+}
+
+// The plan takes the norca program from a package or a file. So its version says nothing, and the
+// restore compares the two programs.
+func TestRestore_OtherProgram(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	c.more = func(_, cmd string) (string, error, bool) {
+		return "Norca v0.1.9\n", nil, strings.Contains(cmd, "'version'")
+	}
+	r := c.restoreRunner()
+	s := &restoreRun{r: r, tool: "norca"}
+	s.first = r.target(&c.plan.Inventory.Masters[0], true)
+	if err := r.openTarget(s.first); err != nil {
+		t.Fatal(err)
+	}
+	for source, want := range map[string]bool{config.ReleaseHostPackage: true, config.ReleaseLocalPath: true, "": false} {
+		c.plan.Release.Source = source
+		if err := s.sameProgram(t.Context()); (err != nil) != want || want && !strings.Contains(err.Error(), `is 0.2.0, and the one of the server s1 is "0.1.9"`) &&
+			!strings.Contains(err.Error(), `is "v0.1.9"`) {
+			t.Errorf("%q: %v", source, err)
+		}
+	}
+}

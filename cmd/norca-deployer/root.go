@@ -36,6 +36,6 @@ func newRootCmd() *cobra.Command {
 	rootCmd.PersistentFlags().StringVar(&secretKey, "secret-key", "", "Master encryption key string")
 	rootCmd.PersistentFlags().StringVar(&secretKeyFile, "secret-key-file", "", "Path to master encryption key file")
 
-	rootCmd.AddCommand(newInitCmd(), newValidateCmd(), newPlanCmd(), newStatusCmd(), newApplyCmd(), newSecretCmd(), newPkiCmd(), newNodeScalingCmd(), newGitOpsCmd(), newTreeCmd(), newVersionCmd())
+	rootCmd.AddCommand(newInitCmd(), newValidateCmd(), newPlanCmd(), newStatusCmd(), newApplyCmd(), newRestoreCmd(), newSecretCmd(), newPkiCmd(), newNodeScalingCmd(), newGitOpsCmd(), newTreeCmd(), newVersionCmd())
 	return rootCmd
 }

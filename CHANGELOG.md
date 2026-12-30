@@ -7,6 +7,12 @@ GitHub release.
 
 ### Added
 
+- `norca-deployer restore`: leads from empty servers to the state of a backup, after the loss of all servers. It checks
+  the whole backup on your machine before it changes a server, starts one server alone with a closed RPC port, puts the
+  state of the backup into it, and then lets the other servers and the clients in. A run that fails goes on when you
+  run the command again. While a restore is not over, an `apply` for the same region stops before its first change, also
+  one from another directory. `status` and `plan` say so too. The first `apply` after the end of a restore opens the RPC
+  port of a server that is still closed, and says it.
 - `doc/commands.md`: every command of `norca-deployer` with its parameters and flags, the global flags and the exit
   codes. The page comes from the help texts of the program, and a test fails when they differ. The README names the
   commands and links to it.

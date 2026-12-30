@@ -290,10 +290,39 @@ func ReadClosed(conn connector.Connector, windows bool) (*Closed, error) {
 // is ErrPortNotClosed and nothing is left on the node; after another error the port may be
 // closed or not. Another restore that closed a port of the node is an error too.
 func ClosePort(conn connector.Connector, windows bool, port int, restore Restore) error {
-	if port < 1 || port > 65535 {
-		return fmt.Errorf("%d is no port", port)
+	c, err := NotePort(conn, windows, port, restore)
+	if err != nil {
+		return err
 	}
-	open := func(err error) error { return fmt.Errorf("the port %d is not closed: %w", port, err) }
+	script := strings.ReplaceAll(closeScript, "USED", strings.Join(c.programs, " "))
+	if windows {
+		script = closeScriptWindows
+	}
+	out, err := connector.Change(conn, fmt.Sprintf("firewall: the port %d is closed", port),
+		strings.ReplaceAll(script, "PORT", strconv.Itoa(port)))
+	switch {
+	case err == nil && strings.Contains(out, portClosed):
+		return nil
+	case err == nil && strings.Contains(out, portOpen):
+		if _, err := OpenPort(conn, windows); err != nil {
+			return fmt.Errorf("the port %d is not closed, and a part of the rule may be left: %w", port, err)
+		}
+		why := strings.Join(strings.Fields(strings.Replace(out, portOpen, "", 1)), " ")
+		return fmt.Errorf("%w %d: %s", ErrPortNotClosed, port, strings.Trim(why, ": "))
+	case err == nil:
+		err = errors.New("the node gave no answer")
+	}
+	return fmt.Errorf("the port %d may be open: %w (output: %s)", port, err, strings.TrimSpace(out))
+}
+
+// NotePort writes the file of a closed port to the node and closes nothing. It is for a port that
+// somebody closed in another way: the file says which restore the server belongs to. The programs
+// that made a rule in an earlier run stay in it.
+func NotePort(conn connector.Connector, windows bool, port int, restore Restore) (*Closed, error) {
+	if port < 1 || port > 65535 {
+		return nil, fmt.Errorf("%d is no port", port)
+	}
+	open := func(err error) (*Closed, error) { return nil, fmt.Errorf("the port %d is not closed: %w", port, err) }
 	file := closedFile(windows)
 	c := &Closed{Restore: restore, Port: port}
 	if _, err := parseClosed(c.text()); err != nil || strings.ContainsAny(c.ID+c.Region, " \r\n") {
@@ -314,28 +343,12 @@ func ClosePort(conn connector.Connector, windows bool, port int, restore Restore
 	if err := conn.CopyFile(strings.NewReader(c.text()), file, 0o600); err != nil {
 		return open(err)
 	}
-	script := strings.ReplaceAll(closeScript, "USED", strings.Join(c.programs, " "))
 	if windows {
-		script = closeScriptWindows
 		if err := windowsdir.SetOwner(conn, file); err != nil {
 			return open(err)
 		}
 	}
-	out, err := connector.Change(conn, fmt.Sprintf("firewall: the port %d is closed", port),
-		strings.ReplaceAll(script, "PORT", strconv.Itoa(port)))
-	switch {
-	case err == nil && strings.Contains(out, portClosed):
-		return nil
-	case err == nil && strings.Contains(out, portOpen):
-		if _, err := OpenPort(conn, windows); err != nil {
-			return fmt.Errorf("the port %d is not closed, and a part of the rule may be left: %w", port, err)
-		}
-		why := strings.Join(strings.Fields(strings.Replace(out, portOpen, "", 1)), " ")
-		return fmt.Errorf("%w %d: %s", ErrPortNotClosed, port, strings.Trim(why, ": "))
-	case err == nil:
-		err = errors.New("the node gave no answer")
-	}
-	return fmt.Errorf("the port %d may be open: %w (output: %s)", port, err, strings.TrimSpace(out))
+	return c, nil
 }
 
 // OpenPort takes the rule of ClosePort away. removed is false when the node has none. Without an

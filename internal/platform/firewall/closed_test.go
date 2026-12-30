@@ -614,3 +614,34 @@ func TestClosePort_OtherRestore(t *testing.T) {
 		}
 	}
 }
+
+// A port that somebody closed by hand: the node knows the restore, and no program is asked. The
+// rule of an earlier run stays known.
+func TestNotePort(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		n := newCloseNode(t, shell)
+		if _, err := NotePort(n, false, 4647, testRestore); err != nil {
+			t.Fatal(err)
+		}
+		c, err := ReadClosed(n, false)
+		if err != nil || c.Restore != testRestore || c.Port != 4647 {
+			t.Fatalf("the node has %+v, %v", c, err)
+		}
+		if hand := c.ByHand(); len(hand) != 1 || hand[0] != "rm "+closedPortFile {
+			t.Errorf("by hand: %q", hand)
+		}
+		n.open(false)
+
+		n = newCloseNode(t, shell, "nft")
+		n.close(4647)
+		if _, err := NotePort(n, false, 4647, testRestore); err != nil {
+			t.Fatal(err)
+		}
+		n.open(true)
+	})
+	c := connector.NewFakeConnector()
+	c.Files[closedPortFile] = []byte(strings.Replace(closedText, "0a1b2c3d", "ffff", 1))
+	if _, err := NotePort(c, false, 4647, testRestore); err == nil || !strings.Contains(err.Error(), "the restore ffff of the region eu-1") {
+		t.Errorf("the file of another restore: %v", err)
+	}
+}

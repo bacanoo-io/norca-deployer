@@ -92,6 +92,10 @@ func restoreRuns(c *firewall.Closed) error {
 // checkRestores stops a run before its first change when a restore of another directory runs. The
 // servers and clients that such a run starts would reach a server whose state is not there yet.
 func (r *Runner) checkRestores(masters []*target) error {
+	own, err := r.store.LoadRestore(r.plan.Metadata.Region)
+	if err != nil {
+		return err
+	}
 	// A check before this one spoke of the others.
 	read := slices.DeleteFunc(slices.Clone(masters), func(t *target) bool { return t.err != nil })
 	r.eachNode(read, func(t *target) {
@@ -99,7 +103,7 @@ func (r *Runner) checkRestores(masters []*target) error {
 		switch t.closed = c; {
 		case err != nil:
 			t.err = fmt.Errorf("%w (nothing was changed)", err)
-		case !ours:
+		case !ours && (own == nil || own.ID != c.ID): // refuseInRestore is about the own one
 			t.err = restoreRuns(c)
 		}
 	})

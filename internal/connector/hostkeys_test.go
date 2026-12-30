@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -593,5 +594,66 @@ func TestHostKeys_ReadOnly(t *testing.T) {
 	}
 	if _, err := os.Stat(record); err == nil {
 		t.Error("a key that is known or refused was recorded")
+	}
+}
+
+// A machine that was built again has another key, also of another type. The record gets it only
+// with AcceptChanged, and a file that only the user writes stays as it is.
+func TestHostKeys_AcceptChanged(t *testing.T) {
+	now, before := hostKey(t, "ecdsa"), hostKey(t, "ed25519")
+	srv := startSSHServer(t, []ssh.Signer{now}, func(string, []byte) (string, string, uint32) { return "", "", 0 })
+	other := sshtest.KnownHostsLine("10.1.0.99", before.PublicKey())
+	record := writeKnownHosts(t, other, srv.knownHostsLine(before.PublicKey()))
+	dial := func(k HostKeys) (seen []string, err error) {
+		t.Helper()
+		k.OnNew = func(_, fingerprint string) { seen = append(seen, fingerprint) }
+		cb, err := k.Callback()
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, err := srv.dial(false, cb)
+		if err == nil {
+			_ = conn.Close()
+		}
+		return seen, err
+	}
+	fingerprint := ssh.FingerprintSHA256(now.PublicKey())
+
+	for _, mode := range []string{"strict", "tofu"} {
+		file := writeKnownHosts(t, other, srv.knownHostsLine(now.PublicKey()))
+		_, err := dial(HostKeys{Mode: mode, Files: []string{writeKnownHosts(t, srv.knownHostsLine(hostKey(t, "ecdsa").PublicKey()))}, Record: record})
+		if changed, ok := errors.AsType[*ChangedHostKeyError](err); !ok || changed.Fingerprint != fingerprint {
+			t.Errorf("%s: %v", mode, err)
+		}
+		refuse := HostKeys{Mode: mode, Record: writeKnownHosts(t, other, srv.knownHostsLine(hostKey(t, "ecdsa").PublicKey()))}
+		was, _ := os.ReadFile(refuse.Record)
+		_, err = dial(refuse)
+		if changed, ok := errors.AsType[*ChangedHostKeyError](err); !ok || changed.Fingerprint != fingerprint {
+			t.Errorf("%s, a recorded key: %v", mode, err)
+		}
+		if is, _ := os.ReadFile(refuse.Record); !bytes.Equal(is, was) {
+			t.Errorf("%s: the key was replaced without a word of the user", mode)
+		}
+		accept := HostKeys{Mode: mode, Record: writeKnownHosts(t, other, srv.knownHostsLine(before.PublicKey())), AcceptChanged: true}
+		if seen, err := dial(accept); err != nil || len(seen) != 1 || seen[0] != fingerprint {
+			t.Errorf("%s, accepted: %q, %v", mode, seen, err)
+		}
+		got, _ := os.ReadFile(accept.Record)
+		if want, _ := os.ReadFile(file); !bytes.Equal(got, want) {
+			t.Errorf("%s: the record is\n%s\nwant\n%s", mode, got, want)
+		}
+		if seen, err := dial(accept); err != nil || len(seen) != 0 {
+			t.Errorf("%s, the next time: %q, %v", mode, seen, err)
+		}
+	}
+
+	file := writeKnownHosts(t, srv.knownHostsLine(before.PublicKey()))
+	was, _ := os.ReadFile(file)
+	_, err := dial(HostKeys{Mode: "tofu", Files: []string{file}, Record: record, AcceptChanged: true})
+	if err == nil || !strings.Contains(err.Error(), "line 1 of "+file) {
+		t.Errorf("a key of a file of the user: %v", err)
+	}
+	if is, _ := os.ReadFile(file); !bytes.Equal(is, was) {
+		t.Error("the file of the user was written")
 	}
 }

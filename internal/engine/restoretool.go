@@ -107,12 +107,21 @@ func (r *Runner) toolVersion(ctx context.Context, path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", path, err)
 	}
-	first, _, _ := strings.Cut(out, "\n")
-	version, ok := strings.CutPrefix(strings.TrimSpace(first), "Norca ")
-	if !ok || version == "" {
+	version := norcaVersion(out)
+	if version == "" {
 		return "", fmt.Errorf("%s is not the norca program: it does not say its version", path)
 	}
 	return version, nil
+}
+
+// norcaVersion is the version in the answer of `norca version`, "" for any other answer.
+func norcaVersion(out string) string {
+	first, _, _ := strings.Cut(out, "\n")
+	version, ok := strings.CutPrefix(strings.TrimSpace(first), "Norca ")
+	if !ok {
+		return ""
+	}
+	return version
 }
 
 // toolAccess is how a call of the norca program reaches a cluster. The zero value is for a call

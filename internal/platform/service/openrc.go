@@ -109,19 +109,28 @@ var _ Manager = OpenRC{}
 // rc-update (a container while an image is built) the service is added the
 // way rc-update does it, with the link of the runlevel.
 func (OpenRC) InstallSteps(paths *storage.ResolvedPaths, unit Unit) []step.Step {
+	atBoot := step.Step{
+		Name:  "norca service enabled",
+		Check: "[ -e " + runlevelLink + " ]",
+		Apply: "if command -v rc-update >/dev/null 2>&1; then\n  rc-update add " + Name + " default >/dev/null\n  log \"" + Name + " enabled\"\nelse\n" +
+			"  mkdir -p /etc/runlevels/default\n  ln -sfn " + InitScriptPath + " " + runlevelLink + "\n" +
+			"  log \"rc-update not found: " + Name + " enabled with the link " + runlevelLink + "\"\nfi",
+	}
+	if unit.NotAtBoot {
+		atBoot = step.Step{
+			Name:  "norca service not enabled",
+			Check: "[ ! -L " + runlevelLink + " ]",
+			Apply: "if command -v rc-update >/dev/null 2>&1; then\n  rc-update del " + Name + " default >/dev/null\nelse\n  rm -f " + runlevelLink + "\nfi\n" +
+				"log \"" + Name + " does not start with the machine\"",
+		}
+	}
 	return []step.Step{
 		{
 			Name:    "openrc service",
 			Files:   []step.File{{Path: InitScriptPath, Mode: 0o755, Content: []byte(OpenRCScript(paths, unit))}},
 			Restart: true,
 		},
-		{
-			Name:  "norca service enabled",
-			Check: "[ -e " + runlevelLink + " ]",
-			Apply: "if command -v rc-update >/dev/null 2>&1; then\n  rc-update add " + Name + " default >/dev/null\n  log \"" + Name + " enabled\"\nelse\n" +
-				"  mkdir -p /etc/runlevels/default\n  ln -sfn " + InitScriptPath + " " + runlevelLink + "\n" +
-				"  log \"rc-update not found: " + Name + " enabled with the link " + runlevelLink + "\"\nfi",
-		},
+		atBoot,
 	}
 }
 

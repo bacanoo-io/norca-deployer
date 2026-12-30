@@ -157,6 +157,12 @@ type Runner struct {
 	// connect opens the connection to a node (replaced in tests).
 	connect func(*config.NodeConfig) (connector.Connector, error)
 
+	// tools are for a restore only, and restoring says that this run is one. acceptHostKeys are the
+	// nodes that were built again.
+	tools          restoreTools
+	restoring      bool
+	acceptHostKeys []string
+
 	// Selection are the nodes that the run is limited to (--limit), nil for all of them.
 	Selection *Selection
 	// givenToken is the token that Preview got for its requests, "" for the management token
@@ -243,6 +249,7 @@ func NewRunner(plan *config.DeploymentPlan, vault *crypto.Vault) *Runner {
 		vault: vault,
 	}
 	r.connect = r.createConnector
+	r.tools = restoreTools{r.norcaTool, r.toolVersion, r.runTool, connector.Forward}
 	return r
 }
 
@@ -270,6 +277,9 @@ type target struct {
 	openRestart bool
 	// closed is the port of a server that a restore closed (checkRestores).
 	closed *firewall.Closed
+	// notAtBoot: the agent does not start with the machine. restoreFirst: the server gets the state
+	// of a backup, alone. Both are only for a restore, until the cluster is open.
+	notAtBoot, restoreFirst bool
 	// settled: the agent runs what this apply wrote and was healthy
 	// (restarted and checked, or running and unchanged).
 	settled bool
@@ -375,6 +385,9 @@ func (r *Runner) applyOnce(ctx context.Context) error {
 	}
 	r.store = store
 	store.Out = r.out()
+	if err := r.refuseInRestore(); err != nil {
+		return err
+	}
 	if err := r.holdCA(ctx); err != nil {
 		return err
 	}
@@ -986,7 +999,7 @@ func (r *Runner) prepareNode(t *target) error {
 
 	// 6. Generate and write configuration file (norca.hcl)
 	hclContent := GenerateNorcaConfig(node, r.plan, paths, t.isMaster, GenOptions{
-		GossipKey: r.gossipKey, ConsulToken: r.consulToken, BackupTrustedKeys: r.backupSigning.trustedKeys,
+		GossipKey: r.gossipKey, ConsulToken: r.consulToken, BackupTrustedKeys: r.backupSigning.trustedKeys, RestoreFirstServer: t.restoreFirst,
 	})
 	configPath := t.configFile()
 	changed, err := connector.SyncFile(conn, configPath, []byte(hclContent), 0640)
@@ -1013,8 +1026,9 @@ func (r *Runner) prepareNode(t *target) error {
 	}
 
 	// 8. Register the service (started by the rolling restart)
-	svc := t.serviceManager()
-	if err := r.runSteps(t, "service installation error", svc.InstallSteps(paths, agentUnit(r.plan, t.node, t.isMaster))); err != nil {
+	svc, unit := t.serviceManager(), agentUnit(r.plan, t.node, t.isMaster)
+	unit.NotAtBoot = t.notAtBoot
+	if err := r.runSteps(t, "service installation error", svc.InstallSteps(paths, unit)); err != nil {
 		return err
 	}
 	// 9. The SELinux labels of what was written (RHEL), before the
@@ -1544,7 +1558,9 @@ func (r *Runner) createConnector(node *config.NodeConfig) (connector.Connector, 
 
 	// A port that a bastion forwards may lead to another machine than the
 	// one that is meant.
-	hostKeyCallback, err := r.hostKeys(c.HostKeyChecking, c.KnownHostsFile, c.ForwardPort != 0).Callback()
+	keys := r.hostKeys(c.HostKeyChecking, c.KnownHostsFile, c.ForwardPort != 0)
+	keys.AcceptChanged = slices.Contains(r.acceptHostKeys, config.NodeKey(node))
+	hostKeyCallback, err := keys.Callback()
 	if err != nil {
 		return nil, err
 	}
