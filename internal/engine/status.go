@@ -177,6 +177,8 @@ type nodeState struct {
 	// cards are the addresses of its network cards, if the plan names one for its address.
 	cards    []cardAddress
 	cardsErr error
+	// storageErr is why its file systems could not be read.
+	storageErr error
 	// api is the CLI of a server, and leader what the server says of the leader.
 	api       *remoteCLI
 	leader    string
@@ -199,6 +201,8 @@ type statusRun struct {
 	listLine *StatusLine
 	// addressLines are about addresses that more than one node has.
 	addressLines []StatusLine
+	// sharedDiskErrs are the disks that two nodes see, by the key of a node.
+	sharedDiskErrs map[string][]error
 }
 
 // Status says how the nodes, the cluster and the certificates are. It changes nothing: not
@@ -224,6 +228,7 @@ func (r *Runner) Status(ctx context.Context, token string) (*StatusReport, error
 	r.openBastions(s.ctx)
 	s.askNodes(s.askedNodes())
 	s.findAddresses(s.askedNodes())
+	s.decideStorage(s.askedNodes())
 	s.askCluster(token)
 	s.report.Certificates = s.certificateLines() // it asks the servers too
 	s.askSeal()
@@ -360,6 +365,7 @@ func (s *statusRun) askNode(n *nodeState) {
 	if _, ok := s.plan.AddressCard(n.node); ok {
 		n.cards, n.cardsErr = readCards(n.conn, n.isWindows())
 	}
+	n.storageErr = s.readStorage(n.target)
 	// Each question takes no answer for "no".
 	if err := connector.Answers(n.conn); err != nil {
 		n.lost, n.err = true, err
@@ -533,6 +539,7 @@ func (s *statusRun) nodeLine(n *nodeState) StatusLine {
 	noProgram := n.versionErr != nil && !n.running
 	if noProgram && s.installed != nil && s.installed.Nodes[d.Name] == nil {
 		d.say(LevelWarn, "no apply has installed Norca here")
+		s.sayStorage(&d, n)
 		return d.line()
 	}
 	if n.running {
@@ -571,6 +578,7 @@ func (s *statusRun) nodeLine(n *nodeState) StatusLine {
 			d.say(LevelWarn, "an apply left the restart of the agent open")
 		}
 	}
+	s.sayStorage(&d, n)
 	return d.line()
 }
 

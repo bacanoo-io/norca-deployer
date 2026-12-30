@@ -72,8 +72,9 @@ type statusAPI struct {
 	calls []string
 }
 
-// newStatusCluster is a cluster after an apply. Its agents run and are well.
-func newStatusCluster(t *testing.T, text string) (*readCluster, *statusAPI) {
+// newStatusCluster is a cluster after an apply. Its agents run and are well. prepare gets it
+// before the apply.
+func newStatusCluster(t *testing.T, text string, prepare ...func(*readCluster)) (*readCluster, *statusAPI) {
 	t.Helper()
 	c := newReadCluster(t, text)
 	for _, h := range c.hosts {
@@ -85,6 +86,9 @@ func newStatusCluster(t *testing.T, text string) (*readCluster, *statusAPI) {
 		answerFirst(h, func(cmd string) (string, error, bool) {
 			return answer200 + "[" + strings.Join(peers, ",") + "]", nil, strings.Contains(cmd, peersPath)
 		})
+	}
+	for _, f := range prepare {
+		f(c)
 	}
 	c.apply(t)
 	f := &statusAPI{answers: map[string]string{}, records: map[string]time.Time{}, version: "v0.2.0", names: map[string]string{}}
