@@ -1256,16 +1256,21 @@ func TestFollow_AChoiceThatIsWrittenLater(t *testing.T) {
 
 // A binding that is taken away gets no status from a try that is under way.
 func TestFollow_NoChoiceOfABindingThatIsGone(t *testing.T) {
-	f := newFollower(t)
-	f.debounce, f.recordEvery = time.Hour, time.Millisecond
-	f.store.failSave.Store(true)
-	waitTried(t, f.Schedule("b", &WebhookEvent{Event: "push", Tag: "v2"}))
-	waitTried(t, f.UnregisterBinding("b"))
-	f.store.failSave.Store(false)
-	tries := f.store.tries.Load()
-	f.Close()
-	if st := f.status(t); f.store.tries.Load() != tries || st.FollowedRef != "" {
-		t.Fatalf("written after the end: %+v", st)
+	// The end does not wait for the next try.
+	for _, every := range []time.Duration{time.Millisecond, time.Hour} {
+		t.Run(every.String(), func(t *testing.T) {
+			f := newFollower(t)
+			f.debounce, f.recordEvery = time.Hour, every
+			f.store.failSave.Store(true)
+			waitTried(t, f.Schedule("b", &WebhookEvent{Event: "push", Tag: "v2"}))
+			waitTried(t, f.UnregisterBinding("b"))
+			f.store.failSave.Store(false)
+			tries := f.store.tries.Load()
+			f.Close()
+			if st := f.status(t); f.store.tries.Load() != tries || st.FollowedRef != "" {
+				t.Fatalf("written after the end: %+v", st)
+			}
+		})
 	}
 }
 
