@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
 	"github.com/bacanoo-io/norca-deployer/internal/shelltest"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -375,4 +376,150 @@ func TestProxyQuestion(t *testing.T) {
 			}
 		}
 	})
+}
+
+// The file of the service, as the shell of a server reads it. No value leaves the server.
+func TestServiceLoginQuestion(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		dir := t.TempDir()
+		posix := shelltest.Path(dir)
+		writeTestFile(t, filepath.Join(dir, "env"), "AWS_ACCESS_KEY_ID=FindMe\n")
+		writeTestFile(t, filepath.Join(dir, "other"), "AWS_REGION=FindMe\n")
+		for name, tc := range map[string]struct{ unit, want string }{
+			"none":                {"[Service]\nExecStart=/usr/bin/norca\nEnvironment=HOME=/root AWS_REGION=eu\n", ""},
+			"a variable":          {"Environment=HOME=/root \"AWS_SECRET_ACCESS_KEY=FindMe\"\n", "login\n"},
+			"of another store":    {"Environment=MINIO_ROOT_PASSWORD=FindMe\n", "login\n"},
+			"a part of a name":    {"Environment=MY_AWS_PROFILE=FindMe\n", ""},
+			"a file":              {"EnvironmentFile=-" + posix + "/env\n", "login\n"},
+			"a file without one":  {"EnvironmentFile=" + posix + "/other\n", ""},
+			"a file that is gone": {"EnvironmentFile = -" + posix + "/gone\n", ""},
+		} {
+			writeTestFile(t, filepath.Join(dir, "unit"), tc.unit)
+			for from, script := range map[string]string{
+				"echo " + posix + "/unit": serviceLoginQuestion,
+				"exit 1":                  strings.Replace(serviceLoginQuestion, service.InitScriptPath, posix+"/unit", 1), // OpenRC
+			} {
+				bin := shelltest.Commands(t, map[string]string{"systemctl": from})
+				if got, err := shelltest.Run(t, shell, bin, script); err != nil || got != tc.want {
+					t.Errorf("%s: %q, %v, want %q", name, got, err, tc.want)
+				}
+			}
+		}
+	})
+}
+
+func TestStoresWithLogin(t *testing.T) {
+	text := func(server string) string { return "region = \"eu\"\nserver {\n  enabled = true\n" + server + "\n}\n" }
+	for name, tc := range map[string]struct {
+		conf string
+		want []storeWithLogin
+	}{
+		"none":         {text("backup { destination \"a\" { bucket = \"bkt\" } }"), nil},
+		"no block":     {text(""), nil},
+		"no HCL":       {"server {", nil},
+		"another form": {"server = 1", nil},
+		"two of three": {text(`backup {
+  destination "a" {
+    bucket     = "bkt"
+    endpoint   = "https://s3"
+    access_key = "k"
+  }
+  destination "b" { bucket = "bkt" }
+  destination "c" { credentials_file = "/f" }
+}`), []storeWithLogin{{"a", "https://s3", "bkt"}, {"c", "", ""}}},
+		"JSON": {`{"server": {"backup": {"destination": {"a": {"access_key": "k"}}}}}`, []storeWithLogin{{"a", "", ""}}},
+	} {
+		if got := storesWithLogin([]byte(tc.conf)); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: got %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// A server that has a login now and gets none from the plan is a warning, in plan and in apply, and
+// only until the apply is done. "type: node" in the plan ends it.
+func TestApply_LoginLeaves(t *testing.T) {
+	const byHand = "server {\n backup {\n destination \"minio\" { bucket = \"backups\", secret_key = \"FindMe\", access_key = \"FindMe\" }\n }\n}\n"
+	node := &config.BackupAuthConfig{Type: config.BackupAuthNode}
+	for name, tc := range map[string]struct {
+		change func(c *readCluster)
+		from   string // "" for no warning
+	}{
+		"nothing":      {func(*readCluster) {}, ""},
+		"the block":    {func(c *readCluster) { c.plan.Backup.Destination.Auth = nil }, "its configuration"},
+		"a clear word": {func(c *readCluster) { c.plan.Backup.Destination.Auth = node }, ""},
+		"another name": {func(c *readCluster) { c.plan.Backup.Destination.Auth, c.plan.Backup.Destination.Name = nil, "store" }, "its configuration"},
+		"another store": {func(c *readCluster) {
+			c.plan.Backup.Destination.Auth, c.plan.Backup.Destination.Name, c.plan.Backup.Destination.Bucket = nil, "store", "other"
+		}, ""},
+		"one more in the same bucket": {func(c *readCluster) {
+			more := c.plan.Backup.Destination
+			more.Name, more.Auth = "more", nil
+			c.plan.Backup.Destinations = append(c.plan.Backup.Destinations, more)
+		}, ""},
+		"after an import": {func(c *readCluster) {
+			c.plan.Backup.Destination.Auth = nil
+			for _, h := range c.hosts {
+				h.files["/etc/norca.d/norca.hcl"] = []byte("region = \"eu\"\n")
+				h.files["/etc/norca.d/server.hcl"] = []byte(byHand)
+			}
+		}, "its configuration"},
+		"variables of the service": {func(c *readCluster) {
+			c.plan.Backup.Destination.Auth = nil
+			for _, h := range c.hosts {
+				h.files["/etc/norca.d/norca.hcl"] = []byte("region = \"eu\"\n")
+				applied := false
+				answerFirst(h, func(cmd string) (string, error, bool) {
+					applied = applied || strings.Contains(cmd, "systemctl restart norca")
+					return "login\n", nil, cmd == serviceLoginQuestion && !applied
+				})
+			}
+		}, "the file of its service"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _ := storeCluster(t)
+			store := newTestStore(t, false)
+			runner := func() *Runner {
+				r := c.runner()
+				r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
+					return dialHost{c.hosts[n.Host], store.from(n.Host)}, nil
+				}
+				return r
+			}
+			for _, h := range c.hosts {
+				answerFirst(h, func(cmd string) (string, error, bool) {
+					if !strings.HasPrefix(cmd, "for f in '/etc/norca.d'/*.hcl ") {
+						return "", nil, false
+					}
+					return "/etc/norca.d/norca.hcl\n/etc/norca.d/server.hcl\n", nil, true
+				})
+			}
+			if _, err := applyOnce(t, runner()); err != nil {
+				t.Fatal(err)
+			}
+			c.noLongerNew()
+			tc.change(c)
+			const begin = "the server has a login for it in "
+			r := runner()
+			captureStdout(t, func() { _, _ = r.Preview(t.Context(), "") })
+			warnings := slices.DeleteFunc(r.Notes().Warnings, func(w string) bool { return !strings.Contains(w, begin) })
+			out, err := applyOnce(t, runner())
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case tc.from == "" && (len(warnings) != 0 || strings.Contains(out, begin)):
+				t.Errorf("a warning: %q\n%s", warnings, out)
+			case tc.from != "" && (len(warnings) != 1 || !strings.Contains(warnings[0], begin+tc.from) || !strings.Contains(warnings[0], "s1, s2, s3")):
+				t.Errorf("plan warns %q", warnings)
+			case tc.from != "" && strings.Count(out, begin+tc.from) != 3:
+				t.Errorf("apply does not warn for each server:\n%s", out)
+			}
+			if out, err := applyOnce(t, runner()); err != nil || strings.Contains(out, begin) {
+				t.Errorf("one more apply warns: %v\n%s", err, out)
+			}
+			if strings.Contains(out, loginMark) {
+				t.Errorf("a login is in the output:\n%s", out)
+			}
+		})
+	}
 }

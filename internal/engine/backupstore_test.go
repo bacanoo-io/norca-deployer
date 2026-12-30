@@ -5,6 +5,7 @@ package engine
 
 import (
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/crypto"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
+	"github.com/bacanoo-io/norca-deployer/internal/shelltest"
 	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -241,40 +243,100 @@ func TestBackupStoreFiles(t *testing.T) {
 	}
 }
 
-// The files of a login that is not in the plan any more go, and the others stay.
-func TestRemoveBackupStores(t *testing.T) {
-	const dir = "/etc/norca.d/tls"
-	paths := &storage.ResolvedPaths{Platform: "linux", TLSDir: dir}
-	login := &backupstore.Login{AccessKey: "a", SecretKey: "s"}
+// What the plan no longer has goes, when the deployer wrote it and norca.hcl does not name it.
+func TestEndBackupStores(t *testing.T) {
+	const dir = "/etc/norca.d/tls/"
+	login := func(key string) *backupstore.Login { return &backupstore.Login{AccessKey: key, SecretKey: "s"} }
+	file := func(names ...string) string {
+		var s backupStores
+		for _, name := range names {
+			s = append(s, backupStore{name: name, login: login(name)})
+		}
+		return string(backupstore.CredentialsFile(s.profiles()))
+	}
+	const ca = backupCAHead + "a CA"
 	for _, tc := range []struct {
 		name   string
+		files  map[string]string
+		conf   string
 		stores backupStores
-		want   []string
+		want   map[string]string
+		gone   []string
 	}{
-		{"none", nil, []string{"rm -f '" + dir + "/backup-credentials'", "rm -f '" + dir + "'/backup-*-ca.pem"}},
-		{"a login", backupStores{{name: "a", login: login}}, []string{"rm -f '" + dir + "'/backup-*-ca.pem"}},
-		{"a CA", backupStores{{name: "a", ca: []byte("x")}}, []string{"rm -f '" + dir + "/backup-credentials'",
-			"for f in '" + dir + "'/backup-*-ca.pem; do [ -e \"$f\" ] || continue; case \"${f##*/}\" in 'backup-a-ca.pem') ;; *) rm -f \"$f\" ;; esac; done"}},
+		{name: "all of the deployer", files: map[string]string{"backup-credentials": file("a"), "backup-a-ca.pem": ca},
+			gone: []string{dir + "backup-a-ca.pem", dir + "backup-credentials"}},
+		{name: "files of others", files: map[string]string{"backup-credentials": "[default]\n", "backup-a-ca.pem": "a CA"},
+			want: map[string]string{"backup-credentials": "[default]\n", "backup-a-ca.pem": "a CA"}},
+		{name: "named by an extra", files: map[string]string{"backup-credentials": file("a"), "backup-a-ca.pem": ca, "backup-b-ca.pem": ca},
+			conf: "credentials_file = \"" + dir + "backup-credentials\"\nca_file = \"" + dir + "Backup-A-ca.pem\"",
+			want: map[string]string{"backup-credentials": file("a"), "backup-a-ca.pem": ca}, gone: []string{dir + "backup-b-ca.pem"}},
+		{name: "one of two logins", files: map[string]string{"backup-credentials": file("a", "b"), "backup-a-ca.pem": ca, "backup-b-ca.pem": ca},
+			stores: backupStores{{name: "a", login: login("a"), ca: []byte(ca)}},
+			want:   map[string]string{"backup-credentials": file("a"), "backup-a-ca.pem": ca},
+			gone:   []string{"the logins of former backup destinations in " + dir + "backup-credentials", dir + "backup-b-ca.pem"}},
+		{name: "nothing to do", files: map[string]string{"backup-credentials": file("a")}, stores: backupStores{{name: "a", login: login("a")}},
+			want: map[string]string{"backup-credentials": file("a")}},
 	} {
-		conn := connector.NewFakeConnector()
-		if err := removeBackupStores(conn, paths, tc.stores); err != nil {
+		t.Run(tc.name, func(t *testing.T) {
+			host := newPreviewHost(&config.DeploymentPlan{}, "amd64", "")
+			for name, text := range tc.files {
+				host.files[dir+name], host.modes[dir+name] = []byte(text), 0o600
+			}
+			gone, err := endBackupStores(host, &storage.ResolvedPaths{Platform: "linux", TLSDir: "/etc/norca.d/tls"}, tc.stores, tc.conf)
+			if err != nil || !slices.Equal(gone, tc.gone) {
+				t.Errorf("removed %q, %v, want %q", gone, err, tc.gone)
+			}
+			got := map[string]string{}
+			for path, text := range host.files {
+				got[strings.TrimPrefix(path, dir)] = string(text)
+			}
+			if !maps.Equal(got, tc.want) {
+				t.Errorf("the files %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The first line decides, and no name. The uninstall asks in the same way.
+func TestLinuxBackupFiles(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		dir := filepath.Join(t.TempDir(), "it's tls")
+		if err := os.MkdirAll(filepath.Join(dir, "backup-dir-ca.pem"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Equal(conn.Commands, tc.want) {
-			t.Errorf("%s: got %q, want %q", tc.name, conn.Commands, tc.want)
+		for name, text := range map[string]string{
+			"backup-credentials": string(backupstore.CredentialsFile(nil)), "backup-a-ca.pem": backupCAHead + "x",
+			"backup-user-ca.pem": "x\n" + backupCAHead, "backup-empty-ca.pem": "", "ca.pem": backupCAHead,
+		} {
+			writeTestFile(t, filepath.Join(dir, name), text)
 		}
-	}
-	for _, want := range []string{"'" + dir + "/backup-credentials'", "'" + dir + "'/backup-*-ca.pem"} {
-		if script := linuxUninstallScript(paths, false, ""); !strings.Contains(script, want) {
-			t.Errorf("the uninstall leaves %s: %s", want, script)
+		conn := connector.NewFakeConnector()
+		conn.Handler = func(cmd string) (string, error, bool) {
+			out, err := shelltest.Run(t, shell, "", cmd)
+			return out, err, true
+		}
+		paths := &storage.ResolvedPaths{Platform: "linux", TLSDir: shelltest.Path(dir)}
+		got, err := writtenBackupFiles(conn, paths)
+		if want := []string{"backup-credentials", "backup-a-ca.pem"}; err != nil || !slices.Equal(got, want) {
+			t.Errorf("got %q, %v, want %q", got, err, want)
+		}
+		if got, err := writtenBackupFiles(conn, &storage.ResolvedPaths{Platform: "linux", TLSDir: "/not-there"}); err != nil || len(got) != 0 {
+			t.Errorf("without the directory: %q, %v", got, err)
+		}
+	})
+}
+
+func TestUninstall_BackupFiles(t *testing.T) {
+	linux := &storage.ResolvedPaths{Platform: "linux", TLSDir: "/etc/norca.d/tls"}
+	for name, script := range map[string]string{"uninstall": linuxUninstallScript(linux, false, ""), "preview": linuxUninstallPreview(linux, false, false)} {
+		if strings.Contains(strings.ReplaceAll(script, linuxBackupFiles(linux), ""), "backup-credentials") || !strings.Contains(script, linuxBackupFiles(linux)) {
+			t.Errorf("%s of Linux: %s", name, script)
 		}
 	}
 	windows := &storage.ResolvedPaths{Platform: "windows", TLSDir: `C:\norca\tls`}
-	for _, script := range []string{windowsUninstallScript(windows, false), windowsUninstallPreview(windows, false)} {
-		for _, want := range []string{`'C:\norca\tls\backup-credentials'`, `'C:\norca\tls\admission-*.pem', 'C:\norca\tls\backup-*-ca.pem'`} {
-			if !strings.Contains(script, want) {
-				t.Errorf("the uninstall of Windows leaves %s: %s", want, script)
-			}
+	for name, script := range map[string]string{"uninstall": windowsUninstallScript(windows, false), "preview": windowsUninstallPreview(windows, false)} {
+		if strings.Contains(strings.ReplaceAll(script, windowsBackupFiles(windows), ""), "backup-credentials") || !strings.Contains(script, windowsBackupFiles(windows)) {
+			t.Errorf("%s of Windows: %s", name, script)
 		}
 	}
 }
@@ -420,5 +482,141 @@ func TestPreview_BackupLogin(t *testing.T) {
 				t.Errorf("%s: %s", n.Host, text)
 			}
 		}
+	}
+}
+
+// backupExtra names files of the user with the names that the deployer would give them.
+const backupExtra = `backup {
+  enabled = true
+  destination "minio" {
+    bucket           = "bkt"
+    ca_file          = "/etc/norca.d/tls/backup-minio-ca.pem"
+    credentials_file = "/etc/norca.d/tls/backup-credentials"
+  }
+  encryption { recipients = ["age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"] }
+}
+`
+
+// A plan without the section backup can have it in an extra. The files that it names stay.
+func TestApply_BackupFilesOfAnExtra(t *testing.T) {
+	c, f := newThreeServers(t, threeServersPlan)
+	f.applies = true
+	for i := range c.plan.Inventory.Masters {
+		c.plan.Inventory.Masters[i].ServerSettings = &config.ServerSettings{Extra: backupExtra}
+	}
+	c.apply(t)
+	c.noLongerNew()
+	user := map[string]string{ // the extra names the first two, which an earlier plan wrote
+		"/etc/norca.d/tls/backup-minio-ca.pem": backupCAHead + "a CA",
+		nodeLogins:                             string(backupstore.CredentialsFile([]backupstore.Profile{{Name: "minio", Login: loginOfFile}})),
+		"/etc/norca.d/tls/backup-old-ca.pem":   "a CA of the user",
+	}
+	for _, h := range c.hosts {
+		for path, text := range user {
+			h.files[path] = []byte(text)
+		}
+	}
+	for _, n := range c.preview(t) {
+		if text := fmt.Sprintf("%+v", n); strings.Contains(text, "tls/backup-") {
+			t.Errorf("plan: %s", text)
+		}
+	}
+	c.applyKeep(t)
+	for host, h := range c.hosts {
+		for path, text := range user {
+			if string(h.files[path]) != text {
+				t.Errorf("%s: %s is %q", host, path, h.files[path])
+			}
+		}
+	}
+}
+
+// The agents that still run ask for the login under its old name, so it stays until all servers are
+// restarted, also over an apply that stops. The next one ends that without another restart.
+func TestApply_RenamedDestination(t *testing.T) {
+	c, restarts := storeCluster(t)
+	c.apply(t)
+	c.noLongerNew()
+	restarts()
+	profiles := func(host string) []string { return backupstore.ProfileNames(c.hosts[host].files[nodeLogins]) }
+	servers := []string{"10.0.0.1", "10.0.0.2", "10.0.0.3"}
+	c.plan.Backup.Destination.Name = "store"
+	fails := true
+	answerFirst(c.hosts["10.0.0.2"], func(cmd string) (string, error, bool) {
+		if fails && strings.Contains(cmd, "systemctl restart norca") {
+			return "", errors.New("the restart fails"), true
+		}
+		return "", nil, false
+	})
+	var err error
+	captureStdout(t, func() { err = c.runner().Apply(t.Context()) })
+	if err == nil {
+		t.Fatal("the restart did not fail")
+	}
+	for _, host := range servers {
+		if got := profiles(host); !slices.Equal(got, []string{"store", "minio"}) {
+			t.Errorf("%s after the stop: the profiles %q", host, got)
+		}
+	}
+	fails = false
+	restarts()
+	out := c.applyKeep(t)
+	for _, host := range servers {
+		if got := profiles(host); !slices.Equal(got, []string{"store"}) {
+			t.Errorf("%s at the end: the profiles %q", host, got)
+		}
+		if want := "[" + host + "] removed: the logins of former backup destinations in " + nodeLogins; !strings.Contains(out, want) {
+			t.Errorf("the output lacks %q:\n%s", want, out)
+		}
+	}
+	restarts()
+	if out := c.applyKeep(t); strings.Contains(out, "removed: ") || len(restarts()) != 0 {
+		t.Errorf("one more apply changes something:\n%s", out)
+	}
+}
+
+// The logins of an apply that stopped before its last step go, and no agent restarts for that. The
+// plan says it before.
+func TestApply_FormerLogin(t *testing.T) {
+	c, restarts := storeCluster(t)
+	c.apply(t)
+	c.noLongerNew()
+	restarts()
+	h := c.hosts["10.0.0.1"]
+	good := string(h.files[nodeLogins])
+	h.files[nodeLogins] = append(h.files[nodeLogins], "\n"+(backupstore.Profile{Name: "old", Login: loginOfFile}).Section()...)
+	for _, n := range c.preview(t) {
+		text := fmt.Sprintf("%+v", n)
+		if strings.Contains(text, nodeLogins) != (n.Host == "10.0.0.1") || n.Restart || strings.Contains(text, loginMark) {
+			t.Errorf("%s: %s", n.Host, text)
+		}
+	}
+	c.applyKeep(t)
+	if string(h.files[nodeLogins]) != good {
+		t.Errorf("the file has the profiles %q", backupstore.ProfileNames(h.files[nodeLogins]))
+	}
+	if got := restarts(); len(got) != 0 {
+		t.Errorf("%q restart", got)
+	}
+}
+
+// A client that was a server before keeps no login. A file of somebody else stays.
+func TestApply_LoginOnClient(t *testing.T) {
+	c, _ := storeCluster(t)
+	c.apply(t)
+	c.noLongerNew()
+	const ca = "/etc/norca.d/tls/backup-minio-ca.pem"
+	client := c.hosts[c.plan.Inventory.Clients[0].Host]
+	client.files[nodeLogins], client.files[ca] = slices.Clone(c.hosts["10.0.0.1"].files[nodeLogins]), []byte("of the user")
+	planned := false
+	for _, n := range c.preview(t) {
+		planned = planned || strings.Contains(fmt.Sprintf("%+v", n), nodeLogins)
+	}
+	out := c.applyKeep(t)
+	if _, there := client.files[nodeLogins]; there || !planned || !strings.Contains(out, "removed: "+nodeLogins) {
+		t.Errorf("the login is there: %t, in the plan: %t\n%s", there, planned, out)
+	}
+	if string(client.files[ca]) != "of the user" {
+		t.Error("the file of the user is gone")
 	}
 }

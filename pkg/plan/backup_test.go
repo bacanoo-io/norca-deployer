@@ -6,7 +6,6 @@ package plan
 import (
 	"bytes"
 	"crypto/mlkem"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -397,12 +396,7 @@ func TestBackupValidate_Recipients(t *testing.T) {
 // Nobody has the private key of a recipient in an example, so validate refuses it, and only it.
 func TestExampleCluster(t *testing.T) {
 	for _, format := range []Format{FormatYAML, FormatHCL} {
-		dir := filepath.Join("..", "..", "examples", "nodes")
-		data, err := os.ReadFile(filepath.Join(dir, "cluster."+string(format)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		p, err := Parse(data, format, dir)
+		p, err := LoadFromFile(filepath.Join("..", "..", "examples", "nodes", "cluster."+string(format)))
 		if err != nil {
 			t.Fatal(err)
 		}

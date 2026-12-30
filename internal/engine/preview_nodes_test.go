@@ -631,6 +631,9 @@ func TestPreviewNodes_BadNodes(t *testing.T) {
 	broken := false
 	answerFirst(c.hosts["10.0.0.6"], func(cmd string) (string, error, bool) {
 		// The connection breaks where nobody asks for the error.
+		if strings.HasPrefix(cmd, "for f in '/etc/norca.d/tls'/backup-") {
+			return "", nil, true
+		}
 		broken = broken || strings.HasPrefix(cmd, "systemctl is-active --quiet norca")
 		return "", errors.New("the connection is closed"), broken
 	})

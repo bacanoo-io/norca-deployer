@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bacanoo-io/norca-deployer/internal/backupstore"
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
@@ -316,5 +317,35 @@ func TestLocalWindowsDirectoryQuestion(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 2 {
 		t.Errorf("the question changed the directory: %v, %v", entries, err)
+	}
+}
+
+// The files for the backup stores are found by their first line. The question of the configuration
+// gives the files that an agent reads.
+func TestLocalWindowsBackupFiles(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "it's tls")
+	if err := os.MkdirAll(filepath.Join(dir, "backup-dir-ca.pem"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{
+		"backup-credentials": string(backupstore.CredentialsFile(nil)), "backup-a-ca.pem": backupCAHead + "x",
+		"backup-user-ca.pem": "x\n" + backupCAHead, "backup-empty-ca.pem": "", "ca.pem": backupCAHead, "norca.hcl": "", "more.json": "",
+	} {
+		writeTestFile(t, filepath.Join(dir, name), text)
+	}
+	conn := localWindows{connector.NewLocalConnector(t.Context())}
+	paths := &storage.ResolvedPaths{Platform: "windows", TLSDir: dir, ConfigDir: dir}
+	got, err := writtenBackupFiles(conn, paths)
+	slices.Sort(got)
+	if want := []string{"backup-a-ca.pem", "backup-credentials"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("got %q, %v, want %q", got, err, want)
+	}
+	if got, err := writtenBackupFiles(conn, &storage.ResolvedPaths{Platform: "windows", TLSDir: dir + "x"}); err != nil || len(got) != 0 {
+		t.Errorf("without the directory: %q, %v", got, err)
+	}
+	files := configFiles(&target{node: &config.NodeConfig{Platform: "windows"}, conn: conn, paths: paths})
+	slices.Sort(files)
+	if want := []string{filepath.Join(dir, "more.json"), filepath.Join(dir, "norca.hcl")}; !slices.Equal(files, want) {
+		t.Errorf("the configuration %q, want %q", files, want)
 	}
 }

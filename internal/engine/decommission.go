@@ -872,6 +872,7 @@ func linuxUninstallScript(p *storage.ResolvedPaths, purge bool, libvirt string) 
 	// its tasks: they are killed, and the empty cgroups go.
 	sb.WriteString(taskCgroupsCleanup)
 	sb.WriteString("rm -f " + linuxAgentFiles(p) + "\n")
+	sb.WriteString(linuxBackupFiles(p) + `rm -f "$f"; done` + "\n")
 	sb.WriteString(libvirt)
 	sb.WriteString(deployerDirCleanup)
 	gone := linuxAgentFiles(p) + " /var/lib/norca-deployer/* /var/lib/norca-deployer/.[!.]*"
@@ -882,6 +883,7 @@ func linuxUninstallScript(p *storage.ResolvedPaths, purge bool, libvirt string) 
 		sb.WriteString("rm -rf " + q(p.DataDir) + " " + q(p.LogDir) + " " + q(p.AppsDir) + "\n")
 	}
 	sb.WriteString(failIfLeft(gone))
+	sb.WriteString(linuxBackupFiles(p) + `echo "still there: $f"; exit 1; done` + "\n")
 	last := q(p.TLSDir+"/"+caFileName) + " " + q(p.ConfigDir+"/norca.hcl")
 	sb.WriteString("rm -f " + last + "\n")
 	sb.WriteString(failIfLeft(last))
@@ -909,7 +911,7 @@ const agentContainers = `ids=$(docker ps -aq --filter label=com.hashicorp.nomad.
 // are the other files of the deployer there.
 const caFileName = "ca.pem"
 
-var tlsFiles = []string{"server.pem", "server-key.pem", "client.pem", "client-key.pem", distrustedCAFile, backupSigningKeyFile, backupCredentialsFile, dockerAuthFile}
+var tlsFiles = []string{"server.pem", "server-key.pem", "client.pem", "client-key.pem", distrustedCAFile, backupSigningKeyFile, dockerAuthFile}
 
 // linuxAgentFiles are the files of the agent that the uninstall removes, as
 // words of the shell, without its CA and its configuration.
@@ -919,7 +921,7 @@ func linuxAgentFiles(p *storage.ResolvedPaths) string {
 	for _, f := range tlsFiles {
 		words = append(words, q(p.TLSDir+"/"+f))
 	}
-	return strings.Join(append(words, q(p.TLSDir)+"/"+admissionFiles, q(p.TLSDir)+"/"+backupCAFiles), " ")
+	return strings.Join(append(words, q(p.TLSDir)+"/"+admissionFiles), " ")
 }
 
 // linuxUninstallPreview tells what linuxUninstallScript removes: the files and
@@ -937,6 +939,7 @@ func linuxUninstallPreview(p *storage.ResolvedPaths, purge, libvirt bool) string
 		// The directory stays with the record in it (deployerDirCleanup).
 		"own=/var/lib/norca-deployer\n" +
 		"if [ -e " + firewall.FirewalldRecord + " ]; then own='/var/lib/norca-deployer/* /var/lib/norca-deployer/.[!.]*'; fi\n" +
+		linuxBackupFiles(p) + "printf 'removed %s\\n' \"$f\"; done\n" +
 		"for f in " + paths + "; do\n" +
 		"  if [ \"$f\" = " + firewall.FirewalldRecord + " ]; then continue; fi\n" +
 		"  if [ -e \"$f\" ] || [ -L \"$f\" ]; then printf 'removed %s\\n' \"$f\"; fi\n" +
@@ -957,9 +960,9 @@ func windowsAgentFiles(p *storage.ResolvedPaths) []string {
 	return files
 }
 
-// windowsTLSPatterns are the files of the TLS directory that have names of the plan.
-func windowsTLSPatterns(p *storage.ResolvedPaths) string {
-	return connector.PSQuote(p.TLSDir+`\`+admissionFiles) + ", " + connector.PSQuote(p.TLSDir+`\`+backupCAFiles)
+// windowsNamedFiles gives the files of the TLS directory that have names of the plan, in PowerShell.
+func windowsNamedFiles(p *storage.ResolvedPaths) string {
+	return "@(Get-Item -Force -ErrorAction SilentlyContinue -Path " + connector.PSQuote(p.TLSDir+`\`+admissionFiles) + ") + @(" + windowsBackupFiles(p) + ")"
 }
 
 // windowsUninstallPreview tells what windowsUninstallScript removes.
@@ -974,7 +977,7 @@ func windowsUninstallPreview(p *storage.ResolvedPaths, purge bool) string {
 		quoted = append(quoted, connector.PSQuote(f))
 	}
 	return "foreach ($p in " + strings.Join(quoted, ", ") + ") { if (Test-Path -LiteralPath $p) { \"removed $p\" } }; " +
-		"if (Test-Path -LiteralPath " + connector.PSQuote(p.TLSDir) + ") { Get-Item -Force -Path " + windowsTLSPatterns(p) +
+		"if (Test-Path -LiteralPath " + connector.PSQuote(p.TLSDir) + ") { " + windowsNamedFiles(p) +
 		" | ForEach-Object { \"removed $($_.FullName)\" } }"
 }
 
@@ -1000,6 +1003,6 @@ func windowsUninstallScript(p *storage.ResolvedPaths, purge bool) string {
 		"$left = @($paths | Where-Object { [IO.File]::Exists($_) -or [IO.Directory]::Exists($_) }); if (-not $left) { return } }; " +
 		"'still there: ' + ($left -join ', '); exit 1 }; " +
 		"Remove-All (@(" + strings.Join(paths, ", ") + ") + " +
-		"@(Get-Item -Force -ErrorAction SilentlyContinue -Path " + windowsTLSPatterns(p) + " | ForEach-Object { $_.FullName })); " +
+		"@(" + windowsNamedFiles(p) + " | ForEach-Object { $_.FullName })); " +
 		"Remove-All @(" + q(p.TLSDir+`\`+caFileName) + ", " + q(p.ConfigDir+`\norca.hcl`) + "); exit 0"
 }

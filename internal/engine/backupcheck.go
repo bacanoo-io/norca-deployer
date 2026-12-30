@@ -14,8 +14,11 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/hashicorp/hcl"
+
 	"github.com/bacanoo-io/norca-deployer/internal/backupstore"
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -40,7 +43,9 @@ func (r *Runner) checkBackupStores(ctx context.Context, masters []*target) error
 	for i, t := range servers {
 		place[t] = i
 	}
-	r.eachNode(servers, func(t *target) { found[place[t]] = r.checkStoresFrom(ctx, t) })
+	r.eachNode(servers, func(t *target) {
+		found[place[t]] = append(r.lostLogins(t), r.checkStoresFrom(ctx, t)...)
+	})
 	if ctx.Err() != nil {
 		return interrupted(ctx, "the check of the backup stores (nothing was changed)")
 	}
@@ -75,6 +80,127 @@ func (r *Runner) checkBackupStores(ctx context.Context, masters []*target) error
 		fmt.Fprintf(&sb, "\n - node [%s]: backup destination %q: %s", strings.Join(hosts[f], "], ["), f.destination, f.text)
 	}
 	return fmt.Errorf("the check of the backup stores, which only reads them, failed (nothing was changed):%s", sb.String())
+}
+
+// lostLogins finds the destinations for which a server has a login now and gets none from the plan.
+// The check of the store cannot see that, and the next backup would. "auth: {type: node}" in the
+// plan says that the user knows it.
+func (r *Runner) lostLogins(t *target) []storeFinding {
+	var open []config.BackupDestinationConfig
+	inPlan := map[string]bool{}
+	for _, d := range r.plan.Backup.AllDestinations() {
+		inPlan[d.Name] = true
+		if d.IsS3() && d.Auth == nil {
+			open = append(open, d)
+		}
+	}
+	if len(open) == 0 {
+		return nil
+	}
+	var res []storeFinding
+	had := loginsOf(t)
+	inService := inServiceFile(t)
+	for _, d := range open {
+		from := ""
+		switch {
+		case slices.ContainsFunc(had, func(h storeWithLogin) bool {
+			return h.name == d.Name || !inPlan[h.name] && h.bucket == d.Bucket && h.endpoint == d.Endpoint
+		}):
+			from = "its configuration"
+		case inService:
+			from = "the file of its service"
+		default:
+			continue
+		}
+		res = append(res, storeFinding{destination: d.Name, text: "the server has a login for it in " + from + ", and an apply takes that away, because the plan has none. " +
+			"The backups can stop then. Give the destination a block auth, or write the type node into it if the server finds a login by itself"})
+	}
+	return res
+}
+
+// storeWithLogin is a destination of the configuration of a server that names a login.
+type storeWithLogin struct{ name, endpoint, bucket string }
+
+// loginsOf reads them out of the configuration that the agent of a server has now. One that the
+// deployer did not write can have more files.
+func loginsOf(t *target) []storeWithLogin {
+	conf, _ := t.conn.ReadFile(t.configFile()) // a new server has none
+	texts := [][]byte{conf}
+	if !bytes.Contains(conf, []byte(generatedHead)) {
+		for _, file := range configFiles(t) {
+			if text, err := t.conn.ReadFile(file); err == nil && file != t.configFile() {
+				texts = append(texts, text)
+			}
+		}
+	}
+	var res []storeWithLogin
+	for _, text := range texts {
+		res = append(res, storesWithLogin(text)...)
+	}
+	return res
+}
+
+// storesWithLogin reads the destinations out of a configuration. One that is no HCL has none.
+func storesWithLogin(conf []byte) []storeWithLogin {
+	var tree map[string]any
+	if hcl.Unmarshal(conf, &tree) != nil {
+		return nil
+	}
+	// blocks are those with a name in others. A label is a level of its own.
+	blocks := func(in []map[string]any, name string) []map[string]any {
+		var res []map[string]any
+		for _, b := range in {
+			if more, ok := b[name].([]map[string]any); ok {
+				res = append(res, more...)
+			}
+		}
+		return res
+	}
+	var res []storeWithLogin
+	for _, labels := range blocks(blocks(blocks([]map[string]any{tree}, "server"), "backup"), "destination") {
+		for name := range labels {
+			for _, d := range blocks([]map[string]any{labels}, name) {
+				text := func(key string) string { s, _ := d[key].(string); return s }
+				if text("access_key") != "" || text("credentials_file") != "" {
+					res = append(res, storeWithLogin{name, text("endpoint"), text("bucket")})
+				}
+			}
+		}
+	}
+	return res
+}
+
+// configFiles are the files of the configuration directory of a node that an agent reads.
+func configFiles(t *target) []string {
+	dir := connector.ShellQuote(t.paths.ConfigDir)
+	question := "for f in " + dir + "/*.hcl " + dir + `/*.json; do if [ -f "$f" ]; then printf '%s\n' "$f"; fi; done`
+	if t.isWindows() {
+		question = "Get-ChildItem -File -LiteralPath " + connector.PSQuote(t.paths.ConfigDir) + " -ErrorAction SilentlyContinue | " +
+			"Where-Object { '.hcl', '.json' -contains $_.Extension } | ForEach-Object { $_.FullName }; exit 0"
+	}
+	out, err := connector.Query(t.conn, question)
+	if err != nil {
+		return nil
+	}
+	return strings.FieldsFunc(out, func(c rune) bool { return c == '\r' || c == '\n' })
+}
+
+// loginVariables finds a variable from which the agent takes the login of a store.
+const loginVariables = `(^|[^A-Za-z0-9_])(AWS_(ACCESS_KEY|SECRET|SESSION|SHARED_CREDENTIALS|PROFILE|WEB_IDENTITY|ROLE|CONTAINER)|MINIO_(ROOT|ACCESS|SECRET))[A-Z_]*=`
+
+// serviceLoginQuestion prints "login" when the file of the service has such a variable, or names a
+// file with one. The deployer writes that file new. What is beside it stays: the drop-ins of
+// systemd, the file in /etc/conf.d of OpenRC and the variables of a Windows service.
+const serviceLoginQuestion = `f=$(systemctl show norca -p FragmentPath --value 2>/dev/null); [ -f "$f" ] || f=` + service.InitScriptPath + `
+{ cat "$f"; for e in $(sed -n 's/^[[:space:]]*EnvironmentFile[[:space:]]*=[[:space:]]*-\{0,1\}//p' "$f"); do cat "$e"; done; } 2>/dev/null | grep -qE '` +
+	loginVariables + `' && echo login; true`
+
+func inServiceFile(t *target) bool {
+	if t.isWindows() {
+		return false
+	}
+	out, err := connector.Query(t.conn, serviceLoginQuestion)
+	return err == nil && strings.TrimSpace(out) == "login"
 }
 
 // checkStoresFrom checks the destinations from one server.

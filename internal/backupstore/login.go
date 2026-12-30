@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -92,10 +93,14 @@ func (p Profile) Section() string {
 		"aws_session_token = " + value(p.SessionToken) + "\n"
 }
 
+// WrittenMark is in the first line of each file for a backup store that the deployer writes, so that
+// it can tell them from those of others.
+const WrittenMark = "written by norca-deployer"
+
 // CredentialsFile is an AWS credentials file with the profiles.
 func CredentialsFile(profiles []Profile) []byte {
 	var b strings.Builder
-	b.WriteString("# The logins of the backup stores, written by norca-deployer\n")
+	b.WriteString("# The logins of the backup stores, " + WrittenMark + "\n")
 	for _, p := range profiles {
 		b.WriteString("\n" + p.Section())
 	}
@@ -107,6 +112,30 @@ var ErrNoProfile = errors.New("it does not have the profile")
 
 // DefaultProfile is the profile of a credentials file that is meant without a name.
 const DefaultProfile = "default"
+
+// ProfileNames are the names of the profiles of a credentials file, each once.
+func ProfileNames(file []byte) []string {
+	var res []string
+	for line := range strings.Lines(string(file)) {
+		if name, ok := profileName(strings.TrimSpace(line)); ok && !slices.Contains(res, name) {
+			res = append(res, name)
+		}
+	}
+	return res
+}
+
+// profileName is the name in the first line of a profile.
+func profileName(line string) (name string, ok bool) {
+	if !strings.HasPrefix(line, "[") {
+		return "", false
+	}
+	name, _, ok = strings.Cut(line[1:], "]")
+	name = strings.TrimSpace(name)
+	if rest, isConfig := strings.CutPrefix(name, "profile "); isConfig { // as in the file config
+		name = strings.TrimSpace(rest)
+	}
+	return name, ok
+}
 
 // ReadProfile reads a profile of an AWS credentials file, DefaultProfile for "". A value that
 // programs read differently is refused, because the check and the agents could then have two
@@ -130,13 +159,9 @@ func ReadProfile(file []byte, profile string) (Login, error) {
 			continue
 		}
 		if line[0] == '[' {
-			name, _, ok := strings.Cut(line[1:], "]")
+			name, ok := profileName(line)
 			if !ok {
 				return Login{}, fmt.Errorf("line %d: the name of a profile has no end", nr)
-			}
-			name = strings.TrimSpace(name)
-			if rest, ok := strings.CutPrefix(name, "profile "); ok { // as in the file config
-				name = strings.TrimSpace(rest)
 			}
 			here = name == profile
 			found = found || here

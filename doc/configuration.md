@@ -484,8 +484,10 @@ With `node`, the servers find the login by themselves, for example in the role o
 ```
 
 - `apply` reads and decrypts the login on the machine of the operator before it changes a node. If the login is missing or cannot be read, nothing is changed.
-- The servers get one file for all destinations, `backup-credentials` in the TLS directory. Only root can read it, and on Windows only the Administrators and SYSTEM. `norca.hcl` names the file and never has a key. A client gets nothing.
-- The agent reads the file only when it starts. So a new login restarts the servers one by one. If the plan does not have a login anymore, `apply` deletes the file after the restart.
+- The servers get one file for all destinations, `backup-credentials` in the TLS directory. Only root can read it, and on Windows only the Administrators and SYSTEM. `norca.hcl` names the file and never has a key. A client gets nothing, and a server that becomes a client loses the file.
+- The agent reads the file when it first needs the login, and keeps what it read until it stops. So a new login restarts the servers one by one. If a destination gets another name or leaves the plan, its old login stays in the file until all servers are restarted. Then `apply` removes it. If an `apply` stops before that, the next one removes it.
+- `apply` deletes `backup-credentials` and the files `backup-<name>-ca.pem` only if their first line says that the deployer wrote them, and only if `norca.hcl` does not name them, also in an [`extra`](#server_settings). Each file that it deletes is a line in its output and in that of `plan`.
+- If a server has a login for a destination now and the plan has no `auth` for it, `apply` and `plan` warn: an `apply` takes that login away, and the backups can stop. That happens when you remove `auth`, and at the first `apply` after an [import](import.md#the-login-of-the-backups) that found no login. If the servers find a login by themselves, write `auth: {type: node}` to end the warning.
 - Of a profile, only `aws_access_key_id`, `aws_secret_access_key` and `aws_session_token` go to the servers. The deployer refuses a profile that gets its login in another way, such as `credential_process` or `role_arn`.
 - A `session_token` expires, and the backups stop then. `validate` warns about it, and about a `secret_key` that is not encrypted.
 

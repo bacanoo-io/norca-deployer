@@ -62,6 +62,8 @@ GitHub release.
   key. The servers get the login in a file that only root can read, and `norca.hcl` never has it. A new login restarts
   the servers one by one. `apply` and `plan` ask each store from each server, with a request that only reads: a wrong
   login, a bucket that does not exist or a certificate that is not trusted stops an `apply` before its first change.
+  An old login stays on the servers until all of them are restarted. The deployer deletes only files that it wrote and
+  that `norca.hcl` does not name. If a server has a login and the plan has none, `apply` and `plan` warn.
   `import` takes the login and the CA of a store into the new plan. See
   [The login of a destination](doc/configuration.md#the-login-of-a-destination).
 - The `backup` block has the other settings of Norca: several destinations (`destinations`, in HCL a repeated

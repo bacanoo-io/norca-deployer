@@ -262,6 +262,8 @@ type target struct {
 	facts   *host.Facts
 	drivers *platform.Drivers
 
+	// conf is the norca.hcl that this run writes.
+	conf    string
 	changed bool // binary, certificates, configuration or service changed
 	// reasons are what changed, in words, for a plan.
 	reasons []string
@@ -451,6 +453,7 @@ func (r *Runner) applyOnce(ctx context.Context) error {
 		if restartErr != nil {
 			return restartErr
 		}
+		r.endServerLogins(servers)
 	} else {
 		r.printf("==> [2/5] No server is selected (skipped).\n==> [3/5] No server is selected (skipped).\n")
 	}
@@ -994,6 +997,7 @@ func (r *Runner) prepareNode(t *target) error {
 		GossipKey: r.gossipKey, ConsulToken: r.consulToken, BackupTrustedKeys: r.backupSigning.trustedKeys,
 	})
 	configPath := t.configFile()
+	t.conf = hclContent
 	changed, err := connector.SyncFile(conn, configPath, []byte(hclContent), 0640)
 	if err != nil {
 		return err
@@ -1147,13 +1151,39 @@ func (r *Runner) restartDone(t *target) {
 	}
 }
 
-// removeOldLogins removes the files with a login that the plan no longer has. It runs once the agent
-// with the new configuration runs: until then the old one can read them.
+// removeOldLogins removes the files with a login that the plan no longer has for a node. It runs
+// once the agent with the new configuration runs: until then the old one can read them. Those of the
+// backup stores stay on a server until all servers are done (endServerLogins). A plan has no such
+// step, so they are gone here. A client has them from the time when it was a server.
 func (r *Runner) removeOldLogins(t *target) error {
-	if err := removeDockerAuth(t.conn, t.paths, t.node); err != nil || !t.isMaster {
+	if err := removeDockerAuth(t.conn, t.paths, t.node); err != nil || t.isMaster && t.preview() == nil {
 		return err
 	}
-	return removeBackupStores(t.conn, t.paths, r.backupStores)
+	return r.endBackupLogins(t)
+}
+
+func (r *Runner) endBackupLogins(t *target) error {
+	stores := r.backupStores
+	if !t.isMaster {
+		stores = nil
+	}
+	gone, err := endBackupStores(t.conn, t.paths, stores, t.conf)
+	if t.preview() == nil {
+		for _, what := range gone {
+			r.printf("    -> [%s] removed: %s\n", t.node.Host, what)
+		}
+	}
+	return err
+}
+
+// endServerLogins is the last step of the servers: the agents of all of them run with the new logins
+// of the backup stores. An apply that stops before it leaves the former ones to the next apply.
+func (r *Runner) endServerLogins(servers []*target) {
+	r.eachNode(servers, func(t *target) {
+		if err := r.endBackupLogins(t); err != nil {
+			r.printf("    [WARN] [%s] %v: the next apply removes it\n", t.node.Host, err)
+		}
+	})
 }
 
 // needsRestart reports whether the agent has to be (re)started.

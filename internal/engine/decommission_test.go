@@ -1217,7 +1217,7 @@ func TestDecommissionNeedsTokenWithACLs(t *testing.T) {
 func TestWindowsUninstallRemovesTheScripts(t *testing.T) {
 	paths := storage.ResolveNodePaths(&config.NodeConfig{Platform: "windows"}, loadPlan(t, "metadata: {name: prod, region: eu}\ninventory: {masters: [{host: 10.0.0.1}]}\n"))
 	for purge, more := range map[bool]string{false: "", true: ", " + connector.PSQuote(paths.DataDir) + ", " + connector.PSQuote(paths.LogDir) + ", " + connector.PSQuote(paths.AppsDir)} {
-		if got := windowsUninstallScript(paths, purge); !strings.Contains(got, `, 'C:\ProgramData\norca-deployer'`+more+`) + @(Get-Item `) {
+		if got := windowsUninstallScript(paths, purge); !strings.Contains(got, `, 'C:\ProgramData\norca-deployer'`+more+`) + @(@(Get-Item `) {
 			t.Errorf("purge %t: %s", purge, got)
 		}
 	}

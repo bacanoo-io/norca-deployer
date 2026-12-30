@@ -4,7 +4,13 @@
 package engine
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
+	"path"
+	"slices"
+	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/backupstore"
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
@@ -21,6 +27,10 @@ const (
 	// backupCAFiles are the names of backupCAFileName.
 	backupCAFiles = "backup-*-ca.pem"
 )
+
+// backupCAHead is the first line of a CA of a store on the servers. A PEM file can have text before
+// its blocks.
+const backupCAHead = "# The CA of a backup store, " + backupstore.WrittenMark + "\n"
 
 func backupCAFileName(destination string) string { return "backup-" + destination + "-ca.pem" }
 
@@ -51,6 +61,9 @@ func resolveBackupStores(plan *config.DeploymentPlan, store *state.Store, vault 
 		if d.CAFile != "" {
 			if s.ca, err = readCertificates(store, plan.ResolveLocalPath(d.CAFile)); err != nil {
 				return nil, fmt.Errorf("%s.ca_file: %w", at, err)
+			}
+			if !bytes.HasPrefix(s.ca, []byte(backupCAHead)) { // an import can have read such a file
+				s.ca = append([]byte(backupCAHead), s.ca...)
 			}
 		}
 		res = append(res, s)
@@ -104,18 +117,15 @@ func profileName(a *config.BackupAuthConfig) string {
 	return a.Profile
 }
 
-// credentials is the content of backupCredentialsFile, nil without a login.
-func (s backupStores) credentials() []byte {
-	var profiles []backupstore.Profile
+// profiles are those of backupCredentialsFile.
+func (s backupStores) profiles() []backupstore.Profile {
+	var res []backupstore.Profile
 	for _, one := range s {
 		if one.login != nil {
-			profiles = append(profiles, backupstore.Profile{Name: one.name, Login: *one.login})
+			res = append(res, backupstore.Profile{Name: one.name, Login: *one.login})
 		}
 	}
-	if profiles == nil {
-		return nil
-	}
-	return backupstore.CredentialsFile(profiles)
+	return res
 }
 
 // values are the secrets of the logins.
@@ -130,15 +140,21 @@ func (s backupStores) values() []string {
 }
 
 // syncBackupStores writes the logins and the CAs into the TLS directory of a server. It reports
-// whether it wrote one: the agent reads them when it starts.
+// whether the agent needs a restart for them. The agent reads its login when it first needs it,
+// which can be long after its start. So the logins that the plan no longer has stay beside the new
+// ones until endBackupStores.
 func syncBackupStores(conn connector.Connector, paths *storage.ResolvedPaths, stores backupStores) (bool, error) {
 	changed := false
-	if file := stores.credentials(); file != nil {
-		c, err := connector.SyncFile(conn, joinPath(paths, paths.TLSDir, backupCredentialsFile), file, 0o600)
-		if err != nil {
+	if profiles := stores.profiles(); len(profiles) > 0 {
+		path := joinPath(paths, paths.TLSDir, backupCredentialsFile)
+		before, err := conn.ReadFile(path)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return false, fmt.Errorf("reading %s: %w", path, err)
+		}
+		if _, err := connector.SyncFile(conn, path, backupstore.CredentialsFile(slices.Concat(profiles, formerProfiles(before, profiles))), 0o600); err != nil {
 			return false, err
 		}
-		changed = c
+		changed = !hasProfiles(before, profiles)
 	}
 	for _, s := range stores {
 		if s.ca == nil {
@@ -153,18 +169,107 @@ func syncBackupStores(conn connector.Connector, paths *storage.ResolvedPaths, st
 	return changed, nil
 }
 
-// removeBackupStores removes the files that the plan no longer has from a server.
-func removeBackupStores(conn connector.Connector, paths *storage.ResolvedPaths, stores backupStores) error {
-	if stores.credentials() == nil {
-		if err := removeTLSFile(conn, paths, backupCredentialsFile); err != nil {
-			return err
+// hasProfiles says whether a credentials file has the logins of all profiles.
+func hasProfiles(file []byte, profiles []backupstore.Profile) bool {
+	return !slices.ContainsFunc(profiles, func(p backupstore.Profile) bool {
+		login, err := backupstore.ReadProfile(file, p.Name)
+		return err != nil || login != p.Login
+	})
+}
+
+// formerProfiles are the profiles of a credentials file under other names than those of the plan.
+// One without a login that can be read is of no use to the agent either.
+func formerProfiles(file []byte, profiles []backupstore.Profile) []backupstore.Profile {
+	var res []backupstore.Profile
+	for _, name := range backupstore.ProfileNames(file) {
+		if slices.ContainsFunc(profiles, func(p backupstore.Profile) bool { return p.Name == name }) {
+			continue
+		}
+		if login, err := backupstore.ReadProfile(file, name); err == nil {
+			res = append(res, backupstore.Profile{Name: name, Login: login})
 		}
 	}
-	var keep []string
+	return res
+}
+
+// endBackupStores takes the logins and the CAs from a node that the plan no longer has for it. It
+// runs once no agent uses them. A file goes only when the deployer wrote it, which its first line
+// says, and when conf, the norca.hcl of the node, does not name it: an extra can name any file. gone
+// says what was removed. Nothing of this needs a restart.
+func endBackupStores(conn connector.Connector, paths *storage.ResolvedPaths, stores backupStores, conf string) (gone []string, err error) {
+	keep := map[string]bool{}
+	if profiles := stores.profiles(); len(profiles) > 0 {
+		path := joinPath(paths, paths.TLSDir, backupCredentialsFile)
+		keep[backupCredentialsFile] = true
+		changed, err := connector.SyncFile(conn, path, backupstore.CredentialsFile(profiles), 0o600)
+		if err != nil {
+			return nil, err
+		}
+		if changed {
+			gone = append(gone, "the logins of former backup destinations in "+path)
+		}
+	}
 	for _, s := range stores {
 		if s.ca != nil {
-			keep = append(keep, backupCAFileName(s.name))
+			keep[backupCAFileName(s.name)] = true
 		}
 	}
-	return removeOtherTLSFiles(conn, paths, backupCAFiles, "the CAs of former backup stores", keep)
+	names, err := writtenBackupFiles(conn, paths)
+	if err != nil {
+		return gone, err
+	}
+	for _, name := range names {
+		if keep[name] || namesFile(conf, name) {
+			continue
+		}
+		if err := removeTLSFile(conn, paths, name); err != nil {
+			return gone, err
+		}
+		gone = append(gone, joinPath(paths, paths.TLSDir, name))
+	}
+	return gone, nil
+}
+
+// namesFile says whether a configuration has a path to a file with a name. Windows does not tell
+// large from small letters.
+func namesFile(conf, name string) bool {
+	conf, name = strings.ToLower(conf), strings.ToLower(name)
+	return strings.Contains(conf, "/"+name) || strings.Contains(conf, `\`+name)
+}
+
+// writtenBackupFiles are the names of the files for the backup stores on a node that the deployer
+// wrote.
+func writtenBackupFiles(conn connector.Connector, paths *storage.ResolvedPaths) ([]string, error) {
+	question, separator := linuxBackupFiles(paths)+`printf '%s\n' "$f"; done; true`, "/"
+	if strings.EqualFold(paths.Platform, "windows") {
+		question, separator = windowsBackupFiles(paths)+" | ForEach-Object { $_.FullName }; exit 0", `\`
+	}
+	out, err := connector.Query(conn, question)
+	if err != nil {
+		return nil, fmt.Errorf("looking for the files of former backup stores: %w", connector.WithoutOutput(err))
+	}
+	var res []string
+	for line := range strings.Lines(out) {
+		file := strings.TrimSpace(line)
+		name := file[strings.LastIndex(file, separator)+1:]
+		if ok, _ := path.Match(backupCAFiles, name); ok || name == backupCredentialsFile {
+			res = append(res, name)
+		}
+	}
+	return res, nil
+}
+
+// linuxBackupFiles begins a loop of the shell over the files for the backup stores that the deployer
+// wrote. The caller ends it.
+func linuxBackupFiles(paths *storage.ResolvedPaths) string {
+	dir := connector.ShellQuote(paths.TLSDir)
+	return "for f in " + dir + "/" + backupCredentialsFile + " " + dir + "/" + backupCAFiles + "; do " +
+		`{ [ -f "$f" ] && [ ! -L "$f" ] && head -n 1 "$f" | grep -qF '` + backupstore.WrittenMark + `'; } || continue; `
+}
+
+// windowsBackupFiles gives these files in PowerShell.
+func windowsBackupFiles(paths *storage.ResolvedPaths) string {
+	return "Get-ChildItem -File -LiteralPath " + connector.PSQuote(paths.TLSDir) + " -Filter 'backup-*' -ErrorAction SilentlyContinue | " +
+		"Where-Object { ($_.Name -eq '" + backupCredentialsFile + "' -or $_.Name -like '" + backupCAFiles + "') -and " +
+		"\"$(Get-Content -LiteralPath $_.FullName -TotalCount 1)\".Contains('" + backupstore.WrittenMark + "') }"
 }

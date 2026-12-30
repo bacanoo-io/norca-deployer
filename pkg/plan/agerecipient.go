@@ -83,7 +83,7 @@ func bech32Decode(s string) (prefix string, data []byte, ok bool) {
 		if v < 0 {
 			return "", nil, false
 		}
-		values = append(values, byte(v))
+		values = append(values, byte(v)) //nolint:gosec // one of 32
 	}
 	if bech32Sum(prefix, values) != 1 {
 		return "", nil, false
@@ -93,7 +93,7 @@ func bech32Decode(s string) (prefix string, data []byte, ok bool) {
 		acc, bits = acc<<5|int(v), bits+5
 		if bits >= 8 {
 			bits -= 8
-			data = append(data, byte(acc>>bits))
+			data = append(data, byte(acc>>bits)) //nolint:gosec // acc has 8 bits more than bits
 			acc &= 1<<bits - 1
 		}
 	}
