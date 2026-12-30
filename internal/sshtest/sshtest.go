@@ -77,6 +77,7 @@ type Server struct {
 
 	mu       sync.Mutex
 	password string
+	keys     []ssh.PublicKey
 	tried    []string
 	conns    map[*gate]struct{}
 	frozen   chan struct{} // closed when the server goes on; nil: it runs
@@ -157,6 +158,14 @@ func (s *Server) SetPassword(password string) {
 	defer s.mu.Unlock()
 
 	s.password = password
+}
+
+// AddKey lets one more key in, beside what the options say, for the logins that follow.
+func (s *Server) AddKey(key ssh.PublicKey) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.keys = append(s.keys, key)
 }
 
 // Tried are the logins that were tried, in their order: "password", or the fingerprint of
@@ -310,6 +319,10 @@ func (s *Server) config() *ssh.ServerConfig {
 			return &ssh.Permissions{}, nil
 		}
 	}
+
+	s.mu.Lock()
+	keys = slices.Concat(keys, s.keys)
+	s.mu.Unlock()
 
 	if len(keys) > 0 || s.opts.UserCA != nil {
 		certificates := ssh.CertChecker{

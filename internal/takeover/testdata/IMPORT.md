@@ -5,7 +5,7 @@
 ## What to do now
 
 1. Read this file. Put what you want to keep into the plan.
-2. Run `norca-deployer plan -c cluster.hcl` until it shows only what you expect. It changes nothing.
+2. In this directory and with the same master key, run `norca-deployer plan -c cluster.hcl` until it shows only what you expect. It changes nothing.
 3. Take over one node first: `norca-deployer apply -c cluster.hcl --limit c1`.
 4. When this node is healthy, run `norca-deployer apply -c cluster.hcl`.
 

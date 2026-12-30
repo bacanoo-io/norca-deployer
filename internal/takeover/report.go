@@ -147,7 +147,7 @@ func (w *writer) report() string {
 
 	r.part("What to do now")
 	r.text("1. Read this file. Put what you want to keep into the plan.")
-	r.text("2. Run `norca-deployer plan -c " + PlanFile + "` until it shows only what you expect. It changes nothing.")
+	r.text("2. In this directory and with the same master key, run `norca-deployer plan -c " + PlanFile + "` until it shows only what you expect. It changes nothing.")
 	limit := ""
 	if clients := w.plan.Inventory.Clients; len(clients) > 0 {
 		limit = " --limit " + inShell(clients[0].Hostname)
