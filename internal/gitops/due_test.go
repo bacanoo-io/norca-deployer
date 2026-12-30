@@ -452,3 +452,111 @@ func TestDue_ChangedBindingIsNotRecorded(t *testing.T) {
 	f.settle(t)
 	f.wantApplied(t, "without a record", "v1")
 }
+
+// A push whose binding changed before its turn runs nothing when the plan of now would
+// not take it, and the status says why.
+func TestDue_PushThatNoLongerFits(t *testing.T) {
+	const head = "the head of the branch"
+	branch := func(f *follower) *WebhookEvent {
+		return &WebhookEvent{Event: "push", Ref: "refs/heads/" + f.repo.branch, Branch: f.repo.branch}
+	}
+	tag := func(*follower) *WebhookEvent { return &WebhookEvent{Event: "push", Ref: "refs/tags/v2", Tag: "v2"} }
+	other := func(t *testing.T, f *follower) {
+		t.Helper()
+		repo := *f.b.Forgejo
+		repo.URL = f.repo.copy(t)
+		f.b.Forgejo = &repo
+	}
+	for _, tc := range []struct {
+		name   string
+		before func(b *config.GitOpsBinding)
+		push   func(f *follower) *WebhookEvent
+		change func(t *testing.T, f *follower)
+		says   string
+		polled []string // what a poll runs after it
+	}{
+		{"a tag, another repository", nil, tag, other, "of another repository", nil},
+		{"a branch, another repository", func(b *config.GitOpsBinding) { b.Webhook.FilterTags = nil }, branch, other, "names another repository now", []string{head}},
+		{"a tag, other filters", nil, tag, func(_ *testing.T, f *follower) { f.b.Webhook.FilterTags = []string{"r*"} }, "no longer let in", nil},
+		{"the branch of the plan, other filters", func(b *config.GitOpsBinding) { b.Webhook.FilterTags = nil }, branch,
+			func(_ *testing.T, f *follower) { f.b.Webhook.FilterBranches = []string{"release-*"} }, "no longer lets in its tag or branch", []string{head}},
+		{"another kind of event", nil, tag, func(_ *testing.T, f *follower) { f.b.Webhook.Events = []string{"release"} }, "no longer lets in its tag or branch", []string{"v2"}},
+		{"no webhook", func(b *config.GitOpsBinding) { b.Webhook.FilterTags = nil }, branch, func(_ *testing.T, f *follower) { f.b.Webhook = nil }, "no longer lets in its tag or branch", []string{head}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFollower(t)
+			if tc.before != nil {
+				tc.before(&f.b)
+				f.RegisterBinding(f.b)
+			}
+			f.debounce = 50 * time.Millisecond
+			f.Schedule("b", tc.push(f))
+			hook := *f.b.Webhook
+			f.b.Webhook = &hook
+			tc.change(t, f)
+			f.RegisterBinding(f.b)
+			f.settle(t)
+			f.wantApplied(t, "the push")
+			if st := f.status(t); !strings.Contains(st.LastPollError, tc.says) {
+				t.Fatalf("the status says %q, want %q", st.LastPollError, tc.says)
+			}
+
+			f.debounce = time.Millisecond
+			f.poll(t)
+			f.wantApplied(t, "the poll", tc.polled...)
+			if st := f.status(t); (st.LastPollError == "") != (tc.polled != nil) {
+				t.Fatalf("the status says %q", st.LastPollError)
+			}
+		})
+	}
+}
+
+// One push runs several bindings, and each of them has its own repository.
+func TestDue_OnePushOfTwoBindings(t *testing.T) {
+	f := newFollower(t)
+	b := f.b
+	repo := *b.Forgejo
+	repo.URL = f.repo.copy(t)
+	b.Name, b.Forgejo = "c", &repo
+	f.RegisterBinding(b)
+	f.debounce = 50 * time.Millisecond
+	event := &WebhookEvent{Event: "push", Ref: "refs/tags/v2", Tag: "v2"}
+	f.Schedule("b", event)
+	f.Schedule("c", event)
+	eventually(t, "the runs", func() bool { return !f.active("b") && !f.active("c") })
+	f.wantApplied(t, "the push", "v2", "v2")
+}
+
+// A run that ends well takes the error of the poll away: a binding may have no polls.
+func TestDue_ARunEndsThePollError(t *testing.T) {
+	f := newFollower(t)
+	if _, err := f.store.Change(t.Context(), &f.b, func(st *BindingStatus) { st.LastPollError = "a push was left out: why" }); err != nil {
+		t.Fatal(err)
+	}
+	f.push(t, "v1")
+	if st := f.status(t); st.LastPollError != "" {
+		t.Fatalf("status %+v", st)
+	}
+}
+
+// The repository changes between the look at the push and its run.
+func TestDue_PushThatNoLongerFitsAtItsRun(t *testing.T) {
+	f := newFollower(t)
+	b := f.b
+	repo := *b.Forgejo
+	repo.URL = f.repo.copy(t)
+	b.Forgejo = &repo
+	f.store.loaded = func() {
+		f.Reconciler.mu.Lock()
+		running := f.debouncers["b"].running
+		f.Reconciler.mu.Unlock()
+		if running {
+			f.RegisterBinding(b)
+		}
+	}
+	f.push(t, "v2")
+	f.wantApplied(t, "the push")
+	if st := f.status(t); !strings.Contains(st.LastPollError, "of another repository") {
+		t.Fatalf("status %+v", st)
+	}
+}

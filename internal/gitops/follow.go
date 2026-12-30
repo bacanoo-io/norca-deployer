@@ -401,36 +401,61 @@ func (r *Reconciler) AwaitRecords(ctx context.Context, tried ...<-chan struct{})
 	}
 }
 
+// unfitPush says why the plan would not take a push that the webhook accepted
+// before (WebhookEvent.repo), "" when it would.
+func unfitPush(b *config.GitOpsBinding, event *WebhookEvent) string {
+	switch {
+	case event == nil || event.repo == "" || (event.Tag == "" && event.Branch == ""):
+		return ""
+	case !sameRepo(event.repo, b.EffectiveRepo().URL):
+		return "the plan names another repository now"
+	case b.Webhook == nil || !bindingMatches(event, b):
+		return "the plan no longer lets in its tag or branch"
+	}
+	return ""
+}
+
+// sayLeftOut writes into the status why a push was left out: nobody asked for that.
+func (r *Reconciler) sayLeftOut(ctx context.Context, b *config.GitOpsBinding, why string, log func(phase, details string, err error)) {
+	r.saveStatus(ctx, b, log, func(st *BindingStatus) {
+		st.LastPollError = "a push was left out: " + why
+		if waits := followsOf(b, st).waits; waits != "" {
+			st.LastPollError = errWaits(waits).Error()
+		}
+	})
+}
+
 // stillPushed tells whether the event of a push still runs its binding when its
 // turn comes: the plan and its filters may have changed since, and another process
 // may have recorded a newer choice. chose says that the push chose what the
 // binding follows when it was accepted.
 func (r *Reconciler) stillPushed(ctx context.Context, name string, event *WebhookEvent, chose bool) bool {
 	b, ok := r.binding(name)
-	if !ok || b.IsSource() || (event.Tag == "" && event.Branch == "") {
+	if !ok || (event.Tag == "" && event.Branch == "") {
 		return true
 	}
+	log := func(phase, details string, err error) {
+		e := LogEntry{BindingName: name, Provider: b.EffectiveProvider(), Trigger: triggerWebhook, Phase: phase, Details: details, CommitSHA: event.CommitSHA}
+		if err != nil {
+			e.Error = err.Error()
+		}
+		r.logger.Log(e)
+	}
 	skip := func(why string) bool {
-		r.logger.Log(LogEntry{BindingName: name, Provider: b.EffectiveProvider(), Trigger: triggerWebhook, Phase: "SKIPPED", Details: why, CommitSHA: event.CommitSHA})
+		log("SKIPPED", why, nil)
 		metrics, _ := r.observers()
 		metrics.ran(name, "skipped", 0)
 		return false
 	}
-
+	if why := unfitPush(&b, event); why != "" {
+		r.sayLeftOut(ctx, &b, why, log)
+		return skip("The push is left out: " + why)
+	}
 	ref, chooses := chosenRef(&b, event)
-	switch {
-	case !chooses:
-		pinned := b.EffectiveRepo().Ref
-		if event.Tag != "" && event.Tag != strings.TrimPrefix(pinned, "refs/tags/") {
-			return skip("The plan no longer lets in the tag of the push")
-		}
-		if want := cmp.Or(strings.TrimPrefix(pinned, "refs/heads/"), b.EffectiveRepo().Branch, defaultBranch); event.Tag == "" && event.Branch != want {
-			return skip("The plan no longer lets in the branch of the push")
-		}
+	if !chooses {
 		return true
-	case !letsIn(&b, ref):
-		return skip("The webhook filters no longer let in the tag or branch of the push")
-	case !chose:
+	}
+	if !chose {
 		r.chooseForRun(&b, ref)
 		return true
 	}

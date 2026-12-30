@@ -485,6 +485,9 @@ GitHub release.
 
 ### Fixed
 
+- A push to a GitOps binding runs nothing when the plan changed before its turn and no longer takes it: another
+  repository, other filters or events, or no webhook. The status says why. The push ran its tag or branch in the new
+  repository, where nobody had pushed it.
 - A changed `Binding` object runs also when a push or another run comes first, and when its version failed before. The
   push took the place of the run and was then left out, so a repaired `Binding` stayed `Failed`.
 - When the change window of a GitOps binding opens and the Git host or the status cannot be read, the run waits for the

@@ -98,6 +98,7 @@ type faultyStore struct {
 	MemoryStore
 	failLoad, failSave atomic.Bool
 	followed           func(ref string) // called with what each write follows
+	loaded             func()           // called after each read
 	tries              atomic.Int64     // of Change
 }
 
@@ -107,7 +108,11 @@ func (s *faultyStore) Load(ctx context.Context, b *config.GitOpsBinding) (*Bindi
 	if s.failLoad.Load() {
 		return nil, errNoStore
 	}
-	return s.MemoryStore.Load(ctx, b)
+	st, err := s.MemoryStore.Load(ctx, b)
+	if s.loaded != nil {
+		s.loaded()
+	}
+	return st, err
 }
 
 func (s *faultyStore) Change(ctx context.Context, b *config.GitOpsBinding, change func(*BindingStatus)) (*BindingStatus, error) {

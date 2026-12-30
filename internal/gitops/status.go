@@ -475,6 +475,7 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 	st.endPause(res.Commit)
 	st.ConsecutiveFailures, st.LastError, st.LastFailedCommit, st.Retryable, st.NextRetry, st.FailedEarly = 0, "", "", false, time.Time{}, false
 	st.RejectedCommit, st.RejectedReason, st.FailedApprovalCommit = "", "", ""
+	st.LastPollError = "" // without polls nothing else takes it away
 
 	waits := len(res.Gated) > 0 && (res.Outcome == OutcomeApplied || res.Outcome == OutcomeInSync)
 	if res.Commit != "" {

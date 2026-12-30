@@ -623,6 +623,12 @@ func (r *Reconciler) schedule(name, trigger string, event *WebhookEvent) <-chan 
 		event = &WebhookEvent{}
 	}
 	b := r.bindings[name]
+	if trigger == triggerWebhook {
+		// The event may be of other bindings too.
+		mine := *event
+		mine.repo = SanitizeURL(b.EffectiveRepo().URL)
+		event = &mine
+	}
 	if ref, ok := chosenRef(&b, event); ok && trigger == triggerWebhook {
 		r.choose(name, chosenAt(&b, ref))
 		d.pushed = true
@@ -762,6 +768,15 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 	registered := binding
 	env := r.prepare(ctx, binding)
 	binding = env.binding
+
+	// The binding may have changed after stillPushed looked.
+	if why := unfitPush(&binding, event); why != "" {
+		log("SKIPPED", "The push is left out: "+why, nil)
+		r.sayLeftOut(ctx, &binding, why, log)
+		metrics, _ := r.observers()
+		metrics.ran(binding.Name, "skipped", 0)
+		return nil
+	}
 
 	// A webhook is a trigger only: the run takes the head of the branch or
 	// the tag as the Git host has it now, never the commit of the payload,

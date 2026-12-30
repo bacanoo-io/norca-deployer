@@ -119,6 +119,10 @@ type WebhookEvent struct {
 	RepoURL     string
 	RawPayload  []byte
 	DeliveredAt time.Time
+
+	// repo is the repository that the binding named when the push was accepted for
+	// it (Schedule).
+	repo string
 }
 
 // LogEntry represents an in-memory execution or audit event.
