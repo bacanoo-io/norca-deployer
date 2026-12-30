@@ -1561,8 +1561,10 @@ func TestStatus_PlanAndInstalled(t *testing.T) {
 	c.hosts["10.0.0.9"] = fresh
 	c.plan.Inventory.Clients = []config.NodeConfig{clients[0], {Host: "10.0.0.9", Hostname: "c9", Connection: clients[0].Connection}}
 	c.plan.Inventory.Decommission = []config.DecommissionNode{{Hostname: "c3"}}
+	c.leaveByName(t)
 	res := c.status(t, c.runner())
-	sameLines(t, linesOf(res.Nodes)[1:], []string{"ok c1: running, v0.2.0", "warn c9: no apply has installed Norca here", "warn c2: an apply installed it, and it is not in the plan", "unknown c3: not read: the next apply decommissions it"})
+	sameLines(t, linesOf(res.Nodes)[1:], []string{"ok c1: running, v0.2.0", "warn c9: no apply has installed Norca here", "warn c2: an apply installed it, and it is not in the plan", "unknown c3: not read: the next apply decommissions it",
+		"unknown lost: not read: the next apply decommissions it, if the cluster still has it"})
 	sameLines(t, linesOf(res.Clients), []string{"ok c1: ready, eligible", "unknown c9: no apply has installed Norca here"})
 	sameLines(t, linesOf(res.OtherNodes), []string{"ok c2: installed by an apply, ready, eligible", "ok c3: installed by an apply, ready, eligible"})
 	sameLines(t, linesOf(res.Certificates)[3:], []string{"unknown node c9: no apply has installed Norca here"})

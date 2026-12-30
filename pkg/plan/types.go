@@ -869,8 +869,7 @@ type BackupDestinationConfig struct {
 }
 
 type BackupEncryptionConfig struct {
-	AutoGenerateAgeKey bool     `yaml:"auto_generate_age_key" json:"auto_generate_age_key"`
-	Recipients         []string `yaml:"recipients,omitempty" json:"recipients,omitempty"`
+	Recipients []string `yaml:"recipients,omitempty" json:"recipients,omitempty"`
 }
 
 type BackupRetentionConfig struct {

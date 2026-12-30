@@ -107,7 +107,7 @@ type Runner struct {
 	// parallel.
 	installedMu sync.Mutex
 	decom       []*config.DecommissionNode
-	decomDone   []string // decommission entries removed by an earlier apply
+	unlisted    []*config.DecommissionNode // the entries of nodes that the installed list does not have
 
 	// bastions are the sessions with the bastions of the plan.
 	bastions bastions
@@ -243,14 +243,18 @@ type target struct {
 	// settled: the agent runs what this apply wrote and was healthy
 	// (restarted and checked, or running and unchanged).
 	settled bool
+	// clientID and serverID are the IDs that its agent has then, "" for none.
+	clientID, serverID string
 	// wrote: a step of the apply changed something on the node (a file,
 	// a directory, a package), for the SELinux labels.
 	wrote      bool
 	wasRunning bool
 	// leaves is the entry of a node that the plan decommissions, in a run that only reads.
 	// stops is why the decommission stops at it before it changes something.
-	leaves *config.DecommissionNode
-	stops  error
+	// machine is its connection, nil for one that is gone.
+	leaves  *config.DecommissionNode
+	stops   error
+	machine *decomNode
 	// silent: a run about clients found that this server does not answer (leaveSilent).
 	silent bool
 	// unknownRelease: checkClientRelease counted it as such a server.
@@ -317,6 +321,9 @@ func (t *target) scriptTarget(out io.Writer) scripts.Target {
 // needsClient reports whether the node runs the client (clients and masters
 // with client settings).
 func (t *target) needsClient() bool { return !t.isMaster || t.node.ClientSettings != nil }
+
+// configFile is the path of the configuration of the agent.
+func (t *target) configFile() string { return joinPath(t.paths, t.paths.ConfigDir, "norca.hcl") }
 
 func (t *target) cli(r *Runner, token string) *remoteCLI {
 	return &remoteCLI{conn: t.conn, plan: r.plan, node: t.node, paths: t.paths, isMaster: t.isMaster, token: token}
@@ -547,8 +554,10 @@ func (r *Runner) checksBeforeChange(masters, all []*target) []func() error {
 		func() error { r.resolveAllocMigrateAddresses(all); return nil },
 		func() error { r.resolveLeftOutAddresses(all); return nil },
 		// The CA, the gossip key and the bootstrap secret that a new cluster
-		// gets are kept only once no node was found set up with another CA.
+		// gets are kept only once no node was found set up with another CA, and
+		// no server with a gossip key that the deployer lacks.
 		func() error { return r.checkClusterCA(all) },
+		func() error { return r.checkGossipKey(all) },
 		func() error { return r.checkCAKey(all) },
 		func() error { return r.checkLibvirtCA(all) },
 		func() error { return r.checkFullStart(all) },
@@ -917,7 +926,7 @@ func (r *Runner) prepareNode(t *target) error {
 	hclContent := GenerateNorcaConfig(node, r.plan, paths, t.isMaster, GenOptions{
 		GossipKey: r.gossipKey, ConsulToken: r.consulToken, BackupTrustedKeys: r.backupSigning.trustedKeys,
 	})
-	configPath := joinPath(paths, paths.ConfigDir, "norca.hcl")
+	configPath := t.configFile()
 	changed, err := connector.SyncFile(conn, configPath, []byte(hclContent), 0640)
 	if err != nil {
 		return err
@@ -1061,7 +1070,7 @@ func (r *Runner) beginNorcaChanges(t *target) error {
 // and is healthy. A marker that cannot be removed only costs a restart more
 // at the next apply.
 func (r *Runner) restartDone(t *target) {
-	t.settled = true
+	r.settle(t)
 	if err := removeDockerAuth(t.conn, t.paths, t.node); err != nil {
 		r.printf("    [WARN] [%s] %v: the next apply removes it\n", t.node.Host, err)
 	}
@@ -1172,7 +1181,7 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 			}
 			if !r.needsRestart(t) {
 				r.printf("    [%s] unchanged, not restarted\n", t.node.Host)
-				t.settled = true
+				r.settle(t)
 				continue
 			}
 			if err := r.othersHealthy(t, masters); err != nil {
@@ -1245,7 +1254,7 @@ func (r *Runner) restartClients(ctx context.Context, clients []*target) error {
 				defer wg.Done()
 				if !r.needsRestart(t) {
 					r.printf("    [%s] unchanged, not restarted\n", t.node.Host)
-					t.settled = true
+					r.settle(t)
 				} else {
 					r.printf("    [%s] restarting...\n", t.node.Host)
 					if err := t.serviceManager().Restart(t.conn, t.paths); err != nil {

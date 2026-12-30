@@ -36,6 +36,10 @@ type Manager interface {
 	Restart(conn connector.Connector, paths *storage.ResolvedPaths) error
 	// IsRunning reports whether the agent runs.
 	IsRunning(conn connector.Connector) bool
+	// IsInstalled reports whether the node has the service, running or not.
+	IsInstalled(conn connector.Connector) (bool, error)
+	// Configs are the paths of the configuration that the service gives the agent (-config).
+	Configs(conn connector.Connector) ([]string, error)
 	// Stop stops the agent with the stop signal of the init system
 	// (SIGINT), and leaves the service installed.
 	Stop(conn connector.Connector) error
@@ -252,6 +256,12 @@ func (Systemd) IsRunning(conn connector.Connector) bool {
 	return err == nil
 }
 
+// IsInstalled implements Manager.
+func (Systemd) IsInstalled(conn connector.Connector) (bool, error) { return conn.FileExists(UnitPath) }
+
+// Configs implements Manager.
+func (Systemd) Configs(conn connector.Connector) ([]string, error) { return configsOf(conn, UnitPath) }
+
 // WindowsImagePath is the quoted service command line; the quotes keep paths
 // with spaces (C:\Program Files) working and avoid the unquoted service path
 // problem.
@@ -340,6 +350,28 @@ func (Windows) Stop(conn connector.Connector) error {
 func (Windows) IsRunning(conn connector.Connector) bool {
 	out, err := connector.Query(conn, "(Get-Service -Name norca -ErrorAction SilentlyContinue).Status")
 	return err == nil && strings.TrimSpace(out) == "Running"
+}
+
+// IsInstalled implements Manager. The answer is a word, because an empty one
+// can be that of a node which does not answer.
+func (Windows) IsInstalled(conn connector.Connector) (bool, error) {
+	out, err := connector.Query(conn, "if (Get-Service -Name norca -ErrorAction SilentlyContinue) { 'present' } else { 'absent' }")
+	switch out = strings.TrimSpace(out); {
+	case err != nil:
+		return false, fmt.Errorf("the norca service: %w (output: %s)", err, out)
+	case out != "present" && out != "absent":
+		return false, fmt.Errorf("the norca service: unexpected output %q", out)
+	}
+	return out == "present", nil
+}
+
+// Configs implements Manager.
+func (Windows) Configs(conn connector.Connector) ([]string, error) {
+	out, err := connector.Query(conn, `(Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\norca' -Name ImagePath -ErrorAction Stop).ImagePath`)
+	if err != nil {
+		return nil, fmt.Errorf("the command line of the service %s cannot be read: %w", Name, err)
+	}
+	return configsIn(out), nil
 }
 
 // For returns the driver of a node the apply did not probe: Windows or

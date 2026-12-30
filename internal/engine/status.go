@@ -285,7 +285,7 @@ func (s *statusRun) loadInstalled() {
 		return
 	}
 	s.installed = inst
-	if s.decom, _, err = resolveDecommission(s.plan, inst); err != nil {
+	if s.decom, s.unlisted, err = resolveDecommission(s.plan, inst); err != nil {
 		s.decom = nil
 		s.listLine = &StatusLine{Level: LevelWarn, Kind: "installed_nodes", Name: "decommission", Detail: err.Error()}
 	}
@@ -448,9 +448,7 @@ func (s *statusRun) nodeLines() []StatusLine {
 	}
 	leaving := map[string]*config.NodeConfig{}
 	for _, d := range s.decom {
-		if key, e := s.installed.Lookup(config.NodeKey(&d.NodeConfig)); e != nil {
-			leaving[key] = &d.NodeConfig
-		}
+		leaving[leavingKey(s.installed, d)] = &d.NodeConfig
 	}
 	for _, key := range s.installed.Keys() {
 		if inPlan[key] {
@@ -466,6 +464,13 @@ func (s *statusRun) nodeLines() []StatusLine {
 			d.say(LevelUnknown, "not read: the next apply decommissions it")
 		}
 		res = append(res, d.line())
+	}
+	for _, n := range s.unlisted {
+		if leavesByName(s.installed, n) {
+			d := lineDraft{Kind: "node", Name: n.Hostname, Host: n.Host, Role: n.Role}
+			d.say(LevelUnknown, "not read: the next apply decommissions it, if the cluster still has it")
+			res = append(res, d.line())
+		}
 	}
 	return res
 }

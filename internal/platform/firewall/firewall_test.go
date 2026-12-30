@@ -385,6 +385,124 @@ func TestUFWOutgoingPolicyOnlyWhenTheDeployerEnablesUFW(t *testing.T) {
 	}
 }
 
+// refusing is the node c on which ufw refuses the commands that begin with cmd.
+func refusing(c *connector.FakeConnector, cmd string) *connector.FakeConnector {
+	inner := c.Handler
+	c.Handler = func(got string) (string, error, bool) {
+		if strings.HasPrefix(got, cmd) {
+			return "ERROR: problem running ufw", errors.New("exit status 1"), true
+		}
+		return inner(got)
+	}
+	return c
+}
+
+// A node whose ufw cannot deny is open, which default_deny does not allow: an
+// error, as with nftables. Without default_deny nobody relies on the policy.
+func TestDefaultDenyNeedsThePolicyOfUFW(t *testing.T) {
+	deny := Spec{Ports: ports, Server: true, DefaultDeny: true}
+	open := deny
+	open.DefaultDeny = false
+	for _, tt := range []struct {
+		name    string
+		active  bool
+		refused string
+		spec    Spec
+		err     string
+	}{
+		{name: "the policy, on an active ufw", active: true, refused: "ufw default deny incoming", spec: deny, err: "ufw default deny incoming"},
+		{name: "the policy, on a ufw that is off", refused: "ufw default deny incoming", spec: deny, err: "ufw default deny incoming"},
+		{name: "the start, on an active ufw", active: true, refused: "ufw --force enable", spec: deny, err: "ufw --force enable"},
+		{name: "the start", refused: "ufw --force enable", spec: deny, err: "ufw --force enable"},
+		// The outgoing policy opens only, so nothing is open that should not be.
+		{name: "the outgoing policy", refused: "ufw default allow outgoing", spec: deny},
+		{name: "without default_deny", active: true, refused: "ufw reload", spec: open},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := refusing(ufwFake(tt.active, ""), tt.refused)
+			res, err := Configure(c, tt.spec)
+			if tt.err != "" {
+				if err == nil || !strings.Contains(err.Error(), "default_deny: "+tt.err+": ERROR: problem running ufw") {
+					t.Fatalf("err %v", err)
+				}
+				if len(c.CommandsWithPrefix("ufw --force enable")) != 0 && tt.refused != "ufw --force enable" {
+					t.Error("ufw was turned on without its policy")
+				}
+				return
+			}
+			if err != nil || !strings.Contains(strings.Join(res.Warnings, "\n"), tt.refused) {
+				t.Errorf("result %+v, err %v", res, err)
+			}
+		})
+	}
+}
+
+// Nothing is denied before the SSH ports are open: a refused rule ends the step.
+func TestDefaultDenyNeedsTheSSHRuleOfUFW(t *testing.T) {
+	s := Spec{Ports: ports, Server: true, DefaultDeny: true, SSHPorts: []int{2200}}
+	for _, active := range []bool{true, false} {
+		for _, port := range []string{"22/tcp", "2200/tcp"} {
+			c := refusing(ufwFake(active, ""), "ufw allow "+port)
+			res, err := Configure(c, s)
+			if err == nil || !strings.Contains(err.Error(), "SSH") || !strings.Contains(err.Error(), "ufw allow "+port) {
+				t.Errorf("%s, active %t: %+v, err %v", port, active, res, err)
+			}
+			for _, cmd := range []string{"ufw default", "ufw --force enable", "ufw delete", "ufw allow 4646"} {
+				if got := c.CommandsWithPrefix(cmd); len(got) != 0 {
+					t.Errorf("%s, active %t: %q ran after the refused rule", port, active, got)
+				}
+			}
+		}
+	}
+
+	// The rule of the administrator opens the port, so the deployer adds none.
+	if _, err := Configure(refusing(ufwFake(true, "ufw allow 22/tcp"), "ufw allow 22/tcp"), Spec{Ports: ports, Server: true, DefaultDeny: true}); err != nil {
+		t.Errorf("with the rule of the administrator: %v", err)
+	}
+	// Without default_deny ufw is not told to deny, so a refused rule is only a warning.
+	extra := Spec{Ports: ports, Server: true, SSHPorts: []int{22}, Extra: []Extra{{Port: "22", Proto: "tcp"}}}
+	if res, err := Configure(refusing(ufwFake(true, ""), "ufw allow 22/tcp"), extra); err != nil || !strings.Contains(strings.Join(res.Warnings, "\n"), "ufw allow 22/tcp") {
+		t.Errorf("without default_deny: %+v, err %v", res, err)
+	}
+}
+
+// A server that denies what the cluster needs of it would be cut off. Nothing is denied before
+// these ports are open either.
+func TestDefaultDenyNeedsThePortsOfTheCluster(t *testing.T) {
+	s := Spec{Ports: ports, Server: true, DefaultDeny: true, ClusterCIDRs: []string{"10.8.0.0/24"},
+		Extra: []Extra{{Port: "9100", Proto: "tcp"}, {Port: "4647", Proto: "tcp", Sources: []string{"10.9.0.0/24"}}}}
+	for refused, needed := range map[string]bool{
+		"ufw allow 4646/tcp": true,
+		"ufw allow from 10.8.0.0/24 to any port 4647 proto tcp": true,
+		"ufw allow from 10.8.0.0/24 to any port 4648 proto tcp": true,
+		"ufw allow from 10.8.0.0/24 to any port 4648 proto udp": true,
+		"ufw allow 9100/tcp": false,
+		"ufw allow from 10.9.0.0/24 to any port 4647 proto tcp": false,
+	} {
+		for _, active := range []bool{true, false} {
+			for _, deny := range []bool{true, false} {
+				s.DefaultDeny = deny
+				c := refusing(ufwFake(active, ""), refused)
+				res, err := Configure(c, s)
+				if !needed || !deny {
+					if err != nil || active && !strings.Contains(strings.Join(res.Warnings, "\n"), refused) {
+						t.Errorf("%s, active %t, default_deny %t: %+v, err %v", refused, active, deny, res, err)
+					}
+					continue
+				}
+				if err == nil || !strings.HasPrefix(err.Error(), "default_deny: ") || !strings.Contains(err.Error(), refused) {
+					t.Errorf("%s, active %t: %+v, err %v", refused, active, res, err)
+				}
+				for _, cmd := range []string{"ufw default", "ufw --force enable", "ufw delete"} {
+					if got := c.CommandsWithPrefix(cmd); len(got) != 0 {
+						t.Errorf("%s, active %t: %q ran after the refused rule", refused, active, got)
+					}
+				}
+			}
+		}
+	}
+}
+
 // The rules of bridge mode name the bridge of the client: "nomad" unless the
 // spec names another. The rules an earlier version made for cni0 are
 // removed, after the new ones are there.

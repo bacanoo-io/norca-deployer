@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
@@ -20,10 +21,14 @@ import (
 // leavingTargets are these nodes in the order of an apply.
 func (r *Runner) leavingTargets() []*target {
 	var res []*target
-	for _, d := range leavingOrder(r.decom) {
-		res = append(res, &target{node: &d.NodeConfig, isMaster: d.Role == config.RoleMaster, leaves: d})
+	for _, d := range leavingOrder(nil, r.decom) {
+		res = append(res, leavingTarget(d))
 	}
 	return res
+}
+
+func leavingTarget(d *config.DecommissionNode) *target {
+	return &target{node: &d.NodeConfig, isMaster: d.Role == config.RoleMaster, leaves: d}
 }
 
 // openLeaving connects a node that leaves as the decommission does.
@@ -34,16 +39,16 @@ func (r *Runner) openLeaving(t *target) {
 		return
 	}
 	if n != nil {
-		t.conn, t.facts, t.drivers, t.paths = n.conn, n.facts, n.drivers, n.paths
+		t.machine, t.conn, t.facts, t.drivers, t.paths = n, n.conn, n.facts, n.drivers, n.paths
 	}
 }
 
 // readLeaving records what the decommission removes from the machine.
 func (r *Runner) readLeaving(t *target) error {
-	if t.leaves.Unreachable {
+	if !t.machine.uninstalls() {
 		return nil
 	}
-	err := r.removeNorca(&decomNode{t.conn, t.facts, t.drivers, t.paths}, t.leaves)
+	err := r.removeNorca(t.machine, t.leaves)
 	if lost := connector.Answers(t.conn); lost != nil {
 		t.lost = true
 		err = cmp.Or(err, lost)
@@ -54,13 +59,23 @@ func (r *Runner) readLeaving(t *target) error {
 // leavingChanges are the lines of these nodes. c.leaving gets what goes from each machine.
 // answer is the one of connect.
 func (c *clusterRead) leavingChanges(answer error) {
-	c.leaving = c.draftPlans(c.reading.leaving)
+	byName := c.leavingByName()
+	if len(byName)+len(c.reading.leaving) == 0 {
+		return
+	}
 	noToken, certain := c.leavingToken(answer)
+	gone, unread := c.goneTargets(byName, cmp.Or(noToken, answer))
+	leaving := slices.Concat(gone, c.reading.leaving)
+	slices.SortStableFunc(leaving, func(a, b *target) int { return cmp.Compare(roleOf(a.isMaster), roleOf(b.isMaster)) })
+	c.leaving = c.draftPlans(leaving)
 	var done []string
-	for i, t := range c.reading.leaving {
+	for i, t := range leaving {
 		c.leaving[i].Key = leavingKey(c.installed, t.leaves)
 		name := cmp.Or(t.leaves.Hostname, t.leaves.Host)
 		stops := t.stops
+		if cmp.Or(stops, unread[t]) == nil && !t.lost {
+			stops, unread[t] = c.identified(t, answer)
+		}
 		if certain && c.stopped == "" {
 			stops = noToken // asked before the first node
 		}
@@ -69,11 +84,79 @@ func (c *clusterRead) leavingChanges(answer error) {
 			c.refused("node "+name, c.leavingStop(stops, done))
 		case noToken != nil && !certain:
 			c.unknown("node "+name, noToken)
+		case unread[t] != nil:
+			c.unknown("node "+name, unread[t])
 		default:
 			c.add(connector.ChangeDelete, "node "+name, leavingText(t.leaves, &c.leaving[i]))
 			done = append(done, name)
 		}
 	}
+}
+
+// identified finds out which node t is, as an apply does before it changes anything for the node
+// (identify). unread is why nobody knows it. answer is the one of connect.
+func (c *clusterRead) identified(t *target, answer error) (stops, unread error) {
+	if answer != nil {
+		if nameless(c.installed, t.leaves) {
+			return nil, answer
+		}
+		c.warnUnsure(t.machine, t.leaves)
+		return nil, nil
+	}
+	if _, err := c.identify(t.machine, t.leaves, c.get); isRightError(err) {
+		return nil, err
+	} else if err != nil {
+		return err, nil
+	}
+	return nil, nil
+}
+
+// goneTargets are the nodes of the entries byName that the cluster has, as findByName tells an
+// apply. The ones at which it stops are first, as it looks for all of them before the first
+// node goes. unread says why nobody knows whether the cluster has one. answer is why the
+// cluster cannot be asked, if so.
+func (c *clusterRead) goneTargets(byName []*config.DecommissionNode, answer error) (res []*target, unread map[*target]error) {
+	unread = map[*target]error{}
+	if len(byName) == 0 {
+		return nil, unread
+	}
+	var raft raftConfiguration
+	if answer == nil {
+		answer = c.need(raftConfigurationPath, rightOperator, &raft)
+	}
+	var stops []*target
+	for _, d := range byName {
+		var nodes []clientNode // of this name: all nodes of a large region would not come in time
+		err := answer
+		if err == nil {
+			err = c.need(nodesNamedPath(d.Hostname), rightNodes, &nodes)
+		}
+		if err != nil {
+			t := leavingTarget(d)
+			unread[t] = err
+			res = append(res, t)
+			continue
+		}
+		_, ids := nodesNamed(nodes, d.Hostname)
+		switch found, err := inCluster(d, len(c.peersOf(raft, d, c.member(d))) > 0, len(ids) > 0); {
+		case err != nil:
+			t := leavingTarget(d)
+			t.stops = err
+			stops = append(stops, t)
+		case found != nil:
+			res = append(res, leavingTarget(found))
+		}
+	}
+	return slices.Concat(stops, res), unread
+}
+
+// need is get for what every cluster has.
+func (c *clusterRead) need(path, right string, v any) error {
+	ok, err := c.get(path, right, v)
+	if err == nil && !ok {
+		err = fmt.Errorf("the servers do not know %s", path)
+	}
+	return err
 }
 
 // leavingStop is why an apply stops at a node that leaves, with what it did until then:
@@ -96,7 +179,7 @@ func (c *clusterRead) leavingStop(stops error, done []string) error {
 // one unless the user gave another.
 func (c *clusterRead) leavingToken(answer error) (missing error, certain bool) {
 	acl := c.plan.Security.ACL
-	if len(c.reading.leaving) == 0 || acl == nil || !acl.Enabled {
+	if acl == nil || !acl.Enabled {
 		return nil, false
 	}
 	switch token, ok, err := c.store.ReadSecret(c.plan.ResolveLocalPath(acl.ManagementTokenOutput)); {

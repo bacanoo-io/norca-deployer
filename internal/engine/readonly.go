@@ -268,7 +268,7 @@ func (r *Runner) askAhead(t *target) {
 	if _, _, ok := discovery.InterfaceSelector(&r.plan.Network); ok && !t.isWindows() && t.needsClient() {
 		_, _ = connector.Query(t.conn, interfaceAddresses)
 	}
-	if r.ca != nil || r.newCA {
+	if r.hasCA() {
 		_, _ = nodeCA(t.conn, joinPath(t.paths, t.paths.TLSDir, "ca.pem"))
 	}
 	if r.ca != nil && r.reading.noCAKey {

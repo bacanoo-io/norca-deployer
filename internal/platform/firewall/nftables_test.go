@@ -407,7 +407,7 @@ func TestNFTablesRemovedByAnotherBackend(t *testing.T) {
 // bridgeSpec is a client with default_deny whose allocations take the
 // cluster CIDR.
 func bridgeSpec() Spec {
-	return Spec{Ports: ports, Client: true, OpenEphemeral: true, DefaultDeny: true, ClusterCIDRs: []string{"10.77.0.0/16"}}
+	return Spec{Ports: ports, Client: true, OpenEphemeral: true, DefaultDeny: true, SSHPorts: []int{22}, ClusterCIDRs: []string{"10.77.0.0/16"}}
 }
 
 const (
@@ -491,10 +491,105 @@ func TestBridgeFilterWithUFWAndFirewalld(t *testing.T) {
 	}
 }
 
+// With default_deny a client whose allocation ports the plan does not open has the
+// filter too, as with nftables: no source comes in but those of extra_ports, to
+// their port.
+func TestBridgeFilterClosesBridgeMode(t *testing.T) {
+	const drop = `oifname "nomad" ct state new drop`
+	extra := Extra{Port: "4222", Proto: "tcp", Sources: []string{"10.8.0.0/24"}}
+	const extraRule = `oifname "nomad" ip saddr 10.8.0.0/24 meta l4proto tcp ct original proto-dst 4222 accept`
+	for name, node := range map[string]nftNode{
+		"active ufw": {tools: []string{"ufw", "nft"}, ufwActive: true},
+		"firewalld":  {tools: []string{"firewall-cmd", "nft"}, firewalldOn: true},
+	} {
+		for extraName, list := range map[string][]Extra{"no extra port": nil, "an extra port": {extra}} {
+			t.Run(name+", "+extraName, func(t *testing.T) {
+				c := node.fake()
+				s := bridgeSpec()
+				s.OpenEphemeral, s.Extra = false, list
+				res, err := Configure(c, s)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := string(c.Files[NFTRulesetPath])
+				if strings.Contains(got, "chain input") || !strings.Contains(got, drop) || strings.Contains(got, "10.77.0.0/16") {
+					t.Fatalf("ruleset:\n%s", got)
+				}
+				if i := strings.Index(got, extraRule); (i >= 0) != (list != nil) || i > strings.Index(got, drop) {
+					t.Errorf("the rule of the extra port in:\n%s", got)
+				}
+				if len(c.CommandsWithPrefix("nft -f "+NFTRulesetPath)) != 1 || removed(c) != 0 {
+					t.Errorf("commands:\n%s", strings.Join(c.Commands, "\n"))
+				}
+				if w := strings.Join(res.Warnings, "\n"); strings.Contains(w, "bridge mode") {
+					t.Errorf("warnings: %q", res.Warnings)
+				}
+			})
+		}
+	}
+}
+
+// Without default_deny the rules stay as they are, and one warning says what is
+// open although ufw or firewalld denies incoming traffic, and which key closes it.
+func TestBridgeModeLeftOpen(t *testing.T) {
+	ufw := nftNode{tools: []string{"ufw", "nft"}, ufwActive: true, ufwVerbose: ufwDenies}
+	allowing := ufw
+	allowing.ufwVerbose = ufwAllows
+	for _, tt := range []struct {
+		name   string
+		node   nftNode
+		mutate func(s *Spec)
+		// program is the one of the warning; there is none when it is empty.
+		program string
+	}{
+		{name: "ufw", node: ufw, program: "ufw"},
+		{name: "ufw without nft", node: nftNode{tools: []string{"ufw"}, ufwActive: true, ufwVerbose: ufwDenies}, program: "ufw"},
+		{name: "firewalld", node: nftNode{tools: []string{"firewall-cmd", "nft"}, firewalldOn: true}, program: "firewalld"},
+		{name: "ufw that lets everything in", node: allowing},
+		{name: "no client", node: ufw, mutate: func(s *Spec) { s.Client, s.Server = false, true }},
+		{name: "iptables", node: nftNode{tools: []string{"iptables"}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := tt.node.fake()
+			s := Spec{Ports: ports, Client: true, DynamicMin: 21000, DynamicMax: 22000}
+			if tt.mutate != nil {
+				tt.mutate(&s)
+			}
+			res, err := Configure(c, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := c.Files[NFTRulesetPath]; ok || removed(c) != 1 {
+				t.Errorf("the rules are others:\n%s", strings.Join(c.Commands, "\n"))
+			}
+			var got []string
+			for _, w := range res.Warnings {
+				if strings.Contains(w, "bridge mode") {
+					got = append(got, w)
+				}
+			}
+			if tt.program == "" {
+				if len(got) != 0 {
+					t.Errorf("warnings %q", got)
+				}
+				return
+			}
+			if len(got) != 1 {
+				t.Fatalf("warnings %q", res.Warnings)
+			}
+			for _, want := range []string{"every source", "21000-22000", "static ports", tt.program, "tuning.firewall.default_deny"} {
+				if !strings.Contains(got[0], want) {
+					t.Errorf("no %q in %q", want, got[0])
+				}
+			}
+		})
+	}
+}
+
 // No bridge filter where it is not wanted: any source may reach bridge mode
-// (no ephemeral_cidrs and no cluster_cidrs), the node runs no client, the
-// allocation ports are not opened, or ufw allows incoming traffic anyway.
-// The table of an earlier apply is removed as before.
+// (no ephemeral_cidrs and no cluster_cidrs), the node runs no client, or ufw
+// allows incoming traffic anyway. The table of an earlier apply is removed as
+// before.
 func TestBridgeFilterNotWanted(t *testing.T) {
 	ufw := nftNode{tools: []string{"ufw", "nft"}, ufwActive: true}
 	firewalld := nftNode{tools: []string{"firewall-cmd", "nft"}, firewalldOn: true}
@@ -508,7 +603,6 @@ func TestBridgeFilterNotWanted(t *testing.T) {
 		{name: "ufw, any source", node: ufw, mutate: func(s *Spec) { s.ClusterCIDRs = nil }},
 		{name: "firewalld, any source", node: firewalld, mutate: func(s *Spec) { s.ClusterCIDRs = nil }},
 		{name: "ufw, no client", node: ufw, mutate: func(s *Spec) { s.Client, s.Server = false, true }},
-		{name: "firewalld, allocation ports not opened", node: firewalld, mutate: func(s *Spec) { s.OpenEphemeral = false }},
 		{name: "ufw allowing incoming without default_deny", node: allowing, mutate: func(s *Spec) { s.DefaultDeny = false }},
 		{name: "ufw without status without default_deny", node: ufw, mutate: func(s *Spec) { s.DefaultDeny = false }},
 	}
@@ -555,6 +649,17 @@ func TestBridgeFilterWithoutNFT(t *testing.T) {
 			if !strings.Contains(w, want) {
 				t.Errorf("%s: no %q in the warnings %q", res.Backend, want, res.Warnings)
 			}
+		}
+
+		// Where the plan opens no ports of the allocations it is default_deny that does not hold.
+		s := bridgeSpec()
+		s.OpenEphemeral = false
+		if res, err = Configure(node.fake(), s); err != nil {
+			t.Fatalf("%v: %v", node, err)
+		}
+		w = strings.Join(res.Warnings, "\n")
+		if !strings.Contains(w, "no nft on the node: default_deny does not close allocations in bridge mode") || strings.Contains(w, "ephemeral_cidrs") {
+			t.Errorf("%s: warnings %q", res.Backend, res.Warnings)
 		}
 	}
 }
@@ -640,8 +745,8 @@ func TestBridgeFilterTransitions(t *testing.T) {
 		{tools: []string{"firewall-cmd", "nft"}, firewalldOn: true},
 	} {
 		for name, mutate := range map[string]func(s *Spec){
-			"allocation ports closed": func(s *Spec) { s.OpenEphemeral = false },
-			"any source":              func(s *Spec) { s.ClusterCIDRs = nil },
+			"without default_deny and open ports": func(s *Spec) { s.OpenEphemeral, s.DefaultDeny = false, false },
+			"any source":                          func(s *Spec) { s.ClusterCIDRs = nil },
 		} {
 			c := node.fake()
 			s := bridgeSpec()

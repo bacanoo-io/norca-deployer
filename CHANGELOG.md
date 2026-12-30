@@ -7,6 +7,26 @@ GitHub release.
 
 ### Added
 
+- `apply` remembers the nodes that it decommissioned, in the list of installed nodes (`removed` in
+  `.norca-deployer/nodes-<region>.json`). So each entry of `inventory.decommission` can stay in the plan: a later
+  `apply` says that the node was decommissioned earlier, and does not connect to its machine. With a login of its own
+  in the entry, each `apply` uninstalled Norca from the machine again and, with `purge_data`, deleted the directories
+  again, also when the machine was a node of another cluster by then. Without `role` it stopped. If `purge_data` comes
+  into the entry after the removal, `apply` and `plan` name the directories that stayed, and nothing is deleted. The
+  deployer forgets the removal when it installs a node of the name again, and after an `apply` without `--limit` when no
+  entry names the node any more.
+- Before a decommission changes anything for a node, it looks whether the machine is still this node. `apply` stops at
+  a machine whose CA is another one than that of the plan, or whose `norca.hcl` has another `region` or `name`: it
+  belongs to another cluster, or is another node by now. It also stops at a machine that has the service or a running
+  agent of Norca, but no `norca.hcl` in the directories of the node, and at one whose service or running agent uses a
+  configuration in another directory: `path_overrides` in the entry names the right directories, also in an entry without
+  a login. If the old node is gone, `unreachable: true` takes it out of the cluster and leaves the machine alone. When a
+  part of this cannot be compared, for example because `norca.hcl` or the service cannot be read, a warning says what is
+  missing, and Norca is uninstalled. On a machine without Norca nothing is uninstalled: the node leaves the cluster,
+  `purge_data` deletes nothing, and a warning names the directory of the deployer and the libvirt setup that stay. If
+  an `apply` only began to install the node, the machine is still that of the node, and what the `apply` left there is
+  removed. `plan` shows all of this. The uninstall removes the service first, and the CA and `norca.hcl` last, so an
+  `apply` after one that broke off goes on with it.
 - `inventory.dir`: the machines of a plan in a directory, which the plans of all regions can share. A plan reads the
   files of its own region (`<dir>/<region>/`, in HCL, YAML or JSON) and the files `defaults` of the directory and of
   the region, with what all nodes, the servers or the clients have in common. Blocks are joined key by key, and a
@@ -101,6 +121,9 @@ GitHub release.
   local files with public keys: a backup that the servers have no record of is restored only when one of them signed
   it. The keys are checked before a node is changed, and a key with a password is refused. See
   [Signed backups](doc/configuration.md#signed-backups).
+- `secret show-token` prints the ACL management token that `apply` stored, and nothing else, so that a shell can give it
+  to `NORCA_TOKEN`. Until now no command decrypted this file when a master key exists, although the first steps in the
+  documentation read it with `cat`. See [Getting started](doc/getting-started.md#first-deployment).
 - `secret encrypt --file <path>` encrypts the whole content of a file and prints only the encrypted value, so that it
   can be written to a file that the plan names, such as `backup.signing.key_file`. The errors of `secret encrypt` no
   longer repeat what was given to it, such as a PEM without `--` before it. A line break at the end of the encrypted
@@ -308,6 +331,8 @@ GitHub release.
 
 ### Changed
 
+- A node whose CA file has several certificates belongs to the cluster when one of them is a CA of the plan. `apply`
+  and `plan` compared only the first one, and stopped at such a node.
 - `norca-deployer plan` connects to the nodes and needs the SSH keys and the master key as `apply` does. In a CI job
   that cannot reach the nodes, use `plan --offline`: it connects to nothing and prints what `plan` printed until now.
   Without `--offline` the output no longer has the values of `meta`, only their names, because a value can be a
@@ -452,6 +477,8 @@ GitHub release.
 
 ### Removed
 
+- `backup.encryption.auto_generate_age_key`: nothing read this key, and Norca makes no age key. A plan that has it gets
+  the error of an unknown key. The recipients in `backup.encryption.recipients` are public keys that you make yourself.
 - `rigger.run_on`, `rigger.mode` and `rigger.binary`: every stack is evaluated by the servers. A plan with one of
   them is refused with `rigger.<key> is no longer supported: every stack is evaluated by the servers; remove it`.
   `norca rigger` on the first server, the `rigger` program of the operator machine and the local port the deployer
@@ -459,6 +486,84 @@ GitHub release.
 
 ### Fixed
 
+- `gitops run --mode plan-only` writes nothing into the `ca_dir` of the region links. When an earlier run had stopped in
+  the middle of a change of the link root, it finished this change, although it says that it only plans. Now it reports
+  the open change, which the next `apply` finishes.
+- The error of `apply` for a region that missed the whole rotation of the link root names the way out: the servers of the
+  region have to trust the new root first, with `norca mtls link-ca trust`. See
+  [Multi-region](doc/multi-region.md).
+- `workbook sync`, `pause`, `resume` and `status` with `--object` refuse `--addr` and `--api-token-env`, as `gitops sync`
+  does. They ignored them, so a command that was meant for a running watcher changed the Binding object.
+- A decommission entry with a connection of its own, for a node that is not in the list of installed nodes, has to name
+  the `host`. Without it the deployer connected to the machine on which it runs. The error for such an entry without
+  `role` now says first that the entry has to go when an earlier `apply` removed the node.
+- A node leaves the cluster by its ID, and no longer by its name alone. Another machine can have the same name, because
+  both were made from one image, or because it took the place of the old one. The decommission drained and purged it too,
+  and a removal that broke off could go on with a new server of the name. `apply` now writes the ID of the client and of
+  the server of each node into the list of installed nodes (`client_id` and `server_id`). For a decommission the ID in
+  the data directory of the machine counts first, then the one of the list, and a warning names both if they differ. The
+  servers give the name of this ID, and `apply` stops if the entry has another one. With `unreachable: true` a node with
+  a `hostname` then leaves only the list, and nothing changes in the cluster. Earlier registrations of the node that are
+  down go too, if they have its address. Every other node with the name stays, and a warning names it. If nobody has the
+  ID, a node with a `hostname` leaves by its name. `apply` stops before the drain if the node of this name that runs can
+  be another machine: several of them run, one that is down has the address of the node, the machine has no Norca, or the
+  installation broke off. The error names the nodes and the ways on. If the servers do not know the ID, nothing is
+  drained, and Norca is uninstalled only if the machine is surely the one of the node. An installation that broke off
+  before its agent ran changes nothing in the cluster. If two nodes of the list have one ID, because a machine was
+  copied, `apply` warns when it writes the ID, and the decommission of one of them stops. An older list has no IDs until
+  the next `apply`.
+- A node that was installed without a `hostname` can be decommissioned: its entry has the `host` and, as `hostname`, the
+  name that the machine has in the cluster. With only a `host` the entry was refused, and with both it counted as
+  decommissioned earlier while the `apply` stopped because the node was missing from the plan. `unreachable: true` works
+  for such a node when the list has its ID. Without it, the error names the commands to take the node out by hand.
+- A decommission entry with `path_overrides` keeps the directories that it does not name. One key in the entry dropped
+  all directories that the list of installed nodes had for the node. So `purge_data` deleted the default ones, and the
+  data stayed.
+- The uninstall of a decommissioned Linux node looks whether the program, the certificates, the directory of the
+  deployer and, with `purge_data`, the directories are gone. If something stays, for example behind a mount that is in
+  use, the `apply` fails and names it, and the next `apply` tries again. It said that all was removed, and forgot the
+  node. The uninstall of a Windows node did this for directories, and does it now for the files too.
+- If an entry of `inventory.decommission` has a `hostname`, only the name decides which node leaves. An entry whose
+  `host` was the old address of another installed node took this other node out of the cluster, also a node of the
+  plan. An entry with only a `host` stops the `apply` when the node with this address is still in the plan, and when
+  the list has several nodes with it.
+- An entry of `inventory.decommission` with `unreachable: true` is worked on by its `hostname` too when the node is not
+  in the list of installed nodes, for example because `.norca-deployer/` was lost: `apply` asks the cluster for the
+  name, and takes the client, or the server, out of it. It said "decommissioned earlier" before, and the node stayed in
+  the cluster. If the cluster has no node of the name, it says so. With ACLs this needs the management token.
+  `plan` asks the cluster too, for which a token of `--token-file` needs `node:read`.
+  `status` and the end of an `apply --limit` name such an entry as well.
+- With `gossip_encryption_key: AUTO_GENERATE`, `apply` stops before its first change when the servers have a gossip key
+  and the deployer has none, for example because `.norca-deployer/` was lost. It made a new key without a word: the
+  servers kept the old one, and a server that was added later could not join them. The message names the ways out:
+  restore `.norca-deployer/`, or set `security.gossip_encryption_key` to the key of the servers. `plan` says it too.
+- Security: the key of the next link root (`link-root-next.key` in the `ca_dir` of the region links) is as safe as the
+  one of the root. When that one is encrypted and a run has no master key, or another one, `apply`, `gitops run` and
+  `gitops daemon` make no next root: they say that it is due and needs the master key, and `gitops` goes on with its
+  bindings. They wrote the new key in the clear before. The switch to the next root waits for the master key in the
+  same way: a run without it moved the root in `ca_dir`, and then every `gitops run` of the region ended with an error
+  before its bindings. Now a warning says how long the present root is good. `apply` still stops without the master
+  key, because it reads the key of the root in every run, and it changes nothing before. `pki rotate-link-root`
+  without `--immediately` refuses it too. An `apply` with the master key encrypts a `link-root-next.key` in the clear in
+  place. If you committed such a key, replace the root with `pki rotate-link-root --immediately` and a master key.
+- With `default_deny`, a ufw that refuses the policy or does not turn on is an error of the node, as with nftables. It
+  was a warning, and the node stayed open. A refused rule for a port of SSH, or for the HTTP, RPC or Serf port of a
+  server, ends the firewall step before ufw denies anything: ufw denied after it, and could lock the deployer out or
+  cut the server off from the cluster. A refused rule for another port is still a warning.
+- With `default_deny` and without `open_ephemeral_ports`, a client whose ufw or firewalld is on closes bridge mode too:
+  only the sources of `extra_ports` reach the mapped ports of allocations, as on a node with nftables only. Before this,
+  every source reached them. A workload in bridge mode that others use needs its port in `extra_ports` now, or
+  `open_ephemeral_ports`. Without `default_deny` nothing changes, and `apply` and `plan` warn that these ports are open
+  although ufw or firewalld denies incoming traffic. The firewall lines of `plan` have `Bridge mode:` in both cases.
+- The warnings about a client whose address is not known name the right direction: the other nodes have no rule for it,
+  so a migration of allocation data to it uses the relay. They said "from it".
+- The error about another libvirt CA on the VM hosts says where the master key comes from. It named `.norca-deployer/`,
+  which never has it.
+- The message about RHEL 8 names glibc 2.31, which the release of Norca needs, and not 2.34. With
+  `node_scaling.machine.install: boot`, the next `apply` writes the bootstrap Variable again, because the install script
+  has this text.
+- The example `examples/workbook/watch` gives the watcher `read-secret` in its namespaces. Each plan of a stack reads
+  the generated values of the stack, which are a secret.
 - A plan, a file of `inventory.dir` or a file of a workbook at which the parser panics is an error that names the place:
   in YAML with a merge key (`<<`) beside a key that is a list, in HCL with a text that has an escape such as `\400`.
   The program ended there, and the message showed the text.
@@ -509,8 +614,9 @@ GitHub release.
   an earlier `apply` left open are not in its record: compare `firewall-cmd --permanent --list-ports` with the plan
   and remove them by hand.
 - A decommission of a Windows node is not finished while one of the directories that it removes is still there, for
-  example the data directory with `purge_data`, in which a file is open. The error names each of them, and the next
-  `apply` tries again. Only the last directory counted, so data stayed on the node without a word.
+  example the data directory with `purge_data`, in which a file is open. The error names each of them and says that a
+  task or a program that still runs can hold a file, and the next `apply` tries again. Only the last directory counted,
+  so data stayed on the node without a word.
 - A decommission of a Windows node no longer fails when the last directory that it removes does not exist. The node had
   nothing of Norca any more, but it stayed in the installed list with `uninstall ... failed`.
 - Two runs of the deployer on one cluster no longer take the token or the request of each other. The private files with

@@ -12,9 +12,11 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/bacanoo-io/norca-deployer/internal/crypto"
+	"github.com/bacanoo-io/norca-deployer/internal/state"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
-// newSecretCmd builds the `secret` command group (create-key, encrypt).
+// newSecretCmd builds the `secret` command group (create-key, encrypt, show-token).
 func newSecretCmd() *cobra.Command {
 	secretCmd := asGroup(&cobra.Command{
 		Use:   "secret",
@@ -35,8 +37,46 @@ func newSecretCmd() *cobra.Command {
 		},
 	})
 
-	secretCmd.AddCommand(newSecretEncryptCmd())
+	secretCmd.AddCommand(newSecretEncryptCmd(), newSecretShowTokenCmd())
 	return secretCmd
+}
+
+// newSecretShowTokenCmd builds `secret show-token`. It changes no file, and prints nothing beside
+// the token, which a shell gives to NORCA_TOKEN.
+func newSecretShowTokenCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "show-token",
+		Short: "Print the ACL management token of the cluster",
+		Long: "Prints the ACL management token that apply stored for the plan. If the file of the token is\n" +
+			"encrypted, the command needs the master key. It connects to nothing and changes nothing.\n\n" +
+			"  export NORCA_TOKEN=$(norca-deployer secret show-token -c cluster-deploy.yaml)\n\n" +
+			"The token may do everything in the cluster, so do not run this in a CI job that keeps its log.",
+		Args: usageArgs(cobra.NoArgs),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			plan, err := config.LoadFromFile(configFile)
+			if err != nil {
+				return err
+			}
+			acl := plan.Security.ACL
+			if acl == nil || !acl.Enabled {
+				return errors.New("the plan has no ACLs (security.acl.enabled), so there is no management token")
+			}
+			vault, err := vaultIfAvailable()
+			if err != nil {
+				return err
+			}
+			path := plan.ResolveLocalPath(acl.ManagementTokenOutput)
+			token, _, err := state.OpenReadOnly(plan, vault).ReadSecret(path)
+			if err != nil {
+				return err
+			}
+			if token == "" {
+				return fmt.Errorf("%s has no token: apply stores it there after it bootstrapped the ACLs", path)
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), token)
+			return nil
+		},
+	}
 }
 
 // newSecretEncryptCmd builds `secret encrypt`. No error of it has a part of

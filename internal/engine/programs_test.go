@@ -125,7 +125,7 @@ func TestProgramsRecordTheNode(t *testing.T) {
 	if h.files["/opt/norca/programs/tool"] == nil {
 		t.Fatal("the program was not placed before the script")
 	}
-	if _, e := r.installed.Lookup("s1"); e == nil || e.Installed() {
+	if e := r.installed.Nodes["s1"]; e == nil || e.Installed() {
 		t.Errorf("the node is not in the list as installing: %+v", e)
 	}
 	if h.files[cliStateDir+"/restart-pending"] != nil {
@@ -138,7 +138,7 @@ func TestProgramsRecordTheNode(t *testing.T) {
 	if err := r.prepareNode(r.targets(r.plan.Inventory.Masters, true)[2]); err == nil {
 		t.Fatal("expected the script to fail")
 	}
-	if _, e := r.installed.Lookup("s8"); e != nil {
+	if e := r.installed.Nodes["s8"]; e != nil {
 		t.Errorf("a node without programs is in the list: %+v", e)
 	}
 }

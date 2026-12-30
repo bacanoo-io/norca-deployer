@@ -29,8 +29,10 @@
 # Host packages, CNI plugins, sysctl and firewall settings stay. With
 # purge_data the data, log and application directories are deleted too.
 # A node that cannot be reached, or whose uninstall fails, fails the apply
-# and stays in the list. A machine that no longer exists gets
-# unreachable: true: it is only removed from the cluster, and forgotten.
+# and stays in the list. So does a machine that is a node of another cluster by
+# now, and one that has Norca in other directories than the node (set
+# path_overrides on the entry): nothing on it is changed. A machine that no
+# longer exists gets unreachable: true: it is only removed from the cluster.
 
 metadata:
   name: norca-prod
@@ -104,5 +106,14 @@ inventory:
     # - hostname: norca-worker-07
     #   unreachable: true
 
-# The entries can stay after the apply: a later apply reports them as
-# "decommissioned earlier" and does nothing. Delete them when convenient.
+    # A node that was installed without a hostname: the host, and the name that
+    # its machine has in the cluster (norca node status). unreachable: true works
+    # here only if the list of installed nodes has the ID of the node: each apply
+    # writes it there.
+    # - host: 10.8.0.31
+    #   hostname: worker-image
+
+# An entry can stay after the apply. The deployer remembers the nodes that it
+# removed: a later apply reports the entry as "decommissioned earlier" and does
+# not connect to the machine, which can be a node of another cluster by then. To
+# uninstall once more, take the entry out, apply, and add it again.

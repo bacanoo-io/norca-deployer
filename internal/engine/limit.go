@@ -324,14 +324,16 @@ func (r *Runner) resolveLeftOutAddresses(all []*target) {
 		var lost []string
 		if n.needsCluster && n.cluster == "" {
 			r.allocMigrateUnreached[key] = true // so that no node warns of it again
-			lost = append(lost, "allocation data")
+			// The node that gets the allocation opens the connection.
+			lost = append(lost, "allocation data to it")
 		}
 		if n.needsMigration && n.migration == "" {
-			lost = append(lost, "VMs")
+			// Here the node that gives the VM away opens it.
+			lost = append(lost, "VMs from it")
 		}
 		if len(lost) > 0 {
-			r.printf("    [WARN] firewall: the address of %s is not known, as it was not read (%v): the nodes of this run get no rule for the migration of %s from it\n",
-				key, n.unread, strings.Join(lost, " and "))
+			r.printf("    [WARN] firewall: the address of %s is not known, as it was not read (%v): the nodes of this run get no rule for the migration of %s\n",
+				key, n.unread, strings.Join(lost, " and of "))
 		}
 	}
 }
@@ -990,11 +992,16 @@ func (r *Runner) endLimited(all []*target, news othersNews) (told []string) {
 		}
 		r.printf("    The selected nodes keep their firewall rules for the migration of VMs from %s. %s.\n", fewNames(leaving), what)
 	}
-	if len(r.decom) > 0 {
-		var leaving []string
-		for _, d := range r.decom {
-			leaving = append(leaving, cmp.Or(d.Hostname, d.Host))
+	var leaving []string
+	for _, d := range r.decom {
+		leaving = append(leaving, cmp.Or(d.Hostname, d.Host))
+	}
+	for _, d := range r.unlisted {
+		if leavesByName(r.installed, d) {
+			leaving = append(leaving, d.Hostname+" (if the cluster still has it)")
 		}
+	}
+	if len(leaving) > 0 {
 		r.printf("    Still to do: the decommission of %s\n", fewNames(leaving))
 	}
 	if ns := r.plan.NodeScaling; ns != nil && ns.Enabled {

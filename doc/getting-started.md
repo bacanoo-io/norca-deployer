@@ -80,7 +80,7 @@ go build -o bin/norca-deployer ./cmd/norca-deployer
    ```sh
    export NORCA_ADDR=https://<server>:4646
    export NORCA_CACERT=certs/norca-ca.pem
-   export NORCA_TOKEN=$(cat .norca-deployer/management-token-global)
+   export NORCA_TOKEN=$(norca-deployer secret show-token -c cluster-deploy.yaml)
    norca node status
    ```
 

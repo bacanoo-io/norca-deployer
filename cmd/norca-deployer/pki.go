@@ -111,7 +111,7 @@ func newRotateLinkRootCmd() *cobra.Command {
 			"on their own when a third of the lifetime of the root is left. Commit ca_dir, then apply every region\n" +
 			"(or let its daemon run) before the activation, so that each trusts the next root; the first run after\n" +
 			"the activation switches the region, and its previous root stays trusted for a day and\n" +
-			"previous_root_grace more.\n\n" +
+			"previous_root_grace more. If the key of the root is encrypted, the next root needs the same master key.\n\n" +
 			"With --immediately (a compromised root) it replaces the root at once and gives up a next root. Each\n" +
 			"region moves to the new root at its next apply or daemon pass, and drops the old roots from its link\n" +
 			"bundle at once: the links between a region that moved and one that has not fail until every region\n" +
@@ -146,8 +146,8 @@ func newRotateLinkRootCmd() *cobra.Command {
 				fmt.Fprintf(out, "  %s\n", f)
 			}
 			if vault == nil {
-				fmt.Fprintln(out, "[WARN] The new link root key is stored UNENCRYPTED (create a master key with 'secret create-key'; "+
-					"the next apply encrypts it)")
+				fmt.Fprintln(out, "[WARN] The new link root key is stored UNENCRYPTED (the next apply with a master key encrypts it; "+
+					"'secret create-key' creates one)")
 			}
 			return nil
 		},

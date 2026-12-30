@@ -1147,7 +1147,7 @@ sync_request, which the operator norca-gitops serves.`,
 			// without, the running daemon is asked: the flags of the other
 			// way would do nothing.
 			if object.set() {
-				if err := refuseFlags(cmd, []string{"addr", "api-token-env"}, "has no effect with --object: the Binding object is changed"); err != nil {
+				if err := refuseWatcherFlags(cmd); err != nil {
 					return err
 				}
 				return object.sync(cmd, cluster.client)

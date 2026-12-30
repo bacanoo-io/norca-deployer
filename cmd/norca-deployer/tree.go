@@ -791,7 +791,8 @@ them). Nothing is changed. With --addr, the state of a running workbook watch.`,
 			// workbook, so its flags would do nothing there.
 			workbookFlags := []string{"dir", "key-file", "values-dir", "values-env", "deploy-plan", "stack", "namespace", "versions"}
 			if object.set() {
-				if err := refuseFlags(cmd, workbookFlags, "has no effect with --object: the Binding object is read"); err != nil {
+				if err := refuseFlags(cmd, slices.Concat([]string{"addr", "api-token-env"}, workbookFlags),
+					"has no effect with --object: the Binding object is read"); err != nil {
 					return err
 				}
 				return object.status(cmd, f.objectClient, f.format)

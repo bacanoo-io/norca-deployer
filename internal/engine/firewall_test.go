@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -142,6 +143,34 @@ func TestAllocMigrateFirewallUnresolvedAddress(t *testing.T) {
 	}
 }
 
+// default_deny that ufw refuses is an error of the node, and the warnings of the other
+// rules come before it: they can say why.
+func TestConfigureFirewall_DenyRefused(t *testing.T) {
+	plan := loadPlan(t, allocMigratePlan)
+	plan.Tuning.ApplyFirewallRules, plan.Tuning.Firewall = true, &config.FirewallConfig{DefaultDeny: true, ExtraPorts: []config.FirewallPort{{Port: "9100", Roles: []string{config.RoleMaster}}}}
+	r := NewRunner(plan, nil)
+	node := migTargets(plan, nil)[0]
+	conn := connector.NewFakeConnector()
+	conn.Handler = func(cmd string) (string, error, bool) {
+		switch {
+		case strings.HasPrefix(cmd, "command -v ufw >/dev/null && ufw status"):
+			return "Status: active", nil, true
+		case strings.HasPrefix(cmd, "ufw allow 9100/tcp"), cmd == "ufw default deny incoming":
+			return "ERROR: no lock", errors.New("exit status 1"), true
+		}
+		return "", nil, true
+	}
+	node.conn = conn
+	var err error
+	out := captureStdout(t, func() { err = r.configureFirewall(node) })
+	if err == nil || err.Error() != "firewall: default_deny: ufw default deny incoming: ERROR: no lock" {
+		t.Errorf("err %v", err)
+	}
+	if strings.Count(out, "[WARN]") != 1 || !strings.Contains(out, "[WARN] [10.0.0.1] firewall (ufw): ufw allow 9100/tcp") {
+		t.Errorf("output:\n%s", out)
+	}
+}
+
 const allocMigrateVPNPlan = `
 metadata: {name: prod, region: eu, datacenter: dc1}
 release: {version: v0.2.0}
@@ -179,6 +208,10 @@ func TestAllocMigrateFirewallInterfaceAddresses(t *testing.T) {
 	out := captureStdout(t, func() { r.resolveAllocMigrateAddresses(ts) })
 	if n := strings.Count(out, "[WARN]"); n != 1 || !strings.Contains(out, "10.1.0.13") {
 		t.Fatalf("pre-pass output (want one warning naming 10.1.0.13):\n%s", out)
+	}
+	// The node that gets the allocation opens the connection, and its peers have the rule.
+	if !strings.Contains(out, "a migration to them uses the relay") {
+		t.Errorf("the warning has the wrong direction:\n%s", out)
 	}
 	var warnings []string
 	for _, i := range []int{1, 2, 4} {

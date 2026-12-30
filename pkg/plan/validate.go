@@ -367,6 +367,16 @@ func NodeKey(n *NodeConfig) string {
 	return n.Host
 }
 
+// EntryMeans says whether an entry of inventory.decommission is about the node with this name and
+// this host. The name decides when the entry has one: the cluster knows the nodes by it, and
+// another node can have the address by now. An entry that has only a host can have the name in it.
+func EntryMeans(entry *NodeConfig, name, host string) bool {
+	if entry.Hostname != "" {
+		return entry.Hostname == name
+	}
+	return entry.Host != "" && (entry.Host == name || hostSpelling(entry.Host) == hostSpelling(host))
+}
+
 // nodeName names a node in an error about it: by its file and entry when it
 // comes from inventory.dir, else by its role and its place in the plan.
 func nodeName(role string, idx int, n *NodeConfig) string {

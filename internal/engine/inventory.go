@@ -33,7 +33,7 @@ func (r *Runner) loadInventory() error {
 		return fmt.Errorf("installed nodes: %w", err)
 	}
 	r.installed = inst
-	r.decom, r.decomDone, err = resolveDecommission(r.plan, inst)
+	r.decom, r.unlisted, err = resolveDecommission(r.plan, inst)
 	if err != nil {
 		return err
 	}
@@ -42,49 +42,74 @@ func (r *Runner) loadInventory() error {
 
 // resolveDecommission completes the decommission entries from the installed
 // list: an entry may name only the host or hostname, and the node then gets
-// the role and connection settings it was installed with. An entry with only
-// a name that is not in the list was decommissioned by an earlier apply; it
-// is skipped, so the entry can stay in the plan.
-func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (res []*config.DecommissionNode, done []string, err error) {
+// the role and connection settings it was installed with. unlisted are the
+// entries about no installed node that the list knows as removed, whatever
+// they say, and those with only a name. An earlier apply decommissioned them,
+// so that the entry can stay in the plan, unless the cluster still has one of
+// them (leavesByName).
+func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (res, unlisted []*config.DecommissionNode, err error) {
+	inPlan := planNodes(plan)
 	leaving := map[string]string{} // the nodes by the way to them
 	listed := map[string]string{}  // the entries by the installed node
 	for i := range plan.Inventory.Decommission {
 		d := plan.Inventory.Decommission[i]
 		name := config.NodeKey(&d.NodeConfig)
-		key, e := inst.Lookup(name)
-		if e == nil && d.Host != "" {
-			key, e = inst.Lookup(d.Host)
+		keys := inst.KeysOf(&d.NodeConfig)
+		if len(keys) > 1 {
+			return nil, nil, fmt.Errorf("%s: the installed nodes %s have this address. Set the hostname of the one that leaves",
+				entryName(&d, name), strings.Join(keys, " and "))
 		}
+		key, e := "", (*state.InstalledNode)(nil)
+		if len(keys) == 1 {
+			key, e = keys[0], inst.Nodes[keys[0]]
+		}
+		removed := e == nil && inst.RemovedAs(&d.NodeConfig) != nil
 		if e != nil {
+			// The validation of the plan compares the names, but it does not know that the node had
+			// this address.
+			if i := slices.IndexFunc(inPlan, func(n planNode) bool { return config.NodeKey(n.NodeConfig) == key }); i >= 0 && d.Hostname != key {
+				return nil, nil, fmt.Errorf("%s: the installed node %s has this address, and it is in masters or clients of the plan (%s). "+
+					"If another node leaves, set its hostname", entryName(&d, name), key, inPlan[i].Host)
+			}
 			if other, ok := listed[key]; ok {
 				return nil, nil, fmt.Errorf("%s: it is the same installed node as %s (%s, %s). Remove one of the two entries",
 					entryName(&d, name), other, key, e.Node.Host)
 			}
 			listed[key] = entryName(&d, name)
-			source := d.Source
+			if d.Unreachable && e.Node.Hostname == "" && !e.HasIDs() {
+				return nil, nil, fmt.Errorf("%s: the node %s was installed without a hostname, and the list of installed nodes does not have its ID. So only its machine can tell which node of the cluster it is, "+
+					"and unreachable: true does not work for it. If the machine is gone for good, %s", entryName(&d, name), key, byHand(inst, key))
+			}
+			source, hostname := d.Source, d.Hostname
 			if d.Connection.HasConnection() {
 				d.NodeConfig = withEntry(e.Node, d.NodeConfig)
 			} else {
 				c := withConnection(e.Node.Connection, d.Connection)
+				paths := withPaths(e.Node.PathOverrides, d.PathOverrides)
 				d.NodeConfig = e.Node
-				d.Connection = c
+				d.Connection, d.PathOverrides = c, paths
 			}
 			d.Source = source // the place of the entry; the list has none
+			d.Hostname = cmp.Or(d.Hostname, hostname)
 			if d.Role == "" {
 				d.Role = e.Role
 			} else if d.Role != e.Role {
 				return nil, nil, fmt.Errorf("%s: role %s, but it was installed as %s", entryName(&d, key), d.Role, e.Role)
 			}
 		}
-		if e == nil && !d.Connection.HasConnection() {
-			done = append(done, name)
+		if removed || e == nil && !d.Connection.HasConnection() {
+			unlisted = append(unlisted, &d)
 			continue
 		}
 		switch {
 		case d.Role == "":
-			return nil, nil, fmt.Errorf("%s: not in the installed nodes; set role (master or client)", entryName(&d, name))
+			return nil, nil, fmt.Errorf("%s: not in the installed nodes; if an earlier apply removed it, remove the entry. "+
+				"If it was installed from another state directory, set role (master or client)", entryName(&d, name))
 		case d.Hostname == "":
 			return nil, nil, fmt.Errorf("%s: hostname is required (the cluster knows nodes by name)", entryName(&d, name))
+		case d.Host == "" && !d.Unreachable && !strings.EqualFold(d.Connection.Mode, "local"):
+			// The address of a connection without a host is this machine.
+			return nil, nil, fmt.Errorf("%s: host is required (the installed nodes do not have it)", entryName(&d, name))
 		}
 		// What neither the entry nor the installed node sets.
 		d.SetNodeDefaults()
@@ -111,7 +136,7 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 		}
 		res = append(res, &d)
 	}
-	return res, done, nil
+	return res, unlisted, nil
 }
 
 // wayTo says how the deployer reaches a node that leaves: two entries with
@@ -226,10 +251,26 @@ func withEntry(installed, entry config.NodeConfig) config.NodeConfig {
 	if entry.Arch != "" {
 		n.Arch = entry.Arch
 	}
-	if entry.PathOverrides != nil {
-		n.PathOverrides = entry.PathOverrides
-	}
+	n.PathOverrides = withPaths(installed.PathOverrides, entry.PathOverrides)
 	return n
+}
+
+// withPaths are the paths of an installed node with those that a decommission entry sets.
+func withPaths(installed, entry *config.PathConfig) *config.PathConfig {
+	if installed == nil || entry == nil {
+		return cmp.Or(entry, installed)
+	}
+	p := *installed
+	set(&p.BinDir, entry.BinDir)
+	set(&p.ConfigDir, entry.ConfigDir)
+	set(&p.DataDir, entry.DataDir)
+	set(&p.LogDir, entry.LogDir)
+	set(&p.TLSDir, entry.TLSDir)
+	set(&p.CNIBinDir, entry.CNIBinDir)
+	set(&p.CNIConfigDir, entry.CNIConfigDir)
+	set(&p.AppsDir, entry.AppsDir)
+	set(&p.ProgramsDir, entry.ProgramsDir)
+	return &p
 }
 
 // withConnection is the connection of an installed node with every key that a
@@ -308,9 +349,7 @@ func checkInventory(plan *config.DeploymentPlan, inst *state.Installed, decom []
 	}
 	leaving := map[string]bool{}
 	for _, d := range decom {
-		if key, _ := inst.Lookup(config.NodeKey(&d.NodeConfig)); key != "" {
-			leaving[key] = true
-		}
+		leaving[leavingKey(inst, d)] = true
 	}
 
 	var orphans, renamed, roleChanges []string
@@ -444,6 +483,10 @@ func (r *Runner) recordInstalled(ts []*target, role string) error {
 	r.installedMu.Lock()
 	defer r.installedMu.Unlock()
 	changed := false
+	before := map[string]state.InstalledNode{}
+	for key, e := range r.installed.Nodes {
+		before[key] = *e
+	}
 	for _, t := range ts {
 		if t.settled && t.conn != nil {
 			moved := len(r.movedNodes([]*target{t})) > 0
@@ -453,6 +496,7 @@ func (r *Runner) recordInstalled(ts []*target, role string) error {
 			// the libvirt removal of the node waits, its peers still have a rule for it.
 			key := config.NodeKey(t.node)
 			e := r.installed.Nodes[key]
+			e.ClientID, e.ServerID = cmp.Or(t.clientID, e.ClientID), cmp.Or(t.serverID, e.ServerID)
 			e.MigrationAddress = r.libvirtAddrs[key]
 			if rec := t.libvirtRecord; e.MigrationAddress == "" && rec != nil && rec.ListenerPending() {
 				e.MigrationAddress = rec.Address
@@ -467,17 +511,15 @@ func (r *Runner) recordInstalled(ts []*target, role string) error {
 	if !changed {
 		return nil
 	}
+	r.warnSameID(before)
 	return r.saveInstalled()
 }
 
-// forgetInstalled removes a decommissioned node from the list.
-func (r *Runner) forgetInstalled(d *config.DecommissionNode) error {
-	key, e := r.installed.Lookup(config.NodeKey(&d.NodeConfig))
-	if e == nil {
-		return nil
-	}
-	delete(r.installed.Nodes, key)
-	return r.store.SaveInstalled(r.installed)
+// recordRemoved moves a node that is out of the cluster from the installed to the removed nodes,
+// so that no later apply works on its machine again. dataLeft are the directories that stayed.
+func (r *Runner) recordRemoved(d *config.DecommissionNode, dataLeft []string) error {
+	r.installed.RecordRemoved(&d.NodeConfig, d.Role, dataLeft)
+	return r.saveInstalled()
 }
 
 // NodeStatus is one line of the inventory report of `plan`.
@@ -493,9 +535,10 @@ type NodeStatus struct {
 // leavingKey is the key of a node that the plan decommissions: that of the installed
 // node, or else of the entry.
 func leavingKey(inst *state.Installed, d *config.DecommissionNode) string {
-	name := config.NodeKey(&d.NodeConfig)
-	key, _ := inst.Lookup(name)
-	return cmp.Or(key, name)
+	if keys := inst.KeysOf(&d.NodeConfig); len(keys) == 1 {
+		return keys[0]
+	}
+	return config.NodeKey(&d.NodeConfig)
 }
 
 // InventoryReport compares the plan with the installed nodes for `plan`:
@@ -505,7 +548,7 @@ func InventoryReport(plan *config.DeploymentPlan, vault *crypto.Vault) ([]NodeSt
 	if err != nil {
 		return nil, err
 	}
-	decom, done, err := resolveDecommission(plan, inst)
+	decom, unlisted, err := resolveDecommission(plan, inst)
 	if err != nil {
 		return nil, err
 	}
@@ -544,14 +587,17 @@ func InventoryReport(plan *config.DeploymentPlan, vault *crypto.Vault) ([]NodeSt
 		}
 		res = append(res, NodeStatus{Key: key, Host: d.Host, Role: d.Role, Status: status, Source: d.Source, Remove: true})
 	}
-	entries := map[string]string{} // where the entry of a node that is gone can be removed
-	for i := range plan.Inventory.Decommission {
-		d := &plan.Inventory.Decommission[i].NodeConfig
-		entries[config.NodeKey(d)] = d.Source
-	}
-	for _, key := range done {
-		seen[key] = true
-		res = append(res, NodeStatus{Key: key, Status: "decommissioned earlier (entry can be removed)", Source: entries[key]})
+	for _, d := range unlisted {
+		s := NodeStatus{Key: config.NodeKey(&d.NodeConfig), Status: "decommissioned earlier (entry can be removed)", Source: d.Source}
+		if dataStays(inst, d) != "" {
+			s.Status = "decommissioned earlier, and its data stayed on the machine (entry can be removed)"
+		}
+		if leavesByName(inst, d) {
+			s.Host, s.Role, s.Remove = d.Host, d.Role, true
+			s.Status = "decommission, if the cluster has it (not in the installed nodes)"
+		}
+		seen[s.Key] = true
+		res = append(res, s)
 	}
 	var missing []string
 	for _, key := range inst.Keys() {

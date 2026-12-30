@@ -986,11 +986,8 @@ func (s *statusRun) otherLines() []StatusLine {
 }
 
 func (s *statusRun) wasInstalled(name string) bool {
-	if s.installed == nil {
-		return false
-	}
-	_, e := s.installed.Lookup(name)
-	return e != nil
+	// The name can also be the address of a node that was installed without a hostname.
+	return s.installed != nil && len(s.installed.KeysOf(&config.NodeConfig{Host: name})) > 0
 }
 
 func (s *statusRun) backupLines() []StatusLine {

@@ -529,11 +529,11 @@ func TestClientsOfAStoppedRolloutAreNotRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, host := range []string{"10.0.1.1", "10.0.1.3", "10.0.1.4"} {
-		if _, e := inst.Lookup(host); e != nil && e.Installed() {
+		if e := inst.Nodes[host]; e != nil && e.Installed() {
 			t.Errorf("%s is recorded as installed although its agent was not restarted healthy", host)
 		}
 	}
-	if _, e := inst.Lookup("10.0.1.2"); e == nil || !e.Installed() {
+	if e := inst.Nodes["10.0.1.2"]; e == nil || !e.Installed() {
 		t.Error("10.0.1.2 was restarted healthy and is not recorded")
 	}
 }

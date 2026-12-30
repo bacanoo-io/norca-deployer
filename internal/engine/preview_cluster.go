@@ -108,12 +108,15 @@ func clusterReads(planStacks bool) func(method, path string) bool {
 		path, _, _ = strings.Cut(path, "?")
 		switch method + " " + path {
 		case "GET /v1/regions", "GET /v1/acl/token/self", "GET " + autopilotConfigPath, "GET " + linkCAStatusPath,
-			"GET /v1/secrets", "GET /v1/vars", "POST /v1/rigger/stack/check":
+			"GET " + nodesPath, "GET " + raftConfigurationPath, "GET /v1/secrets", "GET /v1/vars", "POST /v1/rigger/stack/check":
 			return true
 		case "PUT /v1/rigger/stack/plan":
 			return planStacks
 		}
 		name, ok := strings.CutPrefix(path, "/v1/namespace/")
+		if !ok {
+			name, ok = strings.CutPrefix(path, "/v1/node/")
+		}
 		return ok && method == http.MethodGet && name != "" && !strings.Contains(name, "/")
 	}
 }
@@ -544,9 +547,15 @@ func (c *clusterRead) linkCA() error {
 		c.refused(name, err)
 		return nil
 	}
-	if res.KeyInTheClear && c.vault != nil {
-		res.KeyInTheClear = false
-		c.add(connector.ChangeUpdate, name, "the key of the link root on this machine is encrypted with the master key, which every plan that shares it needs then")
+	if c.vault != nil {
+		for _, path := range res.KeysInTheClear {
+			which := "the next link root"
+			if path == res.RootKey {
+				which = "the link root"
+			}
+			c.add(connector.ChangeUpdate, name, "the key of "+which+" on this machine is encrypted with the master key, which every plan that shares it needs then")
+		}
+		res.KeysInTheClear = nil
 	}
 	for line := range strings.Lines(res.Warnings()) {
 		c.printf("    %s\n", strings.TrimSpace(line))

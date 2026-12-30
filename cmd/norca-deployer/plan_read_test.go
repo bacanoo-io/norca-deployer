@@ -707,7 +707,7 @@ func TestPlan_Help(t *testing.T) {
 	}{
 		{"plan", []string{
 			"An interrupt prints the nodes that were compared until then",
-			"A smaller token needs operator:read, and the right to read the namespaces of the plan, to list the secrets and Variables of secrets.bootstrap, and to read the releases of the Rigger stack and the jobs, Variables and secrets in it.",
+			"A smaller token needs operator:read, node:read if an entry of inventory.decommission has unreachable: true, and the right to read the namespaces of the plan, to list the secrets and Variables of secrets.bootstrap, and to read the releases of the Rigger stack and the jobs, Variables and secrets in it.",
 			"Private files, with the token of the requests to the servers, are on the first server for the moment of a request.",
 			"One can stay there if the connection breaks, and a later request removes those that are older than an hour.",
 			"loses parts of downloads that are older than a day",

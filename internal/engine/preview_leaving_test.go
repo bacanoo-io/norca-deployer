@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/crypto"
+	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -34,11 +36,14 @@ func leavingCluster(t *testing.T, more string, entries ...string) (*readCluster,
 	f.applies = true
 	c.apply(t)
 	f.applies, f.calls = false, nil
+	f.answers["GET /v1/nodes"] = answer200 + "[]"
 	changePlan(t, c, leavingClient, "  decommission:\n    - "+strings.Join(entries, "\n    - ")+"\n"+leavingClient)
 	for host, h := range c.hosts {
 		answerFirst(h, func(cmd string) (string, error, bool) {
 			switch {
 			case host == "10.0.0.1" || host == "10.0.0.4":
+			case strings.HasPrefix(cmd, "for norca_proc in /proc/"):
+				return "norca-end\n", nil, true
 			case strings.HasPrefix(cmd, "# preview: norca service removed\n"):
 				return "removed /etc/systemd/system/norca.service\nlog the norca service stops\n", nil, true
 			case strings.HasPrefix(cmd, "# preview: norca files removed\n"):
@@ -405,5 +410,194 @@ func TestNodeChecker_NodeThatLeaves(t *testing.T) {
 	}))
 	if asked := c.hosts["10.0.0.5"].cmds; len(asked) > 0 {
 		t.Errorf("asked %q", asked)
+	}
+}
+
+// A plan reads the ID on the machine of a node without a hostname too, and says that the apply
+// stops at it.
+func TestPreview_NodeWithoutHostnameLeaves(t *testing.T) {
+	const (
+		id      = "55555555-5555-5555-5555-555555555555"
+		has     = answer200 + `{"ID":"` + id + `","Name":"c2"}`
+		denied  = "< HTTP/1.1 403 Forbidden\nPermission denied"
+		unknown = "< HTTP/1.1 404 Not Found\nnode not found"
+		goes    = "delete node c2: the apply decommissions it and removes Norca from the machine"
+	)
+	for _, tt := range []struct {
+		name, id, cluster, token, hostname string
+		more                               string
+		want                               string
+	}{
+		{"the node", id, has, "", "c2", "", goes},
+		{"not in the cluster any more", id, unknown, "", "c2", "", goes},
+		{"a warning of the check", id, has, "", "c2", "no region", goes},
+		{"another node", id, has, "", "c3", "", "refused node c3: an apply stops here: the machine 10.0.0.5 is the node c2 of the cluster, " +
+			"and the entry has the hostname c3 (nothing was changed for it). If this machine leaves, set hostname: c2 on its inventory.decommission entry. " +
+			"If another one leaves, correct the host; the nodes of the plan are done by then"},
+		{"no ID", "", has, "", "c2", "", "refused node c2: an apply stops here: cannot tell whether the machine 10.0.0.5 is the node c2 of the cluster"},
+		{"a token without node:read", id, denied, "given", "c2", "", "unknown node c2: not compared: the token has no right node:read"},
+		{"no management token", id, has, "", "c3", "no token", "unknown node c3: not compared: decommission needs the ACL management token"},
+		{"no machine", id, has, "", "c2", "no machine", "refused node c2: an apply stops here: 10.0.0.5 cannot be reached, so Norca cannot be uninstalled from it (nothing was changed for it): " +
+			"connection error: no route. If the node is gone for good, take it out by hand: "},
+		{"a connection that breaks", id, has, "", "c2", "breaks", "delete node c2: the apply decommissions it; what goes from the machine is not compared: "},
+		{"no answer from the servers", id, has, "", "c2", "no servers", "unknown node c2: not compared: the servers do not answer"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, f := leavingCluster(t, "    - {host: 10.0.0.5}\n", "{host: 10.0.0.5, hostname: "+tt.hostname+"}")
+			f.answers["GET /v1/node/"+id] = tt.cluster
+			h := c.hosts["10.0.0.5"]
+			if tt.id != "" {
+				h.files["/var/lib/norca/client/client-id"] = []byte(tt.id)
+			}
+			r := c.runner()
+			broken := false
+			switch tt.more {
+			case "no servers":
+				f.answers["GET /v1/regions"] = "connect: connection refused"
+			case "no machine":
+				noRoute(r, "10.0.0.5")
+			case "no region":
+				h.files["/etc/norca.d/norca.hcl"] = []byte("server {}\n")
+			case "no token":
+				if err := os.Remove(filepath.Join(c.plan.BaseDir(), config.StateDirName, "management-token-eu")); err != nil {
+					t.Fatal(err)
+				}
+			case "breaks":
+				answerFirst(h, func(cmd string) (string, error, bool) {
+					if strings.HasPrefix(cmd, "# preview: norca files removed") {
+						broken = true
+						h.remove("/var/lib/norca/client/client-id") // no file can be read any more
+					}
+					return "", errors.New("the connection is closed"), broken
+				})
+			}
+			var res Preview
+			var err error
+			if out := captureStdout(t, func() { res, err = r.Preview(t.Context(), tt.token) }); out != "" {
+				t.Errorf("printed %q", out)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			warned := slices.ContainsFunc(r.Notes().Warnings, func(w string) bool { return strings.Contains(w, "could not fully check") })
+			if warned != (tt.more == "no region") {
+				t.Errorf("warnings %q", r.Notes().Warnings)
+			}
+			got := res.Cluster[0]
+			if line := got.Kind + " " + got.Name + ": " + got.Detail; !strings.HasPrefix(line, tt.want) {
+				t.Errorf("got  %s\nwant %s", line, tt.want)
+			}
+			if got.Leaves == nil || got.Leaves.Key != "10.0.0.5" {
+				t.Errorf("got %+v", got.Leaves)
+			}
+			if slices.ContainsFunc(h.cmds, func(cmd string) bool { return strings.Contains(cmd, "/norca' ") }) {
+				t.Error("the program of the machine that leaves was called")
+			}
+		})
+	}
+}
+
+// The plan finds a node by its ID as an apply does, and names the other nodes that stay.
+func TestPreview_NodeByItsID(t *testing.T) {
+	const (
+		id, other = "55555555-5555-5555-5555-555555555555", "66666666-6666-6666-6666-666666666666"
+		goes      = "delete node c2: the apply decommissions it"
+		out       = "delete node c2: the apply takes it out of the cluster"
+		live      = `{"ID":"` + other + `","Name":"c2","Status":"ready","Address":"10.0.0.9"}`
+		own       = `{"ID":"` + id + `","Name":"c2","Status":"ready","Address":"10.0.0.5"}`
+		stays     = "The cluster has another node with the name c2, which stays: " + other + " (10.0.0.9, ready)"
+	)
+	for name, tt := range map[string]struct {
+		entry                 string // "" for {hostname: c2}
+		nameless              bool   // the list has the node without a hostname
+		machine, listed       string
+		begun, unsure, silent bool
+		nodes                 string
+		name                  string // what the servers call the node of the ID
+		both                  bool   // c1 has the ID too
+		want, warns           string
+	}{
+		"the ID of the machine":          {machine: id, nodes: own + "," + live, want: goes, warns: stays},
+		"the ID of the list":             {listed: id, nodes: own + "," + live, want: goes, warns: stays},
+		"no ID, and two that run":        {nodes: own + "," + live, want: "refused node c2: an apply stops here: nobody can tell which node with the name c2 leaves: 2 of them are not down"},
+		"no ID":                          {nodes: own, want: goes},
+		"unreachable":                    {entry: "{hostname: c2, unreachable: true}", listed: id, nodes: own + "," + live, want: out, warns: stays},
+		"unreachable, no hostname":       {entry: "{host: 10.0.0.5, hostname: c2, unreachable: true}", nameless: true, listed: id, nodes: own + "," + live, want: out, warns: stays},
+		"gone":                           {machine: id, nodes: live, want: goes, warns: stays},
+		"gone, nobody knows the machine": {machine: id, unsure: true, nodes: live, want: "refused node c2: an apply stops here: the cluster does not have the node of the machine 10.0.0.5 any more", warns: stays},
+		"gone, the machine has the ID":   {machine: id, listed: id, unsure: true, nodes: live, want: goes, warns: "could not fully check"},
+		"no answer from the servers":     {unsure: true, silent: true, want: goes, warns: "could not fully check"},
+		"the node at its address is down": {entry: "{hostname: c2, unreachable: true}", nodes: strings.Replace(own, "ready", "down", 1) + "," + live,
+			want: "refused node c2: an apply stops here: nobody can tell which node with the name c2 leaves: the one that is not down has another address"},
+		"another node now":                           {entry: "{hostname: c2, unreachable: true}", listed: id, name: "c5", want: out, warns: "belongs to the node c5 of the cluster now"},
+		"another node now, and the machine is there": {listed: id, name: "c5", want: "refused node c2: an apply stops here: the node of the entry is the node c5 of the cluster"},
+		"two nodes with one ID":                      {listed: id, both: true, nodes: own, want: "refused node c2: an apply stops here: the list of installed nodes has the ID " + id + " of the node c2 for c1 too"},
+		"two IDs":                                    {machine: id, listed: other, nodes: own, want: goes, warns: "the machine has the ID " + id + ", and the list of installed nodes has the ID " + other},
+		"an installation that broke off, and the ID of the list": {begun: true, listed: id, nodes: own, want: goes},
+		"an installation that broke off":                         {begun: true, nodes: live, want: goes, warns: stays},
+	} {
+		t.Run(name, func(t *testing.T) {
+			line, hostname := leavingC2, "c2"
+			if tt.nameless {
+				line, hostname = "    - {host: 10.0.0.5}\n", "10.0.0.5"
+			}
+			c, f := leavingCluster(t, line, cmp.Or(tt.entry, "{hostname: c2}"))
+			f.answers["GET /v1/nodes"] = answer200 + "[" + tt.nodes + "]"
+			f.answers["GET /v1/node/"+id] = "< HTTP/1.1 404 Not Found\nnode not found"
+			if strings.Contains(tt.nodes, id) {
+				f.answers["GET /v1/node/"+id] = answer200 + own
+			}
+			if tt.name != "" {
+				f.answers["GET /v1/node/"+id] = answer200 + strings.Replace(own, "c2", tt.name, 1)
+			}
+			if tt.silent {
+				f.answers["GET /v1/regions"] = "connect: connection refused"
+			}
+			h := c.hosts["10.0.0.5"]
+			if tt.machine != "" {
+				h.files["/var/lib/norca/client/client-id"] = []byte(tt.machine)
+			}
+			if tt.unsure {
+				h.files["/etc/norca.d/norca.hcl"] = []byte("server {}\n")
+			}
+			r := c.runner()
+			store, err := state.Open(c.plan, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inst, err := store.LoadInstalled("eu")
+			if err != nil {
+				t.Fatal(err)
+			}
+			inst.Nodes[hostname].ClientID = tt.listed
+			if tt.both {
+				inst.Nodes["c1"].ClientID = id
+			}
+			if tt.begun {
+				inst.Nodes[hostname].State = state.StateInstalling
+				delete(h.files, "/etc/norca.d/norca.hcl")
+				delete(h.files, "/etc/norca.d/tls/ca.pem")
+				delete(h.files, "/usr/local/bin/norca")
+				delete(h.files, "/etc/systemd/system/norca.service")
+			}
+			if err := store.SaveInstalled(inst); err != nil {
+				t.Fatal(err)
+			}
+			lines, _ := leavingLines(t, c, r)
+			if len(lines) != 1 && !tt.silent || !strings.HasPrefix(strings.Join(lines, "\n"), tt.want) {
+				t.Errorf("got  %q\nwant %s", lines, tt.want)
+			}
+			warnings := strings.Join(r.Notes().Warnings, "\n")
+			if !strings.Contains(warnings, tt.warns) || tt.warns == "" && warnings != "" {
+				t.Errorf("warnings %q, want %q", warnings, tt.warns)
+			}
+			after, err := store.LoadInstalled("eu")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.Nodes[hostname].ClientID != tt.listed {
+				t.Error("the plan wrote the list")
+			}
+		})
 	}
 }

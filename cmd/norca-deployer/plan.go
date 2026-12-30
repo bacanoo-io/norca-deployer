@@ -77,9 +77,10 @@ The sign before a change:
 The content of a secret is never shown, only that it differs.
 
 The requests to the servers use the token of --token-file, else NORCA_TOKEN, else the
-management token that apply stored. A smaller token needs operator:read, and the right to
-read the namespaces of the plan, to list the secrets and Variables of secrets.bootstrap,
-and to read the releases of the Rigger stack and the jobs, Variables and secrets in it.
+management token that apply stored. A smaller token needs operator:read, node:read if an
+entry of inventory.decommission has unreachable: true, and the right to read the namespaces
+of the plan, to list the secrets and Variables of secrets.bootstrap, and to read the releases
+of the Rigger stack and the jobs, Variables and secrets in it.
 With --limit it needs only agent:read. The plan names what a token may not read.
 
 Exit codes with --detailed-exitcode:
@@ -95,7 +96,7 @@ Without the flag, a plan that ran to its end has the exit code 0. An interrupt p
 the nodes that were compared until then and ends with 130. The nodes are compared after
 all of them answered or failed to, so an early interrupt shows no change.
 
-With -o json an error has a document too, which has the key error.
+With -o json an error has a document too, which has the key error. With --offline it has none.
 
 With --limit, plan shows what an apply with the same --limit would change, and stops where
 that apply stops. It compares the selected nodes, and reads the servers to know whether they
@@ -506,7 +507,14 @@ func printFirewall(out io.Writer, plan *config.DeploymentPlan, hide func(string)
 		if len(eph) > 0 {
 			fmt.Fprintf(out, "  Bridge mode:   %s\n", bridgeModeFilter(fw.DefaultDeny))
 		}
+		return
 	}
+	// ufw and firewalld do not close these ports, so the plan says who reaches them.
+	reach := "ANY source, also on nodes whose ufw or firewalld denies incoming traffic (set default_deny)"
+	if fw.DefaultDeny {
+		reach = "only the sources of extra_ports, by the nftables table " + firewall.NFTTable + " on nodes with nft (not filtered without nft)"
+	}
+	fmt.Fprintf(out, "  Bridge mode:   %s\n", reach)
 }
 
 // bridgeModeFilter says where the sources of the allocation ports limit

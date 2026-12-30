@@ -450,7 +450,7 @@ func TestReadOnly_Refusals(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-		}, []string{"set up with another CA", "trust another libvirt CA"}, "made a new"},
+		}, []string{"set up with another CA", "a gossip key that the deployer does not have", "trust another libvirt CA"}, "made a new"},
 		{"the CA keys are gone and a certificate is due", func(t *testing.T, c *readCluster) {
 			_, caKey, _ := caPaths(c.plan)
 			_, vmKey, _ := libvirtCAPaths(c.plan)

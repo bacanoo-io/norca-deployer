@@ -5,6 +5,7 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -293,5 +294,33 @@ func TestSystemdStopSignals(t *testing.T) {
 				t.Fatalf("the flag is still there after the stop: %v", err)
 			}
 		})
+	}
+}
+
+// A node has the service also when the agent does not run. A node that does not say it is an
+// error, as a service that nobody sees would go on running.
+func TestIsInstalled(t *testing.T) {
+	for path, m := range map[string]Manager{UnitPath: Systemd{}, InitScriptPath: OpenRC{}} {
+		conn := connector.NewFakeConnector()
+		if there, err := m.IsInstalled(conn); err != nil || there {
+			t.Errorf("without %s: %t, %v", path, there, err)
+		}
+		conn.Files[path] = nil
+		if there, err := m.IsInstalled(conn); err != nil || !there {
+			t.Errorf("with %s: %t, %v", path, there, err)
+		}
+	}
+	for out, want := range map[string]string{"present\r\n": "true <nil>", "absent\r\n": "false <nil>", "": `false the norca service: unexpected output ""`} {
+		conn := connector.NewFakeConnector()
+		conn.Responses["if (Get-Service -Name norca"] = out
+		there, err := Windows{}.IsInstalled(conn)
+		if got := fmt.Sprint(there, " ", err); got != want {
+			t.Errorf("%q: got %s", out, got)
+		}
+	}
+	conn := connector.NewFakeConnector()
+	conn.Failures["if (Get-Service -Name norca"] = errors.New("exit status 1")
+	if there, err := (Windows{}).IsInstalled(conn); err == nil || there {
+		t.Errorf("a failed question: %t, %v", there, err)
 	}
 }

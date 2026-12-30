@@ -151,6 +151,7 @@ var applyCommands = []applyCommand{
 	{regexp.MustCompile(`^if \(Test-Path -LiteralPath '([^']+\.new)'\) \{ Remove-Item -Force -LiteralPath '([^']+\.new)' \}$`), ""},
 	// The commands of healthyAgent.
 	{regexp.MustCompile(`/v1/(agent/health|status/)|'operator' 'api'`), ""},
+	{regexp.MustCompile(`^(printf 'client |'client ' \+ \(Get-Content )`), ""}, // the IDs of the agent
 	{regexp.MustCompile(`^(# check: |# when: |# remove: |sha256sum |mv -f |rm -f |Remove-Item )`), ""},
 	{regexp.MustCompile(`^nft -f `), nftLoaded},
 	// The rights of the directories of Windows, which have tests of their own

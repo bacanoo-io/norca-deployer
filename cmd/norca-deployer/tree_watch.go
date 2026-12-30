@@ -344,6 +344,9 @@ block of the startup configuration (--config, --region) and its placement.`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if object.set() {
+				if err := refuseWatcherFlags(cmd); err != nil {
+					return err
+				}
 				return object.sync(cmd, conn.objectClient)
 			}
 			// Without --object the running watcher is asked: the cluster is
@@ -380,6 +383,12 @@ func refuseFlags(cmd *cobra.Command, names []string, why string) error {
 	return nil
 }
 
+// refuseWatcherFlags refuses the flags that name a running watcher or daemon, for a command that
+// changes the Binding object.
+func refuseWatcherFlags(cmd *cobra.Command) error {
+	return refuseFlags(cmd, []string{"addr", "api-token-env"}, "has no effect with --object: the Binding object is changed")
+}
+
 // newTreePauseCmd is tree pause and tree resume: they stop and start the
 // applies of the watcher, which keeps watching and reporting. With --addr
 // the running watcher changes its binding status; without, the status in
@@ -402,6 +411,9 @@ func newTreePauseCmd(pause bool) *cobra.Command {
 		Args:  usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if object.set() {
+				if err := refuseWatcherFlags(cmd); err != nil {
+					return err
+				}
 				return object.pause(cmd, conn.objectClient, pause, why)
 			}
 			// Without --object the binding and its region are those of the

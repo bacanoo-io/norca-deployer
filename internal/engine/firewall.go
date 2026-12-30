@@ -61,11 +61,14 @@ func (r *Runner) configureFirewall(t *target) error {
 	if err == nil && t.hostDNSPending != "" {
 		dependsOn(p, "firewall: 53/udp and 53/tcp from the subnet of docker0", t.hostDNSPending)
 	}
+	if res != nil {
+		// Also before an error: a refused rule can say why the next command failed.
+		for _, w := range res.Warnings {
+			r.printf("    [WARN] [%s] firewall (%s): %s\n", t.node.Host, res.Backend, w)
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("firewall: %w", err)
-	}
-	for _, w := range res.Warnings {
-		r.printf("    [WARN] [%s] firewall (%s): %s\n", t.node.Host, res.Backend, w)
 	}
 	return nil
 }
@@ -204,7 +207,7 @@ func (r *Runner) resolveAllocMigrateAddresses(ts []*target) {
 	}
 	if len(missed) > 0 {
 		r.printf("    [WARN] firewall: %s not reached or not read: their peers get no direct-migration rule for them, "+
-			"and a migration from them uses the relay (mode auto); set tuning.firewall.migrate_cidrs to name their addresses\n",
+			"and a migration to them uses the relay (mode auto); set tuning.firewall.migrate_cidrs to name their addresses\n",
 			strings.Join(missed, ", "))
 	}
 }
