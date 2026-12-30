@@ -290,3 +290,59 @@ func TestMap_StorageThatDiffers(t *testing.T) {
 		t.Errorf("%+v, %+v", p.Storage, p.Inventory.Clients[0])
 	}
 }
+
+// The data can be on a file system of the deployer, and one of these can be in the data directory: the
+// record says whose it is. What nobody knows in a directory stays unknown, also on such a file system.
+func TestRead_StorageAndDataDir(t *testing.T) {
+	for name, tt := range map[string]struct {
+		dir, mount, volume string
+		files              []string
+		want               string // "" for a directory of Norca alone
+	}{
+		"the data directory":              {dir: "/srv/norca", mount: "/srv/norca", files: []string{"/srv/norca/lost+found/x", "/srv/norca/alloc/1/x"}},
+		"the data directory, and others":  {dir: "/srv/norca", mount: "/srv/norca", files: []string{"/srv/norca/lost+found/x", "/srv/norca/pg/x"}, want: "/srv/norca also has pg, which"},
+		"above it":                        {dir: "/srv/disk/norca", mount: "/srv/disk", files: []string{"/srv/disk/lost+found/x", "/srv/disk/web/x"}},
+		"in it":                           {dir: "/srv/norca", mount: "/srv/norca/images", files: []string{"/srv/norca/images/lost+found/x", "/srv/norca/images/vm.qcow2"}},
+		"deep in it":                      {dir: "/srv/norca", mount: "/srv/norca/disks/images", files: []string{"/srv/norca/disks/images/vm.qcow2"}},
+		"deep in it, and others":          {dir: "/srv/norca", mount: "/srv/norca/disks/images", files: []string{"/srv/norca/disks/images/x", "/srv/norca/disks/pg/x"}, want: "/srv/norca also has disks/pg, which"},
+		"one of the agent":                {dir: "/srv/norca", mount: "/srv/norca/alloc", files: []string{"/srv/norca/alloc/1/x"}},
+		"in it, with a host volume":       {dir: "/srv/norca", mount: "/srv/norca/images", volume: "/srv/norca/images/pg", files: []string{"/srv/norca/images/pg/x"}, want: "/srv/norca has the host volume /srv/norca/images/pg"},
+		"above it, with a host volume":    {dir: "/srv/disk/norca", mount: "/srv/disk", volume: "/srv/disk/pg", files: []string{"/srv/disk/pg/x"}},
+		"a mount that is of somebody":     {dir: "/srv/norca", files: []string{"/srv/norca/images/lost+found/x"}, want: "/srv/norca also has images, which"},
+		"a mount of somebody, lost+found": {dir: "/srv/norca", files: []string{"/srv/norca/lost+found/x"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := startCluster(t, 1, 1)
+			h := c.nodes[1]
+			text := strings.Replace(clientConfig, "/opt/norca", tt.dir, 1)
+			if tt.volume != "" {
+				text = strings.Replace(text, "client {\n", "client {\n"+volumeAt(tt.volume), 1)
+			}
+			h.files["/etc/norca.d/norca.hcl"] = "name = \"client-1\"\n" + text
+			h.files[tt.dir+"/client/client-id"] = "n-0001"
+			for _, f := range tt.files {
+				h.files[f] = "x"
+			}
+			if tt.mount != "" {
+				h.store(t, entry("disk", "a", "ext4", tt.mount))
+			}
+			got := readCluster(t, c, c.options())
+			n := nodeNamed(t, got, "client-1")
+			if (n.Error == "") != (tt.want == "") || !strings.Contains(n.Error, tt.want) {
+				t.Errorf("got %q", n.Error)
+			}
+			if n.Error != "" {
+				return
+			}
+			p, _, err := Map(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A decommission unmounts the file system first. The directory is one that it may delete.
+			d := &config.DecommissionNode{NodeConfig: p.Inventory.Clients[0], Role: config.RoleClient, PurgeData: true}
+			if err := p.CheckPurge(d); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}

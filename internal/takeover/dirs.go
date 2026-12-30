@@ -27,7 +27,8 @@ import (
 type ownDirs struct {
 	windows bool
 	// files are the values of the configuration, of which some are files, and trees the
-	// directories that the agent fills alone.
+	// directories that nobody has to look into: those that the agent fills alone, and the mounts of
+	// the storage of a plan.
 	files, trees []string
 	// logs are the log files, also those that were rotated.
 	logs []logFiles
@@ -110,6 +111,10 @@ func dirsOf(n *Node, tree *yaml.Node) *ownDirs {
 	}
 	for _, key := range [][]string{{"plugin_dir"}, {"client", "state_dir"}, {"client", "alloc_dir"}, {"server", "data_dir"}, {"server", "autoscaler", "plugin_dir"}} {
 		o.trees = append(o.trees, full(valueOf(tree, key...)))
+	}
+	// A file system of the deployer is there because of an earlier plan, whatever is on it.
+	for _, e := range n.Storage {
+		o.trees = append(o.trees, e.Mount)
 	}
 	// logrotate puts a number or a day behind the name.
 	log := func(dir, pattern string) {
