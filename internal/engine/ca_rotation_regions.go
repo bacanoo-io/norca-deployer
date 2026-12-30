@@ -291,6 +291,6 @@ func (w caWait) text(step caStep) string {
 		return what
 	}
 	return what + ". Apply its plan. If that plan has another CA or no TLS, its apply says so, and no step waits for the region " +
-		"any more. If the region is gone, move " + w.list + " away: no step waits for it then, and nodes that still run lose the " +
-		fmt.Sprintf("cluster at the step %q", caDrop)
+		"any more. If the region is gone, move " + w.list + " away: no step waits for it then, and the rotation does not reach " +
+		"nodes of it that still run"
 }

@@ -376,7 +376,7 @@ func TestApplyRotation_TwoRegions(t *testing.T) {
 			out := c.applied()
 			c.want(step)
 			c.allHave("eu", files[step]...)
-			contains(t, out, "the next step waits", `"us"`, "u1", "d1", list, "lose the cluster")
+			contains(t, out, "the next step waits", `"us"`, "u1", "d1", list, "the rotation does not reach nodes of it that still run")
 			if i == 1 && len(c.starts) > 0 {
 				t.Errorf("%s: a second apply started %q", step, c.starts)
 			}
