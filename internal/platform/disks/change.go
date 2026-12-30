@@ -434,16 +434,16 @@ storage_leaves() {
     if [ "$(fs_uuid "${l_point%% *}")" != "$2" ]; then
       # Something of the user can have been mounted there before.
       if [ "$l_tries" != 0 ]; then break; fi
-      echo "error at $1 is another file system than $2 ($l_point): nothing was deleted. Unmount it by hand, and apply again"
+      printf '%s\n' "error at $1 is another file system than $2 ($l_point): nothing was deleted. Unmount it by hand, and apply again"
       exit 1
     fi
     l_tries=$((l_tries + 1))
     if ! l_out=$(umount "$1" 2>&1) || [ "$l_tries" -gt 9 ]; then
-      echo "error $1 cannot be unmounted, so nothing was deleted: $(printf '%s' "$l_out" | text). Stop the programs that use it, and apply again"
+      printf '%s\n' "error $1 cannot be unmounted, so nothing was deleted: $(printf '%s' "$l_out" | text). Stop the programs that use it, and apply again"
       exit 1
     fi
   done
-  if [ "$l_tries" != 0 ]; then echo "log $1 is unmounted: the file system $2 stays on its disk with all its data"; fi
+  if [ "$l_tries" != 0 ]; then printf '%s\n' "log $1 is unmounted: the file system $2 stays on its disk with all its data"; fi
   leave_dir "$1"
 }
 
@@ -452,7 +452,7 @@ storage_leaves() {
 storage_clear() {
   if [ ! -e "$2" ] && [ ! -L "$2" ]; then return; fi
   if ! k_near=$(mounts_at "$2" && mounts_below "$2"); then
-    echo "error the mounts of the node cannot be read, so $2 is not deleted: find out why, and apply again"
+    printf '%s\n' "error the mounts of the node cannot be read, so $2 is not deleted: find out why, and apply again"
     exit 1
   fi
   # A file system of the storage block is never the one at /, and nobody can unmount that.
@@ -469,13 +469,13 @@ storage_clear() {
     k_uuid=$(fs_uuid "$k_num")
     case "$k_uuid" in
     '')
-      echo "error the UUID of the file system at $k_at (device $k_num) cannot be read, and it could be one of the storage block: so $2 is not deleted. Unmount it by hand if it is, and apply again"
+      printf '%s\n' "error the UUID of the file system at $k_at (device $k_num) cannot be read, and it could be one of the storage block: so $2 is not deleted. Unmount it by hand if it is, and apply again"
       exit 1
       ;;
     esac
     case " $1 " in
     *" $k_uuid "*)
-      echo "error the file system $k_uuid of the storage block is still mounted at $k_at, so $2 is not deleted. Unmount it by hand (umount $k_at), and apply again"
+      printf '%s\n' "error the file system $k_uuid of the storage block is still mounted at $k_at, so $2 is not deleted. Unmount it by hand (umount $k_at), and apply again"
       exit 1
       ;;
     esac
@@ -497,11 +497,11 @@ delete_dir() {
   fi
   if [ -n "$1" ]; then storage_clear "$1" "$2"; fi
   if ! d_below=$(mounts_below "$2"); then
-    echo "error the mounts of the node cannot be read, so $2 is not deleted"
+    printf '%s\n' "error the mounts of the node cannot be read, so $2 is not deleted"
     return
   fi
   if [ -n "$d_below" ]; then
-    echo "error $2 is not deleted, because something is mounted in it: $(printf '%s\n' "$d_below" | cut -d = -f 3- | text)"
+    printf '%s\n' "error $2 is not deleted, because something is mounted in it: $(printf '%s\n' "$d_below" | cut -d = -f 3- | text)"
     return
   fi
   if [ -z "$3" ]; then
@@ -518,7 +518,7 @@ delete_dir() {
 delete_tree() {
   if find "$1" -xdev -depth -delete; then return; fi
   if [ -d "$1" ] && [ "$(stat -f -c %t "$1")" = 9123683e ] && [ -n "$(find "$1" -xdev -mindepth 1 -type d -inum 256 2>/dev/null)" ]; then
-    echo "error $1 is not deleted completely, because a btrfs subvolume is in it, and the deployer does not delete subvolumes. Look for them (btrfs subvolume list -o $1), delete them by hand, and apply again"
+    printf '%s\n' "error $1 is not deleted completely, because a btrfs subvolume is in it, and the deployer does not delete subvolumes. Look for them (btrfs subvolume list -o $1), delete them by hand, and apply again"
   fi
 }
 
@@ -533,7 +533,7 @@ storage_fstab() {
     return
   fi
   rm -f "$1.norca"
-  echo "error the lines of the deployer cannot be removed from $1, so nothing was deleted. Remove them by hand, and apply again"
+  printf '%s\n' "error the lines of the deployer cannot be removed from $1, so nothing was deleted. Remove them by hand, and apply again"
   exit 1
 }
 `

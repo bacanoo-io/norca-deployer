@@ -34,6 +34,8 @@ func (r roots) vars() string {
 
 // functions are the POSIX sh functions of the probe and of the scripts that
 // change a disk: the check right before a format is the text of the first one.
+// They print each value with printf. The echo of dash makes a line break of a \012,
+// and a task can choose the name of a mount or of a file.
 const functions = `# limited runs a command that only reads, for at most a minute. The timeout of busybox
 # leaves a process behind for up to a second. It must not keep the locks of the script,
 # or the next apply says that a format still runs.
@@ -238,13 +240,13 @@ dir_state() {
   done
   if [ -e "$s_dir" ] && [ ! -d "$s_dir" ] && [ ! -L "$s_dir" ]; then echo file; return; fi
   s_real=$(cd -P "$s_dir" 2>/dev/null && pwd -P) || { echo failed; return; }
-  if [ "$s_real" != "$s_dir" ]; then echo "link $s_real"; return; fi
+  if [ "$s_real" != "$s_dir" ]; then printf '%s\n' "link $s_real"; return; fi
   if [ "$s_dir" != "$1" ]; then echo absent; return; fi
   # Without the dot, the shell takes a name of line breaks from the end of the list.
   if ! s_list=$(ls -A "$s_dir" 2>/dev/null && echo .); then echo failed; return; fi
   if [ "$s_list" = . ]; then echo empty; return; fi
   s_list=$(printf '%s' "${s_list%.}" | text)
-  echo "full ${s_list:-a file without a readable name}"
+  printf '%s\n' "full ${s_list:-a file without a readable name}"
 }
 
 # dev_uuid NAME prints the UUID of what is on a disk, a partition or a volume, by
@@ -272,7 +274,7 @@ below() {
       b_name=$(readlink -f "$norca_sys/class/block/$b_name/..")
       b_name=${b_name##*/}
     fi
-    echo "$b_name"
+    printf '%s\n' "$b_name"
   done
 }
 all_below() {
@@ -297,7 +299,7 @@ twins() {
     if [ "$t_uuid" != "$2" ]; then continue; fi
     case "$t_own" in *" $t_name "*) continue ;; esac
     if [ "$(cat "$norca_sys/class/block/$t_name/hidden" 2>/dev/null)" = 1 ]; then continue; fi
-    if [ "$(dev_uuid "$t_name")" = "$2" ]; then echo "$t_name"; fi
+    if [ "$(dev_uuid "$t_name")" = "$2" ]; then printf '%s\n' "$t_name"; fi
   done
 }
 
@@ -324,7 +326,7 @@ below_mount() {
     if [ "$list" != . ]; then
       list=$(printf %s "${list%.}" | tr -s "\n" " " | cut -c 1-200)
       if [ "$list" = " " ]; then list="a file without a readable name"; fi
-      echo "full $list"
+      printf "%s\n" "full $list"
       exit 0
     fi
     # Not each file system knows the flag.

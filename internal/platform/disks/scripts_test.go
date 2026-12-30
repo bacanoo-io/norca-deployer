@@ -1284,6 +1284,18 @@ func TestMounts_Names(t *testing.T) {
 			t.Errorf("the mounts in /: %v\n%s", err, out)
 		}
 
+		// The kernel writes a line break as \012. The answers have it like this too, or it makes a
+		// line of its own. The echo of dash does.
+		n.mkdir("srv/a")
+		odd := n.posix + "/srv/a/x\nat " + uuidA + " /other"
+		n.write("proc/self/mountinfo", rootMount+"31 20 8:16 / "+inMountinfo(odd)+" rw - xfs /dev/sdb rw\n")
+		if out, err := n.run(placesCommand(n.roots(), []string{uuidA})); err != nil || !strings.Contains(out, "at "+uuidA+" "+inMountinfo(odd)+"\nend") {
+			t.Errorf("a place with a line break: %v\n%s", err, out)
+		}
+		if out, err := n.run(uninstallScript(n.roots(), "storage_clear '"+uuidA+"' '"+n.posix+"/srv/a'\n")); err == nil || !strings.Contains(out, "is still mounted at "+inMountinfo(odd)+", so") {
+			t.Errorf("a place with a line break: %v\n%s", err, out)
+		}
+
 		// A * in the place of a mount is no pattern.
 		for _, name := range []string{"one", "two"} {
 			n.makeFile(n.posix + "/8:16=xfs=" + n.posix + "/srv/a/" + name)

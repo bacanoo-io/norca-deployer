@@ -115,24 +115,24 @@ type Request struct {
 // probeText is the part of the probe for the node: its tools and its disks.
 const probeText = `
 for p_tool in timeout awk od dd readlink ls stat xargs flock mount umount; do
-  command -v "$p_tool" >/dev/null 2>&1 || echo "missing $p_tool"
+  command -v "$p_tool" >/dev/null 2>&1 || printf '%s\n' "missing $p_tool"
 done
-for p_tool in lsblk blkid wipefs blockdev; do util_linux "$p_tool" || echo "missing $p_tool"; done
-for p_tool in mkfs.xfs mkfs.ext4 chattr; do command -v "$p_tool" >/dev/null 2>&1 || echo "missing $p_tool"; done
+for p_tool in lsblk blkid wipefs blockdev; do util_linux "$p_tool" || printf '%s\n' "missing $p_tool"; done
+for p_tool in mkfs.xfs mkfs.ext4 chattr; do command -v "$p_tool" >/dev/null 2>&1 || printf '%s\n' "missing $p_tool"; done
 if [ -d /run/systemd/system ]; then echo systemd; fi
-if [ -e "$norca_fstab" ]; then echo "fstab $(stat -L -c %a "$norca_fstab")"; fi
+if [ -e "$norca_fstab" ]; then printf '%s\n' "fstab $(stat -L -c %a "$norca_fstab")"; fi
 
 for p_dir in "$norca_sys"/block/*; do
   p_name=${p_dir##*/}
   case "$p_name" in loop* | ram* | zram* | sr* | fd* | dm-* | md* | '*') continue ;; esac
   # The kernel hides the single paths of a disk that it reaches over several.
   if [ "$(cat "$p_dir/hidden" 2>/dev/null)" = 1 ]; then continue; fi
-  echo "disk $p_name"
+  printf '%s\n' "disk $p_name"
   for p_file in wwid device/wwid; do
-    if [ -r "$p_dir/$p_file" ]; then echo "wwn $p_name $(text <"$p_dir/$p_file")"; fi
+    if [ -r "$p_dir/$p_file" ]; then printf '%s\n' "wwn $p_name $(text <"$p_dir/$p_file")"; fi
   done
   for p_file in serial device/serial; do
-    if [ -r "$p_dir/$p_file" ]; then echo "serial $p_name $(text <"$p_dir/$p_file")"; fi
+    if [ -r "$p_dir/$p_file" ]; then printf '%s\n' "serial $p_name $(text <"$p_dir/$p_file")"; fi
   done
 done
 limited lsblk -d -n -b -P -o NAME,SIZE,MODEL,SERIAL,WWN 2>/dev/null | sed 's/^/lsblk /'
@@ -142,9 +142,9 @@ limited lsblk -d -n -b -P -o NAME,SIZE,MODEL,SERIAL,WWN 2>/dev/null | sed 's/^/l
 const entriesText = `
 # probe NAME LINK DIR EMPTY UUID reads what an entry needs. UUID is the one of its record.
 probe() {
-  echo "entry $1"
+  printf '%s\n' "entry $1"
   p_point=$(mount_point "$3") || echo "mounts unknown"
-  if [ -n "$p_point" ]; then echo "at $p_point"; else echo "dir $(dir_state "$3")"; fi
+  if [ -n "$p_point" ]; then printf '%s\n' "at $p_point"; else printf '%s\n' "dir $(dir_state "$3")"; fi
   p_dev=$(readlink -f "$2" 2>/dev/null)
   if [ ! -L "$2" ]; then
     echo "nodevice the node has no such link"
@@ -153,13 +153,13 @@ probe() {
   else
     p_name=${p_dev##*/}
     p_num=$(cat "$norca_sys/class/block/$p_name/dev" 2>/dev/null)
-    echo "device $p_dev"
-    echo "number $p_num"
+    printf '%s\n' "device $p_dev"
+    printf '%s\n' "number $p_num"
     if [ -n "$p_num" ] && [ "${p_point%% *}" = "$p_num" ]; then
-      if p_under=$(below_mount "$3" look) && [ -n "$p_under" ]; then echo "under $p_under"; else echo "under unknown"; fi
+      if p_under=$(below_mount "$3" look) && [ -n "$p_under" ]; then printf '%s\n' "under $p_under"; else echo "under unknown"; fi
     fi
     p_below=$(all_below "$p_name")
-    for p_one in ${p_below:-$p_name}; do echo "below $p_one"; done
+    for p_one in ${p_below:-$p_name}; do printf '%s\n' "below $p_one"; done
     limited lsblk -d -n -b -P -o SIZE,MODEL,SERIAL "$p_dev" 2>/dev/null | sed 's/^/shown /'
     if p_mounts=$(mounted_at "$p_num"); then
       printf '%s\n' "$p_mounts" | sed -n 's/^\(..*\)$/mountedat \1/p'
@@ -171,11 +171,11 @@ probe() {
     case "$p_rc" in
     0) printf '%s\n' "$p_tags" | sed -n 's/^\([A-Z][A-Z_]*=\)/tag \1/p' ;;
     2) ;;
-    *) echo "blkid it ended with $p_rc $(printf '%s' "$p_tags" | text)" ;;
+    *) printf '%s\n' "blkid it ended with $p_rc $(printf '%s' "$p_tags" | text)" ;;
     esac
     for p_uuid in $(printf '%s\n' "$p_tags" | sed -n 's/^UUID=//p') $5; do
       if p_twins=$(twins "$p_name" "$p_uuid"); then
-        for p_one in $p_twins; do echo "uuid $p_one $p_uuid"; done
+        for p_one in $p_twins; do printf '%s\n' "uuid $p_one $p_uuid"; done
       else
         echo "uuids unknown"
       fi
@@ -184,7 +184,7 @@ probe() {
     if command -v flock >/dev/null 2>&1 && ! (exec 8<"$p_dev" && flock -n -s 8) 2>/dev/null; then echo locked; fi
     if [ "$4" = yes ] && [ -z "$p_mounts" ]; then disk_checks "$p_dev"; fi
   fi
-  echo "done $1"
+  printf '%s\n' "done $1"
 }
 `
 
@@ -267,10 +267,10 @@ places_of() {
     set +f
     s_uuid=$(fs_uuid "${s_one%%=*}")
     if [ -z "$s_uuid" ]; then
-      echo "the UUID of the file system at ${s_one#*=} cannot be read" >&2
+      printf '%s\n' "the UUID of the file system at ${s_one#*=} cannot be read" >&2
       exit 1
     fi
-    if [ "$s_uuid" = "$1" ]; then echo "at $1 ${s_one#*=}"; fi
+    if [ "$s_uuid" = "$1" ]; then printf '%s\n' "at $1 ${s_one#*=}"; fi
   done
   set +f
 }
