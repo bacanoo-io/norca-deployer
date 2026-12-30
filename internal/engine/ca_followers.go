@@ -102,7 +102,15 @@ func (r *Runner) lookAtMachines(ctx context.Context, all []*target) error {
 	if p.VariableStep == step {
 		since = p.VariableAt
 	}
-	m, renewed := &caMachines{}, len(p.Renewed)
+	renewed := len(p.Renewed)
+	r.caMachines = r.machinesOf(ctx, all, since)
+	return r.noteFollowed(len(p.Renewed) != renewed)
+}
+
+// machinesOf asks the cluster for the machines outside the plan. since is when the servers got the
+// Variable of the step, zero without one.
+func (r *Runner) machinesOf(ctx context.Context, all []*target, since time.Time) *caMachines {
+	m := &caMachines{}
 	if r.regionBegan(all) { // else there is no cluster yet
 		token, err := r.sealToken()
 		if err == nil && !since.IsZero() {
@@ -117,8 +125,58 @@ func (r *Runner) lookAtMachines(ctx context.Context, all []*target) error {
 		}
 		m.err = err
 	}
-	r.caMachines = m
-	return r.noteFollowed(len(p.Renewed) != renewed)
+	return m
+}
+
+// sayLeftBehind names the machines that lose the cluster when the servers of this region get a step
+// that another run began, before the first server restarts. That run saw only its own region, and
+// what this one noted at its last apply: a machine can have joined since. The step has begun for all
+// regions, so this apply goes on.
+func (r *Runner) sayLeftBehind(ctx context.Context, all []*target) error {
+	step, now := r.rotation.Step, r.caProgress
+	before := map[caStep]caStep{caIssue: caTrust, caDrop: caIssue}[step]
+	if before == "" || now.NodeScaling && now.VariableStep != before ||
+		!slices.ContainsFunc(takingPart(all), func(t *target) bool { return t.isMaster && t.caLevel >= caHasOld && t.caLevel < step.level() }) {
+		return nil
+	}
+	rot := r.rotation
+	defer func() { r.rotation, r.caProgress = rot, now }()
+	was, progress := *rot, *now
+	was.Step, progress.Renewed = before, slices.Clone(now.Renewed)
+	r.rotation, r.caProgress = &was, &progress
+	var since time.Time
+	if progress.VariableStep == before {
+		since = progress.VariableAt
+	}
+	m := r.machinesOf(ctx, all, since)
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("interrupted (nothing was changed on the nodes): %w", err)
+	}
+	if m.err != nil {
+		r.printf("    [WARN] The step %q began in another run. Nobody can tell which machines outside the plan lose the cluster with it: %v\n", step, m.err)
+		return nil
+	}
+	if !m.joinsUntil.IsZero() {
+		r.printf("    [WARN] The step %q began in another run, and it also takes the cluster from the machines that boot now, until %s. "+
+			"Nobody can name them yet\n", step, m.joinsUntil.Format(minuteLayout))
+	}
+	unread := 0
+	m.list = slices.DeleteFunc(m.list, func(f follower) bool {
+		if f.Unread {
+			unread++
+		}
+		return f.Unread
+	})
+	if names := m.lost(); len(names) > 0 {
+		r.printf("    [WARN] The step %q began in another run, and it takes the cluster from %s outside the plan: %s. Node scaling makes new "+
+			"machines in place of its own. Any other one needs the CA file and a certificate of the next CA, and a restart of its agent\n",
+			step, machineCount(len(names)), someNames(names, machinesNamed))
+	}
+	if unread > 0 {
+		r.printf("    [WARN] The step %q began in another run, and no apply has read yet whether %s outside the plan can go on with it\n",
+			step, machineCount(unread))
+	}
+	return nil
 }
 
 // regionBegan says that a node of the region can run already.

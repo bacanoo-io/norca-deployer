@@ -18,6 +18,94 @@ import (
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
+// The step began in another region. This one looks at its machines before it restarts a server,
+// because one that joined after its last apply loses the cluster then.
+func TestApplyRotation_StepOfAnotherRegion(t *testing.T) {
+	for _, immediately := range []bool{false, true} {
+		c := newCACluster(t)
+		us := c.beside(caPlanUS)
+		c.rotate(RotateCAOptions{})
+		c.applied()
+		us.applied()
+		if immediately {
+			c.hurries()
+			c.machines.list = []*fakeMachine{byHand("mine")}
+		}
+		if out := c.applied(); strings.Contains(out, "began in another run") || strings.Contains(out, `The step "issue" takes the cluster from 1 machine`) != immediately {
+			t.Errorf("immediately %t: the run that begins the step says\n%s", immediately, out)
+		}
+		c.want(caIssue)
+
+		us.machines.list = []*fakeMachine{byHand("extra")} // it has the CA file of before
+		for _, h := range us.hosts {
+			h.writes = 0
+		}
+		r, _ := us.newRun()
+		if _, err := us.previewWith(t, r); err != nil {
+			t.Fatal(err)
+		}
+		const want = `The step "issue" began in another run, and it takes the cluster from 1 machine outside the plan: extra`
+		contains(t, strings.Join(r.Notes().Warnings, "\n"), want)
+		out := us.applied()
+		if at, restart := strings.Index(out, want), strings.Index(out, "Rolling restart of Master nodes"); at < 0 || at > restart {
+			t.Errorf("immediately %t: not before the restart:\n%s", immediately, out)
+		}
+		if n := strings.Count(out, want); n != 1 {
+			t.Errorf("immediately %t: %d times", immediately, n)
+		}
+		if out := us.applied(); strings.Contains(out, "began in another run") {
+			t.Errorf("immediately %t: the servers have the step already:\n%s", immediately, out)
+		}
+	}
+}
+
+// Machines that followed are not named, and one that nobody could read is no lost one.
+func TestStepOfAnotherRegion_Followed(t *testing.T) {
+	since := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+	r, ts, f, _ := lookRun(t, caIssue, since, scaledAt("new", since.Add(time.Hour)), scaledAt("old", since.Add(-day)))
+	out := &strings.Builder{}
+	r.Out, r.caProgress.VariableStep = out, caTrust
+	for _, target := range ts {
+		target.isMaster, target.caLevel = true, caHasBoth
+	}
+	rot, progress := r.rotation, r.caProgress
+	if err := r.sayLeftBehind(t.Context(), ts); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out.String(), "1 machine outside the plan: old")
+	if r.rotation != rot || r.caProgress != progress || r.rotation.Step != caIssue || r.caProgress.Followed != "" {
+		t.Error("the look changed the state of the run")
+	}
+
+	out.Reset()
+	reads := joinReads
+	t.Cleanup(func() { joinReads = reads })
+	joinReads = 0
+	f.list = []*fakeMachine{joinedAt("renewed", since.Add(-day), since.Add(time.Hour), since.Add(time.Hour))}
+	if err := r.sayLeftBehind(t.Context(), ts); err != nil {
+		t.Fatal(err)
+	}
+	if contains(t, out.String(), "no apply has read yet whether 1 machine"); strings.Contains(out.String(), "takes the cluster") {
+		t.Errorf("a machine that can have followed counts as lost: %q", out)
+	}
+
+	out.Reset()
+	f.fails = nodesPath
+	if err := r.sayLeftBehind(t.Context(), ts); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out.String(), "Nobody can tell which machines outside the plan lose the cluster")
+
+	out.Reset()
+	f.fails, f.calls = "", nil
+	for _, target := range ts {
+		target.caLevel = caNextSigns
+	}
+	if err := r.sayLeftBehind(t.Context(), ts); err != nil || out.String() != "" || len(f.calls) > 0 {
+		t.Errorf("the servers have the step: %v, %q, %d calls", err, out, len(f.calls))
+	}
+}
+
 // install writes the list of installed nodes of a region, as its applies do it.
 func install(t *testing.T, plan *config.DeploymentPlan, vault *crypto.Vault, region string, nodes ...string) {
 	t.Helper()

@@ -41,7 +41,7 @@ func (r *Runner) planRotation(ctx context.Context, all []*target) error {
 		}
 		return nil
 	}
-	began := r.caSet.Step
+	began, took := r.caSet.Step, false
 	if r.Selection == nil {
 		if err := errors.Join(r.syncProgress(all), r.lookAtMachines(ctx, all), r.confirmMachines()); err != nil {
 			return err
@@ -73,6 +73,13 @@ func (r *Runner) planRotation(ctx context.Context, all []*target) error {
 		if last && was.sameStep(r.rotation) {
 			r.caBusy = true
 			r.printf("    Another apply runs, so the next step of the rotation of the cluster CA (%q) waits. This one goes on with %q\n", to, was.Step)
+		} else if last {
+			took = true
+		}
+	}
+	if r.caSet != nil && !took {
+		if err := r.sayLeftBehind(ctx, all); err != nil {
+			return err
 		}
 	}
 	return r.checkNextSigner(all, began)
@@ -99,6 +106,9 @@ func (r *Runner) previewStep(ctx context.Context, all []*target) error {
 	}
 	r.sayTurnedOff()
 	r.sayMachines()
+	if err := r.sayLeftBehind(ctx, all); err != nil {
+		return err
+	}
 	to, err := r.nextCAStep(all)
 	if err != nil || to == "" || to == caEnded { // the end changes no node
 		return err
