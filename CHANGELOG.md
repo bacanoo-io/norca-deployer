@@ -509,6 +509,7 @@ GitHub release.
   name, and takes the client, or the server, out of it. It said "decommissioned earlier" before, and the node stayed in
   the cluster. If the cluster has no node of the name, it says so. With ACLs this needs the management token.
   `plan` asks the cluster too, for which a token of `--token-file` needs `node:read`.
+  `status` and the end of an `apply --limit` name such an entry as well.
 - With `gossip_encryption_key: AUTO_GENERATE`, `apply` stops before its first change when the servers have a gossip key
   and the deployer has none, for example because `.norca-deployer/` was lost. It made a new key without a word: the
   servers kept the old one, and a server that was added later could not join them. The message names the ways out:

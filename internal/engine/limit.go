@@ -992,11 +992,16 @@ func (r *Runner) endLimited(all []*target, news othersNews) (told []string) {
 		}
 		r.printf("    The selected nodes keep their firewall rules for the migration of VMs from %s. %s.\n", fewNames(leaving), what)
 	}
-	if len(r.decom) > 0 {
-		var leaving []string
-		for _, d := range r.decom {
-			leaving = append(leaving, cmp.Or(d.Hostname, d.Host))
+	var leaving []string
+	for _, d := range r.decom {
+		leaving = append(leaving, cmp.Or(d.Hostname, d.Host))
+	}
+	for _, d := range r.unlisted {
+		if leavesByName(r.installed, d) {
+			leaving = append(leaving, d.Hostname+" (if the cluster still has it)")
 		}
+	}
+	if len(leaving) > 0 {
 		r.printf("    Still to do: the decommission of %s\n", fewNames(leaving))
 	}
 	if ns := r.plan.NodeScaling; ns != nil && ns.Enabled {

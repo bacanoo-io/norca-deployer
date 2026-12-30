@@ -48,12 +48,18 @@ func selected(t *testing.T, plan *config.DeploymentPlan, values ...string) *Sele
 // changeList changes the list of installed nodes.
 func (c *readCluster) changeList(t *testing.T, change func(nodes map[string]*state.InstalledNode)) {
 	t.Helper()
+	c.changeInstalled(t, func(inst *state.Installed) { change(inst.Nodes) })
+}
+
+// changeInstalled is changeList for all of the list.
+func (c *readCluster) changeInstalled(t *testing.T, change func(inst *state.Installed)) {
+	t.Helper()
 	store := state.New(c.plan, nil)
 	inst, err := store.LoadInstalled(c.plan.Metadata.Region)
 	if err != nil {
 		t.Fatal(err)
 	}
-	change(inst.Nodes)
+	change(inst)
 	if err := store.SaveInstalled(inst); err != nil {
 		t.Fatal(err)
 	}

@@ -681,6 +681,16 @@ func TestApplyLimit_ReleaseThatServersTell(t *testing.T) {
 	}
 }
 
+// leaveByName adds two entries for machines that are gone to the plan. An earlier apply has
+// decommissioned the node of the second one.
+func (c *readCluster) leaveByName(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{"lost", "done"} {
+		c.plan.Inventory.Decommission = append(c.plan.Inventory.Decommission, config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: name}, Unreachable: true})
+	}
+	c.changeInstalled(t, func(inst *state.Installed) { inst.Removed = append(inst.Removed, state.RemovedNode{Name: "done"}) })
+}
+
 // A limited run ends after its nodes. What an apply does in the cluster is left for the next one
 // without a limit, and so is a node that leaves.
 func TestApplyLimit_NoLastStage(t *testing.T) {
@@ -691,6 +701,7 @@ func TestApplyLimit_NoLastStage(t *testing.T) {
 	c.changeList(t, func(nodes map[string]*state.InstalledNode) {
 		nodes["old"] = &state.InstalledNode{Role: config.RoleClient, Node: old}
 	})
+	c.leaveByName(t)
 	f.applies, f.calls = false, nil // a request that writes fails the test
 
 	run := c.limitedApply(t, nil, "c1", "s2")
@@ -707,7 +718,7 @@ func TestApplyLimit_NoLastStage(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Left out: s1, s3, c2",
-		"the decommission of old",
+		"Still to do: the decommission of old, lost (if the cluster still has it)\n",
 		"apply without --limit",
 		"norca-deployer plan",
 		"[SUCCESS]",
