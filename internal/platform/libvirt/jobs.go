@@ -24,6 +24,15 @@ const virshSystem = "timeout 20 virsh -c qemu:///system "
 // out the answer is "unknown".
 var CheckDeadline = 60 * time.Second
 
+// Running returns the names of the domains that run or are paused.
+func Running(conn connector.Connector) ([]string, error) {
+	out, err := connector.QueryStdout(conn, virshSystem+"list --name")
+	if err != nil {
+		return nil, err
+	}
+	return strings.Fields(out), nil
+}
+
 // MigrationsRunning returns the domains that take part in a migration or
 // run another job, and whether the answer is unknown.
 //

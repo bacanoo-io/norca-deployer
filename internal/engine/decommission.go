@@ -761,6 +761,10 @@ func (r *Runner) openDecommissioned(d *config.DecommissionNode) (*decomNode, err
 		n.close()
 		return nil, err
 	}
+	if err := checkPurgedPools(n, d); err != nil {
+		n.close()
+		return nil, fmt.Errorf("%s: %w (nothing was changed for it)", d.Host, err)
+	}
 	switch c, ours, err := r.askClosedPort(conn, strings.EqualFold(d.Platform, "windows")); {
 	case err != nil:
 		n.close()
@@ -840,6 +844,7 @@ func (r *Runner) removeNorca(n *decomNode, d *config.DecommissionNode) error {
 			return err
 		}
 		if r.reading == nil {
+			r.nameVMs(conn, d.Host, pools)
 			for _, e := range pools.Pools {
 				r.printf("    -> [%s] %s\n", d.Host, poolStays(&e))
 			}

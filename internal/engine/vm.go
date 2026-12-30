@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/libvirt"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/vmpool"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -347,4 +348,50 @@ func (r *Runner) recordPools(t *target, rec *vmpool.Record) error {
 	}
 	t.vm.rec = rec
 	return nil
+}
+
+// checkPurgedPools refuses a decommission whose purge_data would delete a pool of VMs. The
+// plan of today does not say it: the pools are those of the record, the directories can have
+// changed, and a link can lead from one to the other.
+func checkPurgedPools(n *decomNode, d *config.DecommissionNode) error {
+	if !d.PurgeData || strings.EqualFold(d.Platform, "windows") || !n.uninstalls() {
+		return nil
+	}
+	rec, err := vmpool.ReadRecord(n.conn)
+	if err != nil {
+		return err
+	}
+	dirs := [][2]string{{"data_dir", n.paths.DataDir}, {"log_dir", n.paths.LogDir}, {"apps_dir", n.paths.AppsDir}}
+	dirs = slices.DeleteFunc(dirs, func(d [2]string) bool { return d[1] == "" })
+	v := &nodeVM{rec: rec, beside: dirs}
+	if err := v.look(n.conn); err != nil {
+		return err
+	}
+	for i := range rec.Pools {
+		e := &rec.Pools[i]
+		for _, dir := range dirs {
+			if vmpool.Under(v.dirs[e.Path].Real, v.real[dir[1]]) || vmpool.Under(e.Path, dir[1]) {
+				return fmt.Errorf("purge_data deletes %s, but the VM pool %s (%s) is in %s. Take purge_data out of the entry and delete the files of Norca by hand",
+					dir[0], e.Name, e.Path, dir[1])
+			}
+		}
+	}
+	return nil
+}
+
+// nameVMs warns of the VMs of Norca that still run on a node after its drain. Nothing of the
+// uninstall ends them, as it does with the containers and the tasks.
+func (r *Runner) nameVMs(conn connector.Connector, host string, pools *vmpool.Record) {
+	if len(pools.Pools) == 0 {
+		return
+	}
+	names, err := libvirt.Running(conn)
+	names = slices.DeleteFunc(names, func(name string) bool { return !strings.HasPrefix(name, "norca-") })
+	switch {
+	case err != nil:
+		r.printf("    [WARN] [%s] virsh did not answer, so nobody can say whether VMs of Norca still run there: %v\n", host, err)
+	case len(names) > 0:
+		r.printf("    [WARN] [%s] these VMs of Norca still run, and no agent looks after them any more: %s. End each one with virsh shutdown, or with virsh destroy if it does not end\n",
+			host, strings.Join(names, ", "))
+	}
 }

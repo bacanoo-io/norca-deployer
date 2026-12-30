@@ -523,11 +523,49 @@ func TestDecommission_VMPool(t *testing.T) {
 	}
 
 	f.applies, scripts = true, nil
-	if out := c.applyKeep(t); strings.Count(out, stays) != 1 {
+	answerFirst(h, func(cmd string) (string, error, bool) {
+		return "norca-0b0b-web\nother\n\n", nil, strings.Contains(cmd, "virsh -c qemu:///system list --name")
+	})
+	out := c.applyKeep(t)
+	if strings.Count(out, stays) != 1 {
 		t.Errorf("the apply:\n%s", out)
+	}
+	if !strings.Contains(out, "these VMs of Norca still run, and no agent looks after them any more: norca-0b0b-web.") {
+		t.Errorf("the VMs that run are not named:\n%s", out)
 	}
 	if all := strings.Join(scripts, "\n"); !strings.Contains(all, "# apply: norca files removed\n") || strings.Contains(all, vmDir) {
 		t.Errorf("the scripts of the decommission:\n%s", all)
+	}
+}
+
+// purge_data does not delete a pool that the record has in one of its directories.
+func TestDecommission_PurgeWithPoolInside(t *testing.T) {
+	for name, tc := range map[string]struct {
+		pool  string
+		links map[string]string
+	}{
+		"in data_dir":      {pool: "/var/lib/norca/vms"},
+		"it is the log":    {pool: "/var/log/norca"},
+		"a link to it":     {pool: vmDir, links: map[string]string{"/srv": "/var/lib/norca/x"}},
+		"data_dir is one":  {pool: vmDir, links: map[string]string{"/var/lib/norca": "/srv"}},
+		"a link out of it": {pool: "/var/lib/norca/vms", links: map[string]string{"/var/lib/norca/vms": vmDir}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, f := leavingCluster(t, leavingC2, "{hostname: c2, purge_data: true}")
+			h := c.hosts["10.0.0.5"]
+			withPools(h).links = tc.links
+			hasPool(h, tc.pool)
+			lines, _ := leavingLines(t, c, c.runner())
+			const text = "the VM pool local"
+			if says := strings.Join(lines, "\n") + c.says(t); !strings.Contains(says, text) {
+				t.Errorf("the plan: %s", says)
+			}
+			f.applies = true
+			c.applyFails(t, text)
+			if h.writes > 0 || c.installed(t).Nodes["c2"] == nil {
+				t.Errorf("%d changes", h.writes)
+			}
+		})
 	}
 }
 
