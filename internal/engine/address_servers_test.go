@@ -4,10 +4,12 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -48,6 +50,10 @@ type raftServers struct {
 	keeps int
 	// token is needed to read the configuration, "" for no ACLs.
 	token string
+	// stopped are the servers that stand still, with the questions for the members of Serf that come before
+	// the others have them as failed. gives is that number at the stop.
+	stopped map[string]int
+	gives   int
 	// healthFails: nobody can read what autopilot knows.
 	healthFails bool
 	// votes says whether autopilot gives the vote to a server now.
@@ -65,7 +71,7 @@ func newRaftServers(t *testing.T, c *readCluster) *raftServers {
 	t.Helper()
 	fastPolls(t)
 	f := &raftServers{hosts: c.hosts, names: map[string]string{}, cards: map[string]string{}, agents: map[string]string{},
-		next: map[string]string{}, starting: map[string]int{}, votes: func(e *raftEntry) bool { return e.asked > 2 }}
+		next: map[string]string{}, stopped: map[string]int{}, gives: 3, starting: map[string]int{}, votes: func(e *raftEntry) bool { return e.asked > 2 }}
 	for _, m := range c.plan.Inventory.Masters {
 		addr := m.Address() // the apply read those on cards
 		f.names[m.Host], f.cards[m.Host], f.agents[m.Host] = m.Hostname+"."+c.plan.Metadata.Region, addr, addr
@@ -115,6 +121,9 @@ func (f *raftServers) entry(host string) *raftEntry {
 // reached says whether the other servers reach a server.
 func (f *raftServers) reached(host string) bool {
 	e := f.entry(host)
+	if _, stopped := f.stopped[host]; stopped {
+		return false
+	}
 	return e != nil && !e.down && f.agents[host] == f.cards[host] && (e.addr == f.agents[host] || e.keeps > 0)
 }
 
@@ -132,8 +141,8 @@ func (f *raftServers) leader(without string) bool {
 	return up*2 > voters
 }
 
-func (f *raftServers) restart(host string) {
-	event := "restart " + host
+func (f *raftServers) event(what, host string) {
+	event := what + " " + host
 	if f.leader("") && !f.leader(host) {
 		event += ", no leader without it"
 	}
@@ -144,13 +153,23 @@ func (f *raftServers) restart(host string) {
 		event += ", an old address is a voter"
 	}
 	f.events = append(f.events, event)
+}
+
+func (f *raftServers) restart(host string) {
+	left, stopped := f.stopped[host]
+	if stopped {
+		f.event("start", host)
+	} else {
+		f.event("restart", host)
+	}
+	delete(f.stopped, host)
 	if next := f.next[host]; next != "" {
 		f.cards[host] = next
 	}
 	f.agents[host], f.starting[host] = f.cards[host], f.slow
 	switch e := f.entry(host); {
 	case e != nil && e.addr == f.agents[host]:
-	case e != nil && f.keeps > 0:
+	case e != nil && f.keeps > 0 && (!stopped || left > 0):
 		e.keeps = f.keeps
 	case f.leader(host):
 		f.comesBack(host, e)
@@ -185,9 +204,31 @@ func (f *raftServers) answer(host string, h *previewHost, cmd string) (string, e
 			}
 		}
 	}
+	_, stopped := f.stopped[host]
 	switch {
 	case strings.Contains(cmd, "systemctl restart norca"):
 		f.restart(host)
+	case strings.Contains(cmd, "systemctl stop norca"):
+		f.event("stop", host)
+		f.stopped[host] = f.gives
+	case stopped && (strings.HasPrefix(cmd, "systemctl is-active --quiet norca") || strings.Contains(cmd, "'operator' 'api'")):
+		return refused("connection refused")
+	case strings.Contains(cmd, membersPath):
+		if env, _ := h.file(callFile(cmd, "env")); f.token != "" && !strings.Contains(string(env), "NORCA_TOKEN='"+f.token+"'") {
+			return refused("< HTTP/1.1 403 Forbidden\nPermission denied")
+		}
+		var members []map[string]string
+		for _, e := range f.entries {
+			status := "failed"
+			if left := f.stopped[e.host]; left > 0 {
+				f.stopped[e.host], status = left-1, "alive"
+			} else if f.reached(e.host) {
+				status = "alive"
+			}
+			members = append(members, map[string]string{"Name": f.names[e.host], "Addr": e.addr, "Status": status})
+		}
+		out, _ := json.Marshal(map[string]any{"Members": members})
+		return answer200 + string(out), nil, true
 	case strings.Contains(cmd, "/v1/status/leader"):
 		if f.starting[host] > 0 {
 			f.starting[host]--
@@ -661,6 +702,7 @@ func TestApply_ClusterAddressMoved(t *testing.T) {
 	}
 	c, f := appliedRaftServers(t, plan)
 	c.plan.Upgrade.HealthTimeout = 0 // each server gets its time all the same
+	hasCards(c.hosts["10.0.0.2"], "10.8.0.2 wg0", "10.8.0.72 wg0")
 	for _, address := range []string{"10.8.0.72", "::ffff:10.8.0.82"} {
 		c.plan.Inventory.Masters[1].ClusterAddress = address
 		f.next["10.0.0.2"] = strings.TrimPrefix(address, "::ffff:")
@@ -704,117 +746,269 @@ func addressPlan(servers int) string {
 	return plan
 }
 
-// The agents listen on all addresses. So the old address of a server works after its restart, and
-// the others keep it. An apply and a plan say so before anything changes. Without bind_address the
-// change works, and bind_address can come back after it.
-func TestApply_AddressMovedOnAllAddresses(t *testing.T) {
-	c, f := appliedRaftServers(t, addressPlan(3))
-	c.plan.Inventory.Masters[1].ClusterAddress = "10.8.0.72"
-	f.next["10.0.0.2"] = "10.8.0.72"
-	before := map[string]map[string][]byte{}
+// behindNAT takes the hosts from the cards of the machines: their provider leads each host to the address
+// on the card.
+func (c *readCluster) behindNAT() {
 	for host, h := range c.hosts {
-		before[host] = filesOf(h)
-	}
-	const want = "the others would keep the old address of a server after its restart (nothing was changed): s2 has 10.8.0.2 in Raft, and the plan gives it 10.8.0.72.\n" +
-		"  network.bind_address 0.0.0.0 lets the agents listen on all addresses, so the old one still answers, and the next restart could cost the cluster its leader.\n" +
-		"  Take network.bind_address out of the plan and apply. Then put it back and apply again"
-	run := c.limitedApply(t, nil)
-	if run.err == nil || run.err.Error() != want {
-		t.Errorf("err = %v\nwant  %s", run.err, want)
-	}
-	for host, h := range c.hosts {
-		if len(f.events) != 0 || !maps.EqualFunc(before[host], filesOf(h), slices.Equal[[]byte]) {
-			t.Errorf("%s was changed, events %q", host, f.events)
-		}
-	}
-	if _, notes, _ := c.limitedPreview(t); len(notes.Refusals) != 1 || notes.Refusals[0].Reason != want {
-		t.Errorf("the plan says %v", notes.Refusals)
-	}
-
-	bind := c.plan.Network.BindAddress
-	for _, c.plan.Network.BindAddress = range []string{"", bind} {
-		f.restartsOnly(t, c.limitedApply(t, nil), "10.0.0.1", "10.0.0.2", "10.0.0.3")
-	}
-	if e := f.entry("10.0.0.2"); e.addr != "10.8.0.72" || !e.voter {
-		t.Errorf("the server is in Raft as %+v", e)
+		hasCards(h, strings.Replace(host, "10.0.0.", "10.8.0.", 1)+" wg0")
 	}
 }
 
-// Which plans the check for an old address that still answers stops.
-func TestCheckKeptAddresses(t *testing.T) {
+const forEver = 1 << 30
+
+// The old address of a server leads to its new agent, so the others would never give it up. The agent
+// stands still until they do. The other servers keep a leader, and none of them stops in that time.
+func TestApply_OldAddressAnswersForEver(t *testing.T) {
 	const token = "the-management-token"
-	acl := func(plan string) string {
-		return strings.Replace(plan, "tls_enabled: true", "tls_enabled: true, acl: {enabled: true}", 1)
+	onAll := func(plan string) string {
+		return strings.Replace(plan, "inventory:", "network: {bind_address: 0.0.0.0}\ninventory:", 1)
 	}
-	second := func(address string) func(c *readCluster, f *raftServers) {
-		return func(c *readCluster, _ *raftServers) { c.plan.Inventory.Masters[1].ClusterAddress = address }
-	}
-	moved := second("10.8.0.72")
+	one := func(host string) []string { return []string{"stop " + host, "start " + host} }
+	all := slices.Concat(one("10.0.0.1"), one("10.0.0.2"), one("10.0.0.3"))
 	for _, tt := range []struct {
 		name, plan string
-		change     func(c *readCluster, f *raftServers)
+		cards      bool   // the plan names the cards for the first time, and the machines are behind NAT
+		address    string // the new one of s2 in the plan
+		stored     string // the token, of a cluster with ACLs
 		limit      []string
-		stored     string
-		want       []string // servers that the error names
+		want       []string
+		says       string
 	}{
-		{name: "another address", plan: addressPlan(3), change: moved, want: []string{"s2 has 10.8.0.2 in Raft, and the plan gives it 10.8.0.72"}},
-		{name: "two servers", plan: addressPlan(3), change: func(c *readCluster, f *raftServers) {
-			moved(c, f)
-			c.plan.Inventory.Masters[2].ClusterAddress = "10.8.0.73"
-		}, want: []string{"s2 has 10.8.0.2 in Raft, and the plan gives it 10.8.0.72", "s3 has 10.8.0.3 in Raft, and the plan gives it 10.8.0.73"}},
-		{name: "all IPv6 addresses", plan: strings.Replace(addressPlan(3), "0.0.0.0", "'::'", 1), change: moved, want: []string{"s2 has 10.8.0.2"}},
-		{name: "the first server does not run", plan: addressPlan(3), change: func(c *readCluster, f *raftServers) {
-			moved(c, f)
-			stopAgent(c.hosts["10.0.0.1"])
-			answerFirst(c.hosts["10.0.0.1"], func(cmd string) (string, error, bool) {
-				return "connection refused", errors.New("exit status 1"), strings.Contains(cmd, "'operator' 'api'")
-			})
-		}, want: []string{"s2 has 10.8.0.2"}},
-		{name: "with the stored token", plan: acl(addressPlan(3)), change: moved, stored: token, want: []string{"s2 has 10.8.0.2"}},
-		{name: "a run about the server", plan: addressPlan(3), change: moved, limit: []string{"s2"}, want: []string{"s2 has 10.8.0.2"}},
-
-		{name: "a run about another one", plan: addressPlan(3), change: moved, limit: []string{"s1"}},
-		{name: "no token", plan: acl(addressPlan(3)), change: moved},
-		{name: "a token that the servers refuse", plan: acl(addressPlan(3)), change: moved, stored: "another-token"},
-		{name: "one listen address", plan: strings.Replace(addressPlan(3), "0.0.0.0", "'{{ GetPrivateIP }}'", 1), change: moved},
-		{name: "the same address in another form", plan: addressPlan(3), change: second("::ffff:10.8.0.2")},
-		{name: "a name", plan: addressPlan(3), change: second("server-2.example.com")},
-		{name: "a network card", plan: strings.Replace(serversPlan(3), "inventory:", "network: {bind_address: 0.0.0.0}\ninventory:", 1),
-			change: func(_ *readCluster, f *raftServers) {
-				f.startedAgain("10.0.0.2", "10.8.0.72")
-				f.entry("10.0.0.2").addr, f.entry("10.0.0.2").keeps = "10.8.0.2", 1000
-			}},
-		{name: "nobody reaches it", plan: addressPlan(3), change: func(c *readCluster, f *raftServers) {
-			moved(c, f)
-			f.cards["10.0.0.2"] = "10.8.0.72"
-		}},
-		{name: "a new server in its place", plan: addressPlan(3), change: func(c *readCluster, f *raftServers) {
-			moved(c, f)
-			c.changeList(t, func(nodes map[string]*state.InstalledNode) { delete(nodes, "s2") })
-		}},
-		{name: "the only server", plan: addressPlan(1), change: func(c *readCluster, _ *raftServers) {
-			c.plan.Inventory.Masters[0].ClusterAddress = "10.8.0.71"
-		}},
+		{name: "the first cards behind NAT", plan: serversPlan(3), cards: true, want: all, says: "[10.0.0.1] its agent stands still: the others would keep its address from before (10.0.0.1). It starts when they gave that up, after 120s at most\n"},
+		{name: "the same, and agents on all addresses", plan: onAll(serversPlan(3)), cards: true, want: all},
+		{name: "with the stored token", plan: serversPlan(3), cards: true, stored: token, want: all},
+		{name: "agents on all addresses without a card", plan: addressPlan(3), address: "10.8.0.72",
+			want: slices.Concat([]string{"restart 10.0.0.1"}, one("10.0.0.2"), []string{"restart 10.0.0.3"}), says: "[10.0.0.2] its agent stands still: the others would keep its address from before (10.8.0.2). "},
+		{name: "a run about one server", plan: addressPlan(3), address: "10.8.0.72", limit: []string{"s2"}, want: one("10.0.0.2")},
+		{name: "nobody can read what the others know", plan: addressPlan(3), address: "10.8.0.72", stored: "another-token",
+			want: slices.Concat([]string{"restart 10.0.0.1"}, one("10.0.0.2"), []string{"restart 10.0.0.3"}), says: "(10.8.0.2)"},
+		{name: "a server that is a client too", plan: strings.Replace(addressPlan(3), "hostname: s2,", "hostname: s2, client_settings: {},", 1), address: "10.8.0.72", limit: []string{"s2"},
+			want: one("10.0.0.2"), says: "at most. Norca can move the allocations of its client in that time\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			c, f := appliedRaftServers(t, tt.plan)
-			if c.plan.Security.ACL != nil {
+			plan := tt.plan
+			if tt.stored != "" {
+				plan = strings.Replace(plan, "tls_enabled: true", "tls_enabled: true, acl: {enabled: true}", 1)
+			}
+			var c *readCluster
+			var f *raftServers
+			if tt.cards {
+				c, f = firstCards(t, plan)
+				c.behindNAT()
+			} else {
+				c, f = appliedRaftServers(t, plan)
+				c.plan.Inventory.Masters[1].ClusterAddress, f.next["10.0.0.2"] = tt.address, tt.address
+			}
+			if tt.stored != "" {
 				f.token = token
 				c.storeToken(t, tt.stored)
-			}
-			tt.change(c, f)
-			_, notes, _ := c.limitedPreview(t, tt.limit...)
-			got := fmt.Sprint(notes.Refusals)
-			for _, want := range tt.want {
-				if !strings.Contains(got, want) {
-					t.Errorf("want %q in %s", want, got)
+				if tt.stored != token {
+					shortVoteUnread(t)
+					shortGone(t)
+					f.gives = 0
+					f.votes = func(e *raftEntry) bool { return time.Since(e.since) > 30*time.Millisecond }
 				}
 			}
-			if n := strings.Count(got, " in Raft, and the plan gives it "); n != len(tt.want) {
-				t.Errorf("%d servers, want %d: %s", n, len(tt.want), got)
+			f.keeps = forEver
+			run := c.limitedApply(t, nil, tt.limit...)
+			if run.err != nil || !slices.Equal(f.events, tt.want) {
+				t.Errorf("err = %v, events %q, want %q\n%s", run.err, f.events, tt.want, run.out)
 			}
-			if strings.Contains(got, token) {
-				t.Error("the plan has the token")
+			if !strings.Contains(run.out, tt.says) || strings.Contains(run.out, token) {
+				t.Errorf("want %q in\n%s", tt.says, run.out)
+			}
+			for _, e := range f.entries {
+				if (e.addr == e.host || e.host == "10.0.0.2" && e.addr == "10.8.0.2" && !tt.cards) || !e.voter {
+					t.Errorf("Raft has %+v", e)
+				}
+			}
+			// Nobody stands still again.
+			if f.events = nil; tt.limit == nil {
+				c.limitedApply(t, func(r *Runner) { r.ForceRestart = true })
+				f.restartsOnly(t, &limitedRun{}, "10.0.0.1", "10.0.0.2", "10.0.0.3")
+			}
+		})
+	}
+}
+
+// shortGone makes the longest time for which an agent stands still short.
+func shortGone(t *testing.T) {
+	t.Helper()
+	old := goneTimeout
+	goneTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { goneTimeout = old })
+}
+
+// The first interrupt lets the run finish the server that stands still. The second one ends the wait.
+// Then the next apply starts this server first, although the plan has it last, and the marker of its
+// restart is there.
+func TestApply_InterruptedWhileServerStandsStill(t *testing.T) {
+	c, f := appliedRaftServers(t, addressPlan(3))
+	c.plan.Inventory.Masters[2].ClusterAddress, f.next["10.0.0.3"] = "10.8.0.73", "10.8.0.73"
+	f.keeps = forEver
+	until := func(interrupts int, host string) *limitedRun {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		abort, second := context.WithCancel(t.Context())
+		defer second()
+		return c.limitedApplyUntil(ctx, t, func(r *Runner) {
+			r.Abort = abort
+			r.Out = lineReader(func(p []byte) (int, error) {
+				if strings.Contains(string(p), "["+host+"] its agent stands still") {
+					if cancel(); interrupts > 1 {
+						second()
+					}
+				}
+				return os.Stdout.Write(p)
+			})
+		}, "s3")
+	}
+	f.gives = forEver
+	run := until(2, "10.0.0.3")
+	const want = "node [10.0.0.3]: its agent stands still, and waiting for the others to give up its address from before aborted: context canceled. " +
+		"The next apply starts it before it restarts another server"
+	if run.err == nil || !strings.HasPrefix(run.err.Error(), want) || !slices.Equal(f.events, []string{"stop 10.0.0.3"}) {
+		t.Fatalf("err = %v\nwant  %s\nevents %q", run.err, want, f.events)
+	}
+	if there, err := c.hosts["10.0.0.3"].FileExists("/var/lib/norca-deployer/restart-pending"); err != nil || !there {
+		t.Errorf("the restart marker is there: %t, %v", there, err)
+	}
+	// A run that leaves it out does not touch another one.
+	f.events = nil
+	run = c.limitedApply(t, func(r *Runner) { r.ForceRestart, c.plan.Upgrade.HealthTimeout = true, 0 }, "s1")
+	const hint = "bring it back first\n  An earlier apply stopped before it started its agent. An apply that selects it starts it first"
+	if run.err == nil || !strings.Contains(run.err.Error(), "server [10.0.0.3] is not healthy") || !strings.Contains(run.err.Error(), hint) || len(f.events) != 0 {
+		t.Errorf("err = %v, events %q", run.err, f.events)
+	}
+	c.plan.Upgrade.HealthTimeout = 60
+	// The next one comes before the others gave up the old address, so it waits as well.
+	f.events, f.stopped["10.0.0.3"] = nil, 5
+	run = c.limitedApply(t, func(r *Runner) { r.ForceRestart = true })
+	if want := []string{"start 10.0.0.3", "restart 10.0.0.1", "restart 10.0.0.2"}; run.err != nil || !slices.Equal(f.events, want) {
+		t.Errorf("err = %v, events %q, want %q\n%s", run.err, f.events, want, run.out)
+	}
+
+	c.plan.Inventory.Masters[2].ClusterAddress, f.next["10.0.0.3"] = "10.8.0.83", "10.8.0.83"
+	f.events, f.gives = nil, 3
+	run = until(1, "10.0.0.3")
+	if want := []string{"stop 10.0.0.3", "start 10.0.0.3"}; !slices.Equal(f.events, want) || !f.entry("10.0.0.3").voter {
+		t.Errorf("err = %v, events %q, want %q\n%s", run.err, f.events, want, run.out)
+	}
+}
+
+// The others do not give up the old address in time. The agent does not stand still for ever, and the run
+// stops at this server.
+func TestApply_OldAddressNotGivenUp(t *testing.T) {
+	c, f := appliedRaftServers(t, addressPlan(3))
+	c.plan.Inventory.Masters[0].ClusterAddress, f.next["10.0.0.1"] = "10.8.0.71", "10.8.0.71"
+	f.keeps, f.gives = forEver, forEver
+	shortGone(t)
+	noPatience(t, c)
+	run := c.limitedApply(t, nil)
+	if run.err == nil || !strings.Contains(run.err.Error(), "server [10.0.0.1] is healthy, but not a voter again") || !slices.Equal(f.events, []string{"stop 10.0.0.1", "start 10.0.0.1"}) {
+		t.Errorf("err = %v, events %q", run.err, f.events)
+	}
+	if want := "    [WARN] [10.0.0.1] the others did not give up its address from before (they have 10.8.0.1): it starts all the same\n"; !strings.Contains(run.out, want) {
+		t.Errorf("want %q in\n%s", want, run.out)
+	}
+}
+
+// Whose agent has to stand still before it starts with another address.
+func TestLeaveOldAddress(t *testing.T) {
+	for _, tt := range []struct {
+		name, bind, address string
+		card                bool
+		nat                 bool // the machine does not have the old address
+		unread              bool // a token is missing
+		change              func(c *readCluster, f *raftServers)
+		stopped             bool // it does not run, and the others have it with its old address
+		stands              bool // it stands still
+	}{
+		{name: "all addresses", bind: "0.0.0.0", address: "10.8.0.72", stands: true},
+		{name: "all IPv6 addresses", bind: "'::'", address: "10.8.0.72", stands: true},
+		{name: "a template", bind: "'{{ GetPrivateIP }}'", address: "10.8.0.72", stands: true},
+		{name: "the old address itself", bind: "10.8.0.2", address: "10.8.0.72", stands: true},
+		{name: "another address, and the machine has the old one", bind: "10.8.0.72", address: "10.8.0.72"},
+		{name: "the new address, and the machine has the old one", address: "10.8.0.72"},
+		{name: "the new address behind NAT", address: "10.8.0.72", nat: true, stands: true},
+		{name: "a card, and the machine has the old address", bind: "0.0.0.0", card: true},
+		{name: "a card behind NAT", bind: "0.0.0.0", card: true, nat: true, stands: true},
+		{name: "a name", address: "server-2.example.com", stands: true},
+		{name: "the cards cannot be read", address: "10.8.0.72", change: func(c *readCluster, _ *raftServers) {
+			answerFirst(c.hosts["10.0.0.2"], func(cmd string) (string, error, bool) {
+				return "", errors.New("exit status 1"), cmd == linuxCards
+			})
+		}, stands: true},
+
+		{name: "the same address in another form", bind: "0.0.0.0", address: "::ffff:10.8.0.2"},
+		{name: "the others have the new one already", bind: "0.0.0.0", address: "10.8.0.72", change: func(_ *readCluster, f *raftServers) {
+			f.entry("10.0.0.2").addr, f.agents["10.0.0.2"], f.cards["10.0.0.2"] = "10.8.0.72", "10.8.0.72", "10.8.0.72"
+		}},
+		{name: "the others have it as failed", bind: "0.0.0.0", address: "10.8.0.72", change: func(_ *readCluster, f *raftServers) {
+			f.cards["10.0.0.2"] = "10.8.0.72"
+		}},
+		{name: "a new server in its place", bind: "0.0.0.0", address: "10.8.0.72", change: func(c *readCluster, _ *raftServers) {
+			c.changeList(t, func(nodes map[string]*state.InstalledNode) { delete(nodes, "s2") })
+		}},
+
+		{name: "unread", bind: "0.0.0.0", address: "10.8.0.72", unread: true, stands: true},
+		{name: "unread, and the machine has the old address", address: "10.8.0.72", unread: true},
+		{name: "unread, and Raft has the new address", bind: "0.0.0.0", address: "10.8.0.72", unread: true, change: func(_ *readCluster, f *raftServers) {
+			f.entry("10.0.0.2").addr, f.agents["10.0.0.2"], f.cards["10.0.0.2"] = "10.8.0.72", "10.8.0.72", "10.8.0.72"
+		}},
+		{name: "it does not run", bind: "0.0.0.0", address: "10.8.0.72", stopped: true, stands: true},
+		{name: "unread, and it does not run", bind: "0.0.0.0", address: "10.8.0.72", unread: true, stopped: true},
+		{name: "unread, and an earlier apply stopped it", bind: "0.0.0.0", address: "10.8.0.72", unread: true, stopped: true, stands: true, change: func(c *readCluster, _ *raftServers) {
+			c.hosts["10.0.0.2"].files["/var/lib/norca-deployer/restart-pending"] = nil
+		}},
+		{name: "unread, and another server had the new address", bind: "0.0.0.0", address: "10.8.0.3", unread: true, stands: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			plan := addressPlan(3)
+			if tt.card {
+				plan = strings.Replace(serversPlan(3), "inventory:", "network: {bind_address: 0.0.0.0}\ninventory:", 1)
+			}
+			if tt.bind == "" {
+				plan = strings.Replace(plan, "network: {bind_address: 0.0.0.0}\n", "", 1)
+			}
+			plan = strings.Replace(plan, "bind_address: 0.0.0.0", "bind_address: "+tt.bind, 1)
+			if tt.unread {
+				plan = strings.Replace(plan, "tls_enabled: true", "tls_enabled: true, acl: {enabled: true}", 1)
+			}
+			c, f := appliedRaftServers(t, plan)
+			if tt.unread {
+				f.token = "the-management-token"
+				c.storeToken(t, "")
+				shortVoteUnread(t)
+			}
+			shortGone(t)
+			noPatience(t, c)
+			f.votes = func(*raftEntry) bool { return true }
+			f.gives = 0
+			if tt.stopped {
+				stopAgent(c.hosts["10.0.0.2"])
+			}
+			if tt.card { // the agent has its host from the plan before
+				f.agents["10.0.0.2"], f.cards["10.0.0.2"], f.entry("10.0.0.2").addr = "10.0.0.2", "10.0.0.2", "10.0.0.2"
+				tt.address = "10.8.0.2"
+				c.changeList(t, func(nodes map[string]*state.InstalledNode) { nodes["s2"].AgentAddress = "" })
+				c.hosts["10.0.0.2"].remove(agentConfig)
+			} else {
+				c.plan.Inventory.Masters[1].ClusterAddress = tt.address
+			}
+			f.next["10.0.0.2"] = tt.address
+			if tt.nat {
+				hasCards(c.hosts["10.0.0.2"], tt.address+" wg0")
+			}
+			if tt.change != nil {
+				tt.change(c, f)
+			}
+			run := c.limitedApply(t, nil, "s2")
+			if got := strings.Contains(run.out, "[10.0.0.2] its agent stands still"); got != tt.stands || len(f.events) == 0 {
+				t.Errorf("err = %v, events %q, want that it stands still: %t\n%s", run.err, f.events, tt.stands, run.out)
+			}
+			if got := slices.Contains(f.events, "stop 10.0.0.2"); got != (tt.stands && !tt.stopped) {
+				t.Errorf("events %q", f.events)
 			}
 		})
 	}

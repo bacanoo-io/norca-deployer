@@ -4,8 +4,12 @@
 package engine
 
 import (
+	"cmp"
+	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -18,49 +22,176 @@ import (
 // others do not reach it. After the restart the leader takes it out of Raft and adds it again with the
 // new address and without a vote, and autopilot gives it the vote when it was healthy for a while.
 
-// checkKeptAddresses stops a run before its first change when a server that runs would get another
-// address, and network.bind_address lets its agent listen on all of them. The others reach it at its old
-// address after the restart too, so they keep that one and refuse the new one, and the restart of the next
-// server can cost the leader. This is no case of a network card, as Serf listens only at the address of
-// the card then. A run that cannot read the addresses in Raft goes on, and waits for each vote.
-func (r *Runner) checkKeptAddresses(masters []*target) error {
-	if !bindsAll(r.plan.Network.BindAddress) || len(masters) < 2 {
-		return nil
-	}
-	ts := slices.DeleteFunc(slices.Clone(masters), func(t *target) bool {
-		_, card := r.plan.AddressCard(t.node)
-		_, known := plainAddr(t.node.Address())
-		return t.leftOut || t.err != nil || card || !known || !r.isInstalled(t.node)
+// goneTimeout is how long an agent stands still at most until the others gave up its old address
+// (leaveOldAddress), and how long it does if nobody can tell. With the default times of Norca each server
+// looks at one of the others every 5 seconds. One that does not answer is suspect about 5 seconds later,
+// and failed 30 seconds after that. With six servers or more this lasts longer, until four of them found
+// it suspect. Three to seven real servers needed 36 to 70 seconds.
+var goneTimeout = 2 * time.Minute
+
+// othersThatRun are the servers other than t that can say what they know of it.
+func othersThatRun(t *target, masters []*target, lost map[*target]string) []*target {
+	return slices.DeleteFunc(slices.Clone(masters), func(o *target) bool {
+		_, away := lost[o]
+		return o == t || away || !o.wasRunning && !o.settled
 	})
+}
+
+// addressesKept are the addresses other than its new one at which the others have t as a server that
+// runs. Norca refuses another address for the name of such a server. unread is why the run cannot
+// tell, and err a question without an answer, which can come later.
+func (r *Runner) addressesKept(t *target, others []*target) (kept []string, unread string, err error) {
 	token, unread := r.voteToken()
 	if unread != "" {
-		return nil
+		return nil, unread, nil
 	}
-	var servers []raftServer
-	for _, t := range ts { // one that does not run has no answer
-		if servers, _, _ = raftConfiguration(t.cli(r, token)); len(servers) > 0 {
-			break
+	now, _ := plainAddr(t.node.Address())
+	known := false
+	for _, o := range others {
+		status, out, callErr := o.cli(r, token).api(reads, "GET", membersPath, nil)
+		var reply struct {
+			Members []struct{ Name, Addr, Status string }
 		}
-	}
-	var kept []string
-	for _, t := range ts {
-		now, _ := plainAddr(t.node.Address())
-		for _, s := range servers {
-			before, known := s.address()
-			if !known || before == now || !r.isRaftServer(s, t.node) {
+		switch {
+		case status == http.StatusForbidden:
+			return nil, tokenRefused(token), nil
+		case callErr != nil || status != http.StatusOK:
+			return nil, "", apiError("members of "+config.NodeKey(o.node), status, out, callErr)
+		}
+		if err := json.Unmarshal([]byte(out), &reply); err != nil {
+			return nil, "", fmt.Errorf("members of %s: %w", config.NodeKey(o.node), err)
+		}
+		for _, m := range reply.Members {
+			if !r.isRaftServer(raftServer{Node: m.Name, Address: net.JoinHostPort(m.Addr, "0")}, t.node) {
 				continue
 			}
-			if ok, _ := t.cli(r, "").healthy(0); ok { // else the others gave up its old address
-				kept = append(kept, fmt.Sprintf("%s has %s in Raft, and the plan gives it %s", config.NodeKey(t.node), before, now))
+			known = true
+			at, _ := plainAddr(m.Addr)
+			if m.Status != "failed" && m.Status != "left" && at != now && !slices.Contains(kept, at.String()) {
+				kept = append(kept, at.String())
 			}
 		}
 	}
-	if len(kept) == 0 {
+	if !known && t.node.Hostname == "" {
+		return nil, "the plan has no hostname of the server", nil
+	}
+	return kept, "", nil
+}
+
+// answersAt says whether the gossip of t can come to its new agent at an address that it had before.
+// It cannot if the agent listens at one other address, and the machine has the old one itself: nobody
+// listens there. If the run does not know it, it can: the address can lead to the new one, as behind
+// NAT.
+func (r *Runner) answersAt(t *target, old string) bool {
+	bind := r.plan.Network.BindAddress
+	if _, card := r.plan.AddressCard(t.node); card && t.node.FoundAddress != "" && bindsAll(bind) || bind == "" {
+		bind = t.node.Address() // as the file of the agent has it (GenerateNorcaConfig)
+	}
+	at, one := plainAddr(bind)
+	before, known := plainAddr(old)
+	if !one || at.IsUnspecified() || !known || before == at {
+		return true
+	}
+	have, err := readCards(t.conn, t.isWindows())
+	return err != nil || !slices.ContainsFunc(have, func(a cardAddress) bool { return a.addr == before })
+}
+
+// leaveOldAddress makes the others give up the address from before of a server whose agent is about to
+// start with another one. As long as something answers for the server there, they keep it and refuse
+// the new one, and the server gets no vote with it. That is so when the agent listens on all addresses,
+// and when the old address leads to the machine as before. So the agent stands still until each other
+// server has it as failed. From then on they take it back only from the server itself, which tells them
+// its new address, and they take that one about a minute later.
+//
+// The marker of the restart is there first: if the run ends here, the next one starts the server before
+// it restarts another one.
+func (r *Runner) leaveOldAddress(t *target, masters []*target, lost map[*target]string, change addressChange) error {
+	others := othersThatRun(t, masters, lost)
+	if _, away := lost[t]; away || !change.changed || len(others) == 0 {
+		return nil // nobody reaches it at the old address, or there is none, or nobody knows it
+	}
+	kept, unread, err := r.addressesKept(t, others)
+	if unread != "" || err != nil {
+		before := cmp.Or(change.before, r.addressInLastPlan(t))
+		stoppedNow := t.wasRunning || t.openRestart // another one stands still since some time
+		if !stoppedNow || r.hasNewAddress(t, others, before) {
+			return nil
+		}
+		kept = []string{before}
+	}
+	if kept = slices.DeleteFunc(kept, func(old string) bool { return !r.answersAt(t, old) }); len(kept) == 0 {
 		return nil
 	}
-	return fmt.Errorf("the others would keep the old address of a server after its restart (nothing was changed): %s.\n"+
-		"  network.bind_address %s lets the agents listen on all addresses, so the old one still answers, and the next restart could cost the cluster its leader.\n"+
-		"  Take network.bind_address out of the plan and apply. Then put it back and apply again", strings.Join(kept, ", "), r.plan.Network.BindAddress)
+	if err := r.markRestartPending(t); err != nil {
+		return fmt.Errorf("node [%s]: %w", t.node.Host, err)
+	}
+	if t.wasRunning {
+		if err := t.serviceManager().Stop(t.conn); err != nil {
+			return fmt.Errorf("node [%s]: %w", t.node.Host, err)
+		}
+	}
+	old, moves := "", ""
+	if kept[0] != "" {
+		old = " (" + strings.Join(kept, ", ") + ")"
+	}
+	if t.needsClient() {
+		moves = ". Norca can move the allocations of its client in that time"
+	}
+	r.printf("    [%s] its agent stands still: the others would keep its address from before%s. It starts when they gave that up, after %.0fs at most%s\n",
+		t.node.Host, old, goneTimeout.Seconds(), moves)
+	reason := ""
+	for deadline := time.Now().Add(goneTimeout); ; {
+		if unread == "" {
+			if kept, unread, err = r.addressesKept(t, others); unread == "" && err == nil && len(kept) == 0 {
+				return nil
+			}
+			if reason = "they have " + strings.Join(kept, ", "); err != nil {
+				reason = err.Error()
+			}
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+		if err := sleep(r.abortCtx(), healthPollInterval); err != nil {
+			return fmt.Errorf("node [%s]: its agent stands still, and waiting for the others to give up its address from before aborted: %w. "+
+				"The next apply starts it before it restarts another server", t.node.Host, err)
+		}
+	}
+	if unread == "" {
+		r.printf("    [WARN] [%s] the others did not give up its address from before (%s): it starts all the same\n", t.node.Host, reason)
+	}
+	return nil
+}
+
+// addressInLastPlan is the address of a server that the plan of its last apply told, "" when nobody
+// kept one. The agent had it if that plan named no network card.
+func (r *Runner) addressInLastPlan(t *target) string {
+	if r.installed == nil || r.installed.Nodes[config.NodeKey(t.node)] == nil {
+		return ""
+	}
+	e := r.installed.Nodes[config.NodeKey(t.node)]
+	return cmp.Or(e.Node.ClusterAddress, e.Node.Host)
+}
+
+// hasNewAddress says whether the others have a server with its new address, if the run cannot read
+// what they know of it. Everybody may read the addresses in Raft, but not whose they are.
+func (r *Runner) hasNewAddress(t *target, others []*target, old string) bool {
+	now, _ := plainAddr(t.node.Address())
+	before, _ := plainAddr(old)
+	for _, o := range others {
+		peers, err := o.cli(r, "").peers()
+		if err != nil {
+			continue
+		}
+		has := func(want netip.Addr) bool {
+			return slices.ContainsFunc(peers, func(p string) bool {
+				at, ok := raftServer{Address: p}.address()
+				return ok && at == want
+			})
+		}
+		return has(now) && !has(before)
+	}
+	return false
 }
 
 // movedTimeout is how long a run waits at least for a server that comes back with another address.
@@ -147,6 +278,9 @@ func lostHint(o *target, masters []*target, lost map[*target]string) string {
 		return fmt.Sprintf("\n  Its agent still has the address %s, and its network card has %s now, so the others do not reach it. "+
 			"An apply that selects it restarts it first", before, o.node.Address())
 	}
+	if o.openRestart && !o.wasRunning && !o.settled {
+		return "\n  An earlier apply stopped before it started its agent. An apply that selects it starts it first"
+	}
 	var names []string
 	for _, t := range masters {
 		if lost[t] != "" {
@@ -209,8 +343,11 @@ func (r *Runner) addressChange(t *target) addressChange {
 // restartServer starts the agent of a server, or restarts it. It has its address from the start on, so
 // that comes into the list at once: if the card gets the address from before back, the agent has
 // to restart again, also when this run stops before it is healthy.
-func (r *Runner) restartServer(t *target) (addressChange, error) {
+func (r *Runner) restartServer(t *target, masters []*target, lost map[*target]string) (addressChange, error) {
 	change := r.addressChange(t)
+	if err := r.leaveOldAddress(t, masters, lost, change); err != nil {
+		return change, err
+	}
 	err := t.serviceManager().Restart(t.conn, t.paths)
 	if err == nil {
 		err = r.recordAgentAddress(t)

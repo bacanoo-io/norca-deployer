@@ -538,7 +538,6 @@ func (r *Runner) checksBeforeChange(masters, all []*target) []func() error {
 		// The addresses on the network cards that the plan names: the checks after
 		// this one, and all files, need them.
 		func() error { return r.resolveAddresses(masters, all) },
-		func() error { return r.checkKeptAddresses(masters) },
 		func() error { return r.checkFacts(all) },
 		// The migration addresses of every VM host before any node is
 		// prepared: a node prepared early must know its peers prepared later.
@@ -1119,7 +1118,7 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 			r.printf("    New cluster: starting all %d servers\n", len(masters))
 		}
 		for _, t := range masters {
-			if _, err := r.restartServer(t); err != nil {
+			if _, err := r.restartServer(t, masters, nil); err != nil {
 				return err
 			}
 		}
@@ -1152,7 +1151,7 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 				break
 			}
 			r.printf("    [%s] not running: starting it before the rolling restart\n", t.node.Host)
-			change, err := r.restartServer(t)
+			change, err := r.restartServer(t, masters, nil)
 			if err != nil {
 				return err
 			}
@@ -1196,7 +1195,7 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 				return fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", err)
 			}
 			r.printf("    [%s] restarting...\n", t.node.Host)
-			change, err := r.restartServer(t)
+			change, err := r.restartServer(t, masters, lost)
 			if err != nil {
 				return err
 			}
