@@ -519,6 +519,9 @@ GitHub release.
   binding `Degraded`, and it does not end a sync request. A request for a commit that can never work, for example one
   without a valid signature, ends with its second failure. A request for a branch that does not exist ends after
   `max_failures` failures, and the status says so.
+- A `gitops sync` that ended before it knew its commit runs again as a sync: also a version that was rejected, and also
+  outside the change window. The next poll took it for a run that nobody asked for, so a rejected version never ran.
+  The status has a new field `syncDue`.
 - A push whose head the daemon cannot read does not run while the last version that the binding saw is a rejected one.
 - When a run of a GitOps binding failed, a person resumed the binding, and its branch or plan then went back to the
   version before, that version runs again. The binding stayed `OutOfSync` and ran nothing until the next commit.

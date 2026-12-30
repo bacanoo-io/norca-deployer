@@ -69,6 +69,7 @@ func (st *BindingStatus) follow(c choice, now time.Time) bool {
 		return false
 	}
 	st.FollowedRef, st.FollowedRepo, st.FollowedAt, st.LastGoodRef = c.ref, c.repo, c.at, ""
+	st.SyncDue = st.SyncDue && c.ref == "" // a later push takes the place of the sync
 	return true
 }
 

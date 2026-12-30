@@ -276,7 +276,7 @@ func (r *Reconciler) updateStatus(ctx context.Context, b *config.GitOpsBinding, 
 			// The status has it already.
 			r.recorded(b.Name, pick)
 		}
-		st.RunAsked += owed
+		st.owe(owed)
 		metrics.observe(b.Name, st)
 		return st, nil
 	}
@@ -287,7 +287,7 @@ func (r *Reconciler) updateStatus(ctx context.Context, b *config.GitOpsBinding, 
 		if registered {
 			st.keepFollowed(&present)
 		}
-		st.RunAsked += owed
+		st.owe(owed)
 		change(st)
 		st.Updated = r.now()
 	})
@@ -936,6 +936,7 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 	req := st.pendingRequest()
 	runs, why := st.ShouldRun(getEventCommit(event), binding.MaxFailures(), r.now())
 	bySync := trigger == TriggerManual && !event.isFollowed()
+	plain := bySync && (event == nil || !event.ofRequest) // no request keeps it in the status
 	serves := bySync || (runs && r.servesRequest(&binding, trigger, event))
 	if !serves && trigger != triggerHeal && st.requestDue(r.now()) && (event == nil || !event.gaveWay) {
 		log("TRIGGER", "The pending "+req.String()+" runs first", nil)
@@ -1004,6 +1005,7 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 				st.FailedSpec = deployPrint(&registered)
 			}
 			st.take(asked)
+			st.SyncDue = st.SyncDue || (failed == "" && plain)
 			if entry.Operation != "" {
 				st.LastOperation = entry.Operation
 			}
@@ -1078,6 +1080,7 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 			st.ask()
 			asked = st.RunAsked
 		}
+		st.SyncDue = st.SyncDue || plain
 		st.Phase = PhaseApplying
 		if c := getEventCommit(event); c != "" {
 			st.LastSeenCommit = c
@@ -1533,10 +1536,11 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 
 	var (
 		run, asked bool
+		due        *WebhookEvent
 		gated      *BindingStatus
 	)
 	_, serr := r.updateStatus(ctx, &b, func(st *BindingStatus) {
-		run, gated = false, nil
+		run, due, gated = false, nil, nil
 		if len(st.AwaitingApproval) > 0 {
 			cp := *st
 			gated = &cp
@@ -1552,6 +1556,9 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 			// A push chose another tag or branch while the poll looked, and
 			// runs it.
 			return
+		}
+		if st.SyncDue && st.mayRetry(r.now()) {
+			due = headEvent(&b, opts, head)
 		}
 		now := st.countsFor(&b)
 		run = now.NeedsRun(head, b.MaxFailures(), r.now())
@@ -1585,7 +1592,11 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 		r.logger.Log(LogEntry{BindingName: b.Name, Provider: b.EffectiveProvider(), Trigger: triggerPoll, Phase: "WARN", Details: "The binding status was not read", Error: serr.Error()})
 	}
 	metrics.polled(b.Name, "ok")
-	if !run {
+	switch {
+	case due != nil && !r.active(name):
+		r.ScheduleTrigger(name, TriggerManual, due)
+		return
+	case !run:
 		return
 	}
 

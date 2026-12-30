@@ -89,6 +89,9 @@ type BindingStatus struct {
 	// commit or at one that failed.
 	RunAsked int `json:"runAsked,omitempty"`
 	RunTaken int `json:"runTaken,omitempty"`
+	// SyncDue says that the run that is due is a gitops sync without a request. The next
+	// poll runs it as one, also a rejected version and outside the change window.
+	SyncDue bool `json:"syncDue,omitempty"`
 
 	// Stacks are the outcomes of the stacks of the last run of a tree
 	// binding; Stack is the stack of a stack binding.
@@ -314,7 +317,7 @@ func (st *BindingStatus) RollbackCommit() string {
 // was asked before it. The pause lasts until gitops resume, also when a
 // rollback had paused the binding until a new commit.
 func (st *BindingStatus) Pause(why string) {
-	st.Paused, st.PauseReason, st.PausedHead = true, why, ""
+	st.Paused, st.PauseReason, st.PausedHead, st.SyncDue = true, why, "", false
 	st.endRequest(st.pendingRequest())
 }
 
@@ -336,6 +339,14 @@ func (st *BindingStatus) Resume() {
 // ask records that a run is due, whatever commit it finds.
 func (st *BindingStatus) ask() { st.RunAsked++ }
 
+// owe records n runs that a person asked for while the status was not read.
+func (st *BindingStatus) owe(n int) {
+	st.RunAsked += n
+	if n > 0 && !st.Paused && !st.pendingRequest().asks() && st.followed() == "" {
+		st.SyncDue = true
+	}
+}
+
 // take records that a run ended which started when asked was the count of the
 // runs that were asked for. What was asked for during the run stays due.
 func (st *BindingStatus) take(asked int) { st.RunTaken = max(st.RunTaken, min(asked, st.RunAsked)) }
@@ -355,7 +366,7 @@ func (st *BindingStatus) runDue() bool {
 // commit stays, for gitops rollback and the status, and so does the tag or
 // branch that the binding follows, which the resume installs.
 func (st *BindingStatus) Destroyed() {
-	st.Paused, st.PauseReason, st.PausedHead = true, destroyedReason, ""
+	st.Paused, st.PauseReason, st.PausedHead, st.SyncDue = true, destroyedReason, "", false
 	st.LastGoodCommit = ""
 	st.Phase = PhaseOutOfSync
 }
@@ -366,6 +377,7 @@ const destroyedReason = "destroyed by gitops destroy: gitops resume lets it inst
 // commit other than head arrives. A pause that only gitops resume ends stays:
 // who paused the binding decides when a new commit may run.
 func (st *BindingStatus) RolledBack(commit, head string) {
+	st.SyncDue = false
 	why := "rolled back to " + commit + " by gitops rollback"
 	switch {
 	case !st.hardPaused():
@@ -449,7 +461,12 @@ func keptOutputs(outputs map[string]json.RawMessage) map[string]json.RawMessage 
 // requestDue reports whether a request of a person waits for a run, and not only
 // for the time of its retry.
 func (st *BindingStatus) requestDue(now time.Time) bool {
-	return st.pendingRequest().asks() && !st.Paused && (!st.retried() || !now.Before(st.NextRetry))
+	return st.pendingRequest().asks() && st.mayRetry(now)
+}
+
+// mayRetry reports whether neither a pause nor the time of a retry holds a sync back.
+func (st *BindingStatus) mayRetry(now time.Time) bool {
+	return !st.Paused && (!st.retried() || !now.Before(st.NextRetry))
 }
 
 // NeedsRun says whether a poll that found head should start a run: not
@@ -496,7 +513,7 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 	st.LastRun, st.Updated = now, now
 	st.endPause(res.Commit)
 	st.ConsecutiveFailures, st.LastError, st.LastFailedCommit, st.Retryable, st.NextRetry, st.FailedEarly = 0, "", "", false, time.Time{}, false
-	st.RejectedCommit, st.RejectedReason, st.RejectedSpec, st.FailedApprovalCommit, st.FailedSpec = "", "", "", "", ""
+	st.RejectedCommit, st.RejectedReason, st.RejectedSpec, st.FailedApprovalCommit, st.FailedSpec, st.SyncDue = "", "", "", "", "", false
 	st.LastPollError = "" // without polls nothing else takes it away
 
 	waits := len(res.Gated) > 0 && (res.Outcome == OutcomeApplied || res.Outcome == OutcomeInSync)
@@ -660,7 +677,7 @@ func (st *BindingStatus) Failed(commit string, err error, maxFailures int, now t
 	st.FailedEarly = commit == ""
 
 	if commit != "" {
-		st.LastSeenCommit, st.LastFailedCommit = commit, commit
+		st.LastSeenCommit, st.LastFailedCommit, st.SyncDue = commit, commit, false
 	}
 
 	st.ConsecutiveFailures++

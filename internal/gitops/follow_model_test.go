@@ -444,7 +444,7 @@ func followSequence(t *testing.T, repo *releaseRepo, urls [2]string, rnd *rand.R
 	if st.SyncRequestPending != "" {
 		t.Fatalf("the sync request is not served\n%q\n%+v", log, st)
 	}
-	if want := m.version(); due != itself && want != "" && !m.isRejected(want) && len(first.applied()) == ran {
+	if want := m.version(); due != itself && want != "" && (due == askedByPerson || !m.isRejected(want)) && len(first.applied()) == ran {
 		t.Fatalf("a run that somebody started is lost\n%q\n%+v", log, st)
 	}
 
