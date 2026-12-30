@@ -194,7 +194,7 @@ func (r *Runner) prepareVMPools(t *target) error {
 		}
 		clear(waits)
 	}
-	// Now the file systems are mounted. A restore comes here without checkVM.
+	// Now the file systems are mounted, and the disks in them can be seen.
 	if err := errors.Join(r.leavingPools(t)...); err != nil {
 		if preview != nil {
 			return nil // checkVM told why

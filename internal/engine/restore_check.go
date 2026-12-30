@@ -100,6 +100,7 @@ func (s *restoreRun) check(ctx context.Context) error {
 		func() error { return r.checkFacts(all) },
 		func() error { return r.resolveMigrationAddresses(all) },
 		s.checkDisks,
+		func() error { return r.checkVM(all) },
 		func() error { return r.checkClusterCA(s.masters) },
 		s.clientsOfOtherCA,
 		func() error { return r.checkGossipKey(s.masters) },

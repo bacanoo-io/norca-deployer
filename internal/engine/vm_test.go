@@ -390,3 +390,34 @@ func TestDecommission_VMPool(t *testing.T) {
 		t.Errorf("the scripts of the decommission:\n%s", all)
 	}
 }
+
+// A restore finds at its first step that a pool with disks left the plan, and not when the
+// servers have their state again and the clients are next.
+func TestRestore_VMPoolLeaves(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	h := c.hosts["10.0.0.4"]
+	f := withPools(h)
+	f.dirs[vmDir] = &vmpool.Dir{Mode: vmpool.DirMode, Owner: "0:0", Pool: true, VMs: 1}
+	rec := vmpool.Record{Pools: []vmpool.Entry{{Name: "local", Path: vmDir, Mount: "/"}}}
+	h.mu.Lock()
+	h.files[vmpool.RecordPath] = []byte(rec.Text())
+	h.mu.Unlock()
+
+	res := c.restore(nil)
+	if res.err == nil || !strings.Contains(res.err.Error(), "1 VM has disks in it") || !strings.Contains(res.err.Error(), "nothing was changed") {
+		t.Fatalf("%v", res.err)
+	}
+	if len(c.events) > 0 || c.unfinished() != nil {
+		t.Errorf("the restore began: %q", c.events)
+	}
+
+	f.dirs[vmDir].VMs = 0
+	res = c.restore(nil)
+	if res.err != nil || strings.Count(res.out, "The directory /srv/vms stays") != 1 {
+		t.Fatalf("%v\n%s", res.err, res.out)
+	}
+	c.complete()
+	if _, ok := h.file(vmpool.RecordPath); ok || len(f.made) > 0 {
+		t.Errorf("the record is there %t, made %v", ok, f.made)
+	}
+}
