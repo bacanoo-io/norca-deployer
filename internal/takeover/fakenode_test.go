@@ -355,6 +355,7 @@ func (c *fakeCluster) answer(p, token string) (int, string) {
 		for i, h := range c.nodes[c.servers:] {
 			list = append(list, map[string]any{"ID": c.id(i + c.servers), "Name": c.name(i + c.servers), "Address": h.Host,
 				"Status": "ready", "Datacenter": "dc1", "NodePool": "default", "ModifyIndex": 5,
+				"Drivers":    map[string]any{"podman": map[string]any{"Detected": true}, "docker": map[string]any{"Detected": false}},
 				"Attributes": map[string]string{"norca.version": "1.2.3", "kernel.name": "linux"}})
 		}
 		list = append(list, c.more...)

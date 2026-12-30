@@ -92,6 +92,10 @@ type Node struct {
 	// ServerID and ClientID are the IDs that the cluster has for it.
 	ServerID, ClientID   string
 	NodePool, Datacenter string
+	// Drivers are the drivers of the client by the names that they give themselves, also
+	// those that find nothing to run on the machine. It is nil when the cluster does not
+	// say them.
+	Drivers []string
 	// Platform is linux or windows.
 	Platform string
 	Facts    *host.Facts
@@ -275,7 +279,7 @@ func (c *Cluster) oneName() {
 	for i := range c.Nodes {
 		n := &c.Nodes[i]
 		if s := byName[n.Name]; len(s) > 0 && s[0].Role == RoleServer && s[0].ClientID == "" && s[0].ownClientID != "" && s[0].ownClientID == n.ClientID {
-			s[0].ClientID, s[0].NodePool, s[0].Scaled = n.ClientID, n.NodePool, n.Scaled
+			s[0].ClientID, s[0].NodePool, s[0].Scaled, s[0].Drivers = n.ClientID, n.NodePool, n.Scaled, n.Drivers
 			joined[n] = true
 			continue
 		}
@@ -616,6 +620,7 @@ type lists struct {
 type clientEntry struct {
 	ID, Name, Address, Status, Datacenter, NodePool string
 	Attributes                                      map[string]string
+	Drivers                                         map[string]struct{}
 	ModifyIndex                                     uint64
 }
 
@@ -694,7 +699,7 @@ func (r *run) nodeLists(a *api, l *lists) error {
 				Datacenter: e.Datacenter, Version: e.Attributes["norca.version"]})
 			n = &l.nodes[len(l.nodes)-1]
 		}
-		n.ClientID, n.NodePool, n.Scaled = e.ID, e.NodePool, ofScaling[e.ID]
+		n.ClientID, n.NodePool, n.Scaled, n.Drivers = e.ID, e.NodePool, ofScaling[e.ID], slices.Sorted(maps.Keys(e.Drivers))
 		n.Platform = platformOf(e.Attributes["kernel.name"])
 	}
 	first := make([]Node, 0, len(servers)+len(l.nodes))

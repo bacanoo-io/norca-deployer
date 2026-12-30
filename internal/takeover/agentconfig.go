@@ -28,11 +28,16 @@ import (
 //go:embed agentkeys.txt
 var agentKeysText string
 
+//go:embed agentdefaults.txt
+var agentDefaultsText string
+
 // agentKey is a key of the configuration of the agent.
 type agentKey struct {
 	name, kind, rule string
 	// keys are those in a block, by their names in small letters.
 	keys map[string]*agentKey
+	// value is what the agent has without the key, nil for nothing.
+	value *yaml.Node
 }
 
 // agentKeys is the block that has all others.
@@ -52,6 +57,21 @@ var agentKeys = sync.OnceValue(func() *agentKey {
 			k.rule = f[2]
 		}
 		at.keys[k.name] = k
+	}
+	for line := range strings.Lines(agentDefaultsText) {
+		path, value, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if path == "" || path == "#" {
+			continue
+		}
+		at := root
+		for n := range strings.SplitSeq(path, ".") {
+			at = at.keys[n]
+		}
+		v := &yaml.Node{}
+		if err := yaml.Unmarshal([]byte(value), v); err != nil {
+			panic(err) // the file is a part of the program
+		}
+		at.value = v.Content[0]
 	}
 	return root
 })

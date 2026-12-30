@@ -71,8 +71,11 @@ func TestRead_ServerAndClients(t *testing.T) {
 	}
 	s := nodeNamed(t, got, "server-1")
 	if s.Role != RoleServer || s.Address != "127.0.0.11" || s.ClusterAddress != "127.0.0.11" || s.Datacenter != "dc1" ||
-		s.Version != "1.2.3" || s.ServerID != "s-1" || s.Error != "" {
+		s.Version != "1.2.3" || s.ServerID != "s-1" || s.Error != "" || s.Drivers != nil {
 		t.Errorf("server: %+v", s)
+	}
+	if d := nodeNamed(t, got, "client-2").Drivers; !slices.Equal(d, []string{"docker", "podman"}) {
+		t.Errorf("drivers: %v", d)
 	}
 	if s.Service.Name != "norca" || s.Service.User != "root" || s.Service.FileLimit != 65536 || s.Service.Program != "/usr/local/bin/norca" ||
 		s.Service.Unit != "/etc/systemd/system/norca.service" || !slices.Equal(s.Service.Env, []string{"NORCA_LICENSE"}) {
@@ -291,7 +294,7 @@ func TestRead_ServerAndClientWithOneName(t *testing.T) {
 			c.nodes[0].files["/opt/norca/client/client-id"] = "n-0055"
 		}
 		got := readCluster(t, c, c.options())
-		if n := got.Nodes[0]; same && (len(got.Nodes) != 1 || n.Error != "" || n.Role != RoleServer || n.ClientID != "n-0001" || n.NodePool != "default") {
+		if n := got.Nodes[0]; same && (len(got.Nodes) != 1 || n.Error != "" || n.Role != RoleServer || n.ClientID != "n-0001" || n.NodePool != "default" || len(n.Drivers) != 2) {
 			t.Errorf("one machine: %+v", got.Nodes)
 		}
 		if !same && (len(got.Nodes) != 2 || !strings.Contains(got.Nodes[0].Error, "the client at 127.0.0.12") || !strings.Contains(got.Nodes[1].Error, "the server at 127.0.0.11")) {

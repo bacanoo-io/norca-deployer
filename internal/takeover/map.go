@@ -164,11 +164,7 @@ func Map(c *Cluster) (*config.DeploymentPlan, []Rest, error) {
 	}
 	var rest []Rest
 	for i, n := range m.nodes {
-		alone, err := m.alone(p, n, made[i])
-		if err != nil {
-			return nil, nil, err
-		}
-		rest = append(rest, n.rest(p, made[i], alone)...)
+		rest = append(rest, n.rest(p, made[i])...)
 	}
 	return p, rest, nil
 }
@@ -199,6 +195,9 @@ type nodePlan struct {
 	index int // of the entry in its list
 	// drivers are those that the node runs, but for raw_exec.
 	drivers []string
+	// driversKnown says that these are all of them. Without a list in its configuration
+	// a client runs each one that it finds, and only the cluster knows which these are.
+	driversKnown bool
 }
 
 // value is the text of a key, "" without it.
@@ -429,11 +428,16 @@ func (n *nodePlan) directories() {
 		p.TLSDir = dirOf(n.full(n.value("tls", "ca_file")))
 	}
 	if n.isClient() {
-		p.CNIBinDir, _, _ = strings.Cut(n.value("client", "cni_path"), ":")
-		if isWindowsPath(n.value("client", "cni_path")) {
-			p.CNIBinDir, _, _ = strings.Cut(n.value("client", "cni_path"), ";")
+		p.CNIBinDir, p.CNIConfigDir = n.value("client", "cni_path"), n.value("client", "cni_config_dir")
+		if n.Platform != "windows" { // the agent has the same directory there, which is none of Windows
+			p.CNIBinDir = cmp.Or(p.CNIBinDir, agentKeyAt("client.cni_path").value.Value)
+			p.CNIConfigDir = cmp.Or(p.CNIConfigDir, agentKeyAt("client.cni_config_dir").value.Value)
 		}
-		p.CNIConfigDir = n.value("client", "cni_config_dir")
+		separator := ":"
+		if isWindowsPath(p.CNIBinDir) {
+			separator = ";"
+		}
+		p.CNIBinDir, _, _ = strings.Cut(p.CNIBinDir, separator)
 	}
 }
 
@@ -476,9 +480,15 @@ func (n *nodePlan) client() {
 		if last := len(cs.Drivers) - 1; enabled && last > 0 && cs.Drivers[last] == "raw_exec" {
 			cs.Drivers = cs.Drivers[:last] // the deployer adds it there
 		}
+		n.driversKnown = true
 	} else {
 		cs.Drivers = slices.Clone(agentDrivers)
-		if plugins != nil {
+		for _, d := range n.Drivers {
+			if d != "raw_exec" && !slices.Contains(cs.Drivers, d) {
+				cs.Drivers = append(cs.Drivers, d)
+			}
+		}
+		if n.driversKnown = n.Drivers != nil; plugins != nil && !n.driversKnown {
 			for i := 0; i < len(plugins.Content); i += 2 {
 				if name := plugins.Content[i].Value; name != "raw_exec" && !slices.Contains(cs.Drivers, name) {
 					cs.Drivers = append(cs.Drivers, name)
@@ -842,30 +852,6 @@ func (n *nodePlan) render(p *config.DeploymentPlan, index int) ([]leaf, error) {
 		return nil, fmt.Errorf("the plan of %s: %w", n.Name, err)
 	}
 	return leavesOf(tree), nil
-}
-
-// alone is the configuration of a node from a plan that has what this node has in place
-// of what most have. made is the one of the plan.
-func (m *mapper) alone(p *config.DeploymentPlan, n *nodePlan, made []leaf) ([]leaf, error) {
-	own, all := reflect.ValueOf(n.own).Elem(), reflect.ValueOf(p).Elem()
-	if !slices.ContainsFunc(clusterKeys, func(key clusterKey) bool {
-		return key.of(n) && shownValue(valueAt(own, key.plan)) != shownValue(valueAt(all, key.plan))
-	}) {
-		return made, nil
-	}
-	// The other clients are nothing to this node, and there can be many of them.
-	few, index := *p, n.index
-	few.Inventory.Clients = nil
-	if n.Role == RoleClient {
-		few.Inventory.Clients, index = p.Inventory.Clients[n.index:n.index+1], 0
-	}
-	q, err := copyOf(&few)
-	if err != nil {
-		return nil, err
-	}
-	vote(q, []*nodePlan{n})
-	q.SetDefaults()
-	return n.render(q, index)
 }
 
 // fieldAt is the field of a struct of the plan by its path in a file. It makes the

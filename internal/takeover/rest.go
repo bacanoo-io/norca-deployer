@@ -4,12 +4,14 @@
 package takeover
 
 import (
+	"cmp"
 	"fmt"
 	"net"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -32,8 +34,9 @@ type Rest struct {
 	// Kept is "extra" when the plan has it in an extra, and "" when an apply of the
 	// plan removes it or puts another value in its place.
 	Kept string
-	// Added says that the node does not have the key, and that an apply of the plan
-	// gives it Value: most other nodes have it, or the deployer always writes it.
+	// Added says that the node does not have the key and does something else without it,
+	// and that an apply of the plan gives it Value: most other nodes have it, or the
+	// deployer always writes it.
 	Added bool
 }
 
@@ -154,9 +157,11 @@ func (l leaf) canBeExtra() bool {
 	return l.unit != "" && !l.secret() && !slices.Contains(ofOperator, l.agent) && !slices.Contains(notInExtra, l.unit)
 }
 
-// sameAs are values that the agent has also without them.
+// sameAs are values that the agent has also without them, but only decides where it uses
+// them. The others are in agentdefaults.txt.
 var sameAs = map[string]string{
-	"server.raft_multiplier": "1", "server.role": config.ServerRoleVoter, "log_level": "INFO",
+	"server.raft_multiplier": "1", "server.role": config.ServerRoleVoter,
+	"client.drain_on_shutdown.force": "false", "client.drain_on_shutdown.ignore_system_jobs": "false",
 	"client.alloc_migrate.port": strconv.Itoa(config.DefaultAllocMigratePort), "plugin.raw_exec.config.enabled": "false",
 }
 
@@ -201,24 +206,75 @@ func (n *nodePlan) missing(made []leaf) []leaf {
 	return res
 }
 
-// otherwise are values that the deployer writes for each node, and that do something
-// else than the agent does without them.
-var otherwise = map[string]string{"tls.http": "true", "tls.rpc": "true", "leave_on_interrupt": "true", "consul.auto_advertise": "false"}
-
 // added are the values of a new configuration that change the node, though it does not
-// have them. alone is the configuration that the node would get if the plan had the
-// values of this node only: what the deployer writes anyway is in both.
-func (n *nodePlan) added(made, alone []leaf) []leaf {
-	had, own := byPlace(n.leaves), byPlace(alone)
+// have them. In doubt a value is one of them.
+func (n *nodePlan) added(made []leaf) []leaf {
+	had := byPlace(n.leaves)
 	var res []leaf
 	eachPlace(made, func(p place, l leaf) {
-		anyway := own[p] != nil && textOf(own[p]) == textOf(l.node)
-		value, ok := otherwise[l.path]
-		if had[p] == nil && (!anyway || ok && value == l.node.Value) {
+		if had[p] == nil && !l.isDefault() && !n.hasAnyway(l) {
 			res = append(res, l)
 		}
 	})
 	return res
+}
+
+// hasAnyway says that a node has the effect of a new value by another key, or by what it
+// is.
+func (n *nodePlan) hasAnyway(l leaf) bool {
+	switch l.agent {
+	case "name":
+		return true // the one of the machine
+	case "addresses.rpc", "addresses.serf":
+		return l.node.Value == n.value("bind_addr")
+	case "advertise.http", "advertise.rpc", "advertise.serf":
+		_, name, _ := strings.Cut(l.agent, ".")
+		return l.node.Value == net.JoinHostPort(n.ClusterAddress, cmp.Or(n.value("ports", name), agentKeyAt("ports."+name).value.Value))
+	case "client.options.driver.allowlist":
+		return n.driversKnown && sameDrivers(n.drivers, strings.Split(l.node.Value, ","))
+	case "server.server_join.retry_join", "client.server_join.retry_join":
+		// A server is there for itself.
+		return joins(l.node, n.joined(strings.Cut(l.agent, ".")), n.ClusterAddress)
+	}
+	return false
+}
+
+// joined are the servers that a node looks for.
+func (n *nodePlan) joined(role, _ string, _ bool) *yaml.Node {
+	res := &yaml.Node{Kind: yaml.SequenceNode}
+	b := child(n.tree, role)
+	for _, at := range []*yaml.Node{b, child(b, "server_join")} {
+		for _, name := range []string{"servers", "retry_join", "start_join"} {
+			if list := child(at, name); list != nil {
+				res.Content = append(res.Content, list.Content...)
+			}
+		}
+	}
+	return res
+}
+
+// isDefault says that the agent has the value also without it.
+func (l leaf) isDefault() bool {
+	if v := sameAs[l.agent]; v != "" {
+		return v == l.node.Value
+	}
+	if l.key != nil && l.key.value != nil {
+		return sameValue(l.key.value, l.node)
+	}
+	return l.key != nil && l.key.rule != "zero" && isZero(l.node)
+}
+
+// sameValue compares two values. One time can have two texts.
+func sameValue(a, b *yaml.Node) bool {
+	if textOf(a) == textOf(b) {
+		return true
+	}
+	if a.Kind != yaml.ScalarNode || b.Kind != yaml.ScalarNode {
+		return false
+	}
+	d, err := time.ParseDuration(a.Value)
+	e, err2 := time.ParseDuration(b.Value)
+	return err == nil && err2 == nil && d == e
 }
 
 // sameEffect says that a value and the one of the new configuration do the same, though
@@ -240,15 +296,12 @@ func (n *nodePlan) sameEffect(l leaf, v *yaml.Node, now func(path string) *yaml.
 	case "client.drain_on_shutdown":
 		// The block does something without a key too. The deployer writes it with keys.
 		return now("client.drain_on_shutdown.deadline").Value != ""
-	case "client.servers", "client.server_join.retry_join":
-		return joins(old, now("client.server_join.retry_join"))
+	case "client.servers", "client.server_join.retry_join", "client.server_join.start_join":
+		return joins(old, now("client.server_join.retry_join"), "")
 	case "server.retry_join", "server.start_join", "server.server_join.retry_join", "server.server_join.start_join":
-		return joins(old, now("server.server_join.retry_join"))
+		return joins(old, now("server.server_join.retry_join"), "")
 	}
-	if v != nil {
-		return false
-	}
-	return l.key != nil && l.key.rule != "zero" && isZero(old) || sameAs[l.agent] != "" && sameAs[l.agent] == old.Value
+	return v == nil && l.isDefault()
 }
 
 // sameDrivers compares two lists of drivers. raw_exec has a switch of its own.
@@ -259,13 +312,20 @@ func sameDrivers(old, now []string) bool {
 	return slices.Equal(others(old), others(now))
 }
 
-// joins says that all addresses of a list are servers of the new one. An address without
-// a port has that of the agent.
-func joins(old, now *yaml.Node) bool {
-	return !slices.ContainsFunc(old.Content, func(e *yaml.Node) bool {
-		return !slices.ContainsFunc(now.Content, func(s *yaml.Node) bool {
-			host, _, err := net.SplitHostPort(s.Value)
-			return s.Value == e.Value || err == nil && host == strings.Trim(e.Value, "[]")
+// joins says that a list of servers has all addresses of another one, but for that of
+// the node itself. Without a port in one of two addresses it is that of the agent.
+func joins(those, in *yaml.Node, itself string) bool {
+	host := func(s string) (host string, port bool) {
+		if h, _, err := net.SplitHostPort(s); err == nil {
+			return h, true
+		}
+		return strings.Trim(s, "[]"), false
+	}
+	return !slices.ContainsFunc(those.Content, func(e *yaml.Node) bool {
+		a, port := host(e.Value)
+		return a != itself && !slices.ContainsFunc(in.Content, func(s *yaml.Node) bool {
+			b, other := host(s.Value)
+			return a == b && (e.Value == s.Value || !port || !other)
 		})
 	})
 }
@@ -369,8 +429,8 @@ func textOf(v *yaml.Node) string {
 }
 
 // rest is what a node has and the plan does not, or only in an extra, and what it gets.
-// made is the new configuration of the node, for alone see added.
-func (n *nodePlan) rest(p *config.DeploymentPlan, made, alone []leaf) []Rest {
+// made is the new configuration of the node.
+func (n *nodePlan) rest(p *config.DeploymentPlan, made []leaf) []Rest {
 	var res []Rest
 	gone := map[*yaml.Node]bool{}
 	for _, l := range n.missing(made) {
@@ -387,7 +447,7 @@ func (n *nodePlan) rest(p *config.DeploymentPlan, made, alone []leaf) []Rest {
 			res = append(res, r)
 		}
 	}
-	for _, l := range n.added(made, alone) {
+	for _, l := range n.added(made) {
 		res = append(res, Rest{Node: n.Name, Key: l.path, Value: textOf(l.node), Secret: l.secret(), Added: true})
 	}
 	add := func(key, value string, differs bool) {

@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // This program asks the agent of Norca how it reads its configuration, and
-// writes the answers into two places of internal/takeover:
+// writes the answers into three places of internal/takeover:
 //
 //   - agentkeys.txt: each key of the configuration with its type, and what
 //     happens to it when two files have it. The program finds the keys in the
 //     types of the agent, and the rest by merging small files.
+//   - agentdefaults.txt: the values of the agent for the keys that no file has. What
+//     it only decides later, where it uses the value, is not in it.
 //   - testdata/agent/<case>/want.json: the settings that the agent has after it
 //     read the files of the case. The tests compare with them. The files of the
 //     cases with the name mixed are written by this program too.
@@ -51,6 +53,9 @@ func main() {
 	if err := os.WriteFile(filepath.Join(out, "agentkeys.txt"), []byte(b.String()), 0o644); err != nil {
 		fail(err)
 	}
+	if err := os.WriteFile(filepath.Join(out, "agentdefaults.txt"), []byte(defaults(keys)), 0o644); err != nil {
+		fail(err)
+	}
 	if err := writeMixed(filepath.Join(out, "testdata", "agent"), keys); err != nil {
 		fail(err)
 	}
@@ -63,6 +68,46 @@ func main() {
 			fail(fmt.Errorf("%s: %w", dir, err))
 		}
 	}
+}
+
+// defaults are the keys that have a value without a file, each with it as a file would
+// have it.
+func defaults(keys []key) string {
+	// The defaults for Consul are those of its library, which reads the environment.
+	for _, v := range os.Environ() {
+		if name, _, _ := strings.Cut(v, "="); strings.HasPrefix(name, "CONSUL_") || strings.HasPrefix(name, "VAULT_") {
+			_ = os.Unsetenv(name)
+		}
+	}
+	c := agent.DefaultConfig()
+	var b strings.Builder
+	b.WriteString("# The values of the agent for keys that no file has. testdata/gen/main.go writes this file.\n")
+	for _, k := range keys {
+		if k.kind == "block" || k.kind == "labeled" {
+			continue
+		}
+		v := k.find(c)
+		if !v.IsValid() || v.IsZero() || v.Kind() == reflect.Slice && v.Len() == 0 {
+			// Only a zero of a key with this rule says more than no value. A pointer that
+			// is not set is not in the file: the place that uses it knows what the agent
+			// does without it.
+			if k.rule(keys) != "zero" || !slices.Contains([]string{"bool", "int", "float", "string"}, k.kind) || !v.IsValid() && k.field.Kind() == reflect.Pointer {
+				continue
+			}
+			if !v.IsValid() {
+				v = reflect.Zero(k.field)
+			}
+		}
+		if d, ok := v.Interface().(time.Duration); ok {
+			v = reflect.ValueOf(d.String())
+		}
+		data, err := json.Marshal(v.Interface())
+		if err != nil {
+			fail(err)
+		}
+		b.WriteString(k.path() + " " + string(data) + "\n")
+	}
+	return b.String()
 }
 
 // writeMixed writes cases with the keys of the agent: three files that have

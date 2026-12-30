@@ -415,10 +415,14 @@ func TestMap_SameConfiguration(t *testing.T) {
 // unless the text says so.
 func aNode(name, role, address, text string) Node {
 	if !strings.Contains(text, "consul") {
-		text = "consul { auto_advertise = false }\n" + text
+		text = "consul { auto_advertise = false, server_auto_join = false, client_auto_join = false }\n" + text
+	}
+	var drivers []string
+	if strings.Contains(text, "client {") {
+		drivers = agentDrivers
 	}
 	return Node{Name: name, Address: address, ClusterAddress: address, Role: role, Platform: "linux", Facts: &host.Facts{Platform: "linux", Arch: "amd64"},
-		Version: "1.2.3", Service: Service{Name: "norca", User: "root", Program: "/usr/local/bin/norca", dir: "/"},
+		Version: "1.2.3", Drivers: drivers, Service: Service{Name: "norca", User: "root", Program: "/usr/local/bin/norca", dir: "/"},
 		Config: []ConfigFile{{Path: "/etc/norca.d/norca.hcl", Data: []byte("name = \"" + name + "\"\nregion = \"eu\"\ndatacenter = \"dc1\"\ndata_dir = \"/var/lib/norca\"\n" + text)}}}
 }
 
@@ -434,10 +438,14 @@ func mapNodes(t *testing.T, nodes ...Node) (*config.DeploymentPlan, []Rest) {
 }
 
 // restOf shows the rest as lines "node key = value", with the word extra for one that
-// is kept there and a + for one that the node does not have.
+// is kept there and a + for one that the node does not have. It leaves out the list of the
+// servers that each node gets, see TestMap_Joins.
 func restOf(rest []Rest) []string {
 	var res []string
 	for _, r := range rest {
+		if r.Added && strings.HasSuffix(r.Key, ".server_join.retry_join") {
+			continue
+		}
 		mark := ""
 		if r.Added {
 			mark = "+"
@@ -494,7 +502,7 @@ func TestMap_Drivers(t *testing.T) {
 		``: "docker exec exec2 java qemu false",
 		`options { "driver.allowlist" = "docker, raw_exec" }`:                                                          "docker raw_exec false",
 		`options { "driver.denylist" = "java,qemu" }`:                                                                  "docker exec exec2 false",
-		"}\nplugin \"podman\" {\n config { x = 1 }":                                                                    "docker exec exec2 java qemu podman false",
+		"}\nplugin \"podman\" {\n config { x = 1 }":                                                                    "docker exec exec2 java qemu false",
 		"options { \"driver.allowlist\" = \"raw_exec,docker\" }\n}\nplugin \"raw_exec\" {\n config { enabled = true }": "raw_exec docker true",
 		"options { \"driver.allowlist\" = \"docker\" }\n}\nplugin \"raw_exec\" {\n config { enabled = true }":          "docker false",
 		"}\nplugin \"raw_exec\" {\n config { enabled = true }":                                                         "docker exec exec2 java qemu true",
@@ -508,6 +516,70 @@ func TestMap_Drivers(t *testing.T) {
 			t.Errorf("%s: %s, want %s", text, got, want)
 		}
 	}
+}
+
+// The agent runs each plugin that it finds, also one without a block, and the label of a
+// block is the name of a file. Only the cluster has the names of the drivers.
+func TestMap_DriversOfPlugins(t *testing.T) {
+	c := aNode("c1", RoleClient, "10.0.0.21", "plugin \"nomad-driver-podman\" { }\nclient { enabled = true }\n")
+	for _, tt := range []struct {
+		drivers, want, rest []string
+	}{
+		{[]string{"docker", "exec", "exec2", "java", "podman", "qemu", "raw_exec"}, []string{"docker", "exec", "exec2", "java", "qemu", "podman"}, nil},
+		{nil, []string{"docker", "exec", "exec2", "java", "qemu", "nomad-driver-podman"},
+			[]string{"c1 +client.options.driver.allowlist = docker,exec,exec2,java,qemu,nomad-driver-podman"}},
+	} {
+		c.Drivers = tt.drivers
+		p, rest := mapNodes(t, aNode("s1", RoleServer, "10.0.0.11", aServer), c)
+		sameLines(t, restOf(rest), tt.rest)
+		if got := p.Inventory.Clients[0].ClientSettings.Drivers; !slices.Equal(got, tt.want) {
+			t.Errorf("drivers %v, want %v", got, tt.want)
+		}
+	}
+	// A list says it without the cluster.
+	c = aNode("c1", RoleClient, "10.0.0.21", "client {\n enabled = true\n options { \"driver.whitelist\" = \"docker\" }\n}\n")
+	c.Drivers = nil
+	_, rest := mapNodes(t, aNode("s1", RoleServer, "10.0.0.11", aServer), c)
+	sameLines(t, restOf(rest), nil)
+}
+
+// A zero in a file says something only where the agent does something else without it. Of
+// auto_resync nobody knows it here.
+func TestMap_Zero(t *testing.T) {
+	c := aNode("c1", RoleClient, "10.0.0.21", "disable_update_check = false\nclient { enabled = true, auto_resync = false, disable_remote_exec = false, no_host_uuid = false, gc_interval = \"60s\" }\n")
+	c.Config[0].Data = []byte(strings.Replace(string(c.Config[0].Data), "name = \"c1\"\n", "", 1)) // the agent takes that of the machine
+	_, rest := mapNodes(t, aNode("s1", RoleServer, "10.0.0.11", aServer), c)
+	sameLines(t, restOf(rest), []string{"c1 client.auto_resync = false extra", "c1 client.no_host_uuid = false extra"})
+}
+
+// What an apply gives a node that does nothing of the kind today.
+func TestMap_AlwaysWritten(t *testing.T) {
+	c := func(i int, text string) Node {
+		return aNode(fmt.Sprintf("c%d", i), RoleClient, fmt.Sprintf("10.0.0.2%d", i), "client {\n enabled = true\n"+text+"\n}\n")
+	}
+	own := "cni_path = \"/a/cni\"\ncni_config_dir = \"/a/conf\""
+	p, rest := mapNodes(t, aNode("s1", RoleServer, "10.0.0.11", "log_file = \"/var/log/norca/norca.log\"\n"+aServer), c(1, own), c(2, own), c(3, ""))
+	sameLines(t, restOf(rest), []string{"s1 log_file = /var/log/norca/norca.log"})
+	if l, o := p.Paths.Linux, p.Inventory.Clients[2].PathOverrides; l.CNIBinDir != "/a/cni" || o == nil || o.CNIBinDir != "/opt/cni/bin" || o.CNIConfigDir != "/opt/cni/config" {
+		t.Errorf("%+v %+v", l, o)
+	}
+	_, rest = mapNodes(t, aNode("s1", RoleServer, "10.0.0.11", "log_file = \"/var/log/norca/norca.log\"\n"+aServer))
+	sameLines(t, restOf(rest), []string{"s1 +log_rotate_bytes = 104857600", "s1 +log_rotate_max_files = 10"})
+}
+
+// The servers that a node looks for, and those that an apply writes.
+func TestMap_Joins(t *testing.T) {
+	server := func(i int, in string) Node {
+		return aNode(fmt.Sprintf("s%d", i), RoleServer, fmt.Sprintf("10.0.0.1%d", i), "server {\n enabled = true\n bootstrap_expect = 3\n"+in+"\n}\n")
+	}
+	_, rest := mapNodes(t, server(1, ""), server(2, `start_join = ["10.0.0.11", "10.0.0.13:4648"]`), server(3, `server_join { retry_join = ["10.0.0.11:4648", "10.0.0.12:9"] }`),
+		aNode("c1", RoleClient, "10.0.0.21", "client {\n enabled = true\n servers = [\"10.0.0.11\", \"10.0.0.12\"]\n server_join { start_join = [\"10.0.0.13:4647\"] }\n}\n"),
+		aNode("c2", RoleClient, "10.0.0.22", "client {\n enabled = true\n servers = [\"10.0.0.11\"]\n}\n"))
+	var got []string
+	for _, r := range rest {
+		got = append(got, fmt.Sprintf("%s %s %v", r.Node, r.Key, r.Added))
+	}
+	sameLines(t, got, []string{"s1 server.server_join.retry_join true", "s3 server.server_join.retry_join false", "c2 client.server_join.retry_join true"})
 }
 
 // The settings of a client that are more than another name.
@@ -631,9 +703,11 @@ func TestMap_NodesThatGetMore(t *testing.T) {
 	p, rest := mapNodes(t, aNode("s1", RoleServer, "10.0.0.11", fmt.Sprintf(more, 1)), aNode("s2", RoleServer, "10.0.0.12", fmt.Sprintf(more, 2)),
 		aNode("s3", RoleServer, "10.0.0.13", less), aNode("c1", RoleClient, "10.0.0.21", "acl { enabled = true }\nbind_addr = \"10.0.0.21\"\nports { http = 14646 }\nclient { enabled = true }\n"))
 	sameLines(t, restOf(rest), []string{
+		"s1 +addresses.http = 127.0.0.1 10.0.0.11", "s2 +addresses.http = 127.0.0.1 10.0.0.12",
 		"s3 +ports.http = 14646", "s3 +addresses.http = 127.0.0.1 10.0.0.13", "s3 +addresses.rpc = 10.0.0.13", "s3 +addresses.serf = 10.0.0.13",
 		"s3 +advertise.http = 10.0.0.13:14646", "s3 +acl.enabled = true",
 		"s3 +server.encrypt = gossip", "s3 +server.metrics_store.retention = 1h", "s3 +server.rebalancer.interval = 9m",
+		"c1 +addresses.http = 127.0.0.1 10.0.0.21",
 	})
 	if i := slices.IndexFunc(rest, func(r Rest) bool { return r.Key == "server.encrypt" }); !rest[i].Secret {
 		t.Error("the gossip key is no secret")
@@ -771,7 +845,7 @@ type leafList struct{ all []leaf }
 
 // A secret has no place in a file that people read: it is in the rest alone.
 func TestMap_Secrets(t *testing.T) {
-	_, rest := mapNodes(t, aNode("s1", RoleServer, "10.0.0.11", `consul { address = "10.0.0.5:8500", token = "hunter2" }
+	_, rest := mapNodes(t, aNode("s1", RoleServer, "10.0.0.11", `consul { address = "10.0.0.5:8500", token = "hunter2", server_auto_join = false, client_auto_join = false }
 server {
   enabled = true
   bootstrap_expect = 1
@@ -891,7 +965,7 @@ func TestMap_WindowsPaths(t *testing.T) {
 	n.Config[0].Path = `D:\conf\norca.hcl`
 	s := aNode("s1", RoleServer, "10.0.0.11", "log_file = \"/var/log/norca/norca.log\"\nlog_rotate_bytes = 104857600\nlog_rotate_max_files = 10\n"+aServer)
 	p, rest := mapNodes(t, s, n)
-	sameLines(t, restOf(rest), nil)
+	sameLines(t, restOf(rest), []string{`w1 +client.cni_config_dir = C:\ProgramData\norca\cni\config`})
 	if w := p.Paths.Windows; w == nil || w.BinDir != `D:\norca` || w.ConfigDir != `D:\conf` || w.LogDir != `D:\log` || w.CNIBinDir != `D:\cni` {
 		t.Errorf("paths: %+v", w)
 	}
@@ -908,8 +982,8 @@ func TestMap_Addresses(t *testing.T) {
 	}{
 		"nothing":     {"", "0.0.0.0", nil},
 		"all":         {`bind_addr = "0.0.0.0"`, "0.0.0.0", nil},
-		"its own":     {`bind_addr = "10.0.0.11"`, "", nil},
-		"a template":  {`bind_addr = "{{ GetPrivateIP }}"`, "{{ GetPrivateIP }}", nil},
+		"its own":     {`bind_addr = "10.0.0.11"`, "", []string{"s1 +addresses.http = 127.0.0.1 10.0.0.11"}},
+		"a template":  {`bind_addr = "{{ GetPrivateIP }}"`, "{{ GetPrivateIP }}", []string{"s1 +addresses.http = 127.0.0.1 {{ GetPrivateIP }}"}},
 		"the default": {"addresses {\n http = \"127.0.0.1 10.0.0.11\"\n rpc = \"10.0.0.11\"\n serf = \"10.0.0.11\"\n}\nadvertise {\n http = \"10.0.0.11:4646\"\n rpc = \"10.0.0.11\"\n}", "", nil},
 		"another one": {"bind_addr = \"0.0.0.0\"\nadvertise {\n rpc = \"198.51.100.1\"\n serf = \"10.0.0.11:9999\"\n}", "0.0.0.0",
 			[]string{"s1 advertise.rpc = 198.51.100.1", "s1 advertise.serf = 10.0.0.11:9999"}},
@@ -939,7 +1013,7 @@ func TestMap_SameEffect(t *testing.T) {
 		"join": {[]Node{server(1, "", `retry_join = ["10.0.0.12:4648", "10.0.0.13"]`), server(2, "", `retry_join = ["10.0.0.12", "10.9.9.9"]`), server(3, "", "")},
 			[]string{`s2 server.retry_join = ["10.0.0.12", "10.9.9.9"]`}},
 		"bind": {[]Node{server(1, `bind_addr = "10.0.0.11"`, ""), server(2, `bind_addr = "10.0.0.12"`, ""), server(3, `bind_addr = "198.51.100.7"`, "")},
-			[]string{"s3 bind_addr = 198.51.100.7", "s3 +addresses.http = 127.0.0.1 10.0.0.13", "s3 +addresses.rpc = 10.0.0.13", "s3 +addresses.serf = 10.0.0.13"}},
+			[]string{"s1 +addresses.http = 127.0.0.1 10.0.0.11", "s2 +addresses.http = 127.0.0.1 10.0.0.12", "s3 bind_addr = 198.51.100.7", "s3 +addresses.http = 127.0.0.1 10.0.0.13", "s3 +addresses.rpc = 10.0.0.13", "s3 +addresses.serf = 10.0.0.13"}},
 		"no driver": {[]Node{server(1, "", ""), server(2, "", ""), server(3, "", ""), aNode("c1", RoleClient, "10.0.0.21", "client {\n enabled = true\n options { \"driver.allowlist\" = \"java\", \"driver.denylist\" = \"java\" }\n}\n")},
 			[]string{"c1 client.options.driver.allowlist = java", "c1 client.options.driver.denylist = java"}},
 		"IPv6":          {[]Node{six}, nil},
@@ -967,7 +1041,8 @@ func TestMap_SameEffect(t *testing.T) {
 // JSON has the blocks of a plugin in lists.
 func TestMap_JSON(t *testing.T) {
 	n := aNode("c1", RoleClient, "10.0.0.21", "")
-	n.Config = []ConfigFile{{Path: "/etc/norca.d/norca.json", Data: []byte(`{"name": "c1", "region": "eu", "data_dir": "/var/lib/norca", "consul": {"auto_advertise": false},
+	n.Drivers = agentDrivers
+	n.Config = []ConfigFile{{Path: "/etc/norca.d/norca.json", Data: []byte(`{"name": "c1", "region": "eu", "data_dir": "/var/lib/norca", "consul": {"auto_advertise": false, "server_auto_join": false, "client_auto_join": false},
 		"client": {"enabled": true}, "plugin": [{"docker": [{"config": [{"allow_caps": ["all"], "volumes": [{"enabled": true}]}]}]}]}`)}}
 	p, rest := mapNodes(t, aNode("s1", RoleServer, "10.0.0.11", aServer), n)
 	sameLines(t, restOf(rest), nil)
@@ -1062,9 +1137,9 @@ func TestMap_Consul(t *testing.T) {
 	} {
 		p, rest := mapNodes(t, aNode("s1", RoleServer, "10.0.0.11", text+"\n# consul\n"+aServer))
 		// An agent without the section still registers its services in a local Consul.
-		var lost []string
+		lost := []string{"s1 +consul.server_auto_join = false", "s1 +consul.client_auto_join = false"}
 		if text == "" {
-			lost = []string{"s1 +consul.auto_advertise = false"}
+			lost = slices.Insert(lost, 0, "s1 +consul.auto_advertise = false")
 		}
 		sameLines(t, restOf(rest), lost)
 		got := "none"
