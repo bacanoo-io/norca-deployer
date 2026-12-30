@@ -75,6 +75,8 @@ type caCluster struct {
 	machines *fakeMachines
 	// flags, when set, gives the next runs their flags.
 	flags func(*Runner)
+	// follows: the machines of node scaling follow the Variable between two runs.
+	follows bool
 }
 
 type caAgent struct {
@@ -193,6 +195,11 @@ func (c *caCluster) start(host string, h *previewHost) {
 	if c.isServer(host) && c.seals {
 		c.sealed[host] = true
 	}
+	c.connected(host)
+}
+
+// connected checks that all agents trust each other after a start. The caller has mu.
+func (c *caCluster) connected(host string) {
 	for a, x := range c.agents {
 		for b, y := range c.agents {
 			if a != b && !c.apart[a] && !c.apart[b] && !x.trusts(y) {
@@ -360,7 +367,50 @@ func (c *caCluster) runUntil(ctx context.Context, limit ...string) (string, erro
 		c.flags(r)
 	}
 	err := r.Apply(ctx)
+	if c.follows {
+		c.operate()
+	}
 	return out.String(), err
+}
+
+// scalingCluster is a region with node scaling. Its operator made a machine, and one with
+// norca-join.
+func scalingCluster(t *testing.T) *caCluster {
+	t.Helper()
+	c := newCACluster(t)
+	if _, err := IssueNodeCA(c.plan, NodeCAOptions{Vault: c.vault}); err != nil {
+		t.Fatal(err)
+	}
+	c.plan.NodeScaling = &config.NodeScalingConfig{Enabled: true}
+	c.applied()
+	c.machines.list = []*fakeMachine{scaledAt("scaled", c.machines.now), joinedAt("joined", c.machines.now, time.Time{}, c.machines.now)}
+	c.operate()
+	return c
+}
+
+// operate is the operator of node scaling, an hour later: a new machine in place of the one with
+// the CAs of an older Variable, and a new certificate for the one with norca-join.
+func (c *caCluster) operate() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	f := c.machines
+	f.now = f.now.Add(time.Hour)
+	cert, err := parseCertificatePEM([]byte(f.bootstrap["node_ca"]))
+	if err != nil {
+		c.t.Error(err)
+		return
+	}
+	now := f.now.Format(time.RFC3339)
+	for _, m := range f.list {
+		// The certificate of the machine comes with the node CA, so the nodes trust it as that.
+		c.agents[m.Name] = &caAgent{trusted: pemCertificates([]byte(f.bootstrap["ca"])), cert: cert}
+		if m.record != nil {
+			m.record["renewed"], m.changed = now, f.now
+		} else {
+			m.ID, m.meta["norca.created_at"] = "id-"+m.Name+"-"+now, now
+		}
+		c.connected(m.Name)
+	}
 }
 
 func (c *caCluster) applied(limit ...string) string {

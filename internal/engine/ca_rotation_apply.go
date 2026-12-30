@@ -23,16 +23,6 @@ import (
 // caEnded is the end of a rotation, after its last step.
 const caEnded caStep = "ended"
 
-// noNodeScaling stops an apply of a plan with node scaling. The machines that it starts get the
-// CAs from a Variable, which does not follow the steps yet, so they would lose the cluster.
-func (r *Runner) noNodeScaling() error {
-	if ns := r.plan.NodeScaling; r.caSet == nil || r.caSet.Step == caCancel || ns == nil || !ns.Enabled {
-		return nil
-	}
-	return fmt.Errorf("no node was changed: a rotation of the cluster CA for a plan with node_scaling is not built yet. The machines "+
-		"that node scaling started would lose the cluster. The rotation is at the step %q%s", r.rotation.Step, r.rotation.cancelHint())
-}
-
 // planRotation goes to the next step of the rotation if that is possible, before the first change
 // of a node. The nodes were looked at (checkRotatingCA). Without TLS, or in a region with another
 // CA, there is nothing to do.

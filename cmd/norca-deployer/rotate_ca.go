@@ -35,7 +35,9 @@ func newRotateCACmd() *cobra.Command {
 			"nodes in this directory. --show says which nodes are missing. An apply that comes too early does\n" +
 			"its normal work. Before the step issue, --cancel gives the rotation up, and the next apply takes\n" +
 			"the next CA from the nodes.\n\n" +
-			"A plan with node_scaling cannot rotate its CA yet: its apply stops during a rotation.\n\n" +
+			"The machines outside the plan have to follow each step too: those of node scaling, and clients that\n" +
+			"somebody joined by hand. An apply names those that are behind. See apply --help for\n" +
+			"--replace-machines and --ca-rotation-confirm.\n\n" +
 			"If the plan names the CA with security.pki.ca_cert_path, the next CA is yours too: name its\n" +
 			"files with --ca-cert and --ca-key. They are copied, and the files that the plan names are\n" +
 			"never changed.\n\n" +
@@ -69,7 +71,6 @@ func newRotateCACmd() *cobra.Command {
 					fmt.Fprintf(out, "A rotation of the cluster CA has begun on %s and is at the step %q.\n",
 						res.StartedAt.Local().Format(time.DateTime), res.Step)
 					printCARotation(out, res)
-					warnNodeScaling(out, plan, res)
 				}
 				return nil
 			}
@@ -103,7 +104,6 @@ func newRotateCACmd() *cobra.Command {
 			if res.Immediately {
 				fmt.Fprintln(out, "[WARN] This version of norca-deployer does one step in each apply, also with --immediately: apply three times")
 			}
-			warnNodeScaling(out, plan, res)
 			return nil
 		},
 	}
@@ -116,14 +116,6 @@ func newRotateCACmd() *cobra.Command {
 	fl.BoolVar(&o.Immediately, "immediately", false, "All steps in one apply, for a stolen key: machines that are not in the plan lose the cluster")
 	fl.BoolVar(&o.Yes, "yes", false, "Do not ask before --immediately")
 	return cmd
-}
-
-// warnNodeScaling says that the applies of a plan stop, as those machines cannot follow a rotation.
-func warnNodeScaling(out io.Writer, plan *config.DeploymentPlan, res *engine.CARotationReport) {
-	if ns := plan.NodeScaling; ns != nil && ns.Enabled && !res.GivenUp() {
-		fmt.Fprintln(out, "[WARN] A rotation of the cluster CA for a plan with node_scaling is not built yet: apply stops until "+
-			"`norca-deployer pki rotate-ca --cancel`")
-	}
 }
 
 // immediatelyQuestion says what a rotation without waiting costs.

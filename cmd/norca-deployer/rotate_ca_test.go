@@ -255,20 +255,6 @@ func TestPkiRotateCA_Immediately(t *testing.T) {
 	}
 }
 
-// The applies of a plan with node scaling stop during a rotation. A cancel ends that.
-func TestPkiRotateCA_NodeScaling(t *testing.T) {
-	_, plan := rotateDir(t, rotatePlan+"node_scaling: {enabled: true}\n")
-	const warning = "[WARN] A rotation of the cluster CA for a plan with node_scaling is not built yet: apply stops"
-	for _, args := range [][]string{nil, {"--show"}} {
-		if code, stdout, stderr := execute(t, append([]string{"pki", "rotate-ca", "-c", plan}, args...)...); code != exitOK || !strings.Contains(stdout, warning) {
-			t.Errorf("%q: exit %d, %q, %q", args, code, stdout, stderr)
-		}
-	}
-	if code, stdout, stderr := execute(t, "pki", "rotate-ca", "-c", plan, "--cancel"); code != exitOK || strings.Contains(stdout, warning) {
-		t.Errorf("cancel: exit %d, %q, %q", code, stdout, stderr)
-	}
-}
-
 func TestPkiRotateCA_LostKey(t *testing.T) {
 	_, plan := rotateDir(t, rotatePlan)
 	if err := os.Remove(filepath.Join("certs", "norca-ca-key.pem")); err != nil {

@@ -114,25 +114,27 @@ func (c *caCluster) nextKey() string {
 func TestApplyRotation_StopAndGoOn(t *testing.T) {
 	for _, step := range []caStep{caPrepared, caTrust, caIssue, caCancel} {
 		for all, stride := range map[bool]int{false: 2, true: 19} { // each stop needs a cluster of its own
-			t.Run(fmt.Sprintf("%s all %t", step, all), func(t *testing.T) {
-				t.Parallel()
-				stops := 0
-				for left := int(step[0]) % stride; stoppedApply(t, step, &killer{all: all, left: left}); left += stride {
-					stops++
-				}
-				if stops < 3 {
-					t.Errorf("the run stopped only %d times", stops)
-				}
-			})
+			for name, cluster := range map[string]func(*testing.T) *caCluster{"": newCACluster, " with node scaling": scalingCluster} {
+				t.Run(fmt.Sprintf("%s all %t%s", step, all, name), func(t *testing.T) {
+					t.Parallel()
+					stops := 0
+					for left := int(step[0]) % stride; stoppedApply(t, cluster(t), step, &killer{all: all, left: left}); left += stride {
+						stops++
+					}
+					if stops < 3 {
+						t.Errorf("the run stopped only %d times", stops)
+					}
+				})
+			}
 		}
 	}
 }
 
 // stoppedApply is an apply from a step on that stops, with those that go on. It says whether the
 // apply stopped before its end.
-func stoppedApply(t *testing.T, step caStep, kill *killer) bool {
+func stoppedApply(t *testing.T, c *caCluster, step caStep, kill *killer) bool {
 	t.Helper()
-	c := newCACluster(t)
+	c.follows = len(c.machines.list) > 0
 	old := readFile(t, filepath.Join(c.plan.BaseDir(), "certs", "norca-ca.pem"))
 	oldKey := strings.TrimSpace(readFile(t, filepath.Join(c.plan.BaseDir(), "certs", "norca-ca-key.pem")))
 	if step == caCancel {
@@ -159,7 +161,117 @@ func stoppedApply(t *testing.T, step caStep, kill *killer) bool {
 		t.Fatalf("stop %d: the apply says nothing", kill.left)
 	}
 	c.ends("stopped at "+string(step), next, nextKey)
+	if c.follows {
+		c.scalesWith(next)
+	}
 	return true
+}
+
+// scalesWith checks that new machines come with one CA, and that it signed the node CA.
+func (c *caCluster) scalesWith(ca []byte) {
+	c.t.Helper()
+	items := c.machines.bootstrap
+	cert := pemCertificates([]byte(items["node_ca"]))
+	if items["ca"] != string(ca) || len(cert) != 1 || cert[0].CheckSignatureFrom(pemCertificates(ca)[0]) != nil {
+		c.t.Errorf("new machines have other CAs")
+	}
+	if _, err := pki.ParseCA([]byte(items["node_ca"]), []byte(items["node_ca_key"])); err != nil {
+		c.t.Errorf("the node CA of new machines: %v", err)
+	}
+}
+
+// With node scaling the rotation waits before issue and before drop until each machine followed.
+// The Variable has the CAs of the step at the end of the apply that begins it.
+func TestApplyRotation_NodeScaling(t *testing.T) {
+	c := scalingCluster(t)
+	c.rotate(RotateCAOptions{})
+	old, next := c.caPEMs()
+	c.scalesWith(old)
+	for _, tt := range []struct {
+		step caStep
+		ca   []byte
+	}{{caTrust, slices.Concat(old, next)}, {caIssue, slices.Concat(next, old)}} {
+		out := c.applied()
+		for range 2 {
+			c.want(tt.step)
+			contains(t, out, "1 (scaled)", "1 (joined)", "--replace-machines", "the next step can begin around")
+			if c.machines.bootstrap["ca"] != string(tt.ca) {
+				t.Errorf("%s: new machines get other CAs", tt.step)
+			}
+			out = c.applied()
+		}
+		c.operate()
+	}
+	contains(t, c.applied(), `from the step "issue" to "drop"`, "has ended")
+	c.want("")
+	c.scalesWith(next)
+	c.operate()
+	c.applied()
+	if len(c.starts) > 0 {
+		t.Errorf("an apply after the rotation starts %q", c.starts)
+	}
+}
+
+// A cancel takes the next CA from the Variable. It does not wait for the machines, which have the
+// old CA too.
+func TestApplyRotation_NodeScalingCancel(t *testing.T) {
+	c := scalingCluster(t)
+	c.to(caTrust)
+	old, _ := c.caPEMs()
+	c.operate()
+	c.rotate(RotateCAOptions{Cancel: true})
+	c.applied()
+	c.want("")
+	c.scalesWith(old)
+}
+
+// When the Variable cannot be written, the step stays open, also for the apply of another region.
+func TestApplyRotation_NodeScalingTwoRegions(t *testing.T) {
+	c := scalingCluster(t)
+	us := c.beside(caPlanUS)
+	c.rotate(RotateCAOptions{})
+	c.machines.fails = "/bootstrap/"
+	if out, err := c.run(); err == nil {
+		t.Errorf("no error\n%s", out)
+	}
+	for range 2 {
+		contains(t, us.applied(), `"eu"`, "the Variable of node scaling")
+		c.want(caTrust)
+	}
+	c.machines.fails = ""
+	c.applied()
+	contains(t, us.applied(), `"eu"`, "machines outside the plan")
+	c.want(caTrust)
+	c.operate()
+	c.applied()
+	c.want(caIssue)
+}
+
+// Machines that still run count too when the plan has no node scaling any more.
+func TestApplyRotation_NodeScalingTurnedOff(t *testing.T) {
+	for name, scaling := range map[string]*config.NodeScalingConfig{"disabled": {}, "no block": nil} {
+		c := scalingCluster(t)
+		c.rotate(RotateCAOptions{})
+		c.plan.NodeScaling = scaling
+		for range 3 {
+			contains(t, c.applied(), "2 (joined, scaled)", "--ca-rotation-confirm trust")
+		}
+		if step := c.step(); step != caTrust {
+			t.Errorf("%s: the step is %q", name, step)
+		}
+	}
+
+	// The Variable stays at the step in which the plan still had node scaling. A machine that was
+	// made later has the CAs of that step.
+	c := scalingCluster(t)
+	c.to(caTrust)
+	c.operate()
+	c.plan.NodeScaling = nil
+	for range 3 {
+		contains(t, c.applied(), "2 (joined, scaled)", "--ca-rotation-confirm issue")
+		c.want(caIssue)
+		c.operate()
+	}
 }
 
 // Half of the servers got a step when the apply ended. The next one gives it to the others, and
@@ -827,36 +939,6 @@ func TestApplyRotation_SealUnknown(t *testing.T) {
 	}
 	if len(c.starts) != 1 {
 		t.Errorf("%q started", c.starts)
-	}
-}
-
-// The machines of node scaling do not follow a rotation yet, so an apply stops before it changes
-// anything. Without a rotation, and after a cancel, it works.
-func TestApplyRotation_NodeScaling(t *testing.T) {
-	c := newCACluster(t)
-	c.rotate(RotateCAOptions{})
-	c.plan.NodeScaling = &config.NodeScalingConfig{Enabled: true}
-	before := dirTree(t, c.plan.BaseDir())
-	out, err := c.run()
-	if err == nil {
-		t.Fatalf("no error\n%s", out)
-	}
-	contains(t, err.Error(), "no node was changed", "node_scaling", "not built yet", "--cancel")
-	if strings.Contains(out, "Connecting") || len(c.starts) > 0 {
-		t.Errorf("%q started\n%s", c.starts, out)
-	}
-	sameTree(t, before, dirTree(t, c.plan.BaseDir()))
-	c.want(caPrepared)
-
-	r, _ := c.newRun()
-	rot := readRotation(t, c.plan, nil)
-	r.rotation, r.caSet = rot, &caSet{Step: caCancel}
-	if err := r.noNodeScaling(); err != nil {
-		t.Errorf("after a cancel: %v", err)
-	}
-	r.caSet = nil
-	if err := r.noNodeScaling(); err != nil {
-		t.Errorf("without a rotation: %v", err)
 	}
 }
 

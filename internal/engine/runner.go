@@ -505,12 +505,6 @@ func (r *Runner) loadLocal() error {
 	if err := r.loadPKI(); err != nil {
 		return fmt.Errorf("PKI initialization error: %w", err)
 	}
-	if err := r.noNodeScaling(); err != nil {
-		if r.reading == nil {
-			return err
-		}
-		r.reading.refuse(err)
-	}
 	if err := r.loadLibvirtCA(); err != nil {
 		return fmt.Errorf("libvirt CA (nothing was changed): %w", err)
 	}
