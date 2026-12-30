@@ -334,7 +334,7 @@ func (s *restoreRun) clientsWithLeader(ctx context.Context) ([]string, error) {
 // fault when the state directory is lost: a later step gives them the new CA.
 func (s *restoreRun) clientsOfOtherCA() error {
 	r := s.r
-	s.otherCA = nil
+	s.otherCA, s.oldCAs = nil, nil
 	if !r.plan.Security.TLSEnabled {
 		return nil
 	}
@@ -345,6 +345,7 @@ func (s *restoreRun) clientsOfOtherCA() error {
 		}
 		if len(certs) > 0 && (r.ca == nil || !slices.ContainsFunc(certs, r.ca.Certificate.Equal)) {
 			s.otherCA = append(s.otherCA, config.NodeKey(t.node))
+			s.oldCAs = append(s.oldCAs, certs...)
 		}
 	}
 	return nil

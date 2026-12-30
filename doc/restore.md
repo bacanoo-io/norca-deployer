@@ -173,6 +173,11 @@ The `norca` program goes on when it cannot restore the values of the Consul KV o
 
 If a webhook refuses the pause of a Binding object, the command stops in step 9 and names the object. This happens when the webhook is a job, because no client runs a job yet. Take the webhook out of the kind `gitops.norca.io/Binding` with `norca object-kind apply`, and run the restore again. Put the webhook back after the restore.
 
+If an admission webhook or an admission policy refuses a write of a Variable, the command also stops in step 9. Every restore writes at least the mark of the Rigger stack there. Do one of these:
+
+- If it is a webhook, take it out of `admission.webhooks` in the plan, and run the restore again. The first server then gets a configuration without it. After the restore, put the webhook back into the plan and run `apply`.
+- If it is an admission policy that came back with the backup, delete the policy with the command that the error shows, and run the restore again. After the restore, write the policy again.
+
 If the backup has no keyring, the secret store stays closed after step 7. The command stops and shows the command with which the holders of the old shares open it. Run the restore again after that. For the rest, see [A backup without its root keys](#a-backup-without-its-root-keys).
 
 ### A server that does not come back
@@ -180,11 +185,6 @@ If the backup has no keyring, the secret store stays closed after step 7. The co
 A restore needs an answer from every server of the plan. If the machine of a server is gone for good, build it again. You can also take the server out: move it from `inventory.masters` to `inventory.decommission` and set `unreachable: true` there. Then run the restore again. The first server must stay in the plan when the restore has begun.
 
 ### A backup without its root keys
-
-If an admission webhook or an admission policy refuses a write of a Variable, the command also stops in step 9. Every restore writes at least the mark of the Rigger stack there. Do one of these:
-
-- If it is a webhook, take it out of `admission.webhooks` in the plan, and run the restore again. The first server then gets a configuration without it. After the restore, put the webhook back into the plan and run `apply`.
-- If it is an admission policy that came back with the backup, delete the policy with the command that the error shows, and run the restore again. After the restore, write the policy again.
 
 The servers encrypt some data with root keys, and a backup has these keys in its keyring. A backup can have no keyring, or lack single keys. Step 2 shows both cases as a warning. Nobody can read what a lost key encrypted: the Variables, the values of the Consul KV, and the private keys of the CAs that the servers keep. The secret store has a key of its own, so its secrets can be read when step 8 succeeds.
 
@@ -219,6 +219,13 @@ A backup has no CA key. If `certs/` is lost, the restore makes a new CA:
 - The clients do not trust the new servers. Step 11 gives the new CA to the clients of the inventory. Until then, they cannot come back.
 - Machines of [node scaling](node-scaling-machines.md) and machines that you joined by hand are not in the inventory. Replace them, or give them the new files.
 - Everything else that connects with a CA file needs the new one.
+
+The restore keeps the certificate of each old CA that a client of the inventory still has. It is in `certs/retired/`, under the name that a [rotation](ca-rotation.md#the-files-of-a-rotation) uses.
+
+If `certs/` has only one of the two files of the CA, these are the rules:
+
+- Without the key `norca-ca-key.pem`, the restore stops before its first change. Put the key back, for example from a copy of the directory. If nobody has the key, move `norca-ca.pem` into another directory too. The restore then makes a new CA.
+- Without the certificate `norca-ca.pem`, the restore makes a new CA. It keeps the old key as `norca-ca-key.pem.before-<time>`, and says so.
 
 If `.norca-deployer/` is lost, also give the management token with `--token-file`. The restore stores it for later applies when the restored servers know it. The gossip key can be a new one.
 

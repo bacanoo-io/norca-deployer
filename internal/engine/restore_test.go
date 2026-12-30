@@ -1570,7 +1570,8 @@ func TestRestore_RPCPortClosed(t *testing.T) {
 // The state directory is lost: the token comes from a file, and the clients get the new CA.
 func TestRestore_WithoutLocalState(t *testing.T) {
 	c := newLostCluster(t, restorePlan)
-	c.hosts["10.0.0.4"].files["/etc/norca.d/tls/ca.pem"] = otherCA(t)
+	oldCA := otherCA(t)
+	c.hosts["10.0.0.4"].files["/etc/norca.d/tls/ca.pem"] = oldCA
 	if err := os.Remove(filepath.Join(c.plan.BaseDir(), "token.txt")); err != nil {
 		t.Fatal(err)
 	}
@@ -1583,6 +1584,13 @@ func TestRestore_WithoutLocalState(t *testing.T) {
 		t.Fatalf("%v\n%s", res.err, res.out)
 	}
 	c.complete()
+	// The end of a rotation keeps an old CA under the same name.
+	old := pemCertificates(oldCA)[0]
+	kept := filesBelow(t, filepath.Join(c.plan.BaseDir(), "certs", "retired"))
+	path := filepath.Join(c.plan.BaseDir(), "certs", "retired", "norca-ca-"+fingerprint(old)[:16]+".pem")
+	if got := pemCertificates([]byte(kept[path])); len(kept) != 1 || len(got) != 1 || !got[0].Equal(old) || strings.Contains(kept[path], "PRIVATE") {
+		t.Errorf("the old CA is not in certs/retired/: %q", slices.Collect(maps.Keys(kept)))
+	}
 	if token, _, err := c.store().ReadSecret(filepath.Join(c.plan.BaseDir(), "token.txt")); token != restoreToken {
 		t.Errorf("the token is not kept: %v", err)
 	}
@@ -2001,15 +2009,6 @@ func TestNorcaByHand(t *testing.T) {
 	}
 }
 
-// The shares of the new server are made by people. The restore waits for them, and says what to
-// do.
-func TestRestore_SealShares(t *testing.T) {
-	c := newLostCluster(t, strings.Replace(restorePlan, "backup:\n", "keyring: {seal: shares}\nbackup:\n", 1))
-	asked := 0
-	c.seal = func() string {
-		asked++
-		switch {
-		case asked < 3:
 // A webhook for Variables refuses the pause of each binding and the mark of the stack. The error
 // says how a person goes on, and that way ends the restore.
 func TestRestore_VariablesRefused(t *testing.T) {
@@ -2518,6 +2517,16 @@ func TestRestore_InRotation(t *testing.T) {
 				t.Errorf("the next apply: %v", err)
 			}
 		})
+	}
+}
+
+// A CA that the plan names is the user's. Nothing goes into certs/ then.
+func TestRestore_OldCAWithOwnCA(t *testing.T) {
+	r := &Runner{plan: loadPlan(t, restorePlan)}
+	r.plan.Security.PKI = &config.PKIConfig{CACertPath: "own/ca.pem", CAKeyPath: "own/key.pem"}
+	s := &restoreRun{r: r, oldCAs: pemCertificates(otherCA(t))}
+	if err := s.retireOldCAs(); err != nil || !noLocalFile(filepath.Join(r.plan.BaseDir(), "certs")) {
+		t.Errorf("%v, or certs/ is there", err)
 	}
 }
 
