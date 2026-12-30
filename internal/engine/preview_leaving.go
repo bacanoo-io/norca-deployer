@@ -94,21 +94,21 @@ func (c *clusterRead) leavingChanges(answer error) {
 	}
 }
 
-// identified asks the agent of t which node it is, as an apply does before it changes anything for
-// the node (identify). unread is why nobody knows what it would say. answer is the one of connect.
+// identified finds out which node the machine of t is, as an apply does before it changes anything
+// for the node (identify). unread is why nobody knows it. answer is the one of connect.
 func (c *clusterRead) identified(t *target, answer error) (stops, unread error) {
-	switch api, ok := c.client.(remoteAPI); {
-	case nameless(c.installed, t.leaves) == "":
+	if nameless(c.installed, t.leaves) == "" {
 		return nil, nil
-	case answer != nil || !ok:
-		return nil, cmp.Or(answer, errors.New("the servers were not asked"))
-	default:
-		stops = c.identify(t.machine, t.leaves, api.cli.token, func(path string, v any) error { return c.need(path, rightNodes, v) })
 	}
-	if isRightError(stops) {
-		return nil, stops
+	if answer != nil {
+		return nil, answer
 	}
-	return stops, nil
+	if err := c.identify(t.machine, t.leaves, c.get); isRightError(err) {
+		return nil, err
+	} else if err != nil {
+		return err, nil
+	}
+	return nil, nil
 }
 
 // goneTargets are the nodes of the entries byName that the cluster has, as findByName tells an

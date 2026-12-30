@@ -73,15 +73,19 @@ type Installed struct {
 	// Removed are the nodes that an apply decommissioned and that an entry of the plan can still name.
 	Removed []RemovedNode `json:"removed,omitempty"`
 
-	path string
+	path      string
+	encrypted bool
 }
+
+// Encrypted says whether the file of the list is encrypted, so that nobody can edit it.
+func (inst *Installed) Encrypted() bool { return inst.encrypted }
 
 // LoadInstalled reads the installed nodes of a region. Plans of several
 // regions may share the state directory, so each region has its own file.
 // The file holds the node connection settings; it is encrypted when a master
 // key is available.
 func (s *Store) LoadInstalled(region string) (*Installed, error) {
-	inst := &Installed{Region: region, Nodes: map[string]*InstalledNode{}, path: s.Path("nodes-" + region + ".json")}
+	inst := &Installed{Region: region, Nodes: map[string]*InstalledNode{}, path: s.Path("nodes-" + region + ".json"), encrypted: s.vault != nil}
 	data, ok, err := s.ReadSecret(inst.path)
 	if err != nil || !ok {
 		return inst, err

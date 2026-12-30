@@ -118,11 +118,10 @@ func (r *Runner) takeOutNode(cli *remoteCLI, d *config.DecommissionNode) error {
 		return err
 	}
 	defer n.close()
-	servers := func(path string, v any) error { return cli.read(path, rightNodes, v) }
-	if err := r.identify(n, d, cli.token, servers); err != nil {
+	if err := r.identify(n, d, cli.get); err != nil {
 		return err
 	}
-	if err := r.keepName(cli, n, d); err != nil {
+	if err := r.lookForOthers(cli, n, d); err != nil {
 		return err
 	}
 	if d.Role == config.RoleClient {
@@ -241,13 +240,16 @@ func (r *Runner) decommissionClient(cli *remoteCLI, n *decomNode, d *config.Deco
 // drainClient drains the client of node d and collects its allocations
 // before its agent is stopped. It returns the IDs of the nodes of its name
 // (an earlier registration too), none when it is not registered; the one
-// that is not down is drained. A node whose agent was asked for its ID (identify) is only that one.
+// that is not down is drained. A node that was found by its ID (identify) is only that one.
 func (r *Runner) drainClient(cli *remoteCLI, n *decomNode, d *config.DecommissionNode) ([]string, error) {
 	var ids []string
 	id := ""
-	if n != nil && n.asked {
-		if id = n.id; id != "" {
-			ids = []string{id}
+	if n != nil && n.is != nil {
+		if n.is.client != "" {
+			ids = []string{n.is.client}
+		}
+		if !n.is.down {
+			id = n.is.client
 		}
 	} else {
 		var err error
@@ -291,20 +293,28 @@ func (r *Runner) purgeClient(cli *remoteCLI, d *config.DecommissionNode, ids []s
 // there is none. A node that registered again (a new node ID) leaves its
 // earlier registration down under the same name.
 func nodeIDs(cli *remoteCLI, name string) (live string, ids []string, err error) {
-	status, out, err := cli.api(reads, "GET", nodesPath, nil)
-	if err != nil || status != 200 {
-		return "", nil, apiError("list nodes", status, out, err)
-	}
-	var nodes []clientNode
-	if err := json.Unmarshal([]byte(out), &nodes); err != nil {
-		return "", nil, fmt.Errorf("list nodes: %w", err)
+	nodes, err := clientNodes(cli)
+	if err != nil {
+		return "", nil, err
 	}
 	live, ids = nodesNamed(nodes, name)
 	return live, ids, nil
 }
 
+// clientNodes are the client nodes that the cluster has.
+func clientNodes(cli *remoteCLI) (nodes []clientNode, err error) {
+	status, out, err := cli.api(reads, "GET", nodesPath, nil)
+	if err != nil || status != 200 {
+		return nil, apiError("list nodes", status, out, err)
+	}
+	if err := json.Unmarshal([]byte(out), &nodes); err != nil {
+		return nil, fmt.Errorf("list nodes: %w", err)
+	}
+	return nodes, nil
+}
+
 // clientNode is a node of the list of the cluster.
-type clientNode struct{ ID, Name, Status string }
+type clientNode struct{ ID, Name, Status, Address string }
 
 // nodesNamed is nodeIDs in a list of nodes.
 func nodesNamed(nodes []clientNode, name string) (live string, ids []string) {
@@ -390,9 +400,14 @@ func (r *Runner) decommissionServer(cli *remoteCLI, n *decomNode, d *config.Deco
 	}
 
 	member := r.member(d)
-	peers, err := r.raftPeers(cli, d, member)
-	if err != nil {
-		return err
+	// Without its ID in Raft the name can be the one of another server.
+	inCluster := n == nil || n.is == nil || n.is.server != ""
+	var peers []raftServer
+	if inCluster {
+		var err error
+		if peers, err = r.raftPeers(cli, d, member); err != nil {
+			return err
+		}
 	}
 	wasPeer := len(peers) > 0
 	if wasPeer && n.hasNorca() {
@@ -416,8 +431,10 @@ func (r *Runner) decommissionServer(cli *remoteCLI, n *decomNode, d *config.Deco
 			}
 		}
 	}
-	if err := r.removeRaftPeers(cli, d, member); err != nil {
-		return err
+	if inCluster {
+		if err := r.removeRaftPeers(cli, d, member); err != nil {
+			return err
+		}
 	}
 	if err := r.uninstall(n, d); err != nil {
 		return err
@@ -426,6 +443,10 @@ func (r *Runner) decommissionServer(cli *remoteCLI, n *decomNode, d *config.Deco
 		if err := r.purgeClient(cli, d, clientIDs); err != nil {
 			return err
 		}
+	}
+	if !inCluster {
+		r.printf("    %s is not a Raft peer\n", d.Hostname)
+		return nil
 	}
 	// Serf would otherwise list the server as failed (or left) for a long
 	// time.
@@ -688,10 +709,10 @@ type decomNode struct {
 	dataThere []string
 	// begun: Norca is not on the machine because the apply that began to install it broke off.
 	begun bool
-	// asked: the agent on the machine said which node of the cluster it is, and id is the ID of its
-	// client, "" for none (identify).
-	asked bool
-	id    string
+	// unsure are the reasons why the machine is not surely the one of the node.
+	unsure []string
+	// is has the IDs of a node without a hostname in the list, nil for one that the cluster has by its name.
+	is *clusterNode
 }
 
 // hasNorca says whether there can be an agent to stop.

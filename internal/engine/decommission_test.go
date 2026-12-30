@@ -462,8 +462,14 @@ type fakeAPI struct {
 	staleNode bool
 	// twin is staleNode with n1 up: another node of the same name.
 	twin bool
-	// self is what the agent of a node says about itself; an agent without it does not answer.
-	self map[string]string
+	// machine are more files on each machine that leaves.
+	machine map[string]string
+	// uuids gives the nodes the IDs that Norca makes.
+	uuids bool
+	// gone: the servers have no node n2 any more. n2Down: it is down.
+	gone, n2Down bool
+	// address1 and address2 are the addresses of the nodes n1 and n2; "" is 10.9.0.2 for n2.
+	address1, address2 string
 	// notInSerf are servers Serf no longer lists: the Raft configuration
 	// names them "(unknown)", with their RPC address.
 	notInSerf map[string]bool
@@ -514,6 +520,9 @@ func (a *fakeAPI) node(name string) *connector.FakeConnector {
 			f.Files[fakeHCL] = []byte(cmp.Or(a.hcl[name], "server {\n  enabled = true\n}\n"))
 		}
 	}
+	for path, text := range a.machine {
+		f.Files[path] = []byte(text)
+	}
 	ok := func(body string) (string, error, bool) { return "< HTTP/1.1 200 OK\n" + body, nil, true }
 	f.Handler = func(cmd string) (string, error, bool) {
 		a.mu.Lock()
@@ -527,12 +536,6 @@ func (a *fakeAPI) node(name string) *connector.FakeConnector {
 		switch {
 		case strings.HasPrefix(cmd, "for norca_proc in /proc/"):
 			return a.processes[name] + "norca-end\n", nil, true
-		case strings.Contains(cmd, "'/v1/agent/self'"):
-			a.events = append(a.events, "ask "+name)
-			if a.self[name] == "" || a.down[name] {
-				return "connect: connection refused", errors.New("exit status 1"), true
-			}
-			return ok(a.self[name])
 		case strings.Contains(cmd, "systemctl restart norca"):
 			a.events = append(a.events, "restart "+name)
 			a.down[name] = a.slowStart[name]
@@ -583,13 +586,21 @@ func (a *fakeAPI) conn() *connector.FakeConnector {
 		switch {
 		case strings.Contains(cmd, "'/v1/nodes'"):
 			name := cmp.Or(a.clientNode, "w2")
+			status1, status2 := "down", "ready"
 			if a.twin {
-				return ok(`[{"ID":"n1","Name":"` + name + `","Status":"ready"},{"ID":"n2","Name":"` + name + `","Status":"ready"}]`)
+				status1 = "ready"
 			}
-			if a.staleNode {
-				return ok(`[{"ID":"n1","Name":"` + name + `","Status":"down"},{"ID":"n2","Name":"` + name + `","Status":"ready"}]`)
+			if a.n2Down {
+				status2 = "down"
 			}
-			return ok(`[{"ID":"n2","Name":"` + name + `","Status":"ready"}]`)
+			var nodes []string
+			if a.twin || a.staleNode {
+				nodes = append(nodes, fmt.Sprintf(`{"ID":"n1","Name":%q,"Status":%q,"Address":%q}`, name, status1, a.address1))
+			}
+			if !a.gone {
+				nodes = append(nodes, fmt.Sprintf(`{"ID":"n2","Name":%q,"Status":%q,"Address":%q}`, name, status2, cmp.Or(a.address2, "10.9.0.2")))
+			}
+			return ok("[" + strings.Join(nodes, ",") + "]")
 		case strings.Contains(cmd, "/v1/node/n1/purge"):
 			a.events = append(a.events, "purge n1")
 			return ok(`{}`)
@@ -601,7 +612,14 @@ func (a *fakeAPI) conn() *connector.FakeConnector {
 			return ok(`{}`)
 		case strings.Contains(cmd, "'/v1/node/n2'"):
 			a.events = append(a.events, "drain-status")
-			return ok(`{"ID":"n2","Name":"` + cmp.Or(a.clientNode, "w2") + `","DrainStrategy":null}`)
+			if a.gone {
+				return "< HTTP/1.1 404 Not Found\nnode not found", errors.New("exit status 1"), true
+			}
+			status := "ready"
+			if a.n2Down {
+				status = "down"
+			}
+			return ok(fmt.Sprintf(`{"ID":"n2","Name":%q,"Status":%q,"DrainStrategy":null}`, cmp.Or(a.clientNode, "w2"), status))
 		case strings.Contains(cmd, "/v1/client/gc"):
 			a.events = append(a.events, "gc")
 			return ok(`{}`)
@@ -657,8 +675,24 @@ func (a *fakeAPI) conn() *connector.FakeConnector {
 		}
 		return "", nil, true
 	}
+	if a.uuids {
+		next := f.Handler
+		f.Handler = func(cmd string) (string, error, bool) {
+			for short, id := range nodeUUIDs {
+				cmd = strings.ReplaceAll(cmd, id, short)
+			}
+			out, err, done := next(cmd)
+			for short, id := range nodeUUIDs {
+				out = strings.ReplaceAll(out, `"ID":"`+short+`"`, `"ID":"`+id+`"`)
+			}
+			return out, err, done
+		}
+	}
 	return f
 }
+
+// nodeUUIDs are the IDs of the nodes with fakeAPI.uuids.
+var nodeUUIDs = map[string]string{"n1": "11111111-1111-1111-1111-111111111111", "n2": "22222222-2222-2222-2222-222222222222", "id-s4": "44444444-4444-4444-4444-444444444444"}
 
 func decomRunner(t *testing.T, plan *config.DeploymentPlan, inst *state.Installed, api *fakeAPI) (*Runner, *target, map[string]*connector.FakeConnector) {
 	t.Helper()
