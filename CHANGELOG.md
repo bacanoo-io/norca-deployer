@@ -95,9 +95,11 @@ GitHub release.
   a server can still answer, `apply` keeps its agent stopped until the other servers give that address up, for two
   minutes at most. Norca can move the allocations of a server that is also a client in that time, and a cluster with
   one or two voters has no leader. If the addresses of most servers change together, on their cards or in the plan, and
-  the servers have no leader, the run stops before its first change and says how to go back. A warning names the nodes
-  whose address on a card is in none of the `cluster_cidrs` when `default_deny` is on. `plan --offline` and `validate
-  -o json` say `wg0, read at apply`. See [The address of a node](doc/networking-and-tuning.md#the-address-of-a-node).
+  the servers have no leader, the run stops before its first change and says how to go back. If the servers of a first
+  installation never had a leader, the next `apply` stops their agents and starts them together as a new cluster, so
+  a wrong card or address can be corrected in the plan. A warning names the nodes whose address on a card is in none
+  of the `cluster_cidrs` when `default_deny` is on. `plan --offline` and `validate -o json` say `wg0, read at apply`.
+  See [The address of a node](doc/networking-and-tuning.md#the-address-of-a-node).
 - `cluster_network`, for machines whose provider gives the network card its name: the IPv4 range of the cluster network, for
   example `10.8.0.0/16`, in place of `cluster_interface`. The address of a node is the one of the machine in this range, and
   `plan` shows the card that has it. The run stops before its first change when a machine has no address there, or has

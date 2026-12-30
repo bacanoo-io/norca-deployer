@@ -91,6 +91,8 @@ type Runner struct {
 	// addrs are the addresses of the nodes whose plan names a network card
 	// (resolveAddresses). Read-only while the nodes are prepared in parallel.
 	addrs foundAddresses
+	// startsAnew: the servers run, and none of them belongs to a cluster (checkFirstInstall).
+	startsAnew bool
 	// warned are the warnings that firstWarning gave.
 	warned   map[string]bool
 	warnedMu sync.Mutex
@@ -1077,7 +1079,8 @@ func (r *Runner) needsRestart(t *target) bool {
 
 // restartMasters restarts the servers that need it. A new cluster (no server
 // running yet) starts all servers at once, because a single server cannot
-// elect a leader before bootstrap_expect servers joined. In an existing
+// elect a leader before bootstrap_expect servers joined. Servers that run and never
+// had a leader stop first, and are a new cluster too (stopFirstInstall). In an existing
 // cluster the servers that are not running (added ones) start first and
 // join; then the running servers restart one at a time, each waited for
 // until it is healthy, has a leader and sees all peers. Those without a vote and
@@ -1088,6 +1091,9 @@ func (r *Runner) needsRestart(t *target) bool {
 // masters are all servers of the plan, also those that a limited run leaves out:
 // they count for the state of the cluster, and are not started or restarted.
 func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
+	if err := r.stopFirstInstall(masters); err != nil {
+		return err
+	}
 	running := 0
 	for _, t := range masters {
 		if t.wasRunning {

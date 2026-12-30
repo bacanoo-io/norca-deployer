@@ -50,7 +50,7 @@ The deployer records for each node whether the binary, a certificate, `norca.hcl
 
 ### 3. Server restarts
 
-- **New cluster** (no server agent running yet): all servers start at once. A single server cannot elect a leader before `bootstrap_expect` servers have joined. If an earlier `apply` installed servers of the plan, the cluster is not new but stopped, and `apply` stops before its first change (see [A cluster whose servers all stopped](#a-cluster-whose-servers-all-stopped)).
+- **New cluster** (no server agent running yet): all servers start at once. A single server cannot elect a leader before `bootstrap_expect` servers have joined. If an earlier `apply` installed servers of the plan, the cluster is not new but stopped, and `apply` stops before its first change (see [A cluster whose servers all stopped](#a-cluster-whose-servers-all-stopped)). If the servers of a first installation run and never had a leader, for example because the plan had wrong addresses, `apply` stops their agents and starts all of them at once again.
 - **Existing cluster:** a server whose agent is not running (a server added to the plan) is started first and joins the running ones. Then only changed servers restart, **one at a time**. After each restart the deployer waits until:
   - `/v1/agent/health?type=server` is OK,
   - a leader is elected (`/v1/status/leader`),

@@ -287,6 +287,9 @@ func (r *Runner) checkMovedServers(ctx context.Context, all []*target) error {
 	if len(takingPart(servers)) == 0 || slices.ContainsFunc(servers, func(t *target) bool { return t.err != nil }) {
 		return nil // it restarts none, or a plan has said the errors of the servers
 	}
+	if decided, err := r.checkFirstInstall(servers); decided {
+		return err
+	}
 	moved := map[*target]string{}
 	for _, t := range servers {
 		if before, is := r.addressLeft(t.node); is {
