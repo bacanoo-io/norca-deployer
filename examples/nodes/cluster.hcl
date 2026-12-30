@@ -111,6 +111,12 @@ security {
     server_additional_dns_sans = ["norca.example.com"] # Extra DNS names in the server certificates.
     server_additional_ip_sans  = ["10.8.0.100"]        # Extra IP addresses in the server certificates.
 
+    # ca_copies "monitoring" { # A machine outside the plan with a copy of the CA: `pki send-ca` gives it to it.
+    #   address = "10.8.0.50"
+    #   path    = "/etc/prometheus/norca-ca.pem"
+    #   restart = "prometheus"
+    # }
+
     spiffe {                           # SPIFFE IDs in the certificates (for SPIFFE consumers).
       enabled      = true
       trust_domain = "prod.example.com" # Nodes: spiffe://prod.example.com/norca/eu-central/<server|client>/<hostname>

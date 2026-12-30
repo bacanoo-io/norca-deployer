@@ -317,6 +317,15 @@ The sources limit who can connect only where the firewall of the node denies oth
 | `pki.spiffe.enabled` | `false` | Put SPIFFE IDs (URI SANs) into all certificates |
 | `pki.spiffe.trust_domain` | `<metadata.name>.norca` | SPIFFE trust domain of the certificates: lower case letters, digits, `.`, `-` and `_`. The default has the name of the cluster in lower case |
 | `pki.distrusted_ca_files` | | PEM files of CA certificates that the servers do not trust anymore, such as a node CA whose key was lost. See [security](security.md#shutting-out-a-node-ca) |
+| `pki.ca_copies[]` | | Machines that are no nodes of the plan and have a copy of the cluster CA. `pki send-ca` gives them the CA, and `apply` never changes them. See [Machines outside the plan](ca-rotation.md#machines-outside-the-plan) |
+| `pki.ca_copies[].name` | | Name of the machine, once in the list. In HCL it is the label of the block: `ca_copies "monitoring" { ... }` |
+| `pki.ca_copies[].address` | | Its address. The address of a node of the plan is an error |
+| `pki.ca_copies[].path` | | The CA file on the machine, with its whole path. A client needs it only when the deployer cannot find the files of its agent |
+| `pki.ca_copies[].restart` | | A service that restarts after the file changed, if it runs. It does not go with `client` |
+| `pki.ca_copies[].client` | `false` | The machine is a client of the cluster that somebody joined by hand. It also gets a certificate, and its agent restarts |
+| `pki.ca_copies[].cert_path`, `key_path` | | The certificate and the key of such a client, together with `path` |
+| `pki.ca_copies[].platform` | `linux` | `linux` or `windows` |
+| `pki.ca_copies[].connection` | | As for a node. What is missing comes from the connection that the nodes have in common, without their passwords |
 | `acl.enabled` | `false` | Turn the ACLs on |
 | `acl.auto_bootstrap` | `false` | Bootstrap the ACLs once and store the token |
 | `acl.management_token_output` | `.norca-deployer/management-token-<region>` | File of the management token. The region in the default is `metadata.region` |
