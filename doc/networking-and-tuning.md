@@ -98,6 +98,10 @@ If you have to change the addresses of servers, change them **one server at a ti
 2. Run `apply`. The agents still have these addresses, so the servers find each other again.
 3. Change the address of one server, run `apply`, and go on with the next one.
 
+**With two servers this is not enough,** because the cluster loses its leader as soon as one of them has another address. Give the machine the new address beside the old one, write the new one into `cluster_address` of this server and run `apply`. Take the old address away afterwards. Or add a third server first.
+
+If `plan` finds no leader, it looked only once. `apply` waits up to a minute, because an election can be on.
+
 **If a first installation had wrong addresses,** there are no old ones to go back to: the servers do not reach each other, so they never have a leader. Correct the plan and run `apply` again. If all servers run and say that they belong to no cluster, `apply` stops their agents and starts all of them together as a new cluster. `plan` says so in a warning. If one of the servers cannot say that, for example because its agent does not run, `apply` stops before its first change and names the agents that you have to stop by hand.
 
 **An agent reads its own card only when it starts.** With `cluster_network` it finds its address also when the card has another name after a restart of the machine. For the deployer this is no change either. If no address is in the range when the agent starts, the agent stops with the message `this machine has no address in the network 10.8.0.0/16`, and its service starts it again until there is one. With `cluster_interface` it does the same if the card has no address: `this machine has no address on the network card wg0`. With `interface_prefix`, `interface_suffix` and `vpn` of `network` nothing stops the agent. A client can then tell the others a wrong address, until it starts again with the card.

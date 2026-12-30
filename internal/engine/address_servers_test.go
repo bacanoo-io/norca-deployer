@@ -438,6 +438,22 @@ func TestApplyLimit_MovedServerLeftOut(t *testing.T) {
 	f.restartsOnly(t, c.limitedApply(t, nil, "s2"), "10.0.0.2")
 }
 
+// One server moved, and another one is not healthy. The stop names both, as the first can be the reason for the second.
+func TestApply_OtherServerNotHealthyBesideMoved(t *testing.T) {
+	c, f := appliedRaftServers(t, serversPlan(3))
+	f.move("10.0.0.1", "10.8.0.71")
+	answerFirst(c.hosts["10.0.0.3"], func(cmd string) (string, error, bool) {
+		return "connection refused", errors.New("exit status 1"), strings.Contains(cmd, "/v1/agent/health")
+	})
+	noPatience(t, c)
+	run := c.limitedApply(t, nil)
+	const want = "bring it back first\n  The agents of these servers still have the addresses from before, so the others do not reach them: s1 (10.8.0.1, and 10.8.0.71 now).\n" +
+		"  If the others are not more than half, the cluster has no leader, and this run does not repair that: give their network cards the old addresses back"
+	if run.err == nil || !strings.Contains(run.err.Error(), "server [10.0.0.3] is not healthy") || !strings.Contains(run.err.Error(), want) || len(f.events) > 0 {
+		t.Errorf("err = %v, events %q", run.err, f.events)
+	}
+}
+
 // Without its vote the run does not stop the next server. The next apply starts with the same
 // server again, and goes on when it votes.
 func TestApply_VoteDoesNotCome(t *testing.T) {

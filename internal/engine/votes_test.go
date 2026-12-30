@@ -455,6 +455,12 @@ func TestApplyLimit_NewVoterLeftOut(t *testing.T) {
 	f.restartsOnly(t, c.limitedApply(t, nil, "s1", "s3"), "10.0.0.3", "10.0.0.1")
 }
 
+// lookedOnce is what a plan says in place of an apply that waited for a leader.
+func lookedOnce(want string) string {
+	return strings.Replace(want, "(nothing was changed)",
+		"(nothing was changed; this run looked only once and an election can be on, and an apply waits for its end)", 1)
+}
+
 // The cards of all servers have other addresses, or those of most. No server reaches another one, and the
 // restart of one does not change that. An apply stops before its first change and says the way back, and
 // a plan says so too. The way back works to its end.
@@ -480,7 +486,7 @@ func TestApply_AllServersMoved(t *testing.T) {
 			patience := noPatience(t, c)
 			want := "most servers have another address on their network card than their agents, and no server sees a leader (nothing was changed).\n" +
 				"  The agents of these servers still have the addresses from before, so the others do not reach them: " + tt.names + ".\n" +
-				"  An apply does not repair that: give their network cards the old addresses back and apply again. " +
+				"  This run does not repair that: give their network cards the old addresses back and apply again. " +
 				"Then change the address of one server at a time, with an apply after each"
 			run := c.limitedApply(t, func(r *Runner) { r.StartStoppedCluster = tt.start }, tt.limit...)
 			if run.err == nil || run.err.Error() != want || len(f.events) != 0 {
@@ -498,8 +504,8 @@ func TestApply_AllServersMoved(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := r.Notes().Refusals; !slices.Equal(got, []Refusal{{want}}) {
-				t.Errorf("the plan refuses with\n%v\nwant\n%s", got, want)
+			if got := r.Notes().Refusals; !slices.Equal(got, []Refusal{{lookedOnce(want)}}) {
+				t.Errorf("the plan refuses with\n%v\nwant\n%s", got, lookedOnce(want))
 			}
 			for _, n := range nodes {
 				if n.Key == "s1" && n.AddressBefore != "10.8.0.1" {
@@ -569,7 +575,7 @@ func TestApply_MostPlannedAddressesMoved(t *testing.T) {
 			patience := noPatience(t, c)
 			want := "most servers have another address in the plan or on their network card than their agents, and no server sees a leader (nothing was changed).\n" +
 				"  The agents of these servers still have the addresses from before, so the others do not reach them: " + tt.names + ".\n" +
-				"  An apply does not repair that: put the old addresses into the plan and onto the machines, and apply again. " +
+				"  This run does not repair that: put the old addresses into the plan and onto the machines, and apply again. " +
 				"Then change the address of one server at a time, with an apply after each"
 			run := c.limitedApply(t, nil)
 			if run.err == nil || run.err.Error() != want || len(f.events) != 0 {
@@ -585,8 +591,8 @@ func TestApply_MostPlannedAddressesMoved(t *testing.T) {
 			if _, err := c.previewWith(t, r); err != nil {
 				t.Fatal(err)
 			}
-			if got := r.Notes().Refusals; !slices.Equal(got, []Refusal{{want}}) {
-				t.Errorf("the plan refuses with\n%v\nwant\n%s", got, want)
+			if got := r.Notes().Refusals; !slices.Equal(got, []Refusal{{lookedOnce(want)}}) {
+				t.Errorf("the plan refuses with\n%v\nwant\n%s", got, lookedOnce(want))
 			}
 
 			patience()

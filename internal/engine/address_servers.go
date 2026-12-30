@@ -277,7 +277,7 @@ func sameAddress(a, b string) bool {
 func (r *Runner) mostMovedError(masters []*target, moved map[*target]string, seen, until string) error {
 	what, back := r.mostMovedText(moved)
 	return fmt.Errorf("%s, and %s%s.\n  %s.\n"+
-		"  An apply does not repair that: %s", what, seen, until, movedServers(masters, moved), back)
+		"  This run does not repair that: %s", what, seen, until, movedServers(masters, moved), back)
 }
 
 // checkMovedServers stops a run about servers before its first change when the addresses of most of
@@ -320,7 +320,10 @@ func (r *Runner) checkMovedServers(ctx context.Context, all []*target) error {
 		switch {
 		case !answered:
 			return nil // nobody knows it yet. waitVoters asks again
-		case r.reading != nil || time.Now().After(deadline):
+		case r.reading != nil:
+			return r.mostMovedError(servers, moved, noServerSeesLeader,
+				" (nothing was changed; this run looked only once and an election can be on, and an apply waits for its end)")
+		case time.Now().After(deadline):
 			return r.mostMovedError(servers, moved, noServerSeesLeader, " (nothing was changed)")
 		case !said:
 			said = true
@@ -398,7 +401,7 @@ func lostHint(o *target, masters []*target, lost map[*target]string) string {
 		return ""
 	}
 	return fmt.Sprintf("\n  %s.\n"+
-		"  If the others are not more than half, the cluster has no leader, and an apply does not repair that: %s", text, addressesBack)
+		"  If the others are not more than half, the cluster has no leader, and this run does not repair that: %s", text, addressesBack)
 }
 
 // addressesBack is the way out when the cards of most servers moved, and oneByOne the end of each way.
