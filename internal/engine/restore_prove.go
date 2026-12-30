@@ -5,7 +5,6 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -42,7 +41,7 @@ func (s *restoreRun) proveToken() error {
 		return fmt.Errorf("the backup does not know the management token of %s, so nobody can go on with it. "+
 			"Give the management token of the cluster from the time of the backup with --token-file", s.st.TokenSource)
 	case known.AccessorID == s.st.Accessor:
-		return errors.New("the first server still has its empty state")
+		return fmt.Errorf("the first server still has its empty state, though the norca program restored the backup. A next run does not restore it again. %s", s.giveUp())
 	case known.Type != "management":
 		return fmt.Errorf("the token is one of the type %s in the backup, and the restore needs a management token. Give it with --token-file", printable(known.Type, ""))
 	}

@@ -1189,6 +1189,7 @@ func TestRestore_Secrets(t *testing.T) {
 			res := c.restore(nil)
 			if tt.want == "" && res.err != nil || !strings.Contains(fmt.Sprint(res.err), tt.want) || !strings.Contains(res.out, tt.says) {
 				t.Errorf("%v, want %q\n%s", res.err, tt.want, res.out)
+		"To give it up, stop the agents":      func(c *lostCluster) { c.silent = true },
 			}
 			if tt.want != "" && slices.Contains(c.events, "open 10.0.0.1") {
 				t.Error("the port was opened")
