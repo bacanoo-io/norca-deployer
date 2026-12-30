@@ -91,18 +91,26 @@ func (l *approvalLook) notAppliedText() string {
 }
 
 // lookAtGates reads the Ready condition of each release of st that waits
-// for approval, each with the client of its stack. An error stops the look:
-// nothing is decided on a part of them.
+// for approval, each with the client of its stack. With an error, which names each
+// release that was not read, the look has the others.
 func lookAtGates(ctx context.Context, env *runEnv, st *BindingStatus) (*approvalLook, error) {
 	b := &env.binding
 	look := &approvalLook{}
+	var unread error
+	missed := func(err error) {
+		if unread != nil {
+			err = fmt.Errorf("%w; %w", unread, err)
+		}
+		unread = err
+	}
 
 	for _, g := range st.AwaitingApproval {
 		name := g.Namespace + "/" + g.Release
 
 		client, err := env.stackClient(b, g.Stack)
 		if err != nil {
-			return nil, err
+			missed(err)
+			continue
 		}
 
 		rr, err := readReadiness(ctx, client, ReleaseRef{Namespace: g.Namespace, Name: g.Release}, b.Region)
@@ -113,7 +121,8 @@ func lookAtGates(ctx context.Context, env *runEnv, st *BindingStatus) (*approval
 
 			continue
 		case err != nil:
-			return nil, err
+			missed(err)
+			continue
 		}
 
 		switch state, why := rr.state(); state {
@@ -130,7 +139,7 @@ func lookAtGates(ctx context.Context, env *runEnv, st *BindingStatus) (*approval
 		}
 	}
 
-	return look, nil
+	return look, unread
 }
 
 // checkApproval is the approval check of a binding whose status st has
@@ -156,6 +165,7 @@ func (r *Reconciler) checkApproval(ctx context.Context, env *runEnv, st *Binding
 	case unregistered(ctx):
 		return
 	case err != nil:
+		// Nothing is decided on a part of them.
 		log("WARN", "The deployments that wait for approval were not looked at", err)
 
 		return

@@ -494,8 +494,9 @@ GitHub release.
   `gitops sync` or `gitops run --force`, and a binding whose followed tag the webhook filters no longer let in runs
   nothing by itself. They said that the next poll runs it.
 - `apply`, its plan and `gitops run` ask the servers whether the deployment of the last submitted version of a GitOps
-  binding was rejected. Until the daemon had looked, they submitted a rejected version again. When the servers do not
-  say it, there is a warning, and the status of the binding decides.
+  binding was rejected. Until the daemon had looked, they submitted a rejected version again. When nothing was rejected
+  and a release was not read, a warning names the release, and the right that the token lacks. Then the status of the
+  binding decides.
 - A rejection of a GitOps version counts only for what the binding deployed then: its source, subpath, values and
   target. After a change of one of them the commit runs again, in the daemon, `apply` and `gitops run`. A changed poll
   interval, change window, webhook or notification of a `Binding` object no longer submits the rejected version again.

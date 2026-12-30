@@ -351,3 +351,57 @@ func TestRunner_AsDecided(t *testing.T) {
 		})
 	}
 }
+
+// A rejection counts, also when another release of the version is not read. Without one the
+// error names each release that was not read, and the right that the token lacks.
+func TestRunner_AsDecided_NotEachReleaseIsRead(t *testing.T) {
+	t.Parallel()
+	b := &config.GitOpsBinding{Name: "web", Namespace: "production"}
+	api := &fakeNorca{}
+	api.setRelease("web", fakeAnswer{status: http.StatusForbidden, body: "Permission denied"})
+	api.setRelease("db", fakeAnswer{status: http.StatusInternalServerError, body: "no leader"})
+	var waits []GatedRelease
+	for _, name := range []string{"web", "cache", "db"} {
+		waits = append(waits, GatedRelease{Stack: "demo", Namespace: "production", Release: name})
+	}
+	st := &BindingStatus{Phase: PhaseAwaitingApproval, ApprovalCommit: sha, AwaitingApproval: waits}
+
+	api.setRelease("cache", rejected)
+	if got, err := (&Runner{Client: api}).AsDecided(t.Context(), b, st); err != nil || got.RejectedCommit != sha {
+		t.Errorf("rejected: status %+v, error %v", got, err)
+	}
+
+	// One that a newer version replaced says nothing about the ones that were not read.
+	for name, release := range map[string]fakeAnswer{"it waits": awaiting, "replaced": releaseAnswer("False", reasonSuperseded, "")} {
+		api.setRelease("cache", release)
+		got, err := (&Runner{Client: api}).AsDecided(t.Context(), b, st)
+		if got != st || err == nil {
+			t.Fatalf("%s: status %+v, error %v", name, got, err)
+		}
+		for _, want := range []string{"the release production/web: the token has no right to read it", "the release production/db: HTTP 500: no leader"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: the error %q does not say %q", name, err, want)
+			}
+		}
+	}
+}
+
+// The daemon writes nothing down while a release is not read: neither a rejection nor the
+// success of the others.
+func TestReconciler_CheckApproval_NotEachReleaseIsRead(t *testing.T) {
+	f := newFollower(t)
+	f.norca.setRelease("web", fakeAnswer{status: http.StatusForbidden, body: "Permission denied"})
+	for name, release := range map[string]fakeAnswer{"approved": deployed, "rejected": rejected} {
+		f.norca.setRelease("cache", release)
+		if _, err := f.store.Change(t.Context(), &f.b, func(st *BindingStatus) {
+			st.Phase, st.ApprovalCommit = PhaseAwaitingApproval, f.repo.v2
+			st.AwaitingApproval = []GatedRelease{waitingCache, {Stack: "demo", Namespace: "production", Release: "web"}}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		f.CheckApproval(t.Context(), "b")
+		if st := f.status(t); st.Phase != PhaseAwaitingApproval || len(st.AwaitingApproval) != 2 {
+			t.Errorf("%s: status %+v", name, st)
+		}
+	}
+}

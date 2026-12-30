@@ -36,17 +36,17 @@ func (r *Runner) LoadStatus(ctx context.Context, b *config.GitOpsBinding) (*Bind
 // AsDecided is the status of a binding with what the servers say now of the deployments
 // that wait for approval, as the daemon looks at them (lookAtGates): a rejection counts
 // from the moment that the servers have it, and the daemon writes it down only at its
-// next look. With an error the servers did not say it, and the status is the given
-// one. Nothing is written.
+// next look. It counts also when another release is not read. With an error the servers
+// did not say it, and the status is the given one. Nothing is written.
 func (r *Runner) AsDecided(ctx context.Context, b *config.GitOpsBinding, st *BindingStatus) (*BindingStatus, error) {
 	if len(st.AwaitingApproval) == 0 {
 		return st, nil
 	}
 	look, err := lookAtGates(ctx, &runEnv{binding: *b, client: r.Client, tree: r.Tree}, st)
-	if err != nil {
+	switch {
+	case err != nil && len(look.rejected) == 0:
 		return st, fmt.Errorf("the deployments that wait for approval were not looked at: %w", err)
-	}
-	if !look.notApplied() {
+	case !look.notApplied():
 		return st, nil
 	}
 	now := *st

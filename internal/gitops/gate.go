@@ -182,6 +182,10 @@ func readReadiness(ctx context.Context, client APIClient, ref ReleaseRef, region
 		return nil, errReleaseGone
 	}
 
+	if StatusOf(err) == http.StatusForbidden {
+		err = fmt.Errorf("the token has no right to read it: %w", err)
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("the release %s/%s: %w", ref.Namespace, ref.Name, err)
 	}
