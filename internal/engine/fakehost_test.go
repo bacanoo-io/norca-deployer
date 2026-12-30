@@ -215,6 +215,16 @@ func (h *equivHost) ExecuteCommand(cmd string) (string, error) {
 	case strings.HasPrefix(cmd, "rm -f ") && len(unquote(cmd)) == 3:
 		delete(h.files, unquote(cmd)[2])
 		return "", nil
+	case strings.HasPrefix(cmd, "{ [ -e ") && strings.Contains(cmd, "|| cp -p "): // putAside
+		w := unquote(cmd[strings.Index(cmd, "cp -p "):])
+		from, to := w[2], strings.TrimSuffix(w[3], ";")
+		if _, there := h.files[to]; !there {
+			h.files[to], h.modes[to] = h.files[from], h.modes[from]
+		}
+		if strings.Contains(cmd, "chmod 600 ") {
+			h.modes[to] = 0o600
+		}
+		return "", nil
 	case strings.HasPrefix(cmd, "for f in ") && strings.HasSuffix(cmd, "'; } || continue; printf '%s\\n' \"$f\"; done; true"):
 		return h.writtenFiles(), nil
 	case strings.HasPrefix(cmd, "dpkg-deb -f "):

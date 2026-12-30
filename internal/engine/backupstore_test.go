@@ -210,7 +210,7 @@ func TestBackupStoreFiles(t *testing.T) {
 		paths := storage.ResolveNodePaths(node, plan)
 		t.Run(paths.Platform, func(t *testing.T) {
 			conn := connector.NewFakeConnector()
-			if changed, err := syncBackupStores(conn, paths, stores); err != nil || !changed {
+			if changed, err := syncBackupStores(conn, paths, stores, func(string) {}); err != nil || !changed {
 				t.Fatalf("changed %v, %v", changed, err)
 			}
 			file := func(name string) string { return joinPath(paths, paths.TLSDir, name) }
@@ -223,11 +223,11 @@ func TestBackupStoreFiles(t *testing.T) {
 			if len(conn.Files) != 2 || conn.Modes[credentials] != 0o600 || conn.Modes[ca] != 0o644 || string(conn.Files[ca]) != string(stores[0].ca) {
 				t.Errorf("files %q with the modes %v", slices.Sorted(maps.Keys(conn.Files)), conn.Modes)
 			}
-			if changed, err := syncBackupStores(conn, paths, stores); err != nil || changed {
+			if changed, err := syncBackupStores(conn, paths, stores, func(string) {}); err != nil || changed {
 				t.Errorf("the second time: changed %v, %v", changed, err)
 			}
 			conn.Files[ca] = []byte("the CA before")
-			if changed, err := syncBackupStores(conn, paths, stores); err != nil || !changed || string(conn.Files[ca]) != string(stores[0].ca) {
+			if changed, err := syncBackupStores(conn, paths, stores, func(string) {}); err != nil || !changed || string(conn.Files[ca]) != string(stores[0].ca) {
 				t.Errorf("another CA: changed %v, %v", changed, err)
 			}
 
@@ -322,7 +322,7 @@ func TestLinuxBackupFiles(t *testing.T) {
 		}
 		for name, text := range map[string]string{
 			"backup-credentials": string(backupstore.CredentialsFile(nil)), "backup-a-ca.pem": backupCAHead + "x",
-			"backup-user-ca.pem": "x\n" + backupCAHead, "backup-empty-ca.pem": "", "ca.pem": backupCAHead,
+			"backup-user-ca.pem": "x\n" + backupCAHead, "backup-empty-ca.pem": "", "ca.pem": backupCAHead, "backup-credentials.before-deployer": backupCAHead, "backup-a-ca.pem.before-deployer.1": backupCAHead,
 		} {
 			writeTestFile(t, filepath.Join(dir, name), text)
 		}
@@ -635,4 +635,111 @@ func TestApply_LoginOnClient(t *testing.T) {
 	if string(client.files[ca]) != "of the user" {
 		t.Error("the file of the user is gone")
 	}
+}
+
+// Nothing of a user is overwritten without a copy. The plan says it, the apply names both files, and the
+// next one does nothing more.
+func TestApply_FilesOfTheUser(t *testing.T) {
+	c, _ := storeCluster(t)
+	c.apply(t)
+	c.noLongerNew()
+	const (
+		ca     = "/etc/norca.d/tls/backup-minio-ca.pem"
+		aside  = nodeLogins + ".before-deployer"
+		logins = "[old]\naws_access_key_id = AFFindMe\naws_secret_access_key = File/FindMe\n"
+	)
+	pem, _ := testCA(t, func(*x509.Certificate) {})
+	writeFiles(t, c.plan.ResolveLocalPath("."), map[string]string{"s3.pem": pem})
+	c.plan.Backup.Destination.CAFile = "s3.pem"
+	set := func(host, path, text string, mode os.FileMode) {
+		c.hosts[host].files[path], c.hosts[host].modes[path] = []byte(text), mode
+	}
+	set("10.0.0.1", nodeLogins, logins, 0o644)
+	set("10.0.0.1", ca, pem, 0o644) // the same, as after an import
+	set("10.0.0.2", nodeLogins, logins, 0o644)
+	set("10.0.0.2", aside, "another one", 0o600)
+	set("10.0.0.2", ca, "another CA", 0o640)
+	set("10.0.0.3", nodeLogins, logins, 0o644)
+	set("10.0.0.3", aside, logins, 0o644) // of an apply that stopped behind the copy
+	want := map[string][]string{
+		"10.0.0.1": {nodeLogins + " to " + aside},
+		"10.0.0.2": {nodeLogins + " to " + aside + ".1", ca + " to " + ca + ".before-deployer"},
+		"10.0.0.3": {nodeLogins + " to " + aside},
+	}
+	planned := map[string]string{}
+	for _, n := range c.preview(t) {
+		planned[n.Host] = fmt.Sprintf("%+v", n)
+	}
+	out := c.applyKeep(t)
+	for host, moves := range want {
+		for _, move := range moves {
+			if text := "a file that norca-deployer did not write goes from " + move; !strings.Contains(planned[host], text) || !strings.Contains(out, "["+host+"] "+text) {
+				t.Errorf("%s: %q is not in the plan or not in the output:\n%s\n%s", host, text, planned[host], out)
+			}
+		}
+		if got := strings.Count(planned[host], "did not write goes from"); got != len(moves) {
+			t.Errorf("%s: the plan has %d files", host, got)
+		}
+		h := c.hosts[host]
+		if got := backupstore.ProfileNames(h.files[nodeLogins]); !slices.Equal(got, []string{"minio"}) {
+			t.Errorf("%s has the profiles %q", host, got)
+		}
+		if string(h.files[ca]) != backupCAHead+pem {
+			t.Errorf("%s has another CA", host)
+		}
+		at := strings.Fields(moves[0])[2]
+		if string(h.files[at]) != logins || h.modes[at] != 0o600 {
+			t.Errorf("%s: %s is not the file of the user with the mode 0600, but with %o", host, at, h.modes[at])
+		}
+	}
+	h := c.hosts["10.0.0.2"]
+	if string(h.files[aside]) != "another one" || string(h.files[ca+".before-deployer"]) != "another CA" || h.modes[ca+".before-deployer"] != 0o640 {
+		t.Error("a file of the user on 10.0.0.2 is another one")
+	}
+	if strings.Contains(out+fmt.Sprint(planned), loginMark) {
+		t.Error("a login is shown")
+	}
+	if out := c.applyKeep(t); strings.Contains(out, "did not write") {
+		t.Errorf("one more apply moves a file:\n%s", out)
+	}
+}
+
+// The agent has the CA already, so the mark alone is no reason for a restart.
+func TestSyncBackupStores_OnlyTheMark(t *testing.T) {
+	conn := connector.NewFakeConnector()
+	paths := &storage.ResolvedPaths{Platform: "linux", TLSDir: "/t"}
+	conn.Files["/t/backup-a-ca.pem"] = []byte("a CA\n")
+	stores := backupStores{{name: "a", ca: []byte(backupCAHead + "a CA")}}
+	changed, err := syncBackupStores(conn, paths, stores, func(text string) { t.Error(text) })
+	if err != nil || changed || string(conn.Files["/t/backup-a-ca.pem"]) != string(stores[0].ca) {
+		t.Errorf("changed %t, %v, the file is %q", changed, err, conn.Files["/t/backup-a-ca.pem"])
+	}
+}
+
+func TestPutAside_Linux(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		dir := filepath.Join(t.TempDir(), "it's tls")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		from, to := filepath.Join(dir, "a"), filepath.Join(dir, "a.before-deployer")
+		writeTestFile(t, from, "the first")
+		run := func() {
+			t.Helper()
+			if out, err := shelltest.Run(t, shell, "", putAsideLinux(shelltest.Path(from), shelltest.Path(to), true)); err != nil || out != "" {
+				t.Fatalf("%v: %s", err, out)
+			}
+		}
+		run()
+		for path, want := range map[string]string{from: "the first", to: "the first"} { // no moment without the file
+			if got, err := os.ReadFile(path); err != nil || string(got) != want {
+				t.Errorf("%s: %q, %v", path, got, err)
+			}
+		}
+		writeTestFile(t, from, "the second")
+		run()
+		if got, err := os.ReadFile(to); err != nil || string(got) != "the first" {
+			t.Errorf("a file that is there is written again: %q, %v", got, err)
+		}
+	})
 }

@@ -142,8 +142,9 @@ func (s backupStores) secrets() []string {
 // syncBackupStores writes the logins and the CAs into the TLS directory of a server. It reports
 // whether the agent needs a restart for them. The agent reads its login when it first needs it,
 // which can be long after its start. So the logins that the plan no longer has stay beside the new
-// ones until endBackupStores.
-func syncBackupStores(conn connector.Connector, paths *storage.ResolvedPaths, stores backupStores) (bool, error) {
+// ones until endBackupStores. A file that somebody else wrote is kept under another name, and say
+// tells it.
+func syncBackupStores(conn connector.Connector, paths *storage.ResolvedPaths, stores backupStores, say func(string)) (bool, error) {
 	changed := false
 	if profiles := stores.profiles(); len(profiles) > 0 {
 		path := joinPath(paths, paths.TLSDir, backupCredentialsFile)
@@ -151,7 +152,11 @@ func syncBackupStores(conn connector.Connector, paths *storage.ResolvedPaths, st
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return false, fmt.Errorf("reading %s: %w", path, err)
 		}
-		if _, err := connector.SyncFile(conn, path, backupstore.CredentialsFile(slices.Concat(profiles, formerProfiles(before, profiles))), 0o600); err != nil {
+		file := backupstore.CredentialsFile(slices.Concat(profiles, formerProfiles(before, profiles)))
+		if err := keepUsersFile(conn, paths, path, before, file, true, say); err != nil {
+			return false, err
+		}
+		if _, err := connector.SyncFile(conn, path, file, 0o600); err != nil {
 			return false, err
 		}
 		changed = !hasProfiles(before, profiles)
@@ -160,13 +165,78 @@ func syncBackupStores(conn connector.Connector, paths *storage.ResolvedPaths, st
 		if s.ca == nil {
 			continue
 		}
-		c, err := connector.SyncFile(conn, joinPath(paths, paths.TLSDir, backupCAFileName(s.name)), s.ca, 0o644)
+		path := joinPath(paths, paths.TLSDir, backupCAFileName(s.name))
+		before, err := conn.ReadFile(path)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return false, fmt.Errorf("reading %s: %w", path, err)
+		}
+		if err := keepUsersFile(conn, paths, path, before, s.ca, false, say); err != nil {
+			return false, err
+		}
+		c, err := connector.SyncFile(conn, path, s.ca, 0o644)
 		if err != nil {
 			return false, err
 		}
-		changed = changed || c
+		changed = changed || c && !onlyMarkLacks(before, s.ca)
 	}
 	return changed, nil
+}
+
+// onlyMarkLacks says whether a file is that of the deployer but for the first line, which has the mark.
+func onlyMarkLacks(file, own []byte) bool {
+	_, rest, _ := bytes.Cut(own, []byte("\n"))
+	return bytes.Equal(bytes.TrimSpace(file), bytes.TrimSpace(rest))
+}
+
+// keepUsersFile keeps the file at a path that the deployer is about to write, when somebody else wrote
+// it. before is its content, nil without one, and own the new one. An apply that stopped behind the
+// copy left one that is used again.
+func keepUsersFile(conn connector.Connector, paths *storage.ResolvedPaths, path string, before, own []byte, secret bool, say func(string)) error {
+	first, _, _ := bytes.Cut(before, []byte("\n"))
+	if before == nil || bytes.Contains(first, []byte(backupstore.WrittenMark)) || onlyMarkLacks(before, own) {
+		return nil
+	}
+	aside := path + ".before-deployer"
+	for n := 1; ; n++ {
+		there, err := conn.FileExists(aside)
+		if err != nil {
+			return fmt.Errorf("looking for a name for the present %s: %w", path, err)
+		}
+		if !there {
+			break
+		}
+		if text, err := conn.ReadFile(aside); err == nil && bytes.Equal(text, before) {
+			break
+		}
+		aside = fmt.Sprintf("%s.before-deployer.%d", path, n)
+	}
+	what := "a file that norca-deployer did not write goes from " + path + " to " + aside
+	cmd := putAsideLinux(path, aside, secret)
+	if strings.EqualFold(paths.Platform, "windows") {
+		cmd = putAsideWindows(path, aside)
+	}
+	if _, err := connector.Change(conn, what, cmd); err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	say(what)
+	return nil
+}
+
+// putAsideLinux copies a file with its owner. The file stays in its place until the new one replaces
+// it, because the agent can read it at any time. One at to is left as it is.
+func putAsideLinux(from, to string, secret bool) string {
+	from, to = connector.ShellQuote(from), connector.ShellQuote(to)
+	cmd := "{ [ -e " + to + " ] || cp -p " + from + " " + to + "; }"
+	if secret {
+		cmd += " && chmod 600 " + to
+	}
+	return cmd
+}
+
+// putAsideWindows moves the file, as only that keeps its owner and its rights, and copies it back.
+func putAsideWindows(from, to string) string {
+	from, to = connector.PSQuote(from), connector.PSQuote(to)
+	return "$ErrorActionPreference='Stop'; if (-not [IO.File]::Exists(" + to + ")) { [IO.File]::Move(" + from + ", " + to + "); [IO.File]::Copy(" + to + ", " + from + ") }"
 }
 
 // hasProfiles says whether a credentials file has the logins of all profiles.

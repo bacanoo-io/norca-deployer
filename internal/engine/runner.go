@@ -980,7 +980,11 @@ func (r *Runner) prepareNode(t *target) error {
 			return fmt.Errorf("backup signing key: %w", err)
 		}
 		t.restartFor(changed, "the key that signs the backups changes")
-		if changed, err = syncBackupStores(conn, paths, r.backupStores); err != nil {
+		if changed, err = syncBackupStores(conn, paths, r.backupStores, func(text string) {
+			if t.preview() == nil { // a plan has it as a change
+				r.printf("    -> [%s] %s\n", node.Host, text)
+			}
+		}); err != nil {
 			return fmt.Errorf("the login of the backup store: %w", err)
 		}
 		t.restartFor(changed, "the login of a backup store or its CA changes")

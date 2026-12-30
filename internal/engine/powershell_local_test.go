@@ -329,7 +329,7 @@ func TestLocalWindowsBackupFiles(t *testing.T) {
 	}
 	for name, text := range map[string]string{
 		"backup-credentials": string(backupstore.CredentialsFile(nil)), "backup-a-ca.pem": backupCAHead + "x",
-		"backup-user-ca.pem": "x\n" + backupCAHead, "backup-empty-ca.pem": "", "ca.pem": backupCAHead, "norca.hcl": "", "more.json": "",
+		"backup-user-ca.pem": "x\n" + backupCAHead, "backup-empty-ca.pem": "", "ca.pem": backupCAHead, "backup-credentials.before-deployer": backupCAHead, "backup-a-ca.pem.before-deployer.1": backupCAHead, "norca.hcl": "", "more.json": "",
 	} {
 		writeTestFile(t, filepath.Join(dir, name), text)
 	}
@@ -347,5 +347,29 @@ func TestLocalWindowsBackupFiles(t *testing.T) {
 	slices.Sort(files)
 	if want := []string{filepath.Join(dir, "more.json"), filepath.Join(dir, "norca.hcl")}; !slices.Equal(files, want) {
 		t.Errorf("the configuration %q, want %q", files, want)
+	}
+}
+
+// The file goes to another name with its owner and its rights, and a copy stays in its place.
+func TestLocalWindowsPutAside(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "it's tls")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	from, to := filepath.Join(dir, "a"), filepath.Join(dir, "a.before-deployer")
+	conn := localWindows{connector.NewLocalConnector(t.Context())}
+	for _, text := range []string{"the first", "the second"} {
+		writeTestFile(t, from, text)
+		if out, err := conn.ExecuteCommand(putAsideWindows(from, to)); err != nil || strings.TrimSpace(out) != "" {
+			t.Fatalf("%v: %s", err, out)
+		}
+		for path, want := range map[string]string{from: text, to: "the first"} {
+			if got, err := os.ReadFile(path); err != nil || string(got) != want {
+				t.Errorf("%s: %q, %v, want %q", path, got, err, want)
+			}
+		}
+	}
+	if out, err := conn.ExecuteCommand(putAsideWindows(filepath.Join(dir, "gone"), filepath.Join(dir, "x"))); err == nil {
+		t.Errorf("a file that is gone is no error: %s", out)
 	}
 }

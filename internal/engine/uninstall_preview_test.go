@@ -167,7 +167,9 @@ func TestLinuxUninstall_WhatStays(t *testing.T) {
 					}
 				}
 				writeTestFile(t, filepath.Join(root, "etc/tls/backup-a-ca.pem"), backupCAHead)
-				ofUser := filepath.Join(root, "etc/tls/backup-credentials")
+				ofUser := filepath.Join(root, "etc/tls/backup-credentials.before-deployer")
+				writeTestFile(t, ofUser, backupCAHead)
+				ofUser = filepath.Join(root, "etc/tls/backup-credentials")
 				writeTestFile(t, ofUser, "[default]")
 				posix := shelltest.Path(root)
 				p := &storage.ResolvedPaths{Platform: "linux", BinDir: posix + "/bin", ConfigDir: posix + "/etc", TLSDir: posix + "/etc/tls",
@@ -193,6 +195,9 @@ func TestLinuxUninstall_WhatStays(t *testing.T) {
 				}
 				if _, err := os.Stat(ofUser); err != nil {
 					t.Errorf("a file of the user: %v", err)
+				}
+				if _, err := os.Stat(ofUser + ".before-deployer"); err != nil {
+					t.Errorf("the file that was put aside: %v", err)
 				}
 				if _, err := os.Stat(filepath.Join(root, "etc/norca.hcl")); (err == nil) != tt.hcl {
 					t.Errorf("the configuration: %v", err)
