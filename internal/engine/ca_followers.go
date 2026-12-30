@@ -549,6 +549,22 @@ func (r *Runner) sayMachines() {
 	}
 }
 
+// sayTurnedOff warns when node scaling was turned off in the plan and an apply wrote its bootstrap
+// Variable before. No apply gives that the CAs of a step any more.
+func (r *Runner) sayTurnedOff() {
+	p, step := r.caProgress, r.rotation.Step
+	if p.NodeScaling || p.VariableStep == step || step != caTrust && !step.nextSigns() {
+		return
+	}
+	v := nodeScalingVariable{namespace: nodeScalingNamespace(r.plan), path: nodeScalingBootstrapPath(r.plan.Metadata.Region)}
+	if prev, _ := r.nodeScalingMarker(v); prev == "" && p.VariableStep == "" {
+		return
+	}
+	r.printf("    [WARN] Node scaling is turned off in the plan, and the %s still has the CAs from before the step %q. "+
+		"To go on, turn node_scaling on again and apply: that writes the Variable, and then the machines of node scaling can follow. "+
+		"If its operator still runs, it makes machines with the CAs of before, and they cannot join after the rotation\n", v.label(), step)
+}
+
 // lines tell of the machines that did not follow the step, those of one kind together.
 func (m *caMachines) lines(step caStep) []string {
 	names := func(list []follower) string {

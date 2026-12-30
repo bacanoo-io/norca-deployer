@@ -268,10 +268,37 @@ func TestApplyRotation_NodeScalingTurnedOff(t *testing.T) {
 	c.to(caTrust)
 	c.operate()
 	c.plan.NodeScaling = nil
+	const off = "Node scaling is turned off in the plan, and the Variable norca-system/nodescaler/bootstrap/eu still has the CAs from before the step"
 	for range 3 {
-		contains(t, c.applied(), "2 (joined, scaled)", "--ca-rotation-confirm issue")
+		contains(t, c.applied(), "2 (joined, scaled)", "--ca-rotation-confirm issue", off+` "issue"`, "turn node_scaling on again")
 		c.want(caIssue)
 		c.operate()
+	}
+	for _, h := range c.hosts {
+		h.writes = 0
+	}
+	r, _ := c.newRun()
+	if _, err := c.previewWith(t, r); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, strings.Join(r.Notes().Warnings, "\n"), off)
+
+	// Turning it on again is the way on.
+	c.plan.NodeScaling = &config.NodeScalingConfig{Enabled: true}
+	if out := c.applied(); strings.Contains(out, "turned off") {
+		t.Errorf("node scaling is on again:\n%s", out)
+	}
+	c.operate()
+	c.applied()
+	c.operate()
+	c.applied()
+	c.want("")
+
+	// A region that never had it says nothing.
+	c = newCACluster(t)
+	c.rotate(RotateCAOptions{})
+	if out := c.applied(); strings.Contains(out, "turned off") {
+		t.Errorf("node scaling was never on:\n%s", out)
 	}
 }
 

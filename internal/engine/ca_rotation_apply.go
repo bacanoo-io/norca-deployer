@@ -97,6 +97,7 @@ func (r *Runner) previewStep(ctx context.Context, all []*target) error {
 	if err := errors.Join(r.syncProgress(all), r.lookAtMachines(ctx, all)); err != nil {
 		return err
 	}
+	r.sayTurnedOff()
 	r.sayMachines()
 	to, err := r.nextCAStep(all)
 	if err != nil || to == "" || to == caEnded { // the end changes no node
@@ -337,6 +338,7 @@ func (r *Runner) endRotation(ctx context.Context, all []*target) error {
 	if err := r.lookAtMachines(ctx, all); err != nil {
 		return err
 	}
+	r.sayTurnedOff()
 	if err := r.replaceMachines(ctx, all); err != nil {
 		return err
 	}
