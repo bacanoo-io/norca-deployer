@@ -1,0 +1,55 @@
+{
+  "client": {
+    "gc_disk_usage_threshold": 80,
+    "host_network": {
+      "public": [
+        {
+          "cidr": "10.0.0.0/8"
+        },
+        {
+          "cidr": "10.1.0.0/16"
+        },
+        {
+          "interface": "eth0"
+        }
+      ]
+    },
+    "host_volume": {
+      "data": [
+        {
+          "path": "/one"
+        },
+        {
+          "read_only": true
+        }
+      ]
+    },
+    "meta": {
+      "text": "two\nlines\n"
+    },
+    "options": {
+      "a": "1",
+      "b": "true",
+      "c.d": "0x10"
+    }
+  },
+  "plugin": {
+    "raw_exec": [
+      {
+        "config": {
+          "enabled": true
+        }
+      },
+      {
+        "args": [
+          "x"
+        ]
+      }
+    ]
+  },
+  "region": "eu",
+  "server": {
+    "bootstrap_expect": 3,
+    "enabled": true
+  }
+}

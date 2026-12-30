@@ -406,6 +406,19 @@ func TestDecommission_PathsKeyByKey(t *testing.T) {
 	}
 }
 
+// A node can have /var/log for its logs since a plan that could have that. It stays there when the
+// node leaves.
+func TestDecommission_NoPurgeOfTheSystem(t *testing.T) {
+	for _, purge := range []bool{true, false} {
+		inst := installedWith(map[string]string{"s1": "master", "w2": "client"})
+		inst.Nodes["w2"].Node.PathOverrides = &config.PathConfig{LogDir: "/var/log"}
+		_, _, err := resolveDecommission(planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: "w2", PurgeData: purge}), inst)
+		if (err != nil) != purge || purge && !strings.Contains(err.Error(), "purge_data deletes log_dir, but /var/log is a directory of the system") {
+			t.Errorf("purge_data %t: %v", purge, err)
+		}
+	}
+}
+
 func TestDecommissionedEntryIsSkippedLater(t *testing.T) {
 	inst := installedWith(map[string]string{"s1": "master"})
 	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: "w2"})

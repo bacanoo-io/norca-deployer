@@ -52,6 +52,7 @@ Errors go to stderr as `[ERROR] ...`. A command with `-o json` prints a JSON doc
 | [`gitops run`](#gitops-run) | Fetch a stack directory into memory and have the servers plan and apply it |
 | [`gitops status`](#gitops-status) | Display status of configured GitOps bindings |
 | [`gitops sync`](#gitops-sync) | Have the running daemon run a binding now |
+| [`import`](#import) | Write the plan and the state of a cluster that runs already |
 | [`init`](#init) | Generate a sample deployment configuration file |
 | [`node-scaling`](#node-scaling) | Prepare the machines of the node scaling operator |
 | [`node-scaling install-script`](#node-scaling-install-script) | Print the install script of a scaled machine (POSIX sh) |
@@ -363,6 +364,47 @@ norca-deployer gitops sync <binding> [flags]
 | `--api-token-env <string>` | Environment variable with the token of the daemon API. Default: `NORCA_GITOPS_API_TOKEN` |
 
 The command also takes `--norca-ca-cert`, `--norca-client-cert`, `--norca-client-key`, `--norca-insecure-skip-tls-verify`, `--norca-token-env`, `--object`, `--server` ([Flags of the GitOps commands](#flags-of-the-gitops-commands)).
+
+## import
+
+import takes over a cluster that has no plan, or whose plan or state is lost. It asks a server for the nodes of its region, logs in to each of them, and reads the configuration of its agent. Then it writes a new directory:
+
+```text
+cluster.hcl                the plan
+inventory/<region>/*.hcl   the servers and the clients
+IMPORT.md                  what cannot be done, what differs and what is missing
+certs/                     the CA of the cluster
+.norca-deployer/           the installed nodes, the gossip key, the token and the host keys
+```
+
+import changes nothing on a node or in the cluster. Private files with the token are on a server while import asks it. At the end import compares the nodes with the new plan, as plan does, and writes the result into IMPORT.md. For that it downloads the release of the cluster. Read IMPORT.md before the first apply.
+
+The secrets are written encrypted, so import needs a master key (see `secret create-key`).
+
+All machines have the same login: the user of `--ssh-user` with the key of `--ssh-key`, or with the SSH agent. A user other than root needs sudo or doas without a password. SSH has to be on the port of `--ssh-port` on all of them, and the new plan has this port. Only the bastion can have another one. A client that cannot be read is a comment in the inventory. If a server cannot be read, import writes nothing.
+
+`--server` and `--node` can be given several times. `--node` gives the SSH address of a node that is not reached at the address that it has in the cluster. All servers of `--server` have to be of one region: import each region alone.
+
+The token is that of `--token-file`, else `NORCA_TOKEN`. It has to be a management token, because each apply uses it. Without `--ca-key` nobody can add a node before the CA is replaced with `pki rotate-ca` `--lost-key`. The key has to be one of ECDSA. Without `--ca-cert` the certificate is that of the servers.
+
+The directory of `--out` has to be new or empty. It is there as a whole or, after an error or an interrupt, not at all. Differences between the nodes and the plan are no error.
+
+```sh
+norca-deployer import --server <address> --out <directory> [flags]
+```
+
+| Flag | Description |
+| --- | --- |
+| `--bastion <string>` | Machine through which all others are reached, as `[<user>@]<host>[:<port>]` |
+| `--ca-cert <string>` | File with the certificate of the cluster CA (default: that of the servers) |
+| `--ca-key <string>` | File with the private key of the cluster CA |
+| `--node <string>` | SSH address of a node, as `<name>=<address>` (repeatable) |
+| `--out <string>` | Directory to write, new or empty |
+| `--server <string>` | SSH address of a server of the cluster (repeatable) |
+| `--ssh-key <string>` | File with the private key of the login (default: the SSH agent) |
+| `--ssh-port <int>` | Port of SSH on all machines but the bastion. Default: `22` |
+| `--ssh-user <string>` | User of the login to all machines. Default: `root` |
+| `--token-file <string>` | File with the management token of the cluster (default: `NORCA_TOKEN`) |
 
 ## init
 

@@ -25,9 +25,9 @@ var unmarkedIn = map[string][]string{
 	// These run over a preview too: the probe of the facts reads, and the
 	// others are for the private files of a call of the norca program.
 	"ExecuteAsUser": {"internal/connector/", "internal/host/probe.go"},
-	"CleanupNode":   {"internal/connector/", "internal/engine/cli.go"},
+	"CleanupNode":   {"internal/connector/", "internal/engine/cli.go", "internal/takeover/api.go"},
 	"Cleaner":       {"internal/connector/"},
-	"BelowPreview":  {"internal/connector/", "internal/engine/cli.go"},
+	"BelowPreview":  {"internal/connector/", "internal/engine/cli.go", "internal/takeover/api.go"},
 }
 
 // unmarked returns the uses of a name of unmarkedIn in a file, where the file

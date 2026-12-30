@@ -152,6 +152,14 @@ func (inst *Installed) Record(node *config.NodeConfig, role, release string, fac
 	}
 }
 
+// RecordImported marks a node of a running cluster that no apply installed as installed: its
+// agent runs. The IDs are those that the cluster has for it, "" for none.
+func (inst *Installed) RecordImported(node *config.NodeConfig, role, release string, facts *host.Facts, serverID, clientID string) {
+	inst.Record(node, role, release, facts)
+	e := inst.Nodes[config.NodeKey(node)]
+	e.ServerID, e.ClientID = serverID, clientID
+}
+
 // RecordInstalling adds a node that is not in the list as installing, before
 // the first change of Norca on it, so that the list knows it even when the
 // apply fails before its agent is healthy. It reports whether it added the

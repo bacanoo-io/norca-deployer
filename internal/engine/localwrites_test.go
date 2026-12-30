@@ -28,6 +28,8 @@ import (
 var localWriters = map[string]string{
 	"Runner.openReadOnly":   "own",
 	"Runner.closeReadOnly":  "own",
+	"NewMachines":           "own", // the host keys that an import sees first
+	"Machines.Close":        "own",
 	"removeOldReadDirs":     "own",
 	"syncRiggerLock":        "own",
 	"Runner.riggerStackDir": "own",

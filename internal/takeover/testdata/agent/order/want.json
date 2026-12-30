@@ -1,0 +1,52 @@
+{
+  "client": {
+    "enabled": true,
+    "host_volume": {
+      "data": [
+        {
+          "read_only": true
+        }
+      ],
+      "logs": [
+        {
+          "path": "/srv/logs"
+        }
+      ]
+    },
+    "meta": {
+      "rack": "r2",
+      "zone": "a"
+    },
+    "options": {
+      "driver.allowlist": "docker"
+    },
+    "server_join": {
+      "retry_interval": "15s",
+      "retry_join": [
+        "10.0.0.3"
+      ]
+    },
+    "servers": [
+      "10.0.0.1",
+      "10.0.0.2"
+    ]
+  },
+  "datacenter": "dc2",
+  "leave_on_terminate": true,
+  "log_level": "DEBUG",
+  "name": "two",
+  "plugin": {
+    "docker": [
+      {
+        "config": {
+          "allow_privileged": false
+        }
+      }
+    ]
+  },
+  "region": "eu",
+  "server": {
+    "enabled": true,
+    "raft_multiplier": 0
+  }
+}

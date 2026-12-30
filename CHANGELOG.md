@@ -18,6 +18,16 @@ GitHub release.
   decommission unmounts the file systems and never deletes what is on them, also with `purge_data`. See
   [File systems on disks](doc/storage.md). The example script `prepare-data-disk.sh` is gone, because it formatted a
   disk also when `blkid` could not read it.
+- `norca-deployer import` takes over a running cluster that has no plan, or whose plan or local state is lost. It logs in
+  to a server and to each node, reads the configuration of the agents, and writes a new directory: the plan with its
+  inventory, the CA, the gossip key, the token, the host keys and the list of installed nodes. It changes nothing on the
+  nodes. At the end it compares the nodes with the new plan and writes the result into `IMPORT.md`, with the settings
+  that have no place in the plan. The secrets are written encrypted, so it needs a master key. Without the key of the CA
+  the nodes can be changed, and no node can be added before `pki rotate-ca --lost-key`. `--ssh-port` names another port
+  than 22 for all machines, and the plan gets it. A directory of a node goes into the plan only when the node says that
+  everything in it is of Norca. For the others the plan has the default of the deployer. A cluster to which an apply would do harm is refused, with the reason:
+  for example one with TLS on a part of the nodes, or in the middle of a rotation of its CA. See
+  [Taking over a running cluster](doc/import.md).
 - `doc/commands.md`: every command of `norca-deployer` with its parameters and flags, the global flags and the exit
   codes. The page comes from the help texts of the program, and a test fails when they differ. The README names the
   commands and links to it.
@@ -599,6 +609,13 @@ GitHub release.
 
 ### Fixed
 
+- A plan is refused when `config_dir`, `tls_dir`, `data_dir` or `log_dir` of a Linux node is the root or a directory of
+  the system, such as `/etc`, `/etc/ssl/certs` or `/var/log`. An `apply` closed such a directory for all users but root.
+  `bin_dir` and the CNI directories cannot be `/root`, `/home`, `/tmp`, `/boot` or a directory of private keys. If a
+  node has its data in a refused directory, such as `/mnt`, a new `data_dir` alone would start the agent without its
+  state: first stop the agent and move the data, for example to `/mnt/norca`, then set the path and apply. A
+  decommission with `purge_data` stops before it changes something when it would delete a directory of the system, the
+  home of a user or a directory with a host volume in it, on Linux and Windows.
 - A push of a version that was rejected, and a changed `Binding` at one, no longer hold up a sync request that waits
   for its run. They run nothing, so the sync runs in their place, and not only at the next poll.
 - A sync request of a `Binding` that could run only later, for example because the Git host was away, no longer takes
