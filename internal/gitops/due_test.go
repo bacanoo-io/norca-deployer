@@ -889,3 +889,32 @@ func TestDue_AnOlderEventRunsLate(t *testing.T) {
 		})
 	}
 }
+
+// The run that takes the place of a push that is left out waits for the change window,
+// as the push had to.
+func TestDue_ARunInThePlaceOfAPushWaitsForTheWindow(t *testing.T) {
+	const head = "the head of the branch"
+	f := newFollower(t)
+	f.b.Policy.Window = "Mon-Fri 07:00-19:00 UTC"
+	f.b.Webhook.FilterTags = nil
+	f.RegisterBinding(f.b)
+	f.norca.applies = []fakeAnswer{refusedApply, {}}
+	f.sync(t)
+	if _, err := f.SetPaused(t.Context(), "b", false, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	closed := time.Date(2026, 12, 3, 3, 0, 0, 0, time.UTC)
+	f.at(closed)
+	f.hold()
+	f.Schedule("b", &WebhookEvent{Event: "push", Ref: "refs/heads/" + f.repo.branch, Branch: f.repo.branch})
+	hook := *f.b.Webhook
+	hook.FilterBranches = []string{"release-*"}
+	f.b.Webhook = &hook
+	f.RegisterBinding(f.b)
+	f.turn(t)
+	f.wantApplied(t, "outside the window", head)
+
+	f.open(t, closed.Add(5*time.Hour))
+	f.wantApplied(t, "the window opened", head, head)
+}

@@ -740,8 +740,9 @@ func (r *Reconciler) fire(name string, d *debouncer) {
 		case trigger != triggerWebhook || r.stillPushed(runCtx, name, event, chose):
 			_ = r.reconcile(runCtx, name, trigger, event)
 		case r.asked(runCtx, name):
-			// The push stood in the place of a run of a changed binding.
-			_ = r.reconcile(runCtx, name, TriggerManual, &WebhookEvent{Event: eventFollowed})
+			// The push stood in the place of a run that is due. As the push, that one
+			// waits for the change window.
+			_ = r.reconcile(runCtx, name, triggerPoll, &WebhookEvent{Event: eventFollowed})
 		}
 
 		r.mu.Lock()
