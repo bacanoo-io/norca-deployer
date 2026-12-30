@@ -995,7 +995,8 @@ func (l *lists) others(a *api) {
 		l.notes = append(l.notes, fmt.Sprintf("the bindings of a GitOps daemon are not known: %v", err))
 	}
 	for _, v := range vars {
-		if strings.HasPrefix(v.Path, "gitops/") && strings.HasSuffix(v.Path, "/status") {
+		// The pause of the workbook of a plan is no binding.
+		if strings.HasPrefix(v.Path, "gitops/") && strings.HasSuffix(v.Path, "/status") && v.Path != "gitops/"+config.WorkbookStatus+"/status" {
 			l.bindings = append(l.bindings, v.Path)
 		}
 	}

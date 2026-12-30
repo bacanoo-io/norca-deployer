@@ -67,7 +67,7 @@ func TestRead_ServerAndClients(t *testing.T) {
 	c := startCluster(t, 1, 2)
 	c.token = "the-token"
 	c.releases = `[{"Namespace":"default","Name":"web","Spec":{"owner":{"kind":"stack","name":"shop"}}},{"Namespace":"ops","Name":"alone","Spec":{}}]`
-	c.vars = `[{"Path":"gitops/prod/status"},{"Path":"gitops/prod/image-updates"}]`
+	c.vars = `[{"Path":"gitops/prod/status"},{"Path":"gitops/prod/image-updates"},{"Path":"gitops/_workbook/status"},{"Path":"gitops/_rigger/after-restore"}]`
 	got := readCluster(t, c, c.options())
 
 	if got.Region != "eu" || len(got.Nodes) != 3 {
