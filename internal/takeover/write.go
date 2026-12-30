@@ -295,6 +295,19 @@ func (w *writer) write(dir string) error {
 			}
 		}
 	}
+	stores := c.planStores()
+	for _, d := range p.Backup.AllDestinations() {
+		if d.CAFile == "" {
+			continue
+		}
+		file := filepath.Join(w.dir, filepath.FromSlash(d.CAFile))
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			return err
+		}
+		if err := writePrivate(file, []byte(stores[d.Name].ca)); err != nil {
+			return err
+		}
+	}
 	if len(w.options.KnownHosts) > 0 {
 		if err := writePrivate(store.KnownHostsPath(), w.options.KnownHosts); err != nil {
 			return err
@@ -342,14 +355,26 @@ func (w *writer) interrupted() error {
 	return w.options.Interrupted()
 }
 
-// encryptLogins encrypts what the options have to log in with. The nodes have the login of the
-// cluster, which goes into the defaults of the inventory (planFiles).
+// encryptLogins encrypts the logins of the backup stores, and what the options have to log in
+// with. The nodes have the login of the cluster, which goes into the defaults of the inventory
+// (planFiles).
 func (w *writer) encryptLogins() error {
 	c := &w.cluster.Connection
 	secrets := []*string{&c.SSHPassword, &c.SSHKeyPassphrase, &c.SSHPrivateKey, &c.BecomePassword}
 	for i := range w.plan.Inventory.Bastions {
 		b := &w.plan.Inventory.Bastions[i]
 		secrets = append(secrets, &b.SSHPassword, &b.SSHKeyPassphrase, &b.SSHPrivateKey)
+	}
+	if b := w.plan.Backup; b != nil {
+		destinations := []*config.BackupDestinationConfig{&b.Destination}
+		for i := range b.Destinations {
+			destinations = append(destinations, &b.Destinations[i])
+		}
+		for _, d := range destinations {
+			if a := d.Auth; a != nil {
+				secrets = append(secrets, &a.AccessKey, &a.SecretKey, &a.SessionToken)
+			}
+		}
 	}
 	for _, s := range secrets {
 		if *s == "" || strings.HasPrefix(*s, crypto.EncryptedPrefix) {

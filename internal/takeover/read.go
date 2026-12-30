@@ -126,6 +126,9 @@ type Node struct {
 	// not known. It is a secret. The agent keeps it in a file, and that of the
 	// configuration can be older.
 	GossipKey string
+	// BackupStores are the logins and the CAs of the S3 destinations of the backups of a server,
+	// by the names of the destinations.
+	BackupStores map[string]*BackupStore
 	// CNI is the version of the CNI plugins, "" for none.
 	CNI string
 	// Scaled: node scaling made the machine, and nobody connects to it.
@@ -269,7 +272,7 @@ func (n *Node) take(m *machine, region string) {
 		n.Error = fmt.Sprintf("the agent %s at %s has another ID than %s has in the cluster. It is one of another cluster, or a new one", m.Name, m.Address, n.Name)
 	default:
 		n.Address, n.Platform, n.Facts, n.Service, n.Config, n.CA, n.CNI = m.Address, m.Platform, m.Facts, m.Service, m.Config, m.CA, m.CNI
-		n.GossipKey, n.Cert, n.notes = m.GossipKey, m.Cert, m.notes
+		n.GossipKey, n.BackupStores, n.Cert, n.notes = m.GossipKey, m.BackupStores, m.Cert, m.notes
 		n.ownClientID = m.ClientID
 	}
 }
@@ -516,6 +519,7 @@ func (r *run) fill(m *machine, address, platform string) error {
 	}
 	m.ServerID, m.ClientID = m.ids()
 	m.gossipKey()
+	m.backupStores()
 	// The files of an agent without TLS can be old ones.
 	tls := child(m.tree, "tls")
 	if !isTrue(child(tls, "http")) && !isTrue(child(tls, "rpc")) {

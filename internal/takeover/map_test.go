@@ -17,6 +17,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/bacanoo-io/norca-deployer/internal/backupstore"
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/engine"
 	"github.com/bacanoo-io/norca-deployer/internal/host"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
@@ -83,11 +85,13 @@ var notRead = map[string]string{
 	"consul.token_file":     "a path on the machine of the deployer. The token is in the rest",
 	"consul.dns_forwarding": "nothing reads the resolver of a machine",
 
-	"backup.signing":                "paths on the machine of the deployer. The keys are in the rest",
-	"backup.destination.ca_file":    "a path on the machine of the deployer. The one on the node is in the rest",
-	"backup.destination.auth":       "the login is in the rest",
-	"backup.destinations[].ca_file": "a path on the machine of the deployer. The one on the node is in the rest",
-	"backup.destinations[].auth":    "the login is in the rest",
+	"backup.signing":                     "paths on the machine of the deployer. The keys are in the rest",
+	"backup.destination.ca_file":         "the import makes the file and gives it a name, see TestWrite_BackupLogin",
+	"backup.destination.auth.file":       "the plan gets the login itself",
+	"backup.destination.auth.profile":    "the plan gets the login itself",
+	"backup.destinations[].ca_file":      "the import makes the file and gives it a name, see TestWrite_BackupLogin",
+	"backup.destinations[].auth.file":    "the plan gets the login itself",
+	"backup.destinations[].auth.profile": "the plan gets the login itself",
 
 	"admission.webhooks[].ca_file":   "a path on the machine of the deployer. The one on the node is in the rest",
 	"admission.webhooks[].cert_file": "a path on the machine of the deployer. The one on the node is in the rest",
@@ -244,6 +248,7 @@ func fullPlan(t *testing.T) *config.DeploymentPlan {
 	p.Network.DynamicPorts = &config.PortRange{Min: 21000, Max: 22000}
 	b := p.Backup
 	b.Destinations[0].Type = "s3"
+	b.Destinations[0].Auth.Type = config.BackupAuthKeys
 	b.Destinations = append(b.Destinations, config.BackupDestinationConfig{Name: "nas", Type: "directory", Path: "/mnt"})
 	b.Destination = config.BackupDestinationConfig{} // see "one destination"
 	p.Release.Version = "v1.2.3"
@@ -363,17 +368,52 @@ func clusterOf(t *testing.T, p *config.DeploymentPlan) *Cluster {
 			n := &list[i]
 			paths := storage.ResolveNodePaths(n, p)
 			text := engine.GenerateNorcaConfig(n, p, paths, role == RoleServer, engine.GenOptions{GossipKey: p.Security.GossipEncryptionKey})
-			c.Nodes = append(c.Nodes, Node{
+			node := Node{
 				Name: n.Hostname, Address: n.Host, ClusterAddress: n.Address(), Role: role, Platform: n.Platform,
 				Facts: &host.Facts{Platform: n.Platform, Arch: n.Arch}, Version: strings.TrimPrefix(p.Release.Version, "v"), CNI: p.CNI.Version,
 				Service: Service{Name: "norca", User: "root", Program: joinDir(paths.BinDir, "norca"), FileLimit: p.Tuning.FileDescriptorLimit, dir: "/"},
 				Config:  []ConfigFile{{Path: joinDir(paths.ConfigDir, "norca.hcl"), Data: []byte(text)}},
-			})
+			}
+			if role == RoleServer {
+				readStores(t, &node, storeFiles(p, paths.TLSDir))
+			}
+			c.Nodes = append(c.Nodes, node)
 		}
 	}
 	add(RoleServer, p.Inventory.Masters)
 	add(RoleClient, p.Inventory.Clients)
 	return c
+}
+
+// storeFiles are the files that an apply writes for the backup stores of a plan with its logins in
+// clear.
+func storeFiles(p *config.DeploymentPlan, dir string) map[string]string {
+	files := map[string]string{}
+	var profiles []backupstore.Profile
+	for _, d := range p.Backup.AllDestinations() {
+		if a := d.Auth; a != nil {
+			profiles = append(profiles, backupstore.Profile{Name: d.Name, AccessKey: a.AccessKey, SecretKey: a.SecretKey, SessionToken: a.SessionToken})
+		}
+		files[joinDir(dir, "backup-"+d.Name+"-ca.pem")] = "the CA of " + d.Name
+	}
+	files[joinDir(dir, "backup-credentials")] = string(backupstore.CredentialsFile(profiles))
+	return files
+}
+
+// readStores reads the logins of the backups of a server from files.
+func readStores(t *testing.T, n *Node, files map[string]string) {
+	t.Helper()
+	conn := connector.NewFakeConnector()
+	for name, data := range files {
+		conn.Files[name] = []byte(data)
+	}
+	tree, err := ParseAgentConfig(n.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &machine{Node: *n, conn: conn, tree: tree, windows: n.Platform == "windows"}
+	m.backupStores()
+	n.BackupStores, n.notes = m.BackupStores, m.notes
 }
 
 const planOfTheTest = `
@@ -928,7 +968,7 @@ server {
   backup {
     enabled = true
     schedule = "@daily"
-    require_approval = true
+    new_setting = true
     destination "s3" { type = "s3", bucket = "b", access_key = "hunter2", secret_key = "hunter2", kms_key = "k" }
     encryption { recipients = ["age1"] }
     signing { trusted_keys = ["public"] }
@@ -950,7 +990,7 @@ server {
 		others = append(others, r.Key+" "+r.Kept)
 	}
 	sameLines(t, secrets, []string{"consul.token", "server.new_api_token", "server.backup.destination.s3.access_key", "server.backup.destination.s3.secret_key"})
-	sameLines(t, others, []string{"server.acl_token_gc_threshold extra", "server.rotate_token extra", "server.backup.require_approval extra"})
+	sameLines(t, others, []string{"server.acl_token_gc_threshold extra", "server.rotate_token extra", "server.backup.new_setting extra"})
 }
 
 // Each key of the agent that has the name of a secret is one, or stands here because it is
@@ -1625,8 +1665,9 @@ func TestMap_PlaceOfASecret(t *testing.T) {
 		nodes []Node
 		want  []string
 	}{
-		"backup": {[]Node{node(RoleServer, fmt.Sprintf(s3, ""))}, []string{"server.backup.destination.far.access_key: ", "server.backup.destination.far.secret_key: ", "server.backup.destination.far.session_token: "}},
-		"backup in extra": {[]Node{node(RoleServer, fmt.Sprintf(s3, "  require_approval = true\n"))}, []string{"server.backup.destination.far.access_key: server_settings.extra",
+		"backup": {[]Node{node(RoleServer, fmt.Sprintf(s3, ""))}, []string{"server.backup.destination.far.access_key: backup.destination.auth.access_key",
+			"server.backup.destination.far.secret_key: backup.destination.auth.secret_key", "server.backup.destination.far.session_token: backup.destination.auth.session_token"}},
+		"backup in extra": {[]Node{node(RoleServer, fmt.Sprintf(s3, "  new_setting = true\n"))}, []string{"server.backup.destination.far.access_key: server_settings.extra",
 			"server.backup.destination.far.secret_key: server_settings.extra", "server.backup.destination.far.session_token: server_settings.extra"}},
 		"others": {[]Node{node(RoleServer, `consul { address = "10.0.0.5:8500", token = "hunter2", auth = "a:b" }
 vault { token = "hunter2" }

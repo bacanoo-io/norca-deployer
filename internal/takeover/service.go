@@ -32,7 +32,7 @@ type Service struct {
 	FileLimit int
 	// Env are the names of the variables that the agent has from its service, without
 	// those that each service has. The agent and its libraries read many of them. Their
-	// values stay on the node.
+	// values stay on the node, but for the login of the backups (envLogin).
 	Env []string
 	// DropIns are the files beside the unit that change it. An apply leaves them as they are,
 	// and so the variables that they set are not in Env.
@@ -41,6 +41,8 @@ type Service struct {
 	startIn string
 	// dir is the directory that the agent runs in.
 	dir string
+	// pid is the process of the agent, "" on a Windows node.
+	pid string
 }
 
 const noFileLimit = -1
@@ -57,8 +59,8 @@ const answerEnd = "norca-end"
 
 // linuxAgents asks a Linux machine for the agents that run there: what counts is
 // the process and not a file of the init system, which can be a newer one. The
-// program has other processes too, which run the tasks. Of the variables only the
-// names leave the machine.
+// program has other processes too, which run the tasks. This answer has
+// only the names of the variables.
 const linuxAgents = `echo "host $(uname -n)"
 for norca_proc in /proc/[0-9]*; do
   { read -r norca_comm <"$norca_proc/comm"; } 2>/dev/null || continue
@@ -179,6 +181,7 @@ func parseAgents(out string) (*machineAgents, error) {
 			res.host = value
 		case "process":
 			end()
+			s.pid = value
 		case "program":
 			// The file was replaced and the agent did not start again since.
 			s.Program = strings.TrimSuffix(value, " (deleted)")

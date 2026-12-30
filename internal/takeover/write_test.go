@@ -518,19 +518,21 @@ func TestReport_Special(t *testing.T) {
 		"no clients":     {func(w *writer) {}, "3. Run `norca-deployer apply -c cluster.hcl`."},
 		"client name":    {func(w *writer) { w.plan.Inventory.Clients = []config.NodeConfig{{Hostname: "it's 1"}} }, `--limit 'it'\''s 1'`},
 		"key of backups": {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "server.backup.signing.key_file", Value: "/k"}} }, "deletes it from the servers"},
-		"login of the backup": {func(w *writer) {
-			w.rest = []Rest{{Node: "s1", Key: "server.backup.destination.far.secret_key", Secret: true}, {Node: "s2", Key: "server.backup.destination.far.secret_key", Secret: true}}
-		}, "- The login of the backup destination `far` goes on s1, s2 with"},
-		"login in a variable": {func(w *writer) {
-			w.cluster.Nodes = []Node{{Name: "s1", Role: RoleServer}, {Name: "c1", Role: RoleClient}}
-			w.plan.Backup = &config.BackupConfig{Enabled: true, Destination: config.BackupDestinationConfig{Name: "far", Type: "s3"}}
-			w.rest = []Rest{{Node: "s1", Key: "the variable AWS_SECRET_ACCESS_KEY of the service"}, {Node: "c1", Key: "the variable AWS_SECRET_ACCESS_KEY of the service"}}
-		}, "- The login of the backup destination `far` goes on s1 with"},
+		"login that was not read": {func(w *writer) {
+			w.cluster.Nodes = []Node{{Name: "s1", Role: RoleServer, BackupStores: map[string]*BackupStore{"far": {problem: "it is gone"}}}}
+			w.plan.Backup = &config.BackupConfig{Enabled: true, Destination: config.BackupDestinationConfig{Name: "far"}}
+		}, "- The plan does not have the login of the backup destination `far`: it was not read on s1, because it is gone. After"},
+		"place of a login": {func(w *writer) {
+			w.rest = []Rest{{Node: "s1", Key: "x", Secret: true, Place: "backup.destination.auth.secret_key"}}
+		}, "on s1. Its place in the plan is `backup.destination.auth.secret_key`, which can be encrypted\n"},
 		"place in clear": {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "x", Secret: true, Place: "a[].b"}} }, "on s1. Its place in the plan is `a[].b`, in clear text\n"},
 		"place in a file": {func(w *writer) {
 			w.rest = []Rest{{Node: "s1", Key: "consul.token", Secret: true, Place: "consul.token_file"}}
 		}, "on s1. Its place is the file of `consul.token_file`, which can be encrypted\n"},
-		"no login":       {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "server.backup.destination.far.region"}} }, ""},
+		"no login": {func(w *writer) {
+			w.cluster.Nodes = []Node{{Name: "s1", Role: RoleServer, BackupStores: map[string]*BackupStore{"far": {}}}}
+			w.plan.Backup = &config.BackupConfig{Enabled: true, Destination: config.BackupDestinationConfig{Name: "far"}}
+		}, ""},
 		"no place":       {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "vault.token", Secret: true}} }, "on s1. The plan has no key for it\n"},
 		"the gossip key": {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "server.encrypt", Secret: true}} }, "on s1. The plan has the key that the servers use\n"},
 		"variables":      {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "the variable A of the service"}} }, "drop-in of systemd"},
@@ -556,7 +558,7 @@ func TestReport_Special(t *testing.T) {
 			t.Errorf("%s: each report has %q", name, test.want)
 		}
 		test.change(w)
-		if test.want == "" && strings.Contains(w.report(), "The login of the backup") {
+		if test.want == "" && strings.Contains(w.report(), "login of the backup") {
 			t.Errorf("%s: %s", name, w.report())
 		}
 		if text := w.report(); !strings.Contains(text, test.want) {

@@ -118,8 +118,9 @@ var agentDrivers = []string{"docker", "exec", "exec2", "java", "qemu"}
 // A machine that was not read or that node scaling made is not in the plan. A node with a
 // value that the deployer cannot write gets an Error and is not in the plan either.
 //
-// The gossip key is the only secret in the plan. The deployer has no way to keep the
-// others there in secret, so they are in the rest alone. Both have them in clear.
+// The gossip key and the logins of the backup stores are the only secrets in the plan. The
+// deployer has no way to keep the others there in secret, so they are in the rest alone. Both
+// have them in clear. A ca_file of a store is that of the servers, which Write puts there.
 func Map(c *Cluster) (*config.DeploymentPlan, []Rest, error) {
 	for {
 		m := &mapper{cluster: c}
@@ -135,6 +136,7 @@ func Map(c *Cluster) (*config.DeploymentPlan, []Rest, error) {
 // Error now, and that there is no plan yet.
 func (m *mapper) make() (*config.DeploymentPlan, []Rest, error) {
 	c := m.cluster
+	stores := c.planStores()
 	var errs []string
 	for i := range c.Nodes {
 		n := &c.Nodes[i]
@@ -148,7 +150,7 @@ func (m *mapper) make() (*config.DeploymentPlan, []Rest, error) {
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", n.Name, err)
 		}
-		m.nodes = append(m.nodes, &nodePlan{Node: n, tree: withoutSecrets(tree), leaves: leavesOf(tree), inExtra: map[string]bool{}, homeless: map[*yaml.Node]bool{}})
+		m.nodes = append(m.nodes, &nodePlan{Node: n, tree: withoutSecrets(tree), leaves: leavesOf(tree), planStores: stores, inExtra: map[string]bool{}, homeless: map[*yaml.Node]bool{}})
 	}
 	if !slices.ContainsFunc(m.nodes, func(n *nodePlan) bool { return n.Role == RoleServer }) {
 		return nil, nil, errors.New(strings.Join(append([]string{"no server was read, and a plan needs one"}, errs...), "\n"))
@@ -247,6 +249,9 @@ type nodePlan struct {
 	homeless map[*yaml.Node]bool
 	settled  bool
 
+	// planStores are those of all servers.
+	planStores map[string]*planStore
+
 	// own is the plan that the node would have alone, and entry its place in the
 	// inventory.
 	own   *config.DeploymentPlan
@@ -294,6 +299,7 @@ func (n *nodePlan) fill(c *Cluster) {
 		n.entry.ServerSettings = &config.ServerSettings{LogLevel: "INFO"}
 	}
 	n.block("", n.tree, reflect.Value{})
+	n.stores()
 	if b := n.own.Backup; b != nil && len(b.Destinations) == 1 {
 		b.Destination, b.Destinations = b.Destinations[0], nil // as most plans have it
 	}
