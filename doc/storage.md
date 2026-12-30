@@ -249,6 +249,10 @@ The deployer asks `lsblk` for the UUIDs, which has them from udev. So it does no
 
 If the disk of an entry broke and a new one is in its place, the records still name the file system of the old disk. The `apply` stops, because it cannot know whether the old disk only has a bad cable. If nobody needs the old disk any more, give the entry another name and the new `device`. The deployer then takes it for a new file system.
 
+### All servers are gone
+
+A [restore from a backup](restore.md#disks-of-the-servers) also makes the file systems of the `storage` block. It refuses a server whose file system is not mounted, because this file system can have the state of the old cluster.
+
 ### A record that cannot be read
 
 If `/var/lib/norca-deployer/storage` on the node is damaged, the `apply` stops. If the directory of the plan still has its list of installed nodes, delete the file on the node. The next `apply` writes it again from the list. Without that list, the deployer does not know its file systems any more, and refuses them until you set `adopt: true`.

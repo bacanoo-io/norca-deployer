@@ -99,6 +99,7 @@ func (s *restoreRun) check(ctx context.Context) error {
 		func() error { return r.resolveAddresses(s.masters, all) },
 		func() error { return r.checkFacts(all) },
 		func() error { return r.resolveMigrationAddresses(all) },
+		s.checkDisks,
 		func() error { return r.checkClusterCA(s.masters) },
 		s.clientsOfOtherCA,
 		func() error { return r.checkGossipKey(s.masters) },
@@ -173,8 +174,10 @@ func (s *restoreRun) noCluster(ctx context.Context) error {
 	}
 	type found struct {
 		closed *firewall.Closed
-		// state is the directory with the state of a cluster, config a configuration of an agent.
+		// state is the directory with the state of a cluster, config a configuration of an agent,
+		// and dirs are all places where a state can be.
 		state, config string
+		dirs          []string
 	}
 	of := make([]found, len(s.masters))
 	r.eachNode(s.masters, func(t *target) {
@@ -193,6 +196,7 @@ func (s *restoreRun) noCluster(ctx context.Context) error {
 				dirs = append(dirs, d.raft)
 			}
 		}
+		f.dirs = dirs
 		for _, dir := range dirs {
 			there := false
 			if there, t.err = t.conn.FileExists(dir); t.err != nil {
@@ -206,6 +210,12 @@ func (s *restoreRun) noCluster(ctx context.Context) error {
 	})
 	if err := collect(s.masters); err != nil {
 		return fmt.Errorf("cannot tell whether a server belongs to a cluster (nothing was changed): %w", err)
+	}
+	// Before the first server starts, a run that stopped can have left a file system that it made.
+	if s.st == nil || s.st.Begun != stepPrepare && !opened {
+		if err := s.refuseUnmounted(s.masters, func(t *target) []string { return of[slices.Index(s.masters, t)].dirs }); err != nil {
+			return fmt.Errorf("nothing was changed: %w", err)
+		}
 	}
 	ended, err := r.store.EndedRestore(r.plan.Metadata.Region)
 	if err != nil {

@@ -203,6 +203,8 @@ func (r *Runner) checkStorage(all []*target) error {
 func (r *Runner) refuseUnknown(unknown []string, takes map[disks.Action]bool) error {
 	const none = "nobody knows the disks of %s, so nobody can say whether one of these nodes has a disk of this apply too. "
 	switch {
+	case r.restoring && len(takes) > 0: // an apply would make an empty cluster
+		return fmt.Errorf(none+"Bring these nodes back, or take them out of the plan", strings.Join(unknown, ", "))
 	case r.Selection == nil && len(takes) > 0:
 		return fmt.Errorf(none+"Bring these nodes back, or take them out of the plan. "+
 			"Or run apply with --limit for the nodes with new disks, if you know that no other node sees these", strings.Join(unknown, ", "))

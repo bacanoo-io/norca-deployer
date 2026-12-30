@@ -20,6 +20,7 @@ Do not use it for a cluster that still runs. The command refuses a server that r
 ## What you need
 
 - The plan, and a machine for each server of the plan. The machines must have no agent that runs and no state of a cluster. Step 1 also looks in the data directory that a configuration on the machine names. If the data of a server is on a disk of its own, make sure that the disk is mounted: a server with a configuration and without a state is only a warning. Step 1 reads only the file `norca.hcl` of a configuration directory. It does not see a `-data-dir` in the command line of the service. The deployer installs no agent like that. If somebody else installed an agent on the machine, look for its data yourself. They can have the same addresses as before.
+- For a server with a file system of the [`storage`](storage.md) block, the disk. See [Disks of the servers](#disks-of-the-servers).
 - The directory of the plan with `certs/` and `.norca-deployer/`, and the [master key](security.md#the-master-key) if you use one. A restore works without these two directories too, but it costs more: see [Without the local state](#without-the-local-state).
 - The backup. If the [`backup`](configuration.md#backup) section of the plan has the destination `s3`, the command finds it. In all other cases, copy the backups to your machine and give `--from file:///DIRECTORY`.
 - The login to the S3 store, in `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, in `MINIO_ACCESS_KEY` and `MINIO_SECRET_KEY`, or in a file for `--credentials-file`.
@@ -81,6 +82,17 @@ SSH must allow a forwarded port on the servers, because the backup goes into the
 The first server gets no `backup` section before step 10. Otherwise, it makes a backup of its empty state and replaces `latest.json`.
 
 No agent of a server starts with its machine before step 10. If a machine restarts during the restore, its server stays down until you run the command again.
+
+### Disks of the servers
+
+If the plan has a [`storage`](storage.md) block, step 1 decides about each disk, as an `apply` does. Step 3 formats the empty disks of the servers and mounts them before an agent starts. Step 11 does the same for the clients. A client that survived keeps its file system.
+
+The restore stops in step 1 in these cases. If the look at a disk needs a package that the server lacks, it stops in step 3, before a server starts:
+
+- A file system for the data of a server is not mounted. Nobody can tell whether it has the state of a cluster. The error names the disk and the directory. Mount the file system by hand, and run the restore again.
+- A disk is not empty. See [When an apply refuses a disk](storage.md#when-an-apply-refuses-a-disk). Run the restore again after that, and not an `apply`, because an `apply` makes an empty cluster.
+- The list of installed nodes names the file system of a machine that is gone. This is usual when a server was built again with an empty disk. Give the servers an entry of their own in `storage`, with a new name and the same `mount`. Change the name in `storage_devices` of the servers too. The entry of the clients keeps its name.
+- A client does not answer, and no `apply` has noted its disks. Bring the client back, or take it out of the plan.
 
 ### The closed RPC port
 

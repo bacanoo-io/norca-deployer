@@ -196,6 +196,9 @@ func (r *Runner) Restore(ctx context.Context, o RestoreOptions, ask AskUser) (er
 			if err := s.keepLocal(); err != nil {
 				return s.stopped(step, err)
 			}
+			if err := s.readyDisks(ctx); err != nil {
+				return s.stopped(step, err)
+			}
 			ready = true
 		}
 		if err := s.do(ctx, step); err != nil {

@@ -89,6 +89,9 @@ func (s *restoreRun) prepare(ctx context.Context) error {
 	if err := collect(s.masters); err != nil {
 		return fmt.Errorf("no server was started: %w", err)
 	}
+	if err := s.noOldState(); err != nil {
+		return fmt.Errorf("no server was started: %w", err)
+	}
 	return s.sameProgram(ctx)
 }
 
@@ -458,6 +461,10 @@ func (s *restoreRun) openCluster(ctx context.Context) error {
 		}
 	}
 	first = s.first
+	// The preparation of step 3 can have made the file systems, and what it decided is done.
+	if err := s.disksAgain(); err != nil {
+		return err
+	}
 	r.prepareAll(ctx, s.masters)
 	if err := collect(s.masters); err != nil {
 		return err
