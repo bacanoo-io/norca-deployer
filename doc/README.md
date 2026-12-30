@@ -7,15 +7,18 @@ The Norca deployer installs and maintains [Norca](https://github.com/bacanoo-io/
 | Document | Topic |
 | --- | --- |
 | [Getting started](getting-started.md) | Install the deployer, write a first plan, deploy, update |
+| [Taking over a running cluster](import.md) | `norca-deployer import` writes the plan and the local state of a cluster that has none, for example after both were lost, and shows what an `apply` would change |
 | [How apply works](how-apply-works.md) | The stages, how changes are found, rolling restarts, why a second run changes nothing, the local state, and what `plan` shows before an `apply` |
 | [Status of a cluster](status.md) | `norca-deployer status` shows nodes, servers, clients, certificates and backups at a glance. A monitoring system can use it as a check |
 | [Configuration reference](configuration.md) | Every key of the plan with its default, in YAML and HCL |
 | [Command reference](commands.md) | Every command with its parameters and flags, the global flags and the exit codes |
 | [Security](security.md) | CA and certificates, gossip encryption, ACLs, secrets, SSH host keys |
+| [Restore a cluster from a backup](restore.md) | How to build a region again after the loss of all its servers: what you need, the steps, what waits for you after it, and a drill |
 | [Rotation of the cluster CA](ca-rotation.md) | How to replace the CA of a running cluster, also after its key was stolen or lost: the steps, the machines outside the plan, and the way back |
 | [Supported systems](supported-platforms.md) | The operating systems, init systems, architectures and package managers that the deployer supports, in one place |
 | [Host packages and scripts](host-packages-and-scripts.md) | One block per package manager (`apt`), APT repositories, local `.deb` files, pins, holds, programs that are one file, and scripts in `bash` or `sh` |
 | [libvirt on the hosts](libvirt.md) | The `libvirt` block: libvirt, QEMU and KVM on the VM hosts, RBD drivers, live migration over TLS with a libvirt CA per region, the migration address, deferred restarts, and removal |
+| [File systems on disks](storage.md) | The `storage` block: a file system on an empty disk of a node, its mount, how to take over a file system, and why a disk with data is never formatted |
 | [Networking and tuning](networking-and-tuning.md) | Advertise addresses, ports, the firewall, names in `/etc/hosts`, sysctl, CNI and volumes |
 | [Node labels, pools and resources](node-labels-and-pools.md) | Meta labels and the node class, client defaults, node pools, host networks, reserved resources, drain on shutdown and dynamic ports |
 | [Inventory directory](inventory.md) | The machines of all regions in one directory that the plans share: the files per region, the defaults, and which value counts |

@@ -376,20 +376,22 @@ If a file with the name of a program is on the node and the record does not have
 
 ```yaml
 scripts:
-  - name: prepare-data-disk
-    phase: pre_install                # pre_install | post_packages | post_install
+  - name: docker-log-limits
+    phase: post_packages              # pre_install | post_packages | post_install
     interpreter: bash                 # bash | sh | powershell (default: bash on Linux, powershell on Windows)
     families: [debian]                # optional: debian | rhel | alpine | windows
-    path: scripts/prepare-data-disk.sh   # relative to the plan; or inline: |
-    roles: [master]
+    path: scripts/docker-log-limits.sh   # relative to the plan; or inline: |
+    roles: [client]
     hosts: []
     env:
-      DATA_DEVICE: /dev/sdb
+      LOG_MAX_SIZE: 50m
       API_TOKEN: "!enc:v1:aes-gcm:..."
     programs: []                      # names of programs: a new version runs the script again
     timeout: 600                      # seconds (default 600)
     always: false                     # true: run on every apply
 ```
+
+Do not format a disk in a script: use the [`storage` block](storage.md), which never formats a disk that has something on it.
 
 A script runs as root, and on Windows as the administrator of the connection. It runs with its `interpreter` and under its `timeout`. If its exit code is not zero, the node fails.
 

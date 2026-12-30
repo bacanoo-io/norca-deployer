@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/bacanoo-io/norca-deployer/internal/platform/disks"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/libvirt"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
@@ -231,11 +232,12 @@ func (r *Runner) lookForNorca(n *decomNode, d *config.DecommissionNode) error {
 }
 
 // nameSetup names what a deployer has on a machine without Norca: its directory, with the records
-// of its programs and of the libvirt setup.
+// of its programs, of the libvirt setup and of the file systems.
 func (r *Runner) nameSetup(n *decomNode, d *config.DecommissionNode) error {
 	setup := []struct{ path, what string }{
 		{cliStateDir, "the directory of the deployer (" + cliStateDir + ")"},
 		{libvirt.RecordPath, "the libvirt setup that " + libvirt.RecordPath + " lists"},
+		{disks.RecordPath, "the mounted file systems that " + disks.RecordPath + " lists"},
 	}
 	if strings.EqualFold(n.paths.Platform, "windows") {
 		setup = setup[:1]

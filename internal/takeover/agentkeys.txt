@@ -1,0 +1,617 @@
+# The keys of the configuration of the agent. testdata/gen/main.go writes this file.
+# <key> <type> [<what happens to it when two files have it>]
+region string
+datacenter string
+name string
+data_dir string
+plugin_dir string
+log_level string
+log_json bool true
+log_file string
+log_include_location bool true
+log_rotate_duration string
+log_rotate_bytes int
+log_rotate_max_files int
+bind_addr string
+enable_debug bool true
+ports block
+ports.http int
+ports.rpc int
+ports.serf int
+ports.bus int
+ports.bus_cluster int
+ports.bus_leafnode int
+addresses block
+addresses.http string
+addresses.rpc string
+addresses.serf string
+advertise block
+advertise.http string
+advertise.rpc string
+advertise.serf string
+client block
+client.enabled bool true
+client.state_dir string
+client.alloc_dir string
+client.servers list append
+client.node_class string
+client.node_pool string
+client.options texts add
+client.meta texts add
+client.chroot_env texts add
+client.network_interface string
+client.network_speed int
+client.cpu_total_compute int
+client.memory_total_mb int
+client.disk_total_mb int
+client.disk_free_mb int
+client.reservable_cores string
+client.max_kill_timeout string
+client.dynamic_user_min int
+client.dynamic_user_max int
+client.state_store string
+client.badger block
+client.badger.profile string
+client.badger.mem_table_size_mb int
+client.badger.num_memtables int
+client.badger.num_level_zero_tables int
+client.badger.num_level_zero_tables_stall int
+client.badger.num_compactors int
+client.badger.block_cache_size_mb int
+client.badger.index_cache_size_mb int
+client.badger.value_log_gc_interval string
+client.badger.value_threshold_kb int
+client.badger.value_log_file_size_mb int
+client.badger.compression string
+client.client_max_port int
+client.client_min_port int
+client.max_dynamic_port int
+client.min_dynamic_port int
+client.reserved block
+client.reserved.cpu int
+client.reserved.memory int
+client.reserved.disk int
+client.reserved.reserved_ports string
+client.reserved.cores string
+client.gc_interval string
+client.gc_parallel_destroys int
+client.gc_disk_usage_threshold float
+client.gc_inode_usage_threshold float
+client.gc_max_allocs int
+client.no_host_uuid bool zero
+client.auto_resync bool zero
+client.disable_remote_exec bool true
+client.template block
+client.template.function_denylist list zero
+client.template.function_blacklist list zero
+client.template.disable_file_sandbox bool true
+client.template.max_stale string
+client.template.block_query_wait string
+client.template.wait block
+client.template.wait.min string
+client.template.wait.max string
+client.template.wait_bounds block
+client.template.wait_bounds.min string
+client.template.wait_bounds.max string
+client.template.consul_retry block
+client.template.consul_retry.attempts int zero
+client.template.consul_retry.backoff string
+client.template.consul_retry.max_backoff string
+client.template.vault_retry block
+client.template.vault_retry.attempts int zero
+client.template.vault_retry.backoff string
+client.template.vault_retry.max_backoff string
+client.template.nomad_retry block
+client.template.nomad_retry.attempts int zero
+client.template.nomad_retry.backoff string
+client.template.nomad_retry.max_backoff string
+client.server_join block
+client.server_join.start_join list
+client.server_join.retry_join list
+client.server_join.retry_max int
+client.server_join.retry_interval string
+client.host_volume labeled entry
+client.host_volume.path string zero
+client.host_volume.read_only bool zero
+client.cni_path string
+client.cni_config_dir string
+client.bridge_network_name string
+client.bridge_network_subnet string
+client.bridge_network_hairpin_mode bool true
+client.host_network labeled append
+client.host_network.cidr string
+client.host_network.interface string
+client.host_network.reserved_ports string
+client.bind_wildcard_default_host_network bool true
+client.cgroup_parent string
+client.nomad_service_discovery bool zero
+client.native_service_discovery block
+client.native_service_discovery.default_healthy_only bool zero
+client.dns block
+client.dns.enabled bool zero
+client.dns.bind string
+client.dns.domain string
+client.dns.consul_compat bool zero
+client.dns.recursors list
+client.dns.ttl string
+client.dns.namespaces list
+client.dns.token string
+client.consul_compat block
+client.consul_compat.enabled bool zero
+client.consul_compat.bind string
+client.consul_compat.datacenter_from string
+client.consul_compat.namespaces list
+client.consul_compat.anonymous_token string
+client.consul_compat.kv block
+client.consul_compat.kv.backend string
+client.consul_compat.kv.namespace string
+client.consul_compat.kv.path string
+client.consul_compat.kv.nats block replace
+client.consul_compat.kv.nats.urls list zero
+client.consul_compat.kv.nats.bucket string zero
+client.consul_compat.kv.nats.create_bucket bool zero
+client.consul_compat.kv.nats.replicas int zero
+client.consul_compat.kv.nats.credentials_file string zero
+client.consul_compat.kv.nats.nkey_seed_file string zero
+client.consul_compat.kv.nats.user string zero
+client.consul_compat.kv.nats.password string zero
+client.consul_compat.kv.nats.token string zero
+client.consul_compat.kv.nats.ca_file string zero
+client.consul_compat.kv.nats.cert_file string zero
+client.consul_compat.kv.nats.key_file string zero
+client.bus block
+client.bus.enabled bool zero
+client.usage block
+client.usage.enabled bool zero
+client.usage.app_metrics bool zero
+client.usage.app_scrape_timeout string
+client.secrets block
+client.secrets.route labeled entry
+client.secrets.route.provider string zero
+client.secrets.vault_kv labeled entry
+client.secrets.vault_kv.kv_version int zero
+client.secrets.vault_kv.path string zero
+client.secrets.vault_compat block
+client.secrets.vault_compat.enabled bool zero
+client.secrets.vault_compat.port int
+client.secrets.vault_compat.bridge bool zero
+client.secrets.vault_compat.token_ttl string
+client.secrets.vault_compat.rate_limit float
+client.secrets.vault_compat.rate_burst int
+client.artifact block
+client.artifact.http_read_timeout string zero
+client.artifact.http_max_size string zero
+client.artifact.gcs_timeout string zero
+client.artifact.git_timeout string zero
+client.artifact.hg_timeout string zero
+client.artifact.s3_timeout string zero
+client.artifact.decompression_file_count_limit int zero
+client.artifact.decompression_size_limit string zero
+client.artifact.disable_filesystem_isolation bool zero
+client.artifact.set_environment_variables string zero
+client.drain_on_shutdown block
+client.drain_on_shutdown.deadline string zero
+client.drain_on_shutdown.ignore_system_jobs bool zero
+client.drain_on_shutdown.force bool zero
+client.alloc_migrate block
+client.alloc_migrate.mode string zero
+client.alloc_migrate.port int zero
+server block
+server.enabled bool true
+server.auto_revert_bound_policies string
+server.bootstrap_expect int
+server.data_dir string
+server.protocol_version int
+server.raft_multiplier int zero
+server.num_schedulers int zero
+server.enabled_schedulers list append
+server.worker_shutdown_timeout string
+server.node_gc_threshold string
+server.job_gc_interval string
+server.job_gc_threshold string
+server.eval_gc_threshold string
+server.batch_eval_gc_threshold string
+server.deployment_gc_threshold string
+server.csi_volume_claim_gc_interval string
+server.csi_volume_claim_gc_threshold string
+server.csi_plugin_gc_threshold string
+server.acl_token_gc_threshold string
+server.root_key_gc_interval string
+server.root_key_gc_threshold string
+server.root_key_rotation_threshold string
+server.object_tombstone_gc_threshold string
+server.heartbeat_grace string
+server.min_heartbeat_ttl string
+server.max_heartbeats_per_second float
+server.failover_heartbeat_ttl string
+server.start_join list append
+server.retry_join list append
+server.retry_max int
+server.retry_interval string
+server.rejoin_after_leave bool true
+server.role string
+server.redundancy_zone string
+server.upgrade_version string
+server.encrypt string
+server.server_join block
+server.server_join.start_join list
+server.server_join.retry_join list
+server.server_join.retry_max int
+server.server_join.retry_interval string
+server.default_scheduler_config block replace
+server.default_scheduler_config.scheduler_algorithm string zero
+server.default_scheduler_config.preemption_config block replace
+server.default_scheduler_config.preemption_config.system_scheduler_enabled bool zero
+server.default_scheduler_config.preemption_config.sysbatch_scheduler_enabled bool zero
+server.default_scheduler_config.preemption_config.batch_scheduler_enabled bool zero
+server.default_scheduler_config.preemption_config.service_scheduler_enabled bool zero
+server.default_scheduler_config.memory_oversubscription_enabled bool zero
+server.default_scheduler_config.reject_job_registration bool zero
+server.default_scheduler_config.pause_eval_broker bool zero
+server.plan_rejection_tracker block
+server.plan_rejection_tracker.enabled bool zero
+server.plan_rejection_tracker.node_threshold int
+server.plan_rejection_tracker.node_window string
+server.enable_event_broker bool zero
+server.event_buffer_size int zero
+server.license_path string
+server.search block replace
+server.search.fuzzy_enabled bool zero
+server.search.limit_query int zero
+server.search.limit_results int zero
+server.search.min_term_length int zero
+server.deploy_query_rate_limit float
+server.raft_store string
+server.badger block
+server.badger.profile string
+server.badger.mem_table_size_mb int
+server.badger.num_memtables int
+server.badger.num_level_zero_tables int
+server.badger.num_level_zero_tables_stall int
+server.badger.num_compactors int
+server.badger.block_cache_size_mb int
+server.badger.index_cache_size_mb int
+server.badger.value_log_gc_interval string
+server.badger.value_threshold_kb int
+server.badger.value_log_file_size_mb int
+server.badger.compression string
+server.raft_boltdb block replace
+server.raft_boltdb.no_freelist_sync bool zero
+server.raft_snapshot_threshold int zero
+server.raft_snapshot_interval string zero
+server.raft_trailing_logs int zero
+server.job_default_priority int zero
+server.job_max_priority int zero
+server.job_max_source_size string zero
+server.job_tracked_versions int zero
+server.autoscaler block
+server.autoscaler.enabled bool zero
+server.autoscaler.default_engine string
+server.autoscaler.min_eval_interval string
+server.autoscaler.min_cooldown string
+server.autoscaler.default_evaluation_interval string
+server.autoscaler.default_cooldown string
+server.autoscaler.plugin_dir string
+server.autoscaler.eval_workers int
+server.autoscaler.rate_limit float
+server.autoscaler.rate_limit_burst int
+server.autoscaler.settle_timeout string
+server.autoscaler.hold_warn string
+server.autoscaler.metrics_window string
+server.autoscaler.client_metrics_interval string
+server.autoscaler.reported_ttl_max string
+server.autoscaler.apm labeled entry
+server.autoscaler.apm.driver string zero
+server.autoscaler.apm.args list zero
+server.autoscaler.apm.config values zero
+server.autoscaler.apm.namespaces list zero
+server.autoscaler.strategy labeled entry
+server.autoscaler.strategy.driver string zero
+server.autoscaler.strategy.args list zero
+server.autoscaler.strategy.config values zero
+server.autoscaler.strategy.namespaces list zero
+server.autoscaler.node_scaling block replace
+server.autoscaler.node_scaling.expander string zero
+server.autoscaler.node_scaling.interval string zero
+server.autoscaler.node_scaling.pool labeled list
+server.autoscaler.node_scaling.pool.expander string zero
+server.autoscaler.node_scaling.pool.max_nodes int zero
+server.autoscaler.node_scaling.pool.max_step int zero
+server.autoscaler.node_scaling.pool.max_nodes_counts string zero
+server.autoscaler.node_scaling.pool.balance bool zero
+server.autoscaler.node_scaling.pool.reserve_datacenter_loss bool zero
+server.backup block
+server.backup.enabled bool zero
+server.backup.interval string
+server.backup.schedule string
+server.backup.jitter string
+server.backup.timeout string
+server.backup.retry_interval string
+server.backup.part_size string
+server.backup.upload_concurrency int
+server.backup.include_keyring bool zero
+server.backup.prefer_observer bool zero
+server.backup.verify_checksum bool zero
+server.backup.browse_cache_ttl string
+server.backup.require_approval bool zero
+server.backup.approval_ttl string
+server.backup.destination labeled entry
+server.backup.destination.type string zero
+server.backup.destination.path string zero
+server.backup.destination.endpoint string zero
+server.backup.destination.bucket string zero
+server.backup.destination.prefix string zero
+server.backup.destination.region string zero
+server.backup.destination.force_path_style bool zero
+server.backup.destination.access_key string zero
+server.backup.destination.secret_key string zero
+server.backup.destination.session_token string zero
+server.backup.destination.credentials_file string zero
+server.backup.destination.profile string zero
+server.backup.destination.ca_file string zero
+server.backup.destination.sse string zero
+server.backup.destination.kms_key string zero
+server.backup.destination.encryption block
+server.backup.destination.encryption.mode string zero
+server.backup.destination.encryption.recipients list zero
+server.backup.destination.encryption.kms_key string zero
+server.backup.destination.prune bool zero
+server.backup.encryption block
+server.backup.encryption.mode string
+server.backup.encryption.recipients list zero
+server.backup.encryption.kms_key string
+server.backup.retention block
+server.backup.retention.keep_hourly int zero
+server.backup.retention.keep_daily int zero
+server.backup.retention.keep_weekly int zero
+server.backup.retention.keep_monthly int zero
+server.backup.retention.min_keep int zero
+server.backup.retention.keep_failed int zero
+server.backup.signing block
+server.backup.signing.key_file string
+server.backup.signing.trusted_keys list zero
+server.bus block
+server.bus.enabled bool zero
+server.bus.max_memory string
+server.bus.max_storage string
+server.bus.max_payload string
+server.bus.consul_kv_max_bytes string
+server.bus.rigger_logs_max_bytes string
+server.bus.rigger_logs_max_age string
+server.bus.rigger_bundles_max_bytes string
+server.bus.max_connections int
+server.bus.reader_compact_threshold int
+server.bus.events block
+server.bus.events.enabled bool zero
+server.bus.events.subject_prefix string
+server.bus.events.max_age string
+server.bus.events.max_bytes string
+server.bus.events.max_consumers int
+server.bus.events.topics list zero
+server.bus.leafnodes block
+server.bus.leafnodes.enabled bool zero
+server.metrics_store block
+server.metrics_store.enabled bool zero
+server.metrics_store.retention string
+server.metrics_store.host_retention string
+server.metrics_store.partition_duration string
+server.metrics_store.sample_interval string
+server.metrics_store.max_disk_size string
+server.metrics_store.host_max_disk_size string
+server.metrics_store.max_series int
+server.metrics_store.wal_buffered_size int zero
+server.rebalancer block
+server.rebalancer.enabled bool zero
+server.rebalancer.dry_run bool zero
+server.rebalancer.interval string
+server.rebalancer.max_concurrent_drains int zero
+server.rebalancer.drain_timeout string
+server.rebalancer.fragmentation_threshold float zero
+server.rebalancer.min_improvement float zero
+server.rebalancer.max_candidate_utilization float zero
+server.rebalancer.max_target_utilization float zero
+server.rebalancer.max_score_loss float zero
+server.rebalancer.node_cooldown string
+server.rebalancer.node_pools list zero
+server.rebalancer.min_pool_nodes int zero
+server.rebalancer.cancel_on_blocked_evals bool zero
+server.rebalancer.after_drain string
+server.rebalancer.scope string
+server.rebalancer.trigger string
+server.rigger block
+server.rigger.fetch_tree_max_bytes string
+server.rigger.fetch_file_max_bytes string
+server.rigger.fetch_tree_max_files int
+server.rigger.fetch_mirror_max_bytes string
+server.rigger.evaluation_max_steps int
+server.rigger.evaluation_max_memory string
+server.rigger.evaluation_max_time string
+server.secrets block
+server.secrets.audit_file string
+server.secrets.audit_rotate_bytes int
+server.secrets.audit_rotate_duration string
+server.secrets.audit_rotate_max_files int
+server.secrets.vault_fallback bool zero
+server.secrets.expiry_warning string
+server.secrets.operator_max_concurrent int
+server.secrets.operator_timeout string
+server.admission block
+server.admission.webhook labeled entry
+server.admission.webhook.url string zero
+server.admission.webhook.mode string zero
+server.admission.webhook.timeout string zero
+server.admission.webhook.failure_policy string zero
+server.admission.webhook.namespaces list zero
+server.admission.webhook.exclude_namespaces list zero
+server.admission.webhook.resources list zero
+server.admission.webhook.variable_paths list zero
+server.admission.webhook.include_variable_items bool zero
+server.admission.webhook.ca_file string zero
+server.admission.webhook.cert_file string zero
+server.admission.webhook.key_file string zero
+server.admission.webhook.tls_server_name string zero
+server.mtls block
+server.mtls.enabled bool zero
+server.mtls.trust_domain string
+server.mtls.leaf_cert_ttl string
+server.mtls.ca_cert_ttl string
+server.mtls.ca_activation_delay string
+server.keyring block replace
+server.keyring.seal labeled list
+server.keyring.seal.threshold int zero
+server.keyring.seal.shares int zero
+server.native_service_discovery block
+server.native_service_discovery.default_overflow_fraction float zero
+acl block
+acl.enabled bool true
+acl.token_ttl string
+acl.policy_ttl string
+acl.role_ttl string
+acl.token_min_expiration_ttl string
+acl.token_max_expiration_ttl string
+telemetry block
+telemetry.prometheus block
+telemetry.prometheus.enabled bool zero
+telemetry.prometheus.expiration string
+telemetry.otlp block
+telemetry.otlp.compression string
+telemetry.otlp.timeout string
+telemetry.otlp.retry block
+telemetry.otlp.retry.enabled bool zero
+telemetry.otlp.retry.initial_interval string
+telemetry.otlp.retry.max_interval string
+telemetry.otlp.retry.max_elapsed string
+telemetry.otlp.resource_attributes texts zero
+telemetry.otlp.metrics block
+telemetry.otlp.metrics.enabled bool zero
+telemetry.otlp.metrics.interval string
+telemetry.otlp.metrics.temporality string
+telemetry.otlp.metrics.histograms string
+telemetry.otlp.traces block
+telemetry.otlp.traces.enabled bool zero
+telemetry.otlp.traces.sample_ratio float zero
+telemetry.otlp.traces.trust_http_parent bool zero
+telemetry.otlp.traces.exclude_rpc list zero
+telemetry.otlp.traces.max_queue_size int
+telemetry.otlp.traces.max_export_batch int
+telemetry.otlp.logs block
+telemetry.otlp.logs.enabled bool zero
+telemetry.otlp.logs.level string
+telemetry.otlp.logs.events block
+telemetry.otlp.logs.events.enabled bool zero
+telemetry.otlp.logs.events.topics list zero
+telemetry.disable_hostname bool true
+telemetry.use_node_name bool true
+telemetry.collection_interval string
+telemetry.publish_allocation_metrics bool true
+telemetry.publish_node_metrics bool true
+telemetry.prefix_filter list zero
+telemetry.filter_default bool zero
+telemetry.disable_dispatched_job_summary_metrics bool true
+telemetry.disable_rpc_rate_metrics_labels bool true
+leave_on_interrupt bool true
+leave_on_terminate bool true
+enable_syslog bool true
+syslog_facility string
+disable_update_check bool zero
+disable_anonymous_signature bool true
+consul block
+consul.server_service_name string
+consul.server_http_check_name string
+consul.server_serf_check_name string
+consul.server_rpc_check_name string
+consul.client_service_name string
+consul.client_http_check_name string
+consul.tags list append
+consul.auto_advertise bool zero
+consul.checks_use_advertise bool zero
+consul.address string
+consul.grpc_address string
+consul.timeout string
+consul.token string
+consul.allow_unauthenticated bool zero
+consul.auth string
+consul.ssl bool zero
+consul.share_ssl bool zero
+consul.verify_ssl bool zero
+consul.grpc_ca_file string
+consul.ca_file string
+consul.cert_file string
+consul.key_file string
+consul.server_auto_join bool zero
+consul.client_auto_join bool zero
+consul.namespace string
+vault block
+vault.enabled bool zero
+vault.token string
+vault.create_from_role string
+vault.allow_unauthenticated bool zero
+vault.task_token_ttl string
+vault.address string
+vault.ca_file string
+vault.ca_path string
+vault.cert_file string
+vault.key_file string
+vault.tls_skip_verify bool zero
+vault.tls_server_name string
+ui block
+ui.enabled bool zero
+ui.content_security_policy block
+ui.content_security_policy.connect_src list
+ui.content_security_policy.default_src list
+ui.content_security_policy.form_action list
+ui.content_security_policy.frame_ancestors list
+ui.content_security_policy.img_src list
+ui.content_security_policy.script_src list
+ui.content_security_policy.style_src list
+ui.consul block
+ui.consul.ui_url string
+ui.vault block
+ui.vault.ui_url string
+ui.label block
+ui.label.text string
+ui.label.background_color string
+ui.label.text_color string
+tls block
+tls.http bool true
+tls.rpc bool true
+tls.verify_server_hostname bool true
+tls.ca_file string
+tls.cert_file string
+tls.distrusted_ca_file string
+tls.key_file string
+tls.rpc_upgrade_mode bool true
+tls.verify_https_client bool true
+tls.tls_cipher_suites string
+tls.tls_min_version string
+http_api_response_headers texts add
+sentinel block
+autopilot block
+autopilot.cleanup_dead_servers bool zero
+autopilot.server_stabilization_time string
+autopilot.last_contact_threshold string
+autopilot.max_trailing_logs int zero
+autopilot.min_quorum int zero
+autopilot.enable_redundancy_zones bool zero
+autopilot.disable_upgrade_migration bool zero
+autopilot.enable_custom_upgrades bool zero
+autopilot.target_voters int zero
+autopilot.standby_failover_after string
+autopilot.standby_cooldown string
+plugin labeled
+plugin.args list
+plugin.config values
+limits block
+limits.https_handshake_timeout string
+limits.http_max_conns_per_client int zero
+limits.rpc_handshake_timeout string
+limits.rpc_max_conns_per_client int zero
+limits.token_read_requests_per_second int zero
+limits.token_read_burst int zero
+limits.token_write_requests_per_second int zero
+limits.token_write_burst int zero
+limits.exec_max_frame_bytes int zero
+limits.parse_max_memory string
+limits.parse_max_time string
+limits.parse_max_concurrent int zero
+limits.parse_max_request_size string

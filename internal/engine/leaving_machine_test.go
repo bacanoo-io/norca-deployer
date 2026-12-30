@@ -313,7 +313,7 @@ func TestDecommission_InstallationThatBrokeOff(t *testing.T) {
 		if !strings.Contains(out, strings.Replace(begun, "0.2", "0."+tt.name[1:], 1)) || strings.Contains(out, "[WARN]") {
 			t.Errorf("%s printed\n%s", tt.name, out)
 		}
-		if script := strings.Join(nodes[tt.name].Commands, "\n"); !strings.Contains(script, deployerDirCleanup) || strings.Contains(script, "rm -rf '/var/lib/norca'") != tt.purge {
+		if script := strings.Join(nodes[tt.name].Commands, "\n"); !strings.Contains(script, deployerDirCleanup(nil)) || strings.Contains(script, "delete_dir '' '/var/lib/norca' ''") != tt.purge {
 			t.Errorf("%s got\n%s", tt.name, script)
 		}
 		n, left := r.installed.RemovedAs(&config.NodeConfig{Hostname: tt.name}), 0
@@ -412,8 +412,8 @@ func TestUninstall_ServiceFirstAndConfigurationLast(t *testing.T) {
 		// The commands that delete each, in this order.
 		service, files, own, config string
 	}{
-		{"linux", service.UnitPath, service.Systemd{}, "rm -f " + service.UnitPath, "rm -f '/usr/local/bin/norca'", "rmdir /var/lib/norca-deployer", "rm -f '/etc/norca.d/tls/ca.pem' '/etc/norca.d/norca.hcl'"},
-		{"linux", service.InitScriptPath, service.OpenRC{}, service.InitScriptPath, "rm -f '/usr/local/bin/norca'", "rmdir /var/lib/norca-deployer", "rm -f '/etc/norca.d/tls/ca.pem' '/etc/norca.d/norca.hcl'"},
+		{"linux", service.UnitPath, service.Systemd{}, "rm -f " + service.UnitPath, "rm -f '/usr/local/bin/norca'", "\ndelete_dir '' '/var/lib/norca-deployer' ", "rm -f '/etc/norca.d/tls/ca.pem' '/etc/norca.d/norca.hcl'"},
+		{"linux", service.InitScriptPath, service.OpenRC{}, service.InitScriptPath, "rm -f '/usr/local/bin/norca'", "\ndelete_dir '' '/var/lib/norca-deployer' ", "rm -f '/etc/norca.d/tls/ca.pem' '/etc/norca.d/norca.hcl'"},
 		{"windows", "", service.Windows{}, "sc.exe delete norca", `Remove-All (@('C:\Program Files\norca\bin\norca.exe'`, `'C:\ProgramData\norca-deployer'`, `Remove-All @('C:\ProgramData\norca\config\tls\ca.pem', 'C:\ProgramData\norca\config\norca.hcl')`},
 	} {
 		for _, stays := range []bool{false, true} {
@@ -490,7 +490,7 @@ func TestDecommission_OtherDirectories(t *testing.T) {
 			}
 			continue
 		}
-		if all := strings.Join(nodes["w2"].Commands, "\n"); err != nil || !strings.Contains(all, "rm -rf '/srv/norca/data'") || !strings.Contains(all, "'/srv/norca/etc/norca.hcl'") {
+		if all := strings.Join(nodes["w2"].Commands, "\n"); err != nil || !strings.Contains(all, "delete_dir '' '/srv/norca/data' ''") || !strings.Contains(all, "'/srv/norca/etc/norca.hcl'") {
 			t.Errorf("err %v, the machine got\n%s", err, all)
 		}
 	}
@@ -506,7 +506,7 @@ func TestDecommission_UninstallThatBrokeOff(t *testing.T) {
 	if err := r.decommission(first, ""); err != nil {
 		t.Fatal(err)
 	}
-	if script := strings.Join(nodes["w2"].Commands, "\n"); !strings.Contains(script, "rm -rf '/var/lib/norca'") {
+	if script := strings.Join(nodes["w2"].Commands, "\n"); !strings.Contains(script, "delete_dir '' '/var/lib/norca' ''") {
 		t.Errorf("the data stays:\n%s", script)
 	}
 }

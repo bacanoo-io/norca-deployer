@@ -11,10 +11,12 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -22,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/bacanoo-io/norca-deployer/internal/artifacts"
+	"github.com/bacanoo-io/norca-deployer/internal/backupstore"
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/programs/programstest"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -212,6 +215,18 @@ func (h *equivHost) ExecuteCommand(cmd string) (string, error) {
 	case strings.HasPrefix(cmd, "rm -f ") && len(unquote(cmd)) == 3:
 		delete(h.files, unquote(cmd)[2])
 		return "", nil
+	case strings.HasPrefix(cmd, "{ [ -e ") && strings.Contains(cmd, "|| cp -p "): // putAside
+		w := unquote(cmd[strings.Index(cmd, "cp -p "):])
+		from, to := w[2], strings.TrimSuffix(w[3], ";")
+		if _, there := h.files[to]; !there {
+			h.files[to], h.modes[to] = h.files[from], h.modes[from]
+		}
+		if strings.Contains(cmd, "chmod 600 ") {
+			h.modes[to] = 0o600
+		}
+		return "", nil
+	case strings.HasPrefix(cmd, "for f in ") && strings.HasSuffix(cmd, "'; } || continue; printf '%s\\n' \"$f\"; done; true"):
+		return h.writtenFiles(), nil
 	case strings.HasPrefix(cmd, "dpkg-deb -f "):
 		w := unquote(cmd)
 		if f, ok := h.debs[path.Base(w[2])]; ok {
@@ -228,6 +243,19 @@ func (h *equivHost) ExecuteCommand(cmd string) (string, error) {
 		return b.String(), nil
 	}
 	return "", nil
+}
+
+// writtenFiles answers writtenBackupFiles for a Linux node.
+func (h *equivHost) writtenFiles() string {
+	var b strings.Builder
+	for _, p := range slices.Sorted(maps.Keys(h.files)) {
+		name := path.Base(p)
+		first, _, _ := strings.Cut(string(h.files[p]), "\n")
+		if ok, _ := path.Match(backupCAFiles, name); (ok || name == backupCredentialsFile) && strings.Contains(first, backupstore.WrittenMark) {
+			b.WriteString(p + "\n")
+		}
+	}
+	return b.String()
 }
 
 func (h *equivHost) CopyFile(src io.Reader, dest string, mode os.FileMode) error {
@@ -351,12 +379,26 @@ func recordPlanWith(t *testing.T, plan *config.DeploymentPlan, probe string) (st
 		debs, versions := equivPackages(plan, tg.node.Arch)
 		h := &equivHost{files: map[string][]byte{}, modes: map[string]os.FileMode{}, debs: debs, versions: versions,
 			probe: probe}
-		r.connect = func(*config.NodeConfig) (connector.Connector, error) { return h, nil }
+		var links []string
+		for _, c := range plan.StorageOf(tg.node, tg.isMaster) {
+			links = append(links, strings.TrimPrefix(c.Device, byID))
+		}
+		conn := diskConn{h, newFakeDisks(h, links...)}
+		r.connect = func(*config.NodeConfig) (connector.Connector, error) { return conn, nil }
 		for run := 1; run <= 2; run++ {
 			h.fresh = run == 1
 			h.events = nil
 			t2 := &target{node: tg.node, isMaster: tg.isMaster, paths: tg.paths}
-			err := r.prepareNode(t2)
+			err := r.openTarget(t2)
+			if err == nil && len(links) > 0 {
+				err = r.readStorage(t2)
+			}
+			if err == nil {
+				err = r.checkStorage([]*target{t2})
+			}
+			if err == nil {
+				err = r.prepareNode(t2)
+			}
 			fmt.Fprintf(&b, "== node %s (%s) run %d: changed %t, error %v\n", tg.node.Host, roleOf(tg.isMaster), run, t2.changed, err)
 			for _, e := range h.events {
 				b.WriteString(e + "\n")

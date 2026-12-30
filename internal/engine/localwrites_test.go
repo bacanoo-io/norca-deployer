@@ -28,13 +28,15 @@ import (
 var localWriters = map[string]string{
 	"Runner.openReadOnly":   "own",
 	"Runner.closeReadOnly":  "own",
+	"NewMachines":           "own", // the host keys that an import sees first
+	"Machines.Close":        "own",
 	"removeOldReadDirs":     "own",
 	"syncRiggerLock":        "own",
 	"Runner.riggerStackDir": "own",
 
 	"Runner.marker":      "refuses",
 	"Runner.riggerNodes": "refuses",
-	"setAside":           "refuses", // its caller, forgetEarlierCluster
+	"setAside":           "refuses", // its callers, forgetEarlierCluster and savePKI
 
 	"notWritable": "opens",
 
@@ -50,6 +52,8 @@ var localWriters = map[string]string{
 	"caRotationFiles.takeLock": "refuses", "lockFile": "refuses",
 	// The commands pki issue-node-ca and pki issue-intermediate.
 	"IssueNodeCA": "apply", "IssueIntermediate": "apply",
+	// The command restore, which keeps its copy of the backup.
+	"restoreRun.fetch": "apply", "restoreRun.forgetCopy": "apply", "restoreRun.storeAccess": "apply",
 }
 
 // Whoever adds a local write has to say why a plan does not do it.

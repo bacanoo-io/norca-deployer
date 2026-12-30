@@ -406,6 +406,19 @@ func TestDecommission_PathsKeyByKey(t *testing.T) {
 	}
 }
 
+// A node can have /var/log for its logs since a plan that could have that. It stays there when the
+// node leaves.
+func TestDecommission_NoPurgeOfTheSystem(t *testing.T) {
+	for _, purge := range []bool{true, false} {
+		inst := installedWith(map[string]string{"s1": "master", "w2": "client"})
+		inst.Nodes["w2"].Node.PathOverrides = &config.PathConfig{LogDir: "/var/log"}
+		_, _, err := resolveDecommission(planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: "w2", PurgeData: purge}), inst)
+		if (err != nil) != purge || purge && !strings.Contains(err.Error(), "purge_data deletes log_dir, but /var/log is a directory of the system") {
+			t.Errorf("purge_data %t: %v", purge, err)
+		}
+	}
+}
+
 func TestDecommissionedEntryIsSkippedLater(t *testing.T) {
 	inst := installedWith(map[string]string{"s1": "master"})
 	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: "w2"})
@@ -618,7 +631,7 @@ func (a *fakeAPI) node(name string) *connector.FakeConnector {
 			}
 			if a.ends {
 				a.noNorca[name] = true
-				if strings.Contains(cmd, "rm -rf '/var/lib/norca'") {
+				if strings.Contains(cmd, "delete_dir '' '/var/lib/norca' ''") {
 					a.machine = nil
 				}
 			}
@@ -802,7 +815,7 @@ func TestDecommissionClientDrainsBeforeUninstallAndPurge(t *testing.T) {
 		t.Fatalf("events: %s", got)
 	}
 	script := strings.Join(nodes["w2"].Commands, "\n")
-	for _, want := range []string{"systemctl disable --now norca", "xargs docker rm -f", "rm -f '/usr/local/bin/norca'", "rm -rf '/var/lib/norca'"} {
+	for _, want := range []string{"systemctl disable --now norca", "xargs docker rm -f", "rm -f '/usr/local/bin/norca'", "delete_dir '' '/var/lib/norca' ''"} {
 		if !strings.Contains(script, want) {
 			t.Errorf("uninstall script lacks %q:\n%s", want, script)
 		}
@@ -885,7 +898,7 @@ func TestDecommissionServerLeavesRaftBeforeTheUninstall(t *testing.T) {
 	if !strings.Contains(string(nodes["s3"].Files[fakeHCL]), "\nleave_on_interrupt = true\n") {
 		t.Fatalf("norca.hcl of the leaving server:\n%s", nodes["s3"].Files[fakeHCL])
 	}
-	if strings.Contains(strings.Join(nodes["s3"].Commands, "\n"), "rm -rf '/var/lib/norca'") {
+	if strings.Contains(strings.Join(nodes["s3"].Commands, "\n"), "delete_dir '' '/var/lib/norca' ''") {
 		t.Fatal("data removed without purge_data")
 	}
 }
@@ -1204,7 +1217,7 @@ func TestDecommissionNeedsTokenWithACLs(t *testing.T) {
 func TestWindowsUninstallRemovesTheScripts(t *testing.T) {
 	paths := storage.ResolveNodePaths(&config.NodeConfig{Platform: "windows"}, loadPlan(t, "metadata: {name: prod, region: eu}\ninventory: {masters: [{host: 10.0.0.1}]}\n"))
 	for purge, more := range map[bool]string{false: "", true: ", " + connector.PSQuote(paths.DataDir) + ", " + connector.PSQuote(paths.LogDir) + ", " + connector.PSQuote(paths.AppsDir)} {
-		if got := windowsUninstallScript(paths, purge); !strings.Contains(got, `, 'C:\ProgramData\norca-deployer'`+more+`) + @(Get-Item `) {
+		if got := windowsUninstallScript(paths, purge); !strings.Contains(got, `, 'C:\ProgramData\norca-deployer'`+more+`) + @(@(Get-Item `) {
 			t.Errorf("purge %t: %s", purge, got)
 		}
 	}

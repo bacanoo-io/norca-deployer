@@ -205,8 +205,11 @@ func leavingText(d *config.DecommissionNode, n *nodeDraft) string {
 		_, why, _ := strings.Cut(n.Error, ": ")
 		return does + "; what goes from the machine is " + notCompared + why
 	}
-	files := 0
+	files, mounted := 0, ""
 	for _, ch := range n.changes {
+		if strings.HasSuffix(ch.change.What, staysOnDisk) {
+			mounted = ". What is on the disks of the storage block stays"
+		}
 		if ch.change.Kind == connector.ChangeDelete {
 			files++
 		}
@@ -221,7 +224,7 @@ func leavingText(d *config.DecommissionNode, n *nodeDraft) string {
 	case windows:
 		return text + "stay"
 	case d.PurgeData:
-		return text + "go too, and its firewall rules stay"
+		return text + "go too, and its firewall rules stay" + mounted
 	}
-	return text + "stay, and so do its firewall rules"
+	return text + "stay, and so do its firewall rules" + mounted
 }

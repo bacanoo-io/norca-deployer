@@ -124,6 +124,9 @@ type Notes struct {
 	// writes and the one about a key of a CA that is stored unencrypted, as this
 	// run does not open that key. One that several nodes have is one line.
 	Warnings []string
+	// Remarks are worth a line in the plan, but are no fault, so an apply does not print them.
+	// One that several nodes have is one line.
+	Remarks []string
 }
 
 // reading is the state of a run that only reads.
@@ -195,7 +198,7 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 	if err := r.loadLocal(); err != nil {
 		return nil, nil, err
 	}
-	if err := r.refuseLimited(); err != nil {
+	if err := errors.Join(r.refuseInRestore(), r.refuseLimited()); err != nil {
 		r.reading.refuse(err)
 	}
 	if err := r.newLogins(r.reading.ctx); err != nil {
@@ -292,6 +295,9 @@ func (r *Runner) askAhead(t *target) {
 // must not look like a node that lacks everything.
 func (r *Runner) readNode(t *target) error {
 	err := r.prepareNode(t)
+	if err == nil && t.isMaster {
+		err = r.openPort(t)
+	}
 	if err == nil {
 		err = scripts.Run(t.conn, r.plan, config.PhasePostInstall, t.scriptTarget(r.out()), r.resolveSecret)
 	}
@@ -337,7 +343,7 @@ func (r *Runner) Notes() Notes {
 	r.reading.mu.Lock()
 	defer r.reading.mu.Unlock()
 	n := r.reading.notes
-	res := Notes{slices.Clone(n.Refusals), slices.Clone(n.Pending), slices.Clone(n.NewHostKeys), r.joinWarnings(n.Warnings)}
+	res := Notes{slices.Clone(n.Refusals), slices.Clone(n.Pending), slices.Clone(n.NewHostKeys), r.joinWarnings(n.Warnings), r.joinWarnings(n.Remarks)}
 	slices.SortFunc(res.NewHostKeys, func(a, b NewHostKey) int { return cmp.Compare(a.Host, b.Host) })
 	for i := range res.Refusals {
 		res.Refusals[i].Reason = out.text(res.Refusals[i].Reason)
@@ -347,6 +353,9 @@ func (r *Runner) Notes() Notes {
 	}
 	for i := range res.Warnings {
 		res.Warnings[i] = out.text(res.Warnings[i])
+	}
+	for i := range res.Remarks {
+		res.Remarks[i] = out.text(res.Remarks[i])
 	}
 	return res
 }
@@ -435,6 +444,12 @@ func (rd *reading) pending(what string) {
 	rd.mu.Lock()
 	defer rd.mu.Unlock()
 	rd.notes.Pending = append(rd.notes.Pending, Pending{what})
+}
+
+func (rd *reading) remark(text string) {
+	rd.mu.Lock()
+	defer rd.mu.Unlock()
+	rd.notes.Remarks = append(rd.notes.Remarks, text)
 }
 
 func (rd *reading) newHostKey(host, fingerprint string) {
@@ -526,7 +541,7 @@ func (r *Runner) hostKeys(mode, knownHostsFile string, forwarded bool) connector
 // noLocalFile says that the file of an earlier apply or of the user is not
 // there.
 func noLocalFile(path string) bool {
-	_, err := os.Stat(path)
+	_, err := os.Stat(path) //nolint:gosec,nolintlint // G703: a file of the state directory, or one that the operator names. Only the analysis on Windows sees it
 	return errors.Is(err, os.ErrNotExist)
 }
 

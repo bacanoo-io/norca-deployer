@@ -111,6 +111,8 @@ func (f *clusterAPI) on(h *previewHost) {
 		switch call {
 		case "GET /v1/regions":
 			return answer200 + `["eu"]`, nil, true
+		case "GET /v1/var/" + stackMarkPath:
+			return f.reply("< HTTP/1.1 404 Not Found\nvariable not found")
 		case "GET /v1/acl/token/self":
 			return answer200 + `{"Type":"management"}`, nil, true
 		case "GET " + autopilotPath:
@@ -425,6 +427,25 @@ func TestPreviewCluster(t *testing.T) {
 		{"servers without the check", answer(check, "< HTTP/1.1 404 Not Found\nunknown Rigger stack path"), []string{"unknown Rigger stack platform: not compared: these servers can't say whether a stack changed"}},
 		{"what runs every time", replace("  vars: {password:", "  gitops: {enabled: true, bindings: [{name: web, namespace: web, source: norca/web, version: \"~> 1.0\"}]}\n  vars: {password:"),
 			[]string{"run GitOps binding web: not compared: it runs at every apply"}},
+		{"the workbook", replace("inventory:", "workbook: {path: book}\ninventory:"), []string{"run workbook book: not compared: it runs at every apply"}},
+		{"a paused workbook", func(t *testing.T, c *readCluster, f *clusterAPI) {
+			replace("inventory:", "workbook: {path: book}\ninventory:")(t, c, f)
+			f.answers["GET /v1/var/gitops/_workbook/status"] = statusAnswer(`{"paused":true,"pauseReason":"incident"}`)
+		}, []string{"run workbook book: not compared: an apply leaves it out now: it is paused (incident); gitops resume --workbook ends the pause"}},
+		{"a paused binding with the name workbook", func(t *testing.T, c *readCluster, f *clusterAPI) {
+			replace("inventory:", "workbook: {path: book}\ninventory:")(t, c, f)
+			f.answers["GET /v1/var/gitops/workbook/status"] = statusAnswer(`{"paused":true,"pauseReason":"incident"}`)
+		}, []string{"run workbook book: not compared: it runs at every apply"}},
+		{"a workbook that nobody may ask about", func(t *testing.T, c *readCluster, f *clusterAPI) {
+			replace("inventory:", "workbook: {path: book}\ninventory:")(t, c, f)
+			f.answers["GET /v1/var/gitops/_workbook/status"] = forbidden
+		}, []string{"unknown workbook book: not compared: "}},
+		{"a stack after a restore", func(t *testing.T, c *readCluster, f *clusterAPI) {
+			f.answers["GET /v1/var/"+stackMarkPath] = answer200 + `{"ModifyIndex":3,"Items":{"restore":"{\"backup\":\"b1\",\"started_at\":\"2026-12-30T09:15:00Z\"}"}}`
+			f.answers[check] = stackAnswer("send", "values")
+		}, []string{"run Rigger stack platform: an apply leaves it out now: the restore of 2026-12-30 09:15 UTC brought the releases of the backup b1 back", "update Rigger stack platform: its values changed"}},
+		{"a mark of a restore that nobody may read", answer("GET /v1/var/"+stackMarkPath, forbidden),
+			[]string{"unknown Rigger stack: not compared: the token has no right to read the Variable " + stackMarkPath}},
 		{"a workbook binding", replace("  vars: {password:", "  gitops: {enabled: true, bindings: [{name: all, workbook: {}, forgejo: {url: \"https://git.example/all.git\"}}, "+
 			"{name: web, namespace: web, source: norca/web, version: \"~> 1.0\"}]}\n  vars: {password:"),
 			[]string{"run GitOps binding all: not compared: an apply skips a workbook binding; gitops daemon or gitops run applies it",
@@ -451,13 +472,18 @@ func TestPreviewCluster(t *testing.T) {
 
 // Before the first apply the servers cannot be asked, and there is no token either.
 func TestPreviewCluster_NewCluster(t *testing.T) {
-	c, _ := newClusterRead(t, clusterPlan)
+	c, _ := newClusterRead(t, clusterPlan+"workbook: {path: book}\n")
 	if err := os.Remove(filepath.Join(c.plan.BaseDir(), config.StateDirName, "management-token-eu")); err != nil {
 		t.Fatal(err)
 	}
 	got := clusterOf(t, c, c.runner(), "")
-	if len(got) == 0 {
+	if len(got) < 2 {
 		t.Fatal("no part of the cluster")
+	}
+	if last := len(got) - 1; !strings.HasSuffix(got[last], "it runs at every apply unless it is paused, which only the servers know") {
+		t.Errorf("the workbook: %q", got[last])
+	} else {
+		got = got[:last]
 	}
 	for _, l := range got {
 		if !strings.HasSuffix(l, ": not compared: the first server has no Norca yet") {

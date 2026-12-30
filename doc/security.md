@@ -274,6 +274,7 @@ These keys accept encrypted values:
 - `programs[].auth.password`
 - `scripts[].env` values
 - `security.gossip_encryption_key`
+- `backup.destination.auth.access_key`, `secret_key`, `session_token`
 - `host_packages.dnf.repositories[].auth.password`
 - The items of `secrets.bootstrap[]`
 - The secrets and the `values` of the GitOps bindings, and the `url` of a notification
@@ -282,7 +283,7 @@ If the deployer cannot decrypt an encrypted value, that is an error. It never se
 
 ### Encrypted files
 
-The secret files that the plan names can be encrypted as a whole. Examples are `backup.signing.key_file`, `consul.token_file`, `driver_options.docker.auth.config_file` and the keys of the [admission webhooks](configuration.md#admission).
+The secret files that the plan names can be encrypted as a whole. Examples are `backup.signing.key_file`, the AWS credentials file of `backup.destination.auth`, `consul.token_file`, `driver_options.docker.auth.config_file` and the keys of the [admission webhooks](configuration.md#admission).
 
 `secret encrypt --file` prints the encrypted content of a file without quotes and without other text, so it can go straight into a file. The command does not delete the plain file:
 
@@ -305,6 +306,8 @@ If there is a master key, the deployer also stores its own secrets encrypted:
 - The key of the generated CA, and during a [rotation](ca-rotation.md) the key of the next one.
 - The key of the generated [libvirt CA](#the-libvirt-ca-per-region).
 - The key of the link root of region links.
+
+The deployer never sends the key of a CA of the cluster to a machine of `security.pki.ca_copies`. A client in this list gets [the key of its own certificate](ca-rotation.md#clients-in-the-list). Only a machine with `cli: true` gets [the key of `certs/cli.pem`](ca-rotation.md#the-certificate-of-the-operator), which opens the HTTP API as an operator.
 
 If a master key appears later, the next `apply` encrypts the secrets that are still in plain text in place, and it reports each as "encrypted with the master key". Commands that change nothing, such as `plan`, leave them as they are.
 
@@ -379,7 +382,7 @@ The modes in this list protect the files on Linux and macOS. On Windows they hav
 ### Files on the nodes
 
 - On the nodes, the TLS directory has mode 0700 and keys have mode 0600. The environment files of scripts have mode 0600, and the deployer deletes them after use.
-- The files of the admission webhooks are in the TLS directory of the servers: `admission-<name>-ca.pem` and `admission-<name>.pem` (mode 0644), and `admission-<name>-key.pem` (mode 0600). The key that signs the backups is also there, as `backup-signing-key.pem` (mode 0600).
+- The files of the admission webhooks are in the TLS directory of the servers: `admission-<name>-ca.pem` and `admission-<name>.pem` (mode 0644), and `admission-<name>-key.pem` (mode 0600). The key that signs the backups is also there, as `backup-signing-key.pem` (mode 0600), and so are the [logins of the backup stores](configuration.md#the-login-of-a-destination), as `backup-credentials` (mode 0600), with `backup-<name>-ca.pem` (mode 0644) for each `ca_file`.
 - The [registry credentials](configuration.md#registry-credentials) of the Docker driver are in `docker-auth.json` (mode 0600) on the nodes that run a client.
 - On a Windows node, only the Administrators, SYSTEM and the account of the service can open the configuration, the keys, the state and the logs of Norca. The deployer sets these rights before it writes the first secret. The files of the tasks in `data_dir\alloc` stay open to all users of the node. [The rights of the directories](windows.md#the-rights-of-the-directories) also describes what to change on nodes that an earlier version made.
 

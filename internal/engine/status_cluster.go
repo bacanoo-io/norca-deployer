@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/gitops"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -59,7 +60,7 @@ func statusReads(method, path string) bool {
 		return false
 	}
 	switch path {
-	case leaderPath, peersPath, membersPath, healthPath, sealPath, nodesPath, backupsPath, selfPath, varsPath:
+	case leaderPath, peersPath, membersPath, healthPath, sealPath, nodesPath, backupsPath, selfPath, varsPath, "/v1/var/" + stackMarkPath:
 		return true
 	}
 	id, ok := strings.CutPrefix(path, "/v1/node/")
@@ -166,6 +167,9 @@ type clusterState struct {
 		Schedule backupSchedule
 	}
 	backupsErr error
+	// stackMark says that the Rigger stack of the plan waits since a restore, nil when it does not.
+	stackMark    *stackMark
+	stackMarkErr error
 }
 
 // askCluster asks the servers. Each of them says what it knows of the leader. The rest is
@@ -205,6 +209,18 @@ func (s *statusRun) askCluster(token string) {
 	if s.plan.Backup != nil && s.plan.Backup.Enabled {
 		c.backupsErr = s.get(backupsPath, "", rightBackups, &c.backups)
 	}
+	if s.hasStack() {
+		var v stackMarkVar
+		if c.stackMarkErr = s.get("/v1/var/"+stackMarkPath, stackMarkQuery(s.plan), stackMarkRight, &v); c.stackMarkErr == nil {
+			if c.stackMark, c.stackMarkErr = v.mark(); c.stackMarkErr != nil {
+				c.stackMarkErr = unreadableMark(s.plan, c.stackMarkErr)
+			}
+		} else if errors.Is(c.stackMarkErr, errNotFound) {
+			c.stackMarkErr = nil
+		} else if strings.Contains(c.stackMarkErr.Error(), gitops.NoSuchKey) {
+			c.stackMarkErr = unreadableMark(s.plan, c.stackMarkErr)
+		}
+	}
 	if c.tokenDoubt != nil {
 		s.checkDoubt()
 	}
@@ -232,7 +248,7 @@ func (s *statusRun) checkDoubt() {
 		return
 	}
 	c.noToken = &levelError{LevelUnknown, "the ACL token expired"}
-	for _, err := range append(errs, &c.backupsErr) {
+	for _, err := range append(errs, &c.backupsErr, &c.stackMarkErr) {
 		*err = c.noToken
 	}
 }
@@ -606,6 +622,8 @@ func (s *statusRun) serverName(address string) string {
 	return name
 }
 
+func (s *statusRun) hasStack() bool { return s.plan.Rigger != nil && s.plan.Rigger.HasStack() }
+
 func (s *statusRun) serverLines() []StatusLine {
 	c := &s.cluster
 	res := []StatusLine{}
@@ -628,6 +646,11 @@ func (s *statusRun) serverLines() []StatusLine {
 		line("autopilot", "autopilot", LevelWarn, "not healthy, %s", tolerance)
 	default:
 		line("autopilot", "autopilot", LevelOK, "healthy, %s", tolerance)
+	}
+	if c.stackMarkErr != nil && s.hasStack() {
+		line("rigger_stack", "Rigger stack", levelOf(c.stackMarkErr), "%v", c.stackMarkErr)
+	} else if c.stackMark != nil {
+		line("rigger_stack", "Rigger stack", LevelWarn, "an apply leaves it out: %s", c.stackMark.waits())
 	}
 	for _, n := range s.servers {
 		res = append(res, s.serverLine(n))

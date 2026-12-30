@@ -6,6 +6,7 @@ package service
 import (
 	"bytes"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -90,6 +91,14 @@ func (n *openrcNode) fake() *connector.FakeConnector {
 				return "norca-step yes", nil, true
 			}
 			return "norca-step no", nil, true
+		case strings.HasPrefix(cmd, "# check: norca service not enabled"):
+			if n.enabled {
+				return "norca-step no", nil, true
+			}
+			return "norca-step yes", nil, true
+		case strings.HasPrefix(cmd, "# apply: norca service not enabled"):
+			n.enabled = false
+			return "log norca does not start with the machine", nil, true
 		case strings.HasPrefix(cmd, "# apply: norca service enabled"):
 			n.enabled = true
 			if n.noRCUpdate {
@@ -169,4 +178,28 @@ func TestOpenRCRemoveStepsKillTheCgroupOfTheService(t *testing.T) {
 		"rc-update del norca default",
 		"rm -f "+runlevelLink+" "+InitScriptPath,
 	)
+}
+
+// An agent that must not start with the machine: a service that was enabled before is not any more.
+func TestInstallSteps_NotAtBoot(t *testing.T) {
+	node := &openrcNode{}
+	ex := &step.Executor{Conn: node.fake(), Host: "alpine", Out: io.Discard}
+	for _, notAtBoot := range []bool{false, true, true, false} {
+		if _, _, err := ex.RunAll(t.Context(), OpenRC{}.InstallSteps(testPaths, Unit{NotAtBoot: notAtBoot})); err != nil || node.enabled == notAtBoot {
+			t.Fatalf("not at boot %v: enabled %v, %v", notAtBoot, node.enabled, err)
+		}
+	}
+
+	last := func(steps []step.Step) string { return steps[len(steps)-1].Apply }
+	systemd := last(Systemd{}.InstallSteps(testPaths, Unit{NotAtBoot: true}))
+	if !strings.Contains(systemd, "systemctl disable --quiet norca") || strings.Contains(systemd, "systemctl enable") {
+		t.Errorf("systemd:\n%s", systemd)
+	}
+	windows := last(Windows{}.InstallSteps(testPaths, Unit{NotAtBoot: true}))
+	if strings.Count(windows, "-StartupType Manual") != 2 || strings.Contains(windows, "Automatic") {
+		t.Errorf("windows:\n%s", windows)
+	}
+	if windows = last(Windows{}.InstallSteps(testPaths, Unit{})); strings.Count(windows, "-StartupType Automatic") != 2 {
+		t.Errorf("windows, at boot:\n%s", windows)
+	}
 }

@@ -189,6 +189,8 @@ func libvirtHost(h *previewHost) {
 // come later fail too. With 0 it breaks nothing, and notes what the host had before each.
 type breaker struct {
 	at int
+	// lost: the operation runs on the host, and only its answer is lost.
+	lost bool
 
 	mu     sync.Mutex
 	n      int
@@ -208,6 +210,19 @@ func (b *breaker) before(h *previewHost, operation string) error {
 	}
 	b.last = cmp.Or(b.last, operation)
 	return errors.New("connection lost")
+}
+
+// after is before for a connection that breaks: do is the operation, which runs all the
+// same if only its answer is lost.
+func (b *breaker) after(h *previewHost, operation string, do func()) error {
+	err := b.before(h, operation)
+	b.mu.Lock()
+	runs := err != nil && b.lost && b.n == b.at
+	b.mu.Unlock()
+	if runs {
+		do()
+	}
+	return err
 }
 
 // hostPrint differs after each operation that changes something on the host.
@@ -233,7 +248,7 @@ type breakingConn struct {
 }
 
 func (c breakingConn) ExecuteCommand(cmd string) (string, error) {
-	if err := c.b.before(c.previewHost, cmd); err != nil {
+	if err := c.b.after(c.previewHost, cmd, func() { _, _ = c.previewHost.ExecuteCommand(cmd) }); err != nil {
 		return "", err
 	}
 	return c.previewHost.ExecuteCommand(cmd)
@@ -254,7 +269,7 @@ func (c breakingConn) FileExists(p string) (bool, error) {
 }
 
 func (c breakingConn) CopyFile(src io.Reader, dest string, mode os.FileMode) error {
-	if err := c.b.before(c.previewHost, "write "+dest); err != nil {
+	if err := c.b.after(c.previewHost, "write "+dest, func() { _ = c.previewHost.CopyFile(src, dest, mode) }); err != nil {
 		return err
 	}
 	return c.previewHost.CopyFile(src, dest, mode)

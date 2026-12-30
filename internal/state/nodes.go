@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/host"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/disks"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -48,6 +49,12 @@ type InstalledNode struct {
 	// new address in ClusterAddress already. It is empty for a node whose plan names no card, and
 	// in the list of an older deployer.
 	AgentAddress string `json:"agent_address,omitempty"`
+	// Storage are the file systems that the deployer made or adopted on the node. The node has the
+	// same record, and each of the two is enough to know that a disk was formatted.
+	Storage []disks.Entry `json:"storage,omitempty"`
+	// Disks are the disks that the node had at the last run that looked for them. A run that does not
+	// reach the node takes them from here, to find a disk that two nodes see.
+	Disks []disks.Disk `json:"disks,omitempty"`
 }
 
 // The states of an installed node.
@@ -91,6 +98,8 @@ type Installed struct {
 	Nodes  map[string]*InstalledNode `json:"nodes"`
 	// Removed are the nodes that an apply decommissioned and that an entry of the plan can still name.
 	Removed []RemovedNode `json:"removed,omitempty"`
+	// EndedRestore is the ID of the last restore of the region that came to its end.
+	EndedRestore string `json:"ended_restore,omitempty"`
 
 	path      string
 	encrypted bool
@@ -143,6 +152,14 @@ func (inst *Installed) Record(node *config.NodeConfig, role, release string, fac
 	if facts != nil {
 		e.Facts = facts
 	}
+}
+
+// RecordImported marks a node of a running cluster that no apply installed as installed: its
+// agent runs. The IDs are those that the cluster has for it, "" for none.
+func (inst *Installed) RecordImported(node *config.NodeConfig, role, release string, facts *host.Facts, serverID, clientID string) {
+	inst.Record(node, role, release, facts)
+	e := inst.Nodes[config.NodeKey(node)]
+	e.ServerID, e.ClientID = serverID, clientID
 }
 
 // RecordInstalling adds a node that is not in the list as installing, before

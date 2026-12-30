@@ -4,6 +4,7 @@
 package plan
 
 import (
+	"cmp"
 	"path/filepath"
 	"strings"
 	"time"
@@ -64,6 +65,9 @@ type DeploymentPlan struct {
 	Consul       *ConsulConfig  `yaml:"consul,omitempty" json:"consul,omitempty"`
 	HostPackages *HostPackages  `yaml:"host_packages,omitempty" json:"host_packages,omitempty"`
 	Libvirt      *LibvirtConfig `yaml:"libvirt,omitempty" json:"libvirt,omitempty"`
+	// Storage are file systems that the deployer makes on empty disks of the
+	// nodes and mounts.
+	Storage []StorageConfig `yaml:"storage,omitempty" json:"storage,omitempty"`
 	// Hosts are names written into /etc/hosts of the Linux nodes.
 	Hosts   *HostsConfig   `yaml:"hosts,omitempty" json:"hosts,omitempty"`
 	Scripts []ScriptConfig `yaml:"scripts,omitempty" json:"scripts,omitempty"`
@@ -89,6 +93,9 @@ type DeploymentPlan struct {
 	// baseDir is the directory of the loaded configuration file; relative
 	// script paths are resolved against it.
 	baseDir string
+	// nodeDefaults is the connection in the defaults of inventory.dir for every node, nil without
+	// a directory.
+	nodeDefaults *ConnectionConfig
 
 	// sources are the files that the plan was made of (SourceChanged).
 	sources planSources
@@ -751,6 +758,8 @@ type PKIConfig struct {
 	// was lost: a client whose chain has one of their public keys is
 	// refused (the tls distrusted_ca_file of the servers).
 	DistrustedCAFiles []string `yaml:"distrusted_ca_files,omitempty" json:"distrusted_ca_files,omitempty"`
+	// CACopies are the machines outside the plan that have a copy of the cluster CA (pki send-ca).
+	CACopies []CACopyConfig `yaml:"ca_copies,omitempty" json:"ca_copies,omitempty"`
 }
 
 // SPIFFEConfig sets the trust domain of the cluster certificates. The node
@@ -834,53 +843,6 @@ type BootstrapSecret struct {
 	// Overwrite writes a new version when the items in the plan changed;
 	// without it an existing secret or Variable is never touched.
 	Overwrite bool `yaml:"overwrite,omitempty" json:"overwrite,omitempty"`
-}
-
-type BackupConfig struct {
-	Enabled     bool                    `yaml:"enabled" json:"enabled"`
-	Schedule    string                  `yaml:"schedule" json:"schedule"`
-	Destination BackupDestinationConfig `yaml:"destination" json:"destination"`
-	Encryption  BackupEncryptionConfig  `yaml:"encryption" json:"encryption"`
-	Retention   *BackupRetentionConfig  `yaml:"retention,omitempty" json:"retention,omitempty"`
-
-	// PreferObserver makes the leader ask an observer server (server_settings
-	// role observer) to take the scheduled and manual backups.
-	PreferObserver bool `yaml:"prefer_observer,omitempty" json:"prefer_observer,omitempty"`
-
-	Signing *BackupSigningConfig `yaml:"signing,omitempty" json:"signing,omitempty"`
-}
-
-// BackupSigningConfig signs the backups, so that a server can tell one of its
-// region from one that somebody else wrote to the destination. The files are
-// on the machine of the deployer, relative to the plan.
-type BackupSigningConfig struct {
-	// KeyFile is the private key, encrypted with the master key or not. It is
-	// uploaded to every server.
-	KeyFile string `yaml:"key_file,omitempty" json:"key_file,omitempty"`
-	// TrustedKeys are files with the public keys of which one must have
-	// signed a backup that the servers have no record of.
-	TrustedKeys []string `yaml:"trusted_keys,omitempty" json:"trusted_keys,omitempty"`
-}
-
-type BackupDestinationConfig struct {
-	Name           string `yaml:"name" json:"name"`
-	Type           string `yaml:"type" json:"type"`                     // s3, directory
-	Path           string `yaml:"path,omitempty" json:"path,omitempty"` // absolute path for type "directory"
-	Endpoint       string `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
-	Bucket         string `yaml:"bucket,omitempty" json:"bucket,omitempty"`
-	Prefix         string `yaml:"prefix,omitempty" json:"prefix,omitempty"`
-	ForcePathStyle bool   `yaml:"force_path_style,omitempty" json:"force_path_style,omitempty"`
-}
-
-type BackupEncryptionConfig struct {
-	Recipients []string `yaml:"recipients,omitempty" json:"recipients,omitempty"`
-}
-
-type BackupRetentionConfig struct {
-	KeepHourly  int `yaml:"keep_hourly,omitempty" json:"keep_hourly,omitempty"`
-	KeepDaily   int `yaml:"keep_daily,omitempty" json:"keep_daily,omitempty"`
-	KeepWeekly  int `yaml:"keep_weekly,omitempty" json:"keep_weekly,omitempty"`
-	KeepMonthly int `yaml:"keep_monthly,omitempty" json:"keep_monthly,omitempty"`
 }
 
 // GitOpsConfig defines continuous GitOps reconcilers and bindings.
@@ -1374,6 +1336,9 @@ type NodeConfig struct {
 	// Libvirt overrides the migration address of this node when the top-level
 	// libvirt block selects it.
 	Libvirt *NodeLibvirt `yaml:"libvirt,omitempty" json:"libvirt,omitempty"`
+	// StorageDevices are the disks of this node for entries of storage, by
+	// the name of the entry. They win over the device of the entry.
+	StorageDevices map[string]string `yaml:"storage_devices,omitempty" json:"storage_devices,omitempty"`
 
 	// Source is the file and entry of a node that comes from inventory.dir
 	// ("../inventory/us-east/clients-web.hcl: clients[1]"), empty for a
@@ -1708,4 +1673,19 @@ type TreeStage struct {
 	Prune     bool `yaml:"prune,omitempty" json:"prune,omitempty"`
 	PruneJobs bool `yaml:"prune_jobs,omitempty" json:"prune_jobs,omitempty"`
 	PruneData bool `yaml:"prune_data,omitempty" json:"prune_data,omitempty"`
+}
+
+// WorkbookStatus is the name with which the workbook of a plan keeps a pause in the cluster, beside
+// the status of the bindings. No binding can have it, as their names begin with a letter or a digit.
+const WorkbookStatus = "_workbook"
+
+// WorkbookBinding is the workbook of the plan as a GitOps binding, nil without one. No commit
+// belongs to it, and only an apply runs it.
+func (p *DeploymentPlan) WorkbookBinding() *GitOpsBinding {
+	ts := p.Tree
+	if ts == nil {
+		return nil
+	}
+	return &GitOpsBinding{Name: WorkbookStatus, Region: cmp.Or(ts.Region, p.Metadata.Region), Tree: &GitOpsTree{},
+		Policy: &GitOpsPolicy{Mode: cmp.Or(ts.Mode, GitOpsModeApply), Prune: ts.Prune, PruneData: ts.PruneData}}
 }

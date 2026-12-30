@@ -145,7 +145,7 @@ To test your own Norca build, set `release.source` to `local-path` and point `lo
 
 To update a cluster, change the plan, look at the changes with `plan`, and run `apply` again. To upgrade Norca, change `release.version`.
 
-`apply` restarts only the nodes on which something changed that the agent reads at its start: the binary, a certificate, `norca.hcl` or the service unit, and on servers also the files of the admission webhooks and the key that signs the backups. It also does a restart that an earlier `apply` left open, and it starts an agent that does not run. Servers restart one at a time with health checks, and clients restart in batches.
+`apply` restarts only the nodes on which something changed that the agent reads at its start: the binary, a certificate, `norca.hcl` or the service unit, and on servers also the files of the admission webhooks, the key that signs the backups and the logins of the backup stores. It also does a restart that an earlier `apply` left open, and it starts an agent that does not run. Servers restart one at a time with health checks, and clients restart in batches.
 
 ```sh
 norca-deployer plan  -c cluster-deploy.yaml                   # show the changes
@@ -158,3 +158,5 @@ norca-deployer apply -c cluster-deploy.yaml --adopt           # the Rigger stack
 ## Keep the local state
 
 Keep the directory of the plan with `certs/`, `.norca-deployer/` and the master key. If you lose the CA, you must issue every certificate again. If only the key of the CA is lost, you can still replace the CA while the cluster runs (see [A lost key](ca-rotation.md#a-lost-key)). If you lose the management token, `apply` cannot bootstrap the ACLs a second time, and it skips the steps that need the token, for example the ACL policies and the Rigger stack. Do not commit these files (see the `.gitignore` of the repository).
+
+If the directory is lost and you have no backup, `norca-deployer import` writes a new one from the running cluster, without what is on no node. It does the same for a cluster that somebody set up without the deployer (see [Taking over a running cluster](import.md)).

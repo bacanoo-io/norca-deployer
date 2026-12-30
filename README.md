@@ -84,9 +84,10 @@ Every command with all its flags, the global flags and the exit codes are in the
 | [`validate`](doc/commands.md#validate) | Check the syntax and the logical constraints of the plan |
 | [`plan`](doc/commands.md#plan) | Show what `apply` will change, without changing anything ([See the changes first](doc/how-apply-works.md#see-the-changes-first-with-plan)) |
 | [`apply`](doc/commands.md#apply) | Set up the nodes and roll the changes out ([How apply works](doc/how-apply-works.md)) |
+| [`restore`](doc/commands.md#restore) | Build a region again from a backup, after the loss of all its servers ([Restore a cluster from a backup](doc/restore.md)) |
 | [`status`](doc/commands.md#status) | Show the state of the nodes, the cluster, the certificates and the last backup ([Status of a cluster](doc/status.md)) |
 | [`secret`](doc/commands.md#secret) | Create the master key, encrypt values and files for the plan, and print the ACL management token |
-| [`pki`](doc/commands.md#pki) | Issue intermediate CAs, and rotate the cluster CA ([Rotation of the cluster CA](doc/ca-rotation.md)) and the link root of the regions |
+| [`pki`](doc/commands.md#pki) | Issue intermediate CAs, give the cluster CA to machines outside the plan, and rotate it ([Rotation of the cluster CA](doc/ca-rotation.md)) and the link root of the regions |
 | [`node-scaling`](doc/commands.md#node-scaling) | Print the install script for the machines of the node scaling operator ([Machines of the node scaling operator](doc/node-scaling-machines.md)) |
 | [`gitops`](doc/commands.md#gitops) | Apply Rigger stacks from Git repositories, once or with a daemon, and look after the bindings ([GitOps](doc/gitops.md)) |
 | [`workbook`](doc/commands.md#workbook) | Apply the objects of a running platform from a workbook, a directory of files, as Rigger stacks ([Platform workbook](doc/workbook.md)) |
@@ -104,7 +105,7 @@ Complete plans with a comment on every key are in [examples/](examples):
 | [add-node.yaml](examples/nodes/add-node.yaml) | A client that is added to a running cluster. Only the new node is installed |
 | [decommission-node.yaml](examples/nodes/decommission-node.yaml) | How clients and servers are removed: drain, Raft removal, uninstall |
 | [local-dev.yaml](examples/nodes/local-dev.yaml) | A development node on the machine that runs the deployer (`connection.mode: local`, run with `sudo`): loopback only, no TLS or ACLs, docker/exec/raw_exec, optionally a local Norca build |
-| [cluster.yaml](examples/nodes/cluster.yaml) / [cluster.hcl](examples/nodes/cluster.hcl) | 3 servers, 2 Linux clients with Docker from the Docker APT repository, and 1 Windows client. The plan has custom paths, firewall and sysctl tuning, PKI and SPIFFE, backups, scripts, host volumes and a namespace. Redis and NATS for the applications are a Rigger stack of modules of the global registry, with generated secrets and an ACL policy for event readers. A comment shows Norca from a .deb |
+| [cluster.yaml](examples/nodes/cluster.yaml) / [cluster.hcl](examples/nodes/cluster.hcl) | 3 servers, 2 Linux clients with Docker from the Docker APT repository, and 1 Windows client. The plan has custom paths, a data disk for each server, firewall and sysctl tuning, PKI and SPIFFE, backups, scripts, host volumes and a namespace. Redis and NATS for the applications are a Rigger stack of modules of the global registry, with generated secrets and an ACL policy for event readers. A comment shows Norca from a .deb |
 
 You can write a plan in YAML or HCL. Both formats use the same keys, and the YAML and HCL versions of an example load to the same plan. Paths in a plan (key files, `.deb` files, scripts) are relative to the file of the plan.
 
@@ -120,6 +121,7 @@ You can write a plan in YAML or HCL. Both formats use the same keys, and the YAM
 | `.norca-deployer/nodes-<region>.json` | The installed nodes (role, node definition, release, state), and the removed nodes |
 | `.norca-deployer/generated/`, `nkeys/` | Generated passwords and NATS NKeys |
 | `.norca-deployer/known_hosts` | Trusted SSH host keys |
+| `.norca-deployer/restore-<region>.json` | How far a restore is that is not over |
 | `.norca-deployer/cache/` | Downloaded Norca and CNI artifacts |
 | `.norca-deployer.key` | The master encryption key, which `secret create-key` creates in the current directory |
 
@@ -156,11 +158,13 @@ The changes of each release are in [CHANGELOG.md](CHANGELOG.md). The user docume
 
 - [Getting started](doc/getting-started.md)
 - [Supported systems](doc/supported-platforms.md)
+- [Taking over a running cluster](doc/import.md)
 - [How apply works](doc/how-apply-works.md)
 - [Status of a cluster](doc/status.md)
 - [Configuration reference](doc/configuration.md)
 - [Command reference](doc/commands.md)
 - [Security](doc/security.md)
+- [Restore a cluster from a backup](doc/restore.md)
 - [Rotation of the cluster CA](doc/ca-rotation.md)
 - [Host packages and scripts](doc/host-packages-and-scripts.md)
 - [libvirt on the hosts](doc/libvirt.md)

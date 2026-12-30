@@ -61,7 +61,7 @@ func TestLinuxUninstallPreview(t *testing.T) {
 		}
 		want := func(purge bool, lines ...string) {
 			t.Helper()
-			if got, want := run(linuxUninstallPreview(p, purge, false)), strings.ReplaceAll(strings.Join(lines, ""), "ROOT", posix); got != want {
+			if got, want := run(linuxUninstallPreview(p, purge, false, nil)), strings.ReplaceAll(strings.Join(lines, ""), "ROOT", posix); got != want {
 				t.Errorf("purge %t:\n%s\nwant:\n%s", purge, got, want)
 			}
 		}
@@ -72,20 +72,20 @@ func TestLinuxUninstallPreview(t *testing.T) {
 			"removed ROOT/etc/norca/tls/admission-x.pem\n", "removed ROOT/deployer\n", config}
 		want(false, agent...)
 		want(true, append(slices.Clone(agent[:4]), "removed ROOT/data\n", "removed ROOT/log\n", config)...)
-		if script := linuxUninstallScript(p, true, ""); min(strings.Index(script, "/ca.pem"), strings.Index(script, "norca.hcl")) < strings.LastIndex(script, "rm -rf") {
+		if script := linuxUninstallScript(p, true, "", nil); min(strings.Index(script, "/ca.pem"), strings.Index(script, "norca.hcl")) < strings.LastIndex(script, "\ndelete_dir ") {
 			t.Errorf("the CA and the configuration do not go last:\n%s", script)
 		}
 		tasks("1")
 		want(false, slices.Insert(slices.Clone(agent), 1, "log the tasks of the agent that still run are killed\n")...)
 		tasks("0") // as after the kill
 		want(false, agent...)
-		run(linuxUninstallScript(p, true, ""))
+		run(linuxUninstallScript(p, true, "", nil))
 		want(true)
 		if _, err := os.Stat(filepath.Join(root, "bin/mine")); err != nil {
 			t.Error(err)
 		}
 	})
-	if got := linuxUninstallPreview(&storage.ResolvedPaths{}, false, true); !strings.Contains(got, "log 'what the deployer added for libvirt is removed'") {
+	if got := linuxUninstallPreview(&storage.ResolvedPaths{}, false, true, nil); !strings.Contains(got, "log 'what the deployer added for libvirt is removed'") {
 		t.Errorf("no word on libvirt:\n%s", got)
 	}
 }
@@ -124,10 +124,10 @@ func TestLinuxUninstall_FirewalldRecord(t *testing.T) {
 					}
 					return out
 				}
-				if got := run(linuxUninstallPreview(p, purge, false)); got != strings.ReplaceAll(want[0], "DIR", posix+"/deployer") {
+				if got := run(linuxUninstallPreview(p, purge, false, nil)); got != strings.ReplaceAll(want[0], "DIR", posix+"/deployer") {
 					t.Errorf("purge %t, record %t: the preview has\n%s", purge, record, got)
 				}
-				if out := run(linuxUninstallScript(p, purge, "")); out != "" {
+				if out := run(linuxUninstallScript(p, purge, "", nil)); out != "" {
 					t.Errorf("the script prints %q", out)
 				}
 				if got := run("cd " + posix + "/deployer 2>/dev/null && find . | sort; true"); got != want[1] {
@@ -151,6 +151,7 @@ func TestLinuxUninstall_WhatStays(t *testing.T) {
 			"the program and the scripts": {keeps: "*/bin/norca | */admission-x.pem | */deployer/scripts | */data",
 				want: "ROOT/bin/norca, ROOT/etc/tls/admission-x.pem, ROOT/deployer/scripts", hcl: true},
 			"the data":          {keeps: "*/data | */link", purge: true, want: "ROOT/data, ROOT/link", hcl: true},
+			"the login":         {keeps: "*/backup-a-ca.pem", want: "ROOT/etc/tls/backup-a-ca.pem", hcl: true},
 			"the CA":            {keeps: "*/tls/ca.pem", want: "ROOT/etc/tls/ca.pem"},
 			"the configuration": {keeps: "*/data | */norca.hcl", want: "ROOT/etc/norca.hcl", hcl: true},
 		} {
@@ -165,6 +166,11 @@ func TestLinuxUninstall_WhatStays(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+				writeTestFile(t, filepath.Join(root, "etc/tls/backup-a-ca.pem"), backupCAHead)
+				ofUser := filepath.Join(root, "etc/tls/backup-credentials.before-deployer")
+				writeTestFile(t, ofUser, backupCAHead)
+				ofUser = filepath.Join(root, "etc/tls/backup-credentials")
+				writeTestFile(t, ofUser, "[default]")
 				posix := shelltest.Path(root)
 				p := &storage.ResolvedPaths{Platform: "linux", BinDir: posix + "/bin", ConfigDir: posix + "/etc", TLSDir: posix + "/etc/tls",
 					DataDir: posix + "/data", LogDir: posix + "/link", AppsDir: posix + "/apps"}
@@ -181,11 +187,27 @@ func TestLinuxUninstall_WhatStays(t *testing.T) {
 					}
 				}
 				bin := shelltest.Commands(t, map[string]string{"docker": "exit 0", "awk": "exit 0",
-					"rm": `for f in "$@"; do case $f in -*) ;; ` + tt.keeps + `) echo "rm: cannot remove $f" >&2 ;; *) /bin/rm -rf "$f" ;; esac; done`})
-				out, err := shelltest.Run(t, shell, bin, strings.NewReplacer("/var/lib/norca-deployer", posix+"/deployer", "/sys/fs/cgroup", posix+"/cgroup").Replace(linuxUninstallScript(p, tt.purge, "")))
+					"rm": `for f in "$@"; do case $f in -*) ;; ` + tt.keeps + `) echo "rm: cannot remove $f" >&2 ;; *) /bin/rm -rf "$f" ;; esac; done`,
+					"find": `keep=; all=no
+for f in "$@"; do case $f in */firewalld) keep=$f ;; -mindepth) all=yes ;; esac; done
+if [ "$all" = yes ]; then set -- "$1"/*; else set -- "$1"; fi
+for f in "$@"; do case $f in "$keep") ;; ` + tt.keeps + `) echo "find: cannot delete $f" >&2 ;; *) /bin/rm -rf "$f" ;; esac; done`})
+				out, err := shelltest.Run(t, shell, bin, strings.NewReplacer("/var/lib/norca-deployer", posix+"/deployer", "/sys/fs/cgroup", posix+"/cgroup").Replace(linuxUninstallScript(p, tt.purge, "", nil)))
 				_, after, there := strings.Cut(out, "still there: ")
 				if want := strings.ReplaceAll(tt.want, "ROOT", posix); (err != nil) != (want != "") || there != (want != "") || strings.TrimSpace(after) != want {
 					t.Errorf("%v, %q, want %q", err, out, want)
+				}
+				// find ends with 0 here, as the one of busybox can: the reason is there anyway.
+				for _, dir := range []string{"/data", "/deployer"} {
+					if left := strings.Contains(tt.want, "ROOT"+dir); strings.Contains(out, "error "+posix+dir+" is not deleted completely") != left {
+						t.Errorf("the reason for %s, want %t: %s", dir, left, out)
+					}
+				}
+				if _, err := os.Stat(ofUser); err != nil {
+					t.Errorf("a file of the user: %v", err)
+				}
+				if _, err := os.Stat(ofUser + ".before-deployer"); err != nil {
+					t.Errorf("the file that was put aside: %v", err)
 				}
 				if _, err := os.Stat(filepath.Join(root, "etc/norca.hcl")); (err == nil) != tt.hcl {
 					t.Errorf("the configuration: %v", err)
@@ -207,7 +229,7 @@ func TestWindowsUninstallPreview(t *testing.T) {
 				t.Errorf("purge %t: %s is not in the preview:\n%s", purge, m, preview)
 			}
 		}
-		if want := map[bool]int{false: 13, true: 16}[purge]; n != want {
+		if want := map[bool]int{false: 14, true: 17}[purge]; n != want {
 			t.Errorf("purge %t: the script removes %d paths, want %d", purge, n, want)
 		}
 		if strings.Contains(preview, "Remove-Item") {

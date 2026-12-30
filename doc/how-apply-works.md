@@ -26,8 +26,10 @@ On the machine of the operator, the deployer does the following:
 - It connects to every node and finds out what the node is: the family of its operating system, its package manager, its init system, and how commands get root (`sudo` or `doas`). For each node it prints a `Host:` line. If a server cannot be reached, or if the deployer cannot work with it, the run stops before anything changes. If it is a client, the deployer reports it and goes on without it, and the run ends with an error.
 - If the plan names a network card or a range for the address of a node in the cluster, it reads the address from the machine. The run stops here if the card of `cluster_interface` is not there or has no IPv4 address, or if the machine does not have exactly one address in the range of `cluster_network`. It also stops here if two nodes have the same address (see [The address of a node](networking-and-tuning.md#the-address-of-a-node)).
 - It checks the plan against the nodes: the block of `host_packages` for the package manager of each node, the package of `release.source: host-package`, and the interpreter of the scripts. If the plan does not fit a node, the run stops before anything changes.
+- It reads the disks of the nodes for the [`storage` block](storage.md). If a disk is not empty, or if nobody can say so, the run stops before anything changes. If a command for this is missing on a node, the deployer first installs its package there.
 - It compares the CA of the nodes with its own (see "Lost state" under [Local state](#local-state)).
 - It looks whether the servers of an installed cluster all stopped. If so, the run stops here (see [A cluster whose servers all stopped](#a-cluster-whose-servers-all-stopped)).
+- It asks the stores of the backups from each server, with a request that only reads (see [The check of a destination](configuration.md#the-check-of-a-destination)). If a store of a new destination is not reached or refuses the login, the run stops before anything changes.
 - It gets the artifacts for the platforms of the nodes, that is, for their operating system, architecture and C library. It downloads the Norca binary and the CNI archive once, compares them with their SHA-256 and keeps them in `.norca-deployer/cache/`. It does the same with the files of [`programs`](host-packages-and-scripts.md#programs). If `release.version` is wrong, if a checksum does not match or if a file that is not in the cache cannot be downloaded, the run stops before anything changes on a node.
 - It loads the gossip key, or generates it.
 
@@ -35,24 +37,25 @@ On the machine of the operator, the deployer does the following:
 
 The deployer prepares all servers in parallel. On every server, it does these steps in this order:
 
-1. On Linux, it writes the names of the `hosts` section into `/etc/hosts` (see [Names in /etc/hosts](networking-and-tuning.md#names-in-etchosts)).
-2. It runs the `pre_install` scripts.
-3. It sets up the repositories and the packages of the package manager of the node (`host_packages.apt`, `dnf` or `apk`).
-4. On OpenRC (Alpine), it reads the dependencies of the services again and mounts the cgroups, so that a `post_packages` script can start a service of the packages (see [Host packages and scripts](host-packages-and-scripts.md)).
-5. On a VM host, it sets up libvirt (see [libvirt on the hosts](libvirt.md#what-apply-does)).
-6. It copies the programs (`programs`), but only those whose SHA-256 differs, and it removes the programs that the node no longer gets.
-7. It runs the `post_packages` scripts.
-8. It applies the kernel tuning (sysctl and modules, with `tuning.apply_sysctl`) or the Windows tuning (with `tuning.windows_long_paths`).
-9. On Linux, it sets up the DNS of the node for the Consul domain (`consul.dns_forwarding`).
-10. It makes the directories for the binary, the configuration, the data, the logs and the TLS files. On a node that runs a client, it also makes those for CNI and for the app volumes. Then it makes the directories of `custom_host_volumes`.
-11. It copies the Norca binary, but only if its SHA-256 differs.
-12. It installs the CNI plugins on a Linux node that runs a client.
-13. It writes the TLS certificates. It keeps a certificate that is still valid for the node.
-14. On a server, it writes the files of the admission webhooks and the key that signs the backups. On a node that runs a client, it writes the credentials of the docker driver.
-15. It writes `norca.hcl`.
-16. On Linux, it sets the firewall rules (`tuning.apply_firewall_rules`).
-17. It installs the service unit for systemd or OpenRC, or the Windows service.
-18. On RHEL with SELinux, it restores the labels of what was written.
+1. On Linux, it makes and mounts the file systems of the [`storage` block](storage.md#what-apply-does).
+2. On Linux, it writes the names of the `hosts` section into `/etc/hosts` (see [Names in /etc/hosts](networking-and-tuning.md#names-in-etchosts)).
+3. It runs the `pre_install` scripts.
+4. It sets up the repositories and the packages of the package manager of the node (`host_packages.apt`, `dnf` or `apk`).
+5. On OpenRC (Alpine), it reads the dependencies of the services again and mounts the cgroups, so that a `post_packages` script can start a service of the packages (see [Host packages and scripts](host-packages-and-scripts.md)).
+6. On a VM host, it sets up libvirt (see [libvirt on the hosts](libvirt.md#what-apply-does)).
+7. It copies the programs (`programs`), but only those whose SHA-256 differs, and it removes the programs that the node no longer gets.
+8. It runs the `post_packages` scripts.
+9. It applies the kernel tuning (sysctl and modules, with `tuning.apply_sysctl`) or the Windows tuning (with `tuning.windows_long_paths`).
+10. On Linux, it sets up the DNS of the node for the Consul domain (`consul.dns_forwarding`).
+11. It makes the directories for the binary, the configuration, the data, the logs and the TLS files. On a node that runs a client, it also makes those for CNI and for the app volumes. Then it makes the directories of `custom_host_volumes`.
+12. It copies the Norca binary, but only if its SHA-256 differs.
+13. It installs the CNI plugins on a Linux node that runs a client.
+14. It writes the TLS certificates. It keeps a certificate that is still valid for the node.
+15. On a server, it writes the files of the admission webhooks, the key that signs the backups, and the logins and the CAs of the backup stores. On a node that runs a client, it writes the credentials of the docker driver.
+16. It writes `norca.hcl`.
+17. On Linux, it sets the firewall rules (`tuning.apply_firewall_rules`).
+18. It installs the service unit for systemd or OpenRC, or the Windows service.
+19. On RHEL with SELinux, it restores the labels of what was written.
 
 If any server fails in this stage, the run stops before any agent is restarted.
 
@@ -137,9 +140,9 @@ With ACLs, these tasks need the management token. There is none in two cases: `a
 - It writes the ACL policies of `security.acl.policies`, which can be bound to jobs, and the node pools of `node_pools` (description and meta).
 - It creates each namespace that is missing: `norca-system`, which is the namespace of the operator modules, and those of `namespaces`. If a namespace of `namespaces` exists already, it gets the description and the meta of the plan and keeps its other settings. `apply` deletes no namespace (see [Namespaces](secrets-and-policies.md#namespaces)).
 - It writes the secrets and Variables of `secrets.bootstrap` (see [Bootstrap secrets and ACL policies](secrets-and-policies.md)). With `node_scaling.enabled`, it also writes the Variables of the node scaling operator.
-- It packs the stack of the `rigger` section. Once the servers answer, it sends the package to them through the CLI of the first server. The servers evaluate and apply the stack (see [Rigger stacks](rigger.md)).
+- It packs the stack of the `rigger` section. Once the servers answer, it sends the package to them through the CLI of the first server. The servers evaluate and apply the stack (see [Rigger stacks](rigger.md)). After a [restore](restore.md#after-the-restore), `apply` leaves the stack out until you run it once with `--after-restore`. This is so in every directory with a plan of this region.
 - It fetches the stack of each enabled GitOps binding into memory, and the servers plan the stack. If a stack is not in sync, it is applied. With `plan-only`, its plan is shown instead. `apply` leaves out a binding that is paused, that is outside its change window or whose version was rejected, and gives the reason (see [GitOps](gitops.md#on-apply)).
-- It applies the workbook that the `workbook` block of the plan names (see [Platform workbook](workbook.md)).
+- It applies the workbook that the `workbook` block of the plan names (see [Platform workbook](workbook.md)). It leaves the workbook out while it is [paused](gitops.md#pause-the-workbook-of-the-plan).
 
 With `apply --adopt`, the Rigger stack and the workbook of the plan take over what belongs to another owner or to no release. This holds only for that `apply`.
 
@@ -161,7 +164,7 @@ With `ca: AUTO_GENERATE`, `apply` also does the steps of a rotation of the link 
 | The address of a node on its network card, if the plan names the card or a range ([The address of a node](networking-and-tuning.md#the-address-of-a-node)) | Yes |
 | A step of a [rotation of the cluster CA](ca-rotation.md) | Every agent, rolling, once in each step |
 | systemd unit or Windows service definition | Yes |
-| The files of the admission webhooks, the key that signs the backups, or the files of `security.pki.distrusted_ca_files` | Yes (servers) |
+| The files of the admission webhooks, the key that signs the backups, the logins and the CAs of the backup stores, or the files of `security.pki.distrusted_ca_files` | Yes (servers) |
 | Host packages, scripts, CNI plugins, firewall, sysctl | No |
 | The Rigger stack, its values and `vars` | No (Rigger upgrades the releases that changed) |
 | `apply --force-restart` | Every agent, rolling. With `--limit` only those of the selected nodes |
@@ -238,11 +241,12 @@ What each `apply` does again on the nodes, such as loading the kernel modules, i
 
 `plan` never shows a secret. It says that the content of a file differs, or it names the setting, as in `differs too, but is not shown: client.meta.db_password`. For the same reason, the first part of the output has only the names of the `meta` keys and not their values.
 
-If there is something to say, three more parts follow the part `Cluster`:
+If there is something to say, four more parts follow the part `Cluster`:
 
 - `An apply stops:` lists the checks at which an `apply` stops, for example because a server does not answer, because a node was set up with [another CA](#local-state), or because an installed node is missing from the plan.
 - `New host keys, which an apply records:` lists the SSH host keys that this machine sees for the first time, with their fingerprints. `plan` does not record them.
 - `Made by the first apply:` names what does not exist yet, for example the CA of the cluster.
+- `Note:` says what is no fault and needs no action, for example that Norca makes the directory of the backups with the first backup.
 
 Warnings go to stderr as `[WARN] ...`. If several nodes have the same warning, it is one line, which ends with the number of the nodes and the first names.
 
@@ -286,7 +290,7 @@ A token that is not a management token needs these rights:
 - the right to read the namespaces of the plan,
 - the right to list the secrets and Variables of `secrets.bootstrap`,
 - `node:read`, if `inventory.decommission` has an entry with `unreachable: true`,
-- for the Rigger stack, the rights of a [binding that only plans](gitops.md#only-the-stacks-that-changed),
+- for the Rigger stack, the rights of a [binding that only plans](gitops.md#only-the-stacks-that-changed), and the right to read the Variable `gitops/_rigger/after-restore` in the namespace `default`,
 - for the GitOps bindings, the right to read the Variables `gitops/<binding>/status`. If a deployment of a binding waits for an approval, also the right to read its releases.
 
 With `--limit` it needs only `agent:read`, for the release of the servers.
@@ -532,10 +536,11 @@ If a first installation stopped, the next `apply` goes on with it. Its standbys 
 | `.norca-deployer/rigger-stack/` | The stack of `rigger.stack` (the `stack.hcl` written in the plan) and its lock file |
 | `.norca-deployer/generated/`, `nkeys/` | The generated values and the NATS NKey seeds. If a master key exists, they are encrypted |
 | `.norca-deployer/secrets/`, `acl-policies/`, `node-pools/`, `namespaces/`, `nodescaler/` | The digests of the written secrets, policies, node pools and node scaling Variables, and of the namespace entries |
+| `.norca-deployer/restore-<region>.json`, `restore-<region>/` | How far a [restore](restore.md) is that is not over, and its copy of the backup. The copy is encrypted |
 | `certs/libvirt-ca-<region>.pem`, `certs/libvirt-ca-<region>-key.pem` | The CA of the VM hosts and its key, with `libvirt.migration` (see [The libvirt CA](libvirt.md#the-libvirt-ca)) |
 | `.norca-deployer/cache/` | The downloaded Norca and CNI artifacts, and the programs of `programs` |
 
-On the nodes, the deployer uses `/var/lib/norca-deployer/` for the markers of the scripts, the restart marker, the records of the programs and of libvirt, copied `.deb` files and temporary files of the CLI. On a Windows node, this directory is `C:\ProgramData\norca-deployer`, and the temporary files of the CLI are in the directory `deployer` of `data_dir`.
+On the nodes, the deployer uses `/var/lib/norca-deployer/` for the markers of the scripts, the restart marker, the records of the programs, of libvirt and of the file systems, copied `.deb` files and temporary files of the CLI. On a Windows node, this directory is `C:\ProgramData\norca-deployer`, and the temporary files of the CLI are in the directory `deployer` of `data_dir`.
 
 ### Lost state
 
@@ -545,6 +550,7 @@ So `apply` compares the `ca.pem` in the TLS directory of each node with its own 
 
 - Restore `certs/` and `.norca-deployer/` from a backup of the directory that set up the cluster. If their files are encrypted, the deployer also needs the same [master key](security.md#the-master-key), which is in neither of these directories.
 - Set `security.pki.ca_cert_path` and `ca_key_path` to the CA of the cluster, and `security.gossip_encryption_key` to its gossip key.
+- If there is no backup, write a new directory from the running cluster with [`norca-deployer import`](import.md).
 - To set up a new cluster, decommission the nodes, or remove Norca from them.
 
 The same check stops an `apply` whose `ca_cert_path` names another CA than the cluster has. To give a running cluster another CA, use `pki rotate-ca` (see [A CA of your own](ca-rotation.md#a-ca-of-your-own)).
@@ -565,6 +571,10 @@ If the cluster refuses the token, `apply` bootstraps the cluster with this token
 
 - If the ACLs of the cluster were never bootstrapped, the cluster takes the stored token as its management token, so the token stays the same. This is a new cluster, also when the `apply` that started it stopped before the last stage.
 - If the ACLs of the cluster were bootstrapped with another token, the cluster refuses the bootstrap, and the `apply` stops. Put the management token of the cluster into the file.
+
+### After the loss of all servers
+
+If the state of all servers is lost, do not use `apply`. It cannot bring the state back, and the clients that survived drop their tasks when they reach an empty cluster. Use [`norca-deployer restore`](restore.md) to build the region again from a backup. While a restore is not over, `apply` stops before its first change.
 
 ## Failure handling
 

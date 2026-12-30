@@ -1,0 +1,15 @@
+{
+  "region": "eu",
+  "server": {
+    "enabled": true,
+    "bootstrap_expect": 3,
+    "server_join": {"retry_join": ["10.0.0.1"]}
+  },
+  "client": {
+    "enabled": true,
+    "meta": {"rack": "r1"},
+    "host_volume": {"one": {"path": "/one"}, "two": {"path": "/two", "read_only": true}}
+  },
+  "ports": {"http": 14646},
+  "plugin": [{"docker": [{"config": [{"allow_privileged": true}]}]}]
+}

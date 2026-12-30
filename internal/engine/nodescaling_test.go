@@ -251,7 +251,7 @@ func TestPublishNodeScalingErrorIsReadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	const text = `namespace "norca-system" not found`
-	api.answers["PUT /v1/var/"+nodeScalingBootstrapPath("eu")] = answerOf("404 Not Found", text, len(text))
+	api.answers["PUT /v1/var/"+NodeScalingBootstrapPath("eu")] = answerOf("404 Not Found", text, len(text))
 
 	if err := r.publishNodeScaling(first, "token"); err == nil || !strings.Contains(err.Error(), "HTTP 404: "+text) {
 		t.Errorf("the error of the server was rewritten: %v", err)
@@ -330,7 +330,7 @@ func TestPublishNodeScalingErrorWithTheKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	api.answers["PUT /v1/var/"+nodeScalingBootstrapPath("eu")] = "< HTTP/1.1 404 Not Found\n" +
+	api.answers["PUT /v1/var/"+NodeScalingBootstrapPath("eu")] = "< HTTP/1.1 404 Not Found\n" +
 		`namespace "norca-system" not found; body: ` + string(key) + string(inJSON)
 
 	err = r.publishNodeScaling(first, "token")
@@ -358,7 +358,7 @@ func TestPublishNodeScalingWithoutTheCAKey(t *testing.T) {
 	if err := r.publishNodeScaling(first, "token"); err != nil {
 		t.Fatal(err)
 	}
-	if calls := strings.Join(api.calls, " | "); !strings.Contains(calls, "PUT /v1/var/"+nodeScalingBootstrapPath("eu")) {
+	if calls := strings.Join(api.calls, " | "); !strings.Contains(calls, "PUT /v1/var/"+NodeScalingBootstrapPath("eu")) {
 		t.Errorf("the bootstrap Variable was not written: %s", calls)
 	}
 }

@@ -286,6 +286,19 @@ A stack that the servers refuse, a failed operation and a failed signature check
 
 The pause holds until `gitops resume`, also if a `gitops rollback` comes before or after it. The pause of `gitops destroy` holds in the same way. Only the pause of a `gitops rollback` alone ends with the next commit.
 
+[`norca-deployer restore`](restore.md#after-the-restore) also pauses all bindings, because Git is newer than the backup.
+
+#### Pause the workbook of the plan
+
+With `--workbook` in place of a name, `gitops pause` and `gitops resume` are for the workbook that the `workbook` block of the plan names. It is not a binding, and only `apply` runs it. While it is paused, `apply` leaves it out and gives the reason. A binding with the name `workbook` is another thing, with a pause of its own.
+
+```sh
+norca-deployer gitops pause --workbook --reason "database migration"
+norca-deployer gitops resume --workbook
+```
+
+The pause is in the Variable `gitops/_workbook/status` of the namespace `default`, and all plans of the region with a `workbook` block share it. It does not stop a `workbook apply` that a person runs. A [restore of the region](restore.md#why-the-workbook-waits-an-example) writes this pause too, also for a region without a workbook.
+
 ### Approval
 
 If a job has `gate { approval = true }`, a submitted version is not rolled out until a person approves its deployment (`norca deployment run <id>`) or rejects it (`norca deployment fail <id>`).

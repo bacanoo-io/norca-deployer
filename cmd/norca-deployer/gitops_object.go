@@ -664,6 +664,21 @@ func (f *objectFlag) destroy(cmd *cobra.Command, newClient clusterClient, yes bo
 // errObjectRollback is gitops rollback --object.
 var errObjectRollback = usageError{errors.New("an operator binding is rolled back by a revert commit")}
 
+// argsOrFlag is argsOrObject for a command that also takes the workbook of the plan, with --workbook.
+func argsOrFlag(f *objectFlag, workbook *bool) cobra.PositionalArgs {
+	return func(cmd *cobra.Command, args []string) error {
+		switch {
+		case *workbook && (len(args) > 0 || f.set()):
+			return usageError{errors.New("--workbook is the workbook of the plan: give no binding and no --object with it")}
+		case !*workbook && !f.set() && len(args) == 0:
+			return usageError{errors.New("give the name of a binding, or --workbook for the workbook of the plan, or --object for a Binding object")}
+		case *workbook:
+			return nil
+		}
+		return argsOrObject(f, cobra.ExactArgs(1))(cmd, args)
+	}
+}
+
 // argsOrObject validates the arguments of a command that takes a binding
 // name or, with --object, none.
 func argsOrObject(f *objectFlag, named cobra.PositionalArgs) cobra.PositionalArgs {

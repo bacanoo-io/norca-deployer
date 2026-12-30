@@ -77,6 +77,7 @@ type Server struct {
 
 	mu       sync.Mutex
 	password string
+	keys     []ssh.PublicKey
 	tried    []string
 	conns    map[*gate]struct{}
 	frozen   chan struct{} // closed when the server goes on; nil: it runs
@@ -157,6 +158,14 @@ func (s *Server) SetPassword(password string) {
 	defer s.mu.Unlock()
 
 	s.password = password
+}
+
+// AddKey lets one more key in, beside what the options say, for the logins that follow.
+func (s *Server) AddKey(key ssh.PublicKey) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.keys = append(s.keys, key)
 }
 
 // Tried are the logins that were tried, in their order: "password", or the fingerprint of
@@ -311,6 +320,10 @@ func (s *Server) config() *ssh.ServerConfig {
 		}
 	}
 
+	s.mu.Lock()
+	keys = slices.Concat(keys, s.keys)
+	s.mu.Unlock()
+
 	if len(keys) > 0 || s.opts.UserCA != nil {
 		certificates := ssh.CertChecker{
 			IsUserAuthority: func(ca ssh.PublicKey) bool { return s.opts.UserCA != nil && sameKey(ca, s.opts.UserCA) },
@@ -413,6 +426,11 @@ func (s *Server) forward(nc ssh.NewChannel) {
 	}
 
 	addr, err := s.opts.Forward(net.JoinHostPort(to.Addr, strconv.Itoa(int(to.Port))))
+	if refused, ok := errors.AsType[*ssh.OpenChannelError](err); ok {
+		_ = nc.Reject(refused.Reason, refused.Message)
+
+		return
+	}
 	if err != nil {
 		_ = nc.Reject(ssh.ConnectionFailed, err.Error())
 

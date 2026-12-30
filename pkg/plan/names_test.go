@@ -23,7 +23,7 @@ release: {source: custom-url, version: v1.2.3, download_base_url: "https://h/n",
 cni: {install: true, source: custom-url, version: v1.9.1, download_base_url: "https://h/c", checksums_sha256: {linux_amd64: "` + sha + `"}}
 security: {tls_enabled: true, acl: {enabled: true, policies: [{name: p, description: d, rules: "a = 1", job: {namespace: default, job_id: j}}, {name: q, rules_file: names_test.go}]}}
 tuning: {firewall: {migrate_cidrs: {dc1: [10.0.0.0/8]}}}
-backup: {enabled: true, schedule: "0 1 * * *", destination: {name: s, type: s3, endpoint: "https://h:9000", bucket: b}, encryption: {recipients: [age1x]}}
+backup: {enabled: true, schedule: "0 1 * * *", destination: {name: s, type: s3, endpoint: "https://h:9000", bucket: bkt}, encryption: {recipients: [age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p]}}
 admission: {webhooks: [{name: w, url: "https://h/w", mode: validate}]}
 autoscaler: {enabled: true, apms: [{name: prometheus, config: {address: "http://h"}}], strategies: [{name: s, driver: target-value, config: {}}]}
 rigger:
@@ -73,6 +73,11 @@ inventory: {masters: [{host: 10.0.0.1}]}
 host_packages: {apk: {repositories: [{name: r, url: "https://h/apk"}]}}
 workbook: {path: w}
 inventory: {masters: [{host: 10.0.0.1}]}
+`, `
+storage: [{name: s, hosts: [10.0.0.1], device: /dev/disk/by-id/a, filesystem: ext4, mount: /srv/s, adopt: true}]
+inventory:
+  masters: [{host: 10.0.0.1, storage_devices: {s: /dev/disk/by-id/b}}]
+  decommission: [{host: 10.0.0.2, storage_devices: {s: /dev/disk/by-id/c}}]
 `}
 
 const sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"

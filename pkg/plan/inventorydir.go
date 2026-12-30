@@ -71,6 +71,7 @@ var machineKeys = [][]string{
 	{"cluster_address"},
 	{"connection", "forward_port"},
 	{"libvirt", "migration_address"},
+	{"storage_devices"},
 }
 
 // inventoryReader reads the files of an inventory directory for a plan. The
@@ -116,6 +117,10 @@ func (p *DeploymentPlan) loadInventoryDir() error {
 	}
 
 	nodes := mergeNodes(childOf(common, "node"), childOf(own, "node"))
+
+	if err := p.keepNodeDefaults(nodes); err != nil {
+		return fmt.Errorf("%s: the defaults of the nodes: %w", r.shown(), err)
+	}
 
 	if err := r.addBastions(commonFile, common, nodes); err != nil {
 		return err

@@ -314,6 +314,36 @@ func TestGitOpsDisabledHasNoBindings(t *testing.T) {
 	}
 }
 
+// The workbook of the plan and a binding can both be there, and a binding may have the name workbook.
+func TestWorkbookBinding(t *testing.T) {
+	const binding = "gitops:\n  enabled: true\n  bindings:\n    - name: workbook\n" +
+		"      forgejo: {url: \"https://f.example/o/b.git\"}\n      policy: {mode: plan-only}\n"
+	for text, has := range map[string]bool{binding: false, binding + "workbook: {path: a}\n": true} {
+		plan, err := LoadFromFile(writePlan(t, "p.yaml", text))
+		if err != nil || (plan.WorkbookBinding() != nil) != has {
+			t.Fatalf("%v, %v", err, plan.WorkbookBinding())
+		}
+		if all := plan.AllGitOpsBindings(); len(all) != 1 || all[0].Name != "workbook" {
+			t.Errorf("the bindings are %+v", all)
+		}
+	}
+	if gitOpsNameRe.MatchString(WorkbookStatus) {
+		t.Errorf("a binding can have the name %s, and then the workbook has its pause", WorkbookStatus)
+	}
+	for text, want := range map[string]GitOpsBinding{
+		"{path: a}": {Region: "eu", Policy: &GitOpsPolicy{Mode: GitOpsModeApply}},
+		"{path: a, region: us, mode: plan-only, prune: true, prune_data: true}": {Region: "us", Policy: &GitOpsPolicy{Mode: GitOpsModePlanOnly, Prune: true, PruneData: true}},
+	} {
+		plan, err := LoadFromFile(writePlan(t, "p.yaml", "metadata: {name: x, region: eu}\nworkbook: "+text+"\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b := plan.WorkbookBinding(); b.Name != WorkbookStatus || !b.IsTree() || b.Region != want.Region || !reflect.DeepEqual(b.Policy, want.Policy) {
+			t.Errorf("%s: %+v, %+v", text, b, b.Policy)
+		}
+	}
+}
+
 func TestGitOpsValidation(t *testing.T) {
 	bind := func(rest string) string {
 		return "gitops:\n  enabled: true\n  bindings:\n" + rest
@@ -321,14 +351,15 @@ func TestGitOpsValidation(t *testing.T) {
 	planOnly := "      policy:\n        mode: plan-only\n"
 	good := "    - name: a\n      forgejo:\n        url: https://f/o/r.git\n      verify:\n        public_keys: [KEY]\n" + planOnly
 	for name, tc := range map[string]struct{ plan, want string }{
-		"no name":     {bind("    - forgejo:\n        url: https://f/o/r.git\n" + planOnly), "binding name"},
-		"no provider": {bind("    - name: a\n" + planOnly), "exactly one"},
-		"two blocks":  {bind("    - name: a\n      forgejo:\n        url: u\n      gitea:\n        url: u\n" + planOnly), "exactly one"},
-		"no url":      {bind("    - name: a\n      forgejo:\n        branch: main\n" + planOnly), "url"},
-		"duplicate":   {bind(good + good), "duplicate"},
-		"subpath":     {bind("    - name: a\n      forgejo:\n        url: u\n        subpath: ../x\n" + planOnly), "leaves"},
-		"no secret":   {bind(good + "      webhook:\n        events: [push]\n"), "secret_key"},
-		"pattern":     {bind(good + "      webhook:\n        secret_key: s\n        filter_branches: ['[']\n"), "invalid filter"},
+		"a name of our own": {bind(strings.Replace(good, "name: a", "name: "+WorkbookStatus, 1)), "is invalid"},
+		"no name":           {bind("    - forgejo:\n        url: https://f/o/r.git\n" + planOnly), "binding name"},
+		"no provider":       {bind("    - name: a\n" + planOnly), "exactly one"},
+		"two blocks":        {bind("    - name: a\n      forgejo:\n        url: u\n      gitea:\n        url: u\n" + planOnly), "exactly one"},
+		"no url":            {bind("    - name: a\n      forgejo:\n        branch: main\n" + planOnly), "url"},
+		"duplicate":         {bind(good + good), "duplicate"},
+		"subpath":           {bind("    - name: a\n      forgejo:\n        url: u\n        subpath: ../x\n" + planOnly), "leaves"},
+		"no secret":         {bind(good + "      webhook:\n        events: [push]\n"), "secret_key"},
+		"pattern":           {bind(good + "      webhook:\n        secret_key: s\n        filter_branches: ['[']\n"), "invalid filter"},
 		// Webhook settings that can never fire (review G6.6).
 		"event":            {bind(good + "      webhook:\n        secret_key: s\n        events: [pushes]\n"), `webhook event "pushes" is not push or release`},
 		"release, no tags": {bind(good + "      webhook:\n        secret_key: s\n        events: [release]\n"), "the release event needs filter_tags"},

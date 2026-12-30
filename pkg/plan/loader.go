@@ -10,9 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"time"
 
-	"github.com/hashicorp/cronexpr"
 	"gopkg.in/yaml.v3"
 )
 
@@ -262,6 +260,8 @@ func (p *DeploymentPlan) SetDefaults() {
 	if p.Metadata.Region == "" {
 		p.Metadata.Region = defaultRegion
 	}
+
+	p.setStorageDefaults()
 
 	// Release defaults
 	if p.Release.Version == "" {
@@ -566,9 +566,13 @@ func (p *DeploymentPlan) Warnings() []string {
 	if w := p.programsWarning(); w != "" {
 		res = append(res, w)
 	}
+	res = append(res, p.backupWarnings()...)
 	res = append(res, p.windowsVolumeWarnings()...)
 	res = append(res, p.libvirtWarnings()...)
 	res = append(res, p.autopilotWarnings()...)
+	if w := p.cliCopyWarning(); w != "" {
+		res = append(res, w)
+	}
 	res = append(res, p.workbookWarnings()...)
 	// What only the servers decide: a binding run asks them.
 	return append(res, p.gitOpsWarnings()...)
@@ -677,70 +681,13 @@ func (p *DeploymentPlan) Validate() error {
 	if err := p.validateLibvirt(); err != nil {
 		return err
 	}
+	if err := p.validateStorage(); err != nil {
+		return err
+	}
 	if err := p.validateGitOps(); err != nil {
 		return err
 	}
 
-	return nil
-}
-
-// validateBackup mirrors the checks of the Norca server, which refuses to
-// start with an invalid backup block.
-func (p *DeploymentPlan) validateBackup() error {
-	b := p.Backup
-	if b == nil || !b.Enabled {
-		return nil
-	}
-	if b.Destination.Name == "" {
-		return fmt.Errorf("backup.destination.name is required")
-	}
-	if b.Schedule != "" {
-		expr, err := cronexpr.Parse(b.Schedule)
-		if err != nil {
-			return fmt.Errorf("backup.schedule %q: %w", b.Schedule, err)
-		}
-		if expr.Next(time.Now().UTC()).IsZero() {
-			return fmt.Errorf("backup.schedule %q never comes", b.Schedule)
-		}
-	}
-	switch b.Destination.Type {
-	case "", "s3":
-		if b.Destination.Bucket == "" {
-			return fmt.Errorf("backup.destination.bucket is required for an s3 destination")
-		}
-		if b.Destination.Path != "" {
-			return fmt.Errorf("backup.destination.path is for a directory destination; an s3 destination takes bucket and prefix")
-		}
-	case "directory":
-		if !strings.HasPrefix(b.Destination.Path, "/") && !filepath.IsAbs(b.Destination.Path) {
-			return fmt.Errorf("backup.destination.path must be an absolute path for a directory destination")
-		}
-	default:
-		return fmt.Errorf("backup.destination.type %q must be s3 or directory", b.Destination.Type)
-	}
-	if len(b.Encryption.Recipients) == 0 {
-		return fmt.Errorf("backup.encryption.recipients: at least one age recipient is required (Norca encrypts every backup)")
-	}
-	return b.Signing.validate()
-}
-
-// validate refuses keys in the place of their files: a private key must not
-// be in the plan, nor a part of it in an error.
-func (s *BackupSigningConfig) validate() error {
-	if s == nil {
-		return nil
-	}
-	if strings.Contains(s.KeyFile, "-----BEGIN") {
-		return fmt.Errorf("backup.signing.key_file must be the path of a file, not the key")
-	}
-	for _, f := range s.TrustedKeys {
-		if f == "" {
-			return fmt.Errorf("backup.signing.trusted_keys: an entry is empty")
-		}
-		if strings.Contains(f, "-----BEGIN") {
-			return fmt.Errorf("backup.signing.trusted_keys must be the paths of files, not the keys")
-		}
-	}
 	return nil
 }
 

@@ -159,6 +159,7 @@ type readResult struct {
 	Refusals    []string  `json:"refusals"`
 	Pending     []string  `json:"pending,omitempty"` // made by the first apply
 	NewHostKeys []hostKey `json:"new_host_keys,omitempty"`
+	Remarks     []string  `json:"remarks,omitempty"` // what is no fault
 	// Error is why the reading ended before its end.
 	Error   string      `json:"error,omitempty"`
 	Summary planSummary `json:"summary"`
@@ -324,6 +325,7 @@ func buildReadResult(plan *config.DeploymentPlan, report []engine.NodeStatus, r 
 	for _, p := range r.notes.Pending {
 		res.Pending = append(res.Pending, p.What)
 	}
+	res.Remarks = r.notes.Remarks
 	for _, k := range r.notes.NewHostKeys {
 		res.NewHostKeys = append(res.NewHostKeys, hostKey(k))
 	}
@@ -374,6 +376,12 @@ func (p planText) write(r *planReading) {
 			names = append(names, v.What)
 		}
 		p.printf("\nMade by the first apply: %s\n", strings.Join(names, ", "))
+	}
+	if len(r.notes.Remarks) > 0 {
+		p.printf("\n")
+	}
+	for _, remark := range r.notes.Remarks {
+		p.printf("Note: %s\n", remark)
 	}
 	p.printf("\n%s\n", summaryText(r))
 }

@@ -109,19 +109,28 @@ var _ Manager = OpenRC{}
 // rc-update (a container while an image is built) the service is added the
 // way rc-update does it, with the link of the runlevel.
 func (OpenRC) InstallSteps(paths *storage.ResolvedPaths, unit Unit) []step.Step {
+	atBoot := step.Step{
+		Name:  "norca service enabled",
+		Check: "[ -e " + runlevelLink + " ]",
+		Apply: "if command -v rc-update >/dev/null 2>&1; then\n  rc-update add " + Name + " default >/dev/null\n  log \"" + Name + " enabled\"\nelse\n" +
+			"  mkdir -p /etc/runlevels/default\n  ln -sfn " + InitScriptPath + " " + runlevelLink + "\n" +
+			"  log \"rc-update not found: " + Name + " enabled with the link " + runlevelLink + "\"\nfi",
+	}
+	if unit.NotAtBoot {
+		atBoot = step.Step{
+			Name:  "norca service not enabled",
+			Check: "[ ! -L " + runlevelLink + " ]",
+			Apply: "if command -v rc-update >/dev/null 2>&1; then\n  rc-update del " + Name + " default >/dev/null\nelse\n  rm -f " + runlevelLink + "\nfi\n" +
+				"log \"" + Name + " does not start with the machine\"",
+		}
+	}
 	return []step.Step{
 		{
 			Name:    "openrc service",
 			Files:   []step.File{{Path: InitScriptPath, Mode: 0o755, Content: []byte(OpenRCScript(paths, unit))}},
 			Restart: true,
 		},
-		{
-			Name:  "norca service enabled",
-			Check: "[ -e " + runlevelLink + " ]",
-			Apply: "if command -v rc-update >/dev/null 2>&1; then\n  rc-update add " + Name + " default >/dev/null\n  log \"" + Name + " enabled\"\nelse\n" +
-				"  mkdir -p /etc/runlevels/default\n  ln -sfn " + InitScriptPath + " " + runlevelLink + "\n" +
-				"  log \"rc-update not found: " + Name + " enabled with the link " + runlevelLink + "\"\nfi",
-		},
+		atBoot,
 	}
 }
 
@@ -167,12 +176,15 @@ func (OpenRC) Restart(conn connector.Connector, _ *storage.ResolvedPaths) error 
 // Stop implements Manager: SIGINT, SIGKILL after the stop timeout (retry of
 // the script).
 func (OpenRC) Stop(conn connector.Connector) error {
-	out, err := connector.Change(conn, stops, "rc-service "+Name+" stop")
+	out, err := connector.Change(conn, stops, OpenRC{}.StopCommand())
 	if err != nil {
 		return fmt.Errorf("rc-service norca stop failed: %w (output: %s)", err, out)
 	}
 	return nil
 }
+
+// StopCommand implements Manager.
+func (OpenRC) StopCommand() string { return "rc-service " + Name + " stop" }
 
 // IsRunning implements Manager: the status is 0 when the service is
 // started (3 stopped, 32 crashed, 8 starting).

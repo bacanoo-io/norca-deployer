@@ -89,6 +89,7 @@ These things are an `error`:
 
 - The node was not reached, or it could not be read.
 - The service does not run.
+- A file system of the [`storage` block](storage.md) is not mounted, or the next `apply` refuses it.
 
 These things are a `warn`:
 
@@ -97,6 +98,7 @@ These things are a `warn`:
 - An `apply` left a restart open.
 - The clock of the node and the clock of the machine on which `status` runs differ by more than 5 minutes.
 - No `apply` installed Norca there yet.
+- The next `apply` formats a disk or takes over a file system, or a file system is not in the plan any more.
 
 If the deployer does not download the release (`release.source` is neither `official` nor `custom-url`), `status` does not compare the version with the plan, because a local file or a package can have any version.
 
@@ -128,6 +130,7 @@ This section has these lines:
 - `leader` names the server that leads the cluster.
 - `peers` compares the number of servers in the cluster with the plan.
 - `autopilot` gives the opinion of the servers about their own health.
+- `Rigger stack` is there only if the plan has a [Rigger stack](rigger.md) and an `apply` leaves it out since a [restore](restore.md#after-the-restore). It is a `warn`.
 - One line for each server says whether it is the leader, whether it votes, and whether it is sealed. A sealed server cannot decrypt its secrets until somebody unseals it (see [operator seal-status](https://bacanoo-io.github.io/norca-doc/docs/commands/operator/seal-status/)).
 
 These things are an `error`:
@@ -162,6 +165,8 @@ During a [rotation of the cluster CA](ca-rotation.md), the line `rotation of the
 
 - The files of the rotation cannot be read. The line is a `warn`.
 - The key of the old CA is lost, and the next CA does not sign yet. The line then gives the end of the certificate that ends first. It is a `warn` from 30 days before that end, and an `error` after it.
+
+While a rotation is open, there is also a line for each machine in [`security.pki.ca_copies`](ca-rotation.md#machines-outside-the-plan). It is a `warn` if the machine does not have the CAs of the step, or if it did not answer within 10 seconds.
 
 Before a certificate ends, its line becomes a `warn`:
 
@@ -228,6 +233,15 @@ namespace "norca-system" {
     }
   }
 }
+
+# When the plan has a Rigger stack.
+namespace "default" {
+  variables {
+    path "gitops/_rigger/after-restore" {
+      capabilities = ["read"]
+    }
+  }
+}
 ```
 
 `norca-system` is the default of `node_scaling.namespace`. If the token may not read something, the line is `unknown` and names the missing right.
@@ -278,10 +292,10 @@ If `status` does not know a value, its key is missing. `kind` says what the line
 | Section | Values of `kind` |
 | --- | --- |
 | `nodes` | `node`, `addresses` for an address that two nodes have, and `installed_nodes` for a problem with the list of installed nodes |
-| `servers` | `acl_token`, `leader`, `peers`, `autopilot`, `server` |
+| `servers` | `acl_token`, `leader`, `peers`, `autopilot`, `rigger_stack` for a stack that waits since a restore, `server` |
 | `clients` | `client` |
 | `other_nodes` | `scaled_node`, `joined_node`, and `other_node` for a machine that can be either of them |
-| `certificates` | `cluster_ca`, `ca_rotation` for a rotation of the cluster CA that runs, `node_ca`, `libvirt_ca`, `link_root`, `node_certificate`, `local_certificate`, `scaled_certificate`, `join_record` |
+| `certificates` | `cluster_ca`, `ca_rotation` for a rotation of the cluster CA that runs, `ca_copy` for a machine of `security.pki.ca_copies` during a rotation, `node_ca`, `libvirt_ca`, `link_root`, `node_certificate`, `local_certificate`, `scaled_certificate`, `join_record` |
 | `backup` | `backup` |
 
 For example, this is the line of a certificate that ends soon:

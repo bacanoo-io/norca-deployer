@@ -50,13 +50,21 @@ var (
 	locationNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 )
 
+// CheckRegion says whether a cluster can have a region of this name.
+func CheckRegion(name string) error {
+	if !locationNameRe.MatchString(name) {
+		return fmt.Errorf("%q must be letters, digits, '_', '.' or '-' (not first)", name)
+	}
+	return nil
+}
+
 // validateCluster checks the inventory, release, CNI, security and Rigger
 // settings that the original validation did not cover.
 func (p *DeploymentPlan) validateCluster() error {
 	// The region names the file of the installed nodes
 	// (nodes-<region>.json) and both go into the agent configuration.
-	if !locationNameRe.MatchString(p.Metadata.Region) {
-		return fmt.Errorf("metadata.region %q must be letters, digits, '_', '.' or '-' (not first)", p.Metadata.Region)
+	if err := CheckRegion(p.Metadata.Region); err != nil {
+		return fmt.Errorf("metadata.region %w", err)
 	}
 	if !locationNameRe.MatchString(p.Metadata.Datacenter) {
 		return fmt.Errorf("metadata.datacenter %q must be letters, digits, '_', '.' or '-' (not first)", p.Metadata.Datacenter)
@@ -118,7 +126,7 @@ func (p *DeploymentPlan) validateCluster() error {
 		}
 		// A node that leaves gets no rights any more.
 		if role != "decommission" {
-			if err := p.checkWindowsDirs(n); err != nil {
+			if err := p.checkDirs(n); err != nil {
 				return fmt.Errorf("%s: %w", what, err)
 			}
 			if err := p.checkWindowsVolumes(n); err != nil {

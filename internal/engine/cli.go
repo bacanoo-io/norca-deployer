@@ -32,6 +32,8 @@ type remoteCLI struct {
 	paths    *storage.ResolvedPaths
 	isMaster bool
 	token    string
+	// agent is what the agent of a client uses that somebody joined by hand, nil for a node.
+	agent *joinedAgent
 	// secured: the directory of the token on a Windows node has its rights.
 	secured bool
 	// answered is when the agent gave its last answer to api, by its clock. It is zero if the answer
@@ -53,6 +55,9 @@ func callName() string {
 func (c *remoteCLI) isWindows() bool { return strings.ToLower(c.node.Platform) == "windows" }
 
 func (c *remoteCLI) env() map[string]string {
+	if c.agent != nil {
+		return c.agent.env(c.plan)
+	}
 	env := map[string]string{"NORCA_REGION": c.plan.Metadata.Region}
 	scheme := "http"
 	if c.plan.Security.TLSEnabled {

@@ -52,6 +52,7 @@ Errors go to stderr as `[ERROR] ...`. A command with `-o json` prints a JSON doc
 | [`gitops run`](#gitops-run) | Fetch a stack directory into memory and have the servers plan and apply it |
 | [`gitops status`](#gitops-status) | Display status of configured GitOps bindings |
 | [`gitops sync`](#gitops-sync) | Have the running daemon run a binding now |
+| [`import`](#import) | Write the plan and the state of a cluster that runs already |
 | [`init`](#init) | Generate a sample deployment configuration file |
 | [`node-scaling`](#node-scaling) | Prepare the machines of the node scaling operator |
 | [`node-scaling install-script`](#node-scaling-install-script) | Print the install script of a scaled machine (POSIX sh) |
@@ -60,7 +61,9 @@ Errors go to stderr as `[ERROR] ...`. A command with `-o json` prints a JSON doc
 | [`pki issue-node-ca`](#pki-issue-node-ca) | Issue the name-constrained intermediate CA of a region for nodes that join by themselves |
 | [`pki rotate-ca`](#pki-rotate-ca) | Prepare, show or cancel a rotation of the cluster CA |
 | [`pki rotate-link-root`](#pki-rotate-link-root) | Start a rotation of the link root of region links (`security.region_links.ca` `AUTO_GENERATE`) |
+| [`pki send-ca`](#pki-send-ca) | Give the cluster CA to the machines outside the plan that need it |
 | [`plan`](#plan) | Show what apply would change on each node and in the cluster, and change nothing |
+| [`restore`](#restore) | Build the cluster again from a backup, after the loss of all servers |
 | [`secret`](#secret) | Manage encrypted credentials and Master Key |
 | [`secret create-key`](#secret-create-key) | Generate a new 256-bit AES Master Key file (`.norca-deployer.key`) |
 | [`secret encrypt`](#secret-encrypt) | Encrypt a text for the plan, or a whole file (`!enc:v1:aes-gcm:...`) |
@@ -95,9 +98,11 @@ Errors go to stderr as `[ERROR] ...`. A command with `-o json` prints a JSON doc
 
 ## apply
 
-apply brings the nodes and the cluster to the state of the plan. It changes only what differs. An agent restarts when one of these changes: its program, its certificate, its configuration, its service, the files of the admission webhooks or the key that signs the backups. It restarts too for a restart that an earlier apply left open and with `--force-restart`, and an agent that does not run starts.
+apply brings the nodes and the cluster to the state of the plan. It changes only what differs. An agent restarts when one of these changes: its program, its certificate, its configuration, its service, the files of the admission webhooks, the key that signs the backups or the login of a backup store. It restarts too for a restart that an earlier apply left open and with `--force-restart`, and an agent that does not run starts.
 
-The command plan shows before what an apply would change. What each apply does without a comparison, such as a script with always, runs again. A workbook binding of the plan is left to `gitops daemon` and `gitops run`, and apply says so. It also leaves out a GitOps binding that is paused or outside its change window, or whose version an operator rejected, and says what ends that.
+The command plan shows before what an apply would change. What each apply does without a comparison, such as a script with always, runs again. A workbook binding of the plan is left to `gitops daemon` and `gitops run`, and apply says so. It also leaves out a GitOps binding that is paused or outside its change window, or whose version an operator rejected, and says what ends that. It leaves out the workbook of the plan while that is paused (`gitops pause` `--workbook`).
+
+After a restore, every apply for the region leaves out the Rigger stack of its plan until one runs with `--after-restore`, in any directory. The releases of the backup are older than the stack of the plan, so look at the output of plan first. With no stack in the plan, the flag does nothing.
 
 With `--limit`, apply prepares and restarts only the selected nodes, for example to repair one machine. Nothing is changed on another node or in the cluster: no ACLs, namespaces, secrets, stacks or bindings, and no node is decommissioned. The servers are read all the same, as at least one must run, and as the others must be healthy before a server restarts. A run about clients goes on without a server that does not answer, if most servers of the plan answer and one of them knows a leader. It needs `--yes` then, as nobody knows the release of that server. At its end the run says what is left, which an apply without `--limit` does.
 
@@ -120,6 +125,7 @@ norca-deployer apply [flags]
 | Flag | Description |
 | --- | --- |
 | `--adopt` | Take over, in the rigger and workbook stages, the objects that exist and no release owns, and the releases another stack or manager owns (this run only) |
+| `--after-restore` | After a restore: apply the Rigger stack of the plan again, which every apply leaves out until then |
 | `--ca-rotation-confirm <string>` | In a rotation of the cluster CA: say that the machines which the deployer cannot place followed this step (trust or issue) |
 | `--force-restart` | Restart every agent (rolling), even when nothing changed |
 | `--limit <string>` | Change only the selected nodes, and nothing in the cluster: a hostname or host, or `role=`, `datacenter=` and `node_pool=` (repeatable) |
@@ -253,15 +259,18 @@ norca-deployer gitops logs [binding-name] [flags]
 
 ### gitops pause
 
-Stop the runs of a binding; it is still watched.
+Stop the runs of a binding; it is still watched. An apply leaves a paused binding out too.
+
+With `--workbook`, the command is for the workbook of the plan (its workbook block) and takes no name. The workbook is no binding, but an apply leaves it out while it is paused.
 
 ```sh
-norca-deployer gitops pause <binding> [flags]
+norca-deployer gitops pause [<binding>] [flags]
 ```
 
 | Flag | Description |
 | --- | --- |
 | `--reason <string>` | Why the binding is paused, for the status |
+| `--workbook` | The workbook of the plan, instead of a binding |
 
 The command also takes `--norca-ca-cert`, `--norca-client-cert`, `--norca-client-key`, `--norca-insecure-skip-tls-verify`, `--norca-token-env`, `--object`, `--server` ([Flags of the GitOps commands](#flags-of-the-gitops-commands)).
 
@@ -269,11 +278,17 @@ The command also takes `--norca-ca-cert`, `--norca-client-cert`, `--norca-client
 
 Let a paused or Degraded binding run again.
 
+With `--workbook`, the command is for the workbook of the plan (its workbook block) and takes no name. The workbook is no binding, but an apply leaves it out while it is paused.
+
 ```sh
-norca-deployer gitops resume <binding> [flags]
+norca-deployer gitops resume [<binding>] [flags]
 ```
 
-The command takes `--norca-ca-cert`, `--norca-client-cert`, `--norca-client-key`, `--norca-insecure-skip-tls-verify`, `--norca-token-env`, `--object`, `--server` ([Flags of the GitOps commands](#flags-of-the-gitops-commands)).
+| Flag | Description |
+| --- | --- |
+| `--workbook` | The workbook of the plan, instead of a binding |
+
+The command also takes `--norca-ca-cert`, `--norca-client-cert`, `--norca-client-key`, `--norca-insecure-skip-tls-verify`, `--norca-token-env`, `--object`, `--server` ([Flags of the GitOps commands](#flags-of-the-gitops-commands)).
 
 ### gitops rollback
 
@@ -364,6 +379,47 @@ norca-deployer gitops sync <binding> [flags]
 
 The command also takes `--norca-ca-cert`, `--norca-client-cert`, `--norca-client-key`, `--norca-insecure-skip-tls-verify`, `--norca-token-env`, `--object`, `--server` ([Flags of the GitOps commands](#flags-of-the-gitops-commands)).
 
+## import
+
+import takes over a cluster that has no plan, or whose plan or state is lost. It asks a server for the nodes of its region, logs in to each of them, and reads the configuration of its agent. Then it writes a new directory:
+
+```text
+cluster.hcl                the plan
+inventory/<region>/*.hcl   the servers and the clients
+IMPORT.md                  what cannot be done, what differs and what is missing
+certs/                     the CA of the cluster
+.norca-deployer/           the installed nodes, the gossip key, the token and the host keys
+```
+
+import changes nothing on a node or in the cluster. Private files with the token are on a server while import asks it. At the end import compares the nodes with the new plan, as plan does, and writes the result into IMPORT.md. For that it downloads the release of the cluster. Read IMPORT.md before the first apply.
+
+The secrets are written encrypted, so import needs a master key (see `secret create-key`).
+
+All machines have the same login: the user of `--ssh-user` with the key of `--ssh-key`, or with the SSH agent. A user other than root needs sudo or doas without a password. SSH has to be on the port of `--ssh-port` on all of them, and the new plan has this port. Only the bastion can have another one. A client that cannot be read is a comment in the inventory. If a server cannot be read, import writes nothing.
+
+`--server` and `--node` can be given several times. `--node` gives the SSH address of a node that is not reached at the address that it has in the cluster. All servers of `--server` have to be of one region: import each region alone.
+
+The token is that of `--token-file`, else `NORCA_TOKEN`. It has to be a management token, because each apply uses it. Without `--ca-key` nobody can add a node before the CA is replaced with `pki rotate-ca` `--lost-key`. The key has to be one of ECDSA. Without `--ca-cert` the certificate is that of the servers.
+
+The directory of `--out` has to be new or empty. It is there as a whole or, after an error or an interrupt, not at all. Differences between the nodes and the plan are no error.
+
+```sh
+norca-deployer import --server <address> --out <directory> [flags]
+```
+
+| Flag | Description |
+| --- | --- |
+| `--bastion <string>` | Machine through which all others are reached, as `[<user>@]<host>[:<port>]` |
+| `--ca-cert <string>` | File with the certificate of the cluster CA (default: that of the servers) |
+| `--ca-key <string>` | File with the private key of the cluster CA |
+| `--node <string>` | SSH address of a node, as `<name>=<address>` (repeatable) |
+| `--out <string>` | Directory to write, new or empty |
+| `--server <string>` | SSH address of a server of the cluster (repeatable) |
+| `--ssh-key <string>` | File with the private key of the login (default: the SSH agent) |
+| `--ssh-port <int>` | Port of SSH on all machines but the bastion. Default: `22` |
+| `--ssh-user <string>` | User of the login to all machines. Default: `root` |
+| `--token-file <string>` | File with the management token of the cluster (default: `NORCA_TOKEN`) |
+
 ## init
 
 Writes a sample plan to the file that `--config` names. An existing file stays as it is, and the command fails, unless you give `--force`.
@@ -406,6 +462,7 @@ Its commands are:
 - [`pki issue-node-ca`](#pki-issue-node-ca)
 - [`pki rotate-ca`](#pki-rotate-ca)
 - [`pki rotate-link-root`](#pki-rotate-link-root)
+- [`pki send-ca`](#pki-send-ca)
 
 ### pki issue-intermediate
 
@@ -492,6 +549,38 @@ norca-deployer pki rotate-link-root [flags]
 | --- | --- |
 | `--immediately` | Replace the root at once (a compromised root): links fail until every region is applied |
 
+### pki send-ca
+
+Gives the CAs that the nodes trust now to the machines in `security.pki.ca_copies`, over SSH. These are machines that are no nodes of the plan: monitoring, a computer of an operator, a client that somebody joined by hand. Run it at each step of a rotation of the CA (`pki rotate-ca`). Who has the CAs already is left out, so you can run it again at any time. The key of the CA is never sent.
+
+The file on a machine can have CAs of others too. They stay, and the output names them. Only the CAs of this cluster are added and taken out, and text between the certificates stays too. A file with a private key or a certificate that is not one of a CA is left alone. One copy of the old file stays beside it, with `.before-send-ca` at the end of its name. If the entry has restart, that service restarts after a change, if it runs.
+
+A machine with client: true also gets a new certificate with its key when it needs one, as a client of the inventory does. Then its agent restarts, and the command waits until it is healthy and reaches the servers again. A client that does not reach them before is changed only when its CA file explains that: it has an old CA of this cluster and none that the nodes trust. Its configuration has to name a server of the plan then, as another cluster can have the same CA. One whose agent uses other files or another region than the plan says is not changed. The clients come one after the other. If one does not come back, no other client is changed, and the output has the commands that bring the old files back. A rotation does not wait for a client that came back, so it needs no apply `--ca-rotation-confirm`. The output says so when one still does.
+
+With cli: true, a machine also gets `certs/cli.pem` and its key, beside its CA file. It is the certificate of the operator for `security.verify_https_client`. The key goes only to machines with this field, and never with `--to`. A file with one of these names that is not of this cluster is left alone, and the output names it.
+
+A machine that cannot be reached does not stop the others. The end names all that are missing, and the exit code is 1 then.
+
+`--to` sends the CA to other places than those of the plan, as `[user@]host[:port]:/path`. It can be given more than once. Without a user, the login is that of the nodes. An IPv6 address needs brackets: `[2001:db8::7]:/etc/norca-ca.pem`. C:\certs\norca-ca.pem is a path of a Windows machine.
+
+`--show` changes nothing and needs no key. Its exit codes:
+
+```text
+0  every machine has the CA, and its copy of certs/cli.pem is the current one
+1  the command failed
+2  a machine is behind, or nobody could look at it; also a command line that send-ca cannot
+   use, which prints an error
+```
+
+```sh
+norca-deployer pki send-ca [flags]
+```
+
+| Flag | Description |
+| --- | --- |
+| `--show` | Say who has which CA, and change nothing |
+| `--to <string>` | Send the CA to `[user@]host[:port]:/path`, and not to the machines of the plan (repeatable) |
+
 ## plan
 
 plan connects to the nodes of the plan as apply does, compares them with the plan and shows what an apply would change: the files, packages and commands of each node, which agents restart, what goes from the machine of a node that leaves, and the objects of the cluster. It changes nothing on a node, in the cluster or beside the plan, with two exceptions. The cache of the downloads can get new files, and loses parts of downloads that are older than a day. Private files, with the token of the requests to the servers, are on the first server for the moment of a request. One can stay there if the connection breaks, and a later request removes those that are older than an hour.
@@ -546,6 +635,40 @@ norca-deployer plan [flags]
 | `--offline` | Connect to nothing: show the content of the plan and the nodes that earlier applies installed |
 | `-o, --output <string>` | Output format: text or json. Default: `text` |
 | `--token-file <string>` | File with the ACL token for the requests to the servers (default: `NORCA_TOKEN`, then the stored management token) |
+
+## restore
+
+restore leads from empty servers to the state of a backup. It is for a region that lost all its servers. The machines of the plan must be there, and the servers among them must be empty. It refuses a server that runs an agent or has the state of a cluster. To go back in time in a cluster that lives, use norca operator backup restore `-full`.
+
+The first step copies the backup to this machine and checks all of it: its checksums, its signature, its region, its Norca version and the identity. Then the command shows the backup and what follows, and asks. No machine is changed before the answer.
+
+The first server starts alone, and the command closes its RPC port for every other machine. A client that survived would drop its tasks if it reached a server without a state. The backup goes into this server from this machine, through SSH. The identity never leaves this machine, and of the logins to a store only that of the plan goes to the servers, as in an apply. When the state is there and proved, the port opens, the other servers join, and the clients get their files.
+
+Every task on a client that survived stops and starts again. The data in `ephemeral_disk` is lost. Data in a host volume or a CSI volume stays.
+
+If a run fails or is interrupted, run the same command again. It goes on with the same backup. No apply runs in this directory until the restore is over.
+
+The login to an S3 store is that of the backup destination in the plan (auth). If the plan has none, or if `--credentials-file` or `--profile` is given, it comes from these, or from the environment (`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, or `MINIO_ACCESS_KEY` and `MINIO_SECRET_KEY`). The management token of the old cluster comes from the state directory, or from `--token-file`.
+
+```sh
+norca-deployer restore [flags]
+```
+
+| Flag | Description |
+| --- | --- |
+| `--accept-new-host-key <string>` | A node that was built again and has a new SSH host key (repeatable) |
+| `--age-identity <string>` | The file with the age identity that opens the backup |
+| `--allow-unsigned` | Go on when the plan has no `backup.signing.trusted_keys`, so that nobody checks who wrote the backup |
+| `--backup <string>` | The ID of the backup, or latest. A restore that is not over goes on with its backup |
+| `--ca-file <string>` | A file with the CAs to trust for the S3 endpoint (default: the `ca_file` in the plan) |
+| `--credentials-file <string>` | An AWS shared credentials file, in place of the login of the plan |
+| `--from <string>` | The backups of the region, or the folder of one: `s3://BUCKET/PREFIX` or `file:///DIRECTORY` (default: the first destination in the plan) |
+| `--norca-binary <string>` | The norca program of this machine, of the version of the plan (default: the one on the PATH, or the release of the plan) |
+| `--profile <string>` | The profile in the credentials file |
+| `--rpc-port-closed` | You closed the RPC port of the first server for every other machine, as nothing on the server can do it |
+| `--s3-region <string>` | The region of the bucket (default: the one in the plan) |
+| `--token-file <string>` | A file with the management token of the cluster from the time of the backup (default: the one in the state directory) |
+| `--yes` | Do not ask. The backup and what follows are shown all the same |
 
 ## secret
 

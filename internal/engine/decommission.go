@@ -19,6 +19,7 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/host"
 	"github.com/bacanoo-io/norca-deployer/internal/platform"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/disks"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/programs"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
@@ -759,6 +760,14 @@ func (r *Runner) openDecommissioned(d *config.DecommissionNode) (*decomNode, err
 		n.close()
 		return nil, err
 	}
+	switch c, ours, err := r.askClosedPort(conn, strings.EqualFold(d.Platform, "windows")); {
+	case err != nil:
+		n.close()
+		return nil, fmt.Errorf("%s: %w", d.Host, err)
+	case !ours:
+		n.close()
+		return nil, fmt.Errorf("%s: %w", d.Host, restoreRuns(c, conn, drivers.Service, n.paths))
+	}
 	return n, nil
 }
 
@@ -806,6 +815,10 @@ func (r *Runner) removeNorca(n *decomNode, d *config.DecommissionNode) error {
 			return cmp.Or(err, errors.New("the service norca is still there"))
 		}
 	}
+	// The next step removes the file that tells of the rule.
+	if _, err := firewall.OpenPort(conn, strings.EqualFold(d.Platform, "windows")); err != nil {
+		return err
+	}
 	var steps []step.Step
 	if strings.EqualFold(d.Platform, "windows") {
 		steps = append(steps, step.Step{Name: "norca files removed", PowerShell: true,
@@ -817,8 +830,12 @@ func (r *Runner) removeNorca(n *decomNode, d *config.DecommissionNode) error {
 		if err != nil {
 			return err
 		}
-		steps = append(steps, step.Step{Name: "norca files removed", Apply: linuxUninstallScript(paths, d.PurgeData, frag),
-			Preview: linuxUninstallPreview(paths, d.PurgeData, frag != "")})
+		mounted, err := r.leavingStorage(conn, d)
+		if err != nil {
+			return err
+		}
+		steps = append(steps, step.Step{Name: "norca files removed", Apply: linuxUninstallScript(paths, d.PurgeData, frag, mounted),
+			Preview: linuxUninstallPreview(paths, d.PurgeData, frag != "", mounted)})
 	}
 	_, _, err := ex.RunAll(r.abortCtx(), steps)
 	return err
@@ -841,10 +858,9 @@ const taskCgroupsCleanup = "if [ -d " + taskCgroups + " ]; then\n" +
 // comments: without the record, a deployer that gets the node again takes them for those
 // of somebody else and never closes them. The rules of ufw, iptables and nftables name
 // the deployer themselves.
-const deployerDirCleanup = "if [ -d /var/lib/norca-deployer ]; then\n" +
-	"  find /var/lib/norca-deployer/ -mindepth 1 -maxdepth 1 ! -path " + firewall.FirewalldRecord + " -exec rm -rf {} +\n" +
-	"  rmdir /var/lib/norca-deployer 2>/dev/null\n" +
-	"fi\n"
+func deployerDirCleanup(mounted []disks.Entry) string {
+	return disks.DeleteLine(mounted, config.DeployerDir, firewall.FirewalldRecord)
+}
 
 // dataDirs are the directories that purge_data deletes.
 func dataDirs(p *storage.ResolvedPaths) []string { return []string{p.DataDir, p.LogDir, p.AppsDir} }
@@ -859,8 +875,11 @@ func dataDirs(p *storage.ResolvedPaths) []string { return []string{p.DataDir, p.
 // of the node (libvirtUninstallFragment, "" for none): it runs before the
 // record under /var/lib/norca-deployer goes. The CA and the configuration go
 // last: they tell the next apply that there is still something to remove, and
-// that the machine is the one of the node (checkMachine).
-func linuxUninstallScript(p *storage.ResolvedPaths, purge bool, libvirt string) string {
+// that the machine is the one of the node (checkMachine). The file systems of the
+// storage block are unmounted once no task uses them, and before anything is
+// deleted: so purge does not reach the data on them. One that is in use, or that is
+// mounted elsewhere in the way, ends the script.
+func linuxUninstallScript(p *storage.ResolvedPaths, purge bool, libvirt string, mounted []disks.Entry) string {
 	q := connector.ShellQuote
 	var sb strings.Builder
 	sb.WriteString("set +e\n")
@@ -871,35 +890,43 @@ func linuxUninstallScript(p *storage.ResolvedPaths, purge bool, libvirt string) 
 	// So would the tasks and executors in the cgroups the agent made for
 	// its tasks: they are killed, and the empty cgroups go.
 	sb.WriteString(taskCgroupsCleanup)
-	sb.WriteString("rm -f " + linuxAgentFiles(p) + "\n")
-	sb.WriteString(libvirt)
-	sb.WriteString(deployerDirCleanup)
-	gone := linuxAgentFiles(p) + " /var/lib/norca-deployer/* /var/lib/norca-deployer/.[!.]*"
+	deletes := []string{config.DeployerDir}
 	if purge {
-		gone += " " + q(p.DataDir) + " " + q(p.LogDir) + " " + q(p.AppsDir)
-		// Allocation directories can hold mounts (secrets, volumes).
-		sb.WriteString("awk -v d=" + q(p.DataDir+"/") + " 'index($2, d) == 1 {print $2}' /proc/mounts | sort -r | xargs -r -n1 umount -l 2>/dev/null\n")
-		sb.WriteString("rm -rf " + q(p.DataDir) + " " + q(p.LogDir) + " " + q(p.AppsDir) + "\n")
+		deletes = append(deletes, dataDirs(p)...)
 	}
-	sb.WriteString(failIfLeft(gone))
+	sb.WriteString(disks.RemoveFragment(mounted, p.DataDir, deletes))
+	sb.WriteString("rm -f " + linuxAgentFiles(p) + "\n")
+	sb.WriteString(linuxBackupFiles(p) + `rm -f "$f"; done` + "\n")
+	sb.WriteString(libvirt)
+	sb.WriteString(deployerDirCleanup(mounted))
+	gone := []string{linuxAgentFiles(p), "/var/lib/norca-deployer/* /var/lib/norca-deployer/.[!.]*"}
+	if purge {
+		for _, dir := range dataDirs(p) {
+			gone = append(gone, q(dir))
+			sb.WriteString(disks.DeleteLine(mounted, dir, ""))
+		}
+	}
+	sb.WriteString(failIfLeft(strings.Join(gone, " ")))
+	sb.WriteString(linuxBackupFiles(p) + `echo "still there: $f"; exit 1; done` + "\n")
 	last := q(p.TLSDir+"/"+caFileName) + " " + q(p.ConfigDir+"/norca.hcl")
 	sb.WriteString("rm -f " + last + "\n")
 	sb.WriteString(failIfLeft(last))
 	sb.WriteString("rmdir " + q(p.TLSDir) + " " + q(p.ConfigDir) + " 2>/dev/null\n")
 	sb.WriteString("true")
-	return sb.String()
+	return disks.UninstallScript(sb.String())
 }
 
 // failIfLeft names what is still there of paths, words of the shell, and ends the script. The
-// place of a mount cannot be removed: such a directory is gone when it is empty.
+// place of a mount cannot be removed: such a directory is gone when it is empty. The dot is there
+// because the shell takes line breaks from the end of an answer, and a file can have such a name.
 func failIfLeft(paths string) string {
 	return "left=\n" +
 		"for f in " + paths + "; do\n" +
 		"  if [ ! -e \"$f\" ] && [ ! -L \"$f\" ] || [ \"$f\" = " + firewall.FirewalldRecord + " ]; then continue; fi\n" +
-		"  if [ -d \"$f\" ] && [ ! -L \"$f\" ] && rest=$(ls -A \"$f\" 2>/dev/null) && [ -z \"$rest\" ]; then continue; fi\n" +
+		"  if [ -d \"$f\" ] && [ ! -L \"$f\" ] && rest=$(ls -A \"$f\" 2>/dev/null && echo .) && [ \"$rest\" = . ]; then continue; fi\n" +
 		"  left=\"$left, $f\"\n" +
 		"done\n" +
-		"if [ -n \"$left\" ]; then echo \"still there: ${left#, }\"; exit 1; fi\n"
+		"if [ -n \"$left\" ]; then printf 'still there: %s\\n' \"${left#, }\"; exit 1; fi\n"
 }
 
 // agentContainers sets ids to the containers that the agent started.
@@ -911,6 +938,13 @@ const caFileName = "ca.pem"
 
 var tlsFiles = []string{"server.pem", "server-key.pem", "client.pem", "client-key.pem", distrustedCAFile, backupSigningKeyFile, dockerAuthFile}
 
+// TLSFiles are the names of the files that the deployer writes into the TLS directory of a node, but
+// for those with a name of the plan in them.
+func TLSFiles() []string { return append(slices.Clone(tlsFiles), caFileName, backupCredentialsFile) }
+
+// BackupCAFile is the name of the CA of a backup destination there.
+func BackupCAFile(destination string) string { return backupCAFileName(destination) }
+
 // linuxAgentFiles are the files of the agent that the uninstall removes, as
 // words of the shell, without its CA and its configuration.
 func linuxAgentFiles(p *storage.ResolvedPaths) string {
@@ -919,25 +953,30 @@ func linuxAgentFiles(p *storage.ResolvedPaths) string {
 	for _, f := range tlsFiles {
 		words = append(words, q(p.TLSDir+"/"+f))
 	}
-	// The files of the admission webhooks (syncAdmissionFiles).
-	return strings.Join(append(words, q(p.TLSDir)+"/admission-*.pem"), " ")
+	return strings.Join(append(words, q(p.TLSDir)+"/"+admissionFiles), " ")
 }
 
 // linuxUninstallPreview tells what linuxUninstallScript removes: the files and
 // the directories that the node has, and the containers and tasks of the agent.
-func linuxUninstallPreview(p *storage.ResolvedPaths, purge, libvirt bool) string {
+func linuxUninstallPreview(p *storage.ResolvedPaths, purge, libvirt bool, mounted []disks.Entry) string {
 	q := connector.ShellQuote
-	paths := linuxAgentFiles(p) + " $own"
+	words := []string{linuxAgentFiles(p), "$own"}
 	if purge {
-		paths += " " + q(p.DataDir) + " " + q(p.LogDir) + " " + q(p.AppsDir)
+		for _, dir := range dataDirs(p) {
+			if !onStorage(dir, mounted) {
+				words = append(words, q(dir))
+			}
+		}
 	}
-	paths += " " + q(p.TLSDir+"/"+caFileName) + " " + q(p.ConfigDir+"/norca.hcl")
+	paths := strings.Join(append(words, q(p.TLSDir+"/"+caFileName), q(p.ConfigDir+"/norca.hcl")), " ")
 	res := "set +e\n" +
 		"if command -v docker >/dev/null 2>&1; then " + agentContainers + `; if [ -n "$ids" ]; then log "the containers that the agent started are removed"; fi; fi` + "\n" +
 		"if grep -qs '^populated 1' " + taskCgroups + `/cgroup.events; then log "the tasks of the agent that still run are killed"; fi` + "\n" +
+		leavingStorageLines(mounted) +
 		// The directory stays with the record in it (deployerDirCleanup).
 		"own=/var/lib/norca-deployer\n" +
 		"if [ -e " + firewall.FirewalldRecord + " ]; then own='/var/lib/norca-deployer/* /var/lib/norca-deployer/.[!.]*'; fi\n" +
+		linuxBackupFiles(p) + "printf 'removed %s\\n' \"$f\"; done\n" +
 		"for f in " + paths + "; do\n" +
 		"  if [ \"$f\" = " + firewall.FirewalldRecord + " ]; then continue; fi\n" +
 		"  if [ -e \"$f\" ] || [ -L \"$f\" ]; then printf 'removed %s\\n' \"$f\"; fi\n" +
@@ -958,6 +997,11 @@ func windowsAgentFiles(p *storage.ResolvedPaths) []string {
 	return files
 }
 
+// windowsNamedFiles gives the files of the TLS directory that have names of the plan, in PowerShell.
+func windowsNamedFiles(p *storage.ResolvedPaths) string {
+	return "@(Get-Item -Force -ErrorAction SilentlyContinue -Path " + connector.PSQuote(p.TLSDir+`\`+admissionFiles) + ") + @(" + windowsBackupFiles(p) + ")"
+}
+
 // windowsUninstallPreview tells what windowsUninstallScript removes.
 func windowsUninstallPreview(p *storage.ResolvedPaths, purge bool) string {
 	paths := append(windowsAgentFiles(p), scripts.WindowsDeployerDir)
@@ -970,7 +1014,7 @@ func windowsUninstallPreview(p *storage.ResolvedPaths, purge bool) string {
 		quoted = append(quoted, connector.PSQuote(f))
 	}
 	return "foreach ($p in " + strings.Join(quoted, ", ") + ") { if (Test-Path -LiteralPath $p) { \"removed $p\" } }; " +
-		"if (Test-Path -LiteralPath " + connector.PSQuote(p.TLSDir) + ") { Get-Item -Force -Path " + connector.PSQuote(p.TLSDir+`\admission-*.pem`) +
+		"if (Test-Path -LiteralPath " + connector.PSQuote(p.TLSDir) + ") { " + windowsNamedFiles(p) +
 		" | ForEach-Object { \"removed $($_.FullName)\" } }"
 }
 
@@ -996,6 +1040,6 @@ func windowsUninstallScript(p *storage.ResolvedPaths, purge bool) string {
 		"$left = @($paths | Where-Object { [IO.File]::Exists($_) -or [IO.Directory]::Exists($_) }); if (-not $left) { return } }; " +
 		"'still there: ' + ($left -join ', '); exit 1 }; " +
 		"Remove-All (@(" + strings.Join(paths, ", ") + ") + " +
-		"@(Get-Item -Force -ErrorAction SilentlyContinue -Path " + q(p.TLSDir+`\admission-*.pem`) + " | ForEach-Object { $_.FullName })); " +
+		"@(" + windowsNamedFiles(p) + " | ForEach-Object { $_.FullName })); " +
 		"Remove-All @(" + q(p.TLSDir+`\`+caFileName) + ", " + q(p.ConfigDir+`\norca.hcl`) + "); exit 0"
 }

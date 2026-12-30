@@ -108,7 +108,7 @@ func clusterReads(planStacks bool) func(method, path string) bool {
 		path, _, _ = strings.Cut(path, "?")
 		switch method + " " + path {
 		case "GET /v1/regions", "GET /v1/acl/token/self", "GET " + autopilotConfigPath, "GET " + linkCAStatusPath,
-			"GET " + nodesPath, "GET " + raftConfigurationPath, "GET /v1/secrets", "GET /v1/vars", "POST /v1/rigger/stack/check":
+			"GET " + nodesPath, "GET " + raftConfigurationPath, "GET /v1/secrets", "GET /v1/vars", "GET /v1/var/" + stackMarkPath, "POST /v1/rigger/stack/check":
 			return true
 		case "PUT /v1/rigger/stack/plan":
 			return planStacks
@@ -213,7 +213,7 @@ func (c *clusterRead) unknown(name string, err error) {
 }
 
 func (c *clusterRead) api(right string) gitops.APIClient {
-	return rightAPI{c.client, right, func() *redactor { return newRedactor(slices.Concat(c.knownSecrets(), c.stackTexts)) }}
+	return rightAPI{c.client, right, func() *redactor { return newRedactor(slices.Concat(c.knownSecrets(), c.stackTexts), c.accessKeys()...) }}
 }
 
 // get reads path into v, and says whether it is there.
@@ -307,7 +307,25 @@ func (c *clusterRead) steps(first *target, token string) {
 		c.binding(&b, why)
 	}
 	if p.Tree != nil {
-		c.add(connector.ChangeRun, "workbook "+p.Tree.Path, notCompared+runsEveryTime)
+		c.workbook(why)
+	}
+}
+
+// workbook says whether an apply runs the workbook of the plan. noAnswer is as in binding.
+func (c *clusterRead) workbook(noAnswer error) {
+	b, name := c.plan.WorkbookBinding(), "workbook "+c.plan.Tree.Path
+	if noAnswer != nil {
+		c.add(connector.ChangeRun, name, notCompared+runsEveryTime+" unless it is paused, which only the servers know")
+		return
+	}
+	st, err := (&gitops.Runner{Client: c.api(gitops.StatusRight(b))}).LoadStatus(c.ctx, b)
+	switch {
+	case err != nil:
+		c.unknown(name, err)
+	case st.Paused:
+		c.add(connector.ChangeRun, name, notCompared+"an apply leaves it out now: "+workbookPaused(st))
+	default:
+		c.add(connector.ChangeRun, name, notCompared+runsEveryTime)
 	}
 }
 
@@ -779,7 +797,7 @@ func (c *clusterRead) nodeScaling() error {
 	}
 	for _, v := range vars {
 		prev, _ := c.nodeScalingMarker(v)
-		if d := digest(v.body()); prev != d || v.path != nodeScalingBootstrapPath(c.plan.Metadata.Region) || !c.variableWaits() {
+		if d := digest(v.body()); prev != d || v.path != NodeScalingBootstrapPath(c.plan.Metadata.Region) || !c.variableWaits() {
 			c.written(v.label(), prev, d)
 		} else {
 			c.add(connector.ChangeUpdate, v.label(), "it is written again for the step of the rotation of the cluster CA")
@@ -816,6 +834,11 @@ func (c *clusterRead) stack() error {
 		}
 	}
 	name := "Rigger stack " + stack.Name()
+	if mark, err := heldStack(c.ctx, c.api(stackMarkRight), c.plan); err != nil {
+		return err
+	} else if mark != nil {
+		c.add(connector.ChangeRun, name, "an apply leaves it out now: "+mark.waits())
+	}
 	if err := c.compareStack(name, stack); err != nil {
 		c.unknown(name, err)
 	}

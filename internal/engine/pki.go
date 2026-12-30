@@ -114,6 +114,11 @@ func (r *Runner) keyHint() string {
 	if r.caSet == nil && r.rotation != nil {
 		return ""
 	}
+	if caCert, _, configured := caPaths(r.plan); r.restoring && configured {
+		return ". If nobody has the key any more, name another CA in security.pki, or none, and run the restore again. The clients do not trust it before the restore gives it to them"
+	} else if r.restoring {
+		return ". If nobody has the key any more, move " + caCert + " into another directory too, and run the restore again. It then makes a new CA"
+	}
 	return keyHint(r.caSet)
 }
 
@@ -161,6 +166,14 @@ func (r *Runner) savePKI() error {
 		// Key first: a run cut off in between must not leave a certificate
 		// without its key, which looks like a CA whose key was lost. A key
 		// alone is no CA to loadPKI, so the next apply makes a new one.
+		// Such a key can also be the only one of an old CA whose certificate somebody moved away.
+		if info, err := os.Stat(caKey); err == nil && info.Mode().IsRegular() {
+			aside, err := setAside(caKey)
+			if err != nil {
+				return err
+			}
+			r.printf("    [WARN] %s had no certificate beside it, so it is not the key of the new CA. It is kept in %s\n", caKey, aside)
+		}
 		plain, err := r.secretStore().WriteSecret(caKey, string(r.ca.KeyPEM))
 		if err != nil {
 			return fmt.Errorf("failed to save CA key: %w", err)
@@ -269,9 +282,13 @@ func (r *Runner) checkCAKey(ts []*target) error {
 			"its old addresses and names back, and apply again. After the step %q, change the plan as you want it%s",
 			errNoCAKey, strings.Join(due, "\n - "), caCert, caKey, caIssue, caTrust, caIssue, more)
 	}
+	again := "apply again"
+	if r.restoring {
+		again = "run the restore again"
+	}
 	return fmt.Errorf("%w, and a new certificate must be issued (nothing was changed):\n - %s\n"+
-		"The CA is %s, and its key %s does not exist. Put the key there, for example from a backup, and apply again%s",
-		errNoCAKey, strings.Join(due, "\n - "), caCert, caKey, r.keyHint())
+		"The CA is %s, and its key %s does not exist. Put the key there, for example from a backup, and %s%s",
+		errNoCAKey, strings.Join(due, "\n - "), caCert, caKey, again, r.keyHint())
 }
 
 // checkClusterCA refuses an apply whose CA is not the CA the nodes were set

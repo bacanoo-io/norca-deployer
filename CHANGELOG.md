@@ -7,6 +7,66 @@ GitHub release.
 
 ### Added
 
+- `storage`: the deployer makes a file system (`xfs` or `ext4`) on an empty disk of a Linux node and mounts it before it
+  makes the directories of Norca, so `data_dir` can be there. A disk is given by its identity (`/dev/disk/by-id/`), in
+  the entry or in `storage_devices` of a node. The deployer formats a disk only when each of eleven checks says that it
+  is empty, and checks again in the script that formats it. Everything else, also a check that fails or does not answer,
+  stops the `apply` before the first change on any node, and there is no option that forces a format. Only the packages
+  of the tools for the checks (`util-linux`, `findutils`, `xfsprogs`, `e2fsprogs`) come earlier, if a node lacks them. A
+  disk that two nodes see is refused too. `adopt: true` takes over a file system that is there already. `plan` shows
+  each format as `FORMATS`, with the model, the size and the serial number of the disk, and `status` shows what is
+  mounted. A decommission unmounts the file systems and never deletes what is on them, also with `purge_data`. See
+  [File systems on disks](doc/storage.md). The example script `prepare-data-disk.sh` is gone, because it formatted a
+  disk also when `blkid` could not read it.
+- `norca-deployer import` takes over a running cluster that has no plan, or whose plan or local state is lost. It logs in
+  to a server and to each node, reads the configuration of the agents, and writes a new directory: the plan with its
+  inventory, the CA, the gossip key, the token, the host keys and the list of installed nodes. It changes nothing on the
+  nodes. At the end it compares the nodes with the new plan and writes the result into `IMPORT.md`, with the settings
+  that have no place in the plan. The secrets are written encrypted, so it needs a master key. Without the key of the CA
+  the nodes can be changed, and no node can be added before `pki rotate-ca --lost-key`. `--ssh-port` names another port
+  than 22 for all machines, and the plan gets it. A directory of a node goes into the plan only when the node says that
+  everything in it is of Norca. For the others the plan has the default of the deployer. The file systems that the
+  deployer made (`storage`) come back into the plan from their records on the nodes. A cluster to which an apply would
+  do harm is refused, with the reason: for example one with TLS on a part of the nodes, or in the middle of a rotation of
+  its CA, or while a restore of the region is not over. `IMPORT.md` names the workbook and the Rigger stack that wait
+  since a restore, with the commands that end it. See [Taking over a running cluster](doc/import.md).
+- `norca-deployer restore`: leads from empty servers to the state of a backup, after the loss of all servers. It checks
+  the whole backup on your machine before it changes a server, starts one server alone with a closed RPC port, puts the
+  state of the backup into it, and then lets the other servers and the clients in. Before that it pauses the GitOps
+  bindings, the workbook of the plan and the Binding objects of the operator, so that nothing puts the newer state of
+  Git over the restored one. It reads the backup with the login, the region and the CA of the destination in the plan,
+  or with those that you give. Its report names what waits for you. A run that fails goes on when you run the command
+  again. While a restore is not over, an `apply` for the same region stops before its first change, also one from
+  another directory. `status` and `plan` say so too. The first `apply` after the end of a restore opens the RPC port of
+  a server that is still closed, and says it. See [Restore a cluster from a backup](doc/restore.md).
+- `backup.destination.auth` is the login of the store of the backups: keys in the plan, a profile of an AWS credentials
+  file beside it, or, as before, what the servers find by themselves. Keys and file can be encrypted with the master
+  key. The servers get the login in a file that only root can read, and `norca.hcl` never has it. A new login restarts
+  the servers one by one. `apply` and `plan` ask each store from each server, with a request that only reads: a wrong
+  login, a bucket that does not exist or a certificate that is not trusted stops an `apply` before its first change. An
+  old login stays on the servers until all of them are restarted. The deployer deletes only files that it wrote and that
+  `norca.hcl` does not name. Before it replaces a file of a user, it keeps that as `<name>.before-deployer`. If a server
+  has a login and the plan has none, `apply` and `plan` warn. `import` takes the login and the CA of a store into the
+  new plan. See [The login of a destination](doc/configuration.md#the-login-of-a-destination).
+- The `backup` block has the other settings of Norca: several destinations (`destinations`, in HCL a repeated
+  `destination`), `region`, `ca_file`, `sse`, `kms_key`, `prune` and recipients of its own for a destination,
+  `interval`, `jitter`, `timeout`, `retry_interval`, `part_size`, `upload_concurrency`, `include_keyring`,
+  `verify_checksum`, `browse_cache_ttl`, `approval_ttl`, `retention.min_keep` and `retention.keep_failed`. `validate`
+  checks them as Norca does, with the recipients, the addresses of the stores and the names of the buckets, because one
+  wrong destination ends the backups to all of them. See [backup](doc/configuration.md#backup).
+- `norca-deployer pki send-ca` gives the cluster CA over SSH to machines that are no nodes of the plan, such as
+  monitoring, the computer of an operator or a client that somebody joined by hand. The machines are in
+  `security.pki.ca_copies`, or in `--to [user@]host[:port]:/path`. CAs of others and text in the same file stay, one
+  copy of the old file is kept, and `restart` names a service that restarts after a change. A machine with
+  `client: true` also gets a new certificate and a restart of its agent. When the agent reaches the servers again with
+  its new files, a rotation of the CA does not wait for `--ca-rotation-confirm` because of it. A client that lost the
+  servers because it has only an old CA of the cluster gets them back, for example after a `restore` that made a new CA.
+  A client that sees the leader of another cluster, or that lost its servers and names none of the plan, stays as it is.
+  With `cli: true` a machine also gets `certs/cli.pem` and its key, the certificate of the operator for
+  `security.verify_https_client`. The command follows a link only if nobody else than an administrator, the login or the
+  owner of the file can change it, and names what a run that was cut off left there. `--show` says who has which CA and
+  changes nothing. During a rotation `apply`, `plan` and `status` name who is behind. While a `restore` is not over, the
+  command sends nothing. See [Machines outside the plan](doc/ca-rotation.md#machines-outside-the-plan).
 - `doc/commands.md`: every command of `norca-deployer` with its parameters and flags, the global flags and the exit
   codes. The page comes from the help texts of the program, and a test fails when they differ. The README names the
   commands and links to it.
@@ -399,6 +459,13 @@ GitHub release.
 
 ### Changed
 
+- `apply` reads the status of the workbook of the plan before it applies it, and leaves the workbook out while it is
+  paused. `gitops pause --workbook` and `gitops resume --workbook` pause it and end the pause. `plan` says it before. A
+  GitOps binding with the name `workbook` is another thing and has a pause of its own.
+- After a `restore`, every `apply` for the region leaves out the Rigger stack of its plan until one runs with the new
+  flag `--after-restore`, also in another directory. The stack of the plan can be newer than the releases of the backup.
+  `plan` and `status` say it, and `plan` shows what the stack changes. A token of your own for `plan` or `status` needs
+  the right to read the Variable `gitops/_rigger/after-restore` in the namespace `default` when the plan has a stack.
 - A GitOps version whose deployment was rejected is not submitted for approval again by an `apply` or by `gitops run`.
   Until now an `apply` that only added a node asked the operators again for what they had rejected. `apply` leaves the
   binding out, names the commit and what runs it, and goes on. `gitops run` ends with the exit code 3, also when
@@ -588,6 +655,16 @@ GitHub release.
 
 ### Fixed
 
+- A plan is refused when `config_dir`, `tls_dir`, `data_dir` or `log_dir` of a Linux node is the root or a directory of
+  the system, such as `/etc`, `/etc/ssl/certs` or `/var/log`. An `apply` closed such a directory for all users but root.
+  `bin_dir` and the CNI directories cannot be `/root`, `/home`, `/tmp`, `/boot` or a directory of private keys. If a
+  node has its data in a refused directory, such as `/mnt`, a new `data_dir` alone would start the agent without its
+  state: first stop the agent and move the data, for example to `/mnt/norca`, then set the path and apply. A
+  decommission with `purge_data` stops before it changes something when it would delete a directory of the system, the
+  home of a user or a directory with a host volume or with the backups in it, on Linux and Windows.
+- An `apply` or a `restore` that makes a new cluster CA writes over no CA key. A `norca-ca-key.pem` that is there without
+  its certificate can be the only key of an old CA. It stays in `certs/` as `norca-ca-key.pem.before-<time>`, and the
+  output says so.
 - A push of a version that was rejected, and a changed `Binding` at one, no longer hold up a sync request that waits
   for its run. They run nothing, so the sync runs in their place, and not only at the next poll.
 - A sync request of a `Binding` that could run only later, for example because the Git host was away, no longer takes

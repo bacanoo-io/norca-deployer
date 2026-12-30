@@ -142,10 +142,10 @@ A stack with modules of a registry needs this registry to be synced, even though
 
 The stack is applied in the post-cluster stage, after the secrets and the node scaling Variables and before GitOps:
 
-1. The deployer checks `stack_dir`, which must be a directory of its own with a `stack.hcl`. If the plan has `stack` instead, the deployer writes the `stack.hcl` to `.norca-deployer/rigger-stack/` on the machine of the operator and syncs this stack first, as `norca rigger stack sync` does. The lock file of the sync stays in `.norca-deployer/rigger-stack/`, so the versions stay from one run to the next.
-2. The deployer packs the stack and loads the package as the servers load it. The name, the namespace, the region and the variables of the stack come from the package.
-3. The deployer reads the values: the files of `values` in their order, then the nodes of the inventory (`pass_nodes`), then `vars`. If several of them set the same variable, the later one wins. The values go to the servers with the package, as JSON values.
-4. The deployer waits until the servers answer their API (`GET /v1/regions`), but at most for `upgrade.health_timeout`. If the servers do not answer in this time, the stage fails with `the servers did not answer within <timeout>: the Rigger stack runs after the cluster is up`.
+1. The deployer waits until the servers answer their API (`GET /v1/regions`), but at most for `upgrade.health_timeout`. If the servers do not answer in this time, the stage fails with `the servers did not answer within <timeout>: the Rigger stack runs after the cluster is up`. If a [restore](restore.md#after-the-restore) holds the stack back, the stage ends here.
+2. The deployer checks `stack_dir`, which must be a directory of its own with a `stack.hcl`. If the plan has `stack` instead, the deployer writes the `stack.hcl` to `.norca-deployer/rigger-stack/` on the machine of the operator and syncs this stack first, as `norca rigger stack sync` does. The lock file of the sync stays in `.norca-deployer/rigger-stack/`, so the versions stay from one run to the next.
+3. The deployer packs the stack and loads the package as the servers load it. The name, the namespace, the region and the variables of the stack come from the package.
+4. The deployer reads the values: the files of `values` in their order, then the nodes of the inventory (`pass_nodes`), then `vars`. If several of them set the same variable, the later one wins. The values go to the servers with the package, as JSON values.
 5. The servers sync the registries of `sync_registries`.
 6. The servers plan the stack in its namespace and region. If the plan has nothing to do, the stage ends there. Otherwise the servers apply the plan as an operation. The deployer shows the records of the log of the operation as they come, and waits for its end.
 

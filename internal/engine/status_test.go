@@ -72,8 +72,9 @@ type statusAPI struct {
 	calls []string
 }
 
-// newStatusCluster is a cluster after an apply. Its agents run and are well.
-func newStatusCluster(t *testing.T, text string) (*readCluster, *statusAPI) {
+// newStatusCluster is a cluster after an apply. Its agents run and are well. prepare gets it
+// before the apply.
+func newStatusCluster(t *testing.T, text string, prepare ...func(*readCluster)) (*readCluster, *statusAPI) {
 	t.Helper()
 	c := newReadCluster(t, text)
 	for _, h := range c.hosts {
@@ -85,6 +86,9 @@ func newStatusCluster(t *testing.T, text string) (*readCluster, *statusAPI) {
 		answerFirst(h, func(cmd string) (string, error, bool) {
 			return answer200 + "[" + strings.Join(peers, ",") + "]", nil, strings.Contains(cmd, peersPath)
 		})
+	}
+	for _, f := range prepare {
+		f(c)
 	}
 	c.apply(t)
 	f := &statusAPI{answers: map[string]string{}, records: map[string]time.Time{}, version: "v0.2.0", names: map[string]string{}}
@@ -553,6 +557,44 @@ func TestStatus_ExpiredToken(t *testing.T) {
 	res = run("the-token")
 	sameLines(t, linesOf(res.Servers)[:1], []string{"warn ACL token: the cluster does not accept it"})
 	sameLines(t, linesOf(res.Clients), []string{"unknown : the cluster does not accept the ACL token"})
+}
+
+// The Rigger stack of the plan waits since a restore. A plan without one asks nothing.
+func TestStatus_StackAfterRestore(t *testing.T) {
+	c, f := newStatusCluster(t, threeServers)
+	const path = "/v1/var/" + stackMarkPath
+	of := func() string {
+		t.Helper()
+		for _, l := range c.status(t, c.runner()).Servers {
+			if l.Kind == "rigger_stack" {
+				return l.Level + " " + l.Name + ": " + l.Detail
+			}
+		}
+		return ""
+	}
+	f.answers[path] = "< HTTP/1.1 403 Forbidden\nPermission denied"
+	if got := of(); got != "" {
+		t.Errorf("a plan without a stack: %s", got)
+	}
+	c.plan.Rigger = &config.RiggerConfig{StackDir: "stack"}
+	if got, want := of(), "unknown Rigger stack: the token has no right to read the Variable "+stackMarkPath+" in the namespace default"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	f.answers[path] = "< HTTP/1.1 404 Not Found\nvariable not found"
+	if got := of(); got != "" {
+		t.Errorf("without a mark: %s", got)
+	}
+	for _, answer := range []string{"< HTTP/1.1 500 Internal Server Error\nvariable error: decrypt: no such key \"37f2\" in keyring", `{"ModifyIndex":3,"Items":{"restore":"{"}}`} {
+		f.answers[path] = answer
+		if got := of(); !strings.Contains(got, "cannot be read") || !strings.Contains(got, "`norca var purge -region=") {
+			t.Errorf("a mark that nobody can read: %s", got)
+		}
+	}
+	f.answers[path] = `{"ModifyIndex":3,"Items":{"restore":"{\"backup\":\"b1\",\"backup_time\":\"2026-12-24T14:00:00Z\",\"started_at\":\"2026-12-30T09:15:00Z\"}"}}`
+	if got, want := of(), "warn Rigger stack: an apply leaves it out: the restore of 2026-12-30 09:15 UTC brought the releases of the backup b1 back"; !strings.HasPrefix(got, want) ||
+		!strings.Contains(got, "`norca-deployer apply --after-restore` applies it") {
+		t.Errorf("got %q, want %q", got, want)
+	}
 }
 
 // A text of a server that never ends must not fill the output, once for each line.

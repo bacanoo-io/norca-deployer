@@ -111,6 +111,13 @@ security {
     server_additional_dns_sans = ["norca.example.com"] # Extra DNS names in the server certificates.
     server_additional_ip_sans  = ["10.8.0.100"]        # Extra IP addresses in the server certificates.
 
+    # ca_copies "monitoring" { # A machine outside the plan with a copy of the CA: `pki send-ca` gives it to it.
+    #   address = "10.8.0.50"
+    #   path    = "/etc/prometheus/norca-ca.pem"
+    #   restart = "prometheus"
+    #   cli     = false # true: also certs/cli.pem and its key, an operator certificate for verify_https_client.
+    # }
+
     spiffe {                           # SPIFFE IDs in the certificates (for SPIFFE consumers).
       enabled      = true
       trust_domain = "prod.example.com" # Nodes: spiffe://prod.example.com/norca/eu-central/<server|client>/<hostname>
@@ -150,9 +157,27 @@ backup {
     bucket           = "norca-backups"
     prefix           = "clusters/eu-central"
     force_path_style = true
+    # region         = "us-east-1"
+    # ca_file        = "keys/s3-ca.pem"  # The CA of the endpoint, relative to the plan; uploaded to the servers.
+    # auth {                             # Without it, the servers find a login by themselves (type "node").
+    #   type       = "keys"
+    #   access_key = "norca-backup"
+    #   secret_key = "!enc:v1:aes-gcm:..." # Of norca-deployer secret encrypt.
+    # }
+    # auth {                             # Or a profile of an AWS credentials file beside the plan.
+    #   type    = "file"
+    #   file    = "keys/aws-credentials.enc" # Of norca-deployer secret encrypt --file.
+    #   profile = "norca-backup"
+    # }
   }
 
-  encryption {
+  # destination {                      # The servers write each backup to every destination.
+  #   name = "nas"
+  #   type = "directory"
+  #   path = "/mnt/backup"             # Shared storage of all servers.
+  # }
+
+  encryption {                         # validate refuses this one: write your own public key there.
     recipients = ["age1examplerecipientreplacewithyourownpublickeyxxxxxxxxxxxxxxxxxxxxxxxxxx"]
   }
 
@@ -299,15 +324,12 @@ host_packages {
   }
 }
 
-scripts {
-  name    = "prepare-data-disk"
-  phase   = "pre_install"              # Before packages, directories and the agent.
-  path    = "scripts/prepare-data-disk.sh"
-  roles   = ["master"]
-  timeout = 300
-  env {
-    DATA_DEVICE = "/dev/sdb"
-  }
+storage "norca-data" {                 # A file system on an empty disk of its own (Linux nodes).
+  hosts      = ["norca-server-01", "norca-server-02", "norca-server-03"]
+  filesystem = "xfs"                   # xfs (default) or ext4.
+  mount      = "/srv/norca"            # data_dir (paths above) is in it.
+  # adopt    = true                    # Mount a file system that is on the disk already. A disk that
+                                       # is not empty is never formatted, whatever the plan says.
 }
 
 scripts {
@@ -499,6 +521,10 @@ inventory {
     cluster_address = "10.8.0.10"      # Address the other nodes use (VPN); or: cluster_interface = "wg0"
                                        # (you name the card), cluster_network = "10.8.0.0/16" (the provider does).
 
+    storage_devices {                  # The disks of this node for storage (ls -l /dev/disk/by-id/).
+      norca-data = "/dev/disk/by-id/nvme-Example_SSD_1TB_S4EV0001"
+    }
+
     connection {
       mode         = "ssh"
       ssh_user     = "devops"
@@ -520,6 +546,10 @@ inventory {
     hostname        = "norca-server-02"
     cluster_address = "10.8.0.11"
 
+    storage_devices {
+      norca-data = "/dev/disk/by-id/nvme-Example_SSD_1TB_S4EV0002"
+    }
+
     connection {
       mode         = "ssh"
       ssh_user     = "devops"
@@ -537,6 +567,10 @@ inventory {
     hostname        = "norca-server-03"
     cluster_address = "10.8.0.12"
     arch            = "arm64"          # Each node gets the binary of its architecture.
+
+    storage_devices {
+      norca-data = "/dev/disk/by-id/nvme-Example_SSD_1TB_S4EV0003"
+    }
 
     connection {
       mode         = "ssh"

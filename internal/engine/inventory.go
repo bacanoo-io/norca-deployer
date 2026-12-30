@@ -128,6 +128,9 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 		if err := checkDecommissionWay(plan, &d); err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", entryName(&d, name), err)
 		}
+		if err := plan.CheckPurge(&d); err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", entryName(&d, name), err)
+		}
 		if way := wayTo(plan, &d); way != "" {
 			if other, ok := leaving[way]; ok {
 				return nil, nil, fmt.Errorf("%s: the deployer reaches it at %s, as it does %s. One of them would be uninstalled twice and "+
@@ -410,6 +413,7 @@ func (r *Runner) recordInstalling(t *target) error {
 		return nil
 	}
 	r.keepAddresses(t)
+	r.keepDisks(t)
 	return r.saveInstalled()
 }
 

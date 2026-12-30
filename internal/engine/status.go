@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
 	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -75,7 +76,7 @@ type StatusLine struct {
 	// Kind says what the line is about: node, addresses (one that two nodes have),
 	// installed_nodes (the list of them on this machine); acl_token, leader, peers, autopilot,
 	// server; client; scaled_node, joined_node, other_node (when it cannot be told
-	// which of the two); cluster_ca, ca_rotation, node_ca,
+	// which of the two); cluster_ca, ca_rotation, ca_copy, node_ca,
 	// libvirt_ca, link_root, node_certificate, local_certificate, scaled_certificate,
 	// join_record; backup.
 	Kind string
@@ -172,8 +173,13 @@ type nodeState struct {
 	clockOff   time.Duration
 	pending    bool
 	pendingErr error
-	cert       *x509.Certificate
-	certErr    error
+	// port is what the server knows of an RPC port that a restore closed. portOurs: this
+	// directory knows that the restore is over.
+	port     *firewall.Closed
+	portOurs bool
+	portErr  error
+	cert     *x509.Certificate
+	certErr  error
 	// cards are the addresses of its network cards, if the plan names one for its address.
 	cards    []cardAddress
 	cardsErr error
@@ -199,6 +205,10 @@ type statusRun struct {
 	listLine *StatusLine
 	// addressLines are about addresses that more than one node has.
 	addressLines []StatusLine
+	// sharedDiskErrs are the disks that two nodes see, by the key of a node.
+	sharedDiskErrs map[string][]error
+	// unknownDisksErr is why an apply takes no new disk now.
+	unknownDisksErr error
 }
 
 // Status says how the nodes, the cluster and the certificates are. It changes nothing: not
@@ -224,6 +234,7 @@ func (r *Runner) Status(ctx context.Context, token string) (*StatusReport, error
 	r.openBastions(s.ctx)
 	s.askNodes(s.askedNodes())
 	s.findAddresses(s.askedNodes())
+	s.decideStorage(s.askedNodes())
 	s.askCluster(token)
 	s.report.Certificates = s.certificateLines() // it asks the servers too
 	s.askSeal()
@@ -354,12 +365,16 @@ func (s *statusRun) askNode(n *nodeState) {
 	n.running = n.drivers.Service.IsRunning(n.conn)
 	n.askProgram()
 	n.pending, n.pendingErr = n.conn.FileExists(restartMarker(n.target))
+	if n.isMaster {
+		n.port, n.portOurs, n.portErr = s.askClosedPort(n.conn, n.isWindows())
+	}
 	if s.plan.Security.TLSEnabled {
 		n.cert, n.certErr = nodeCertificate(n.target)
 	}
 	if _, ok := s.plan.AddressCard(n.node); ok {
 		n.cards, n.cardsErr = readCards(n.conn, n.isWindows())
 	}
+	n.storageErr = s.readStorage(n.target)
 	// Each question takes no answer for "no".
 	if err := connector.Answers(n.conn); err != nil {
 		n.lost, n.err = true, err
@@ -533,6 +548,7 @@ func (s *statusRun) nodeLine(n *nodeState) StatusLine {
 	noProgram := n.versionErr != nil && !n.running
 	if noProgram && s.installed != nil && s.installed.Nodes[d.Name] == nil {
 		d.say(LevelWarn, "no apply has installed Norca here")
+		s.sayStorage(&d, n)
 		return d.line()
 	}
 	if n.running {
@@ -570,6 +586,15 @@ func (s *statusRun) nodeLine(n *nodeState) StatusLine {
 		if n.pending {
 			d.say(LevelWarn, "an apply left the restart of the agent open")
 		}
+	}
+	s.sayStorage(&d, n)
+	switch {
+	case n.portErr != nil:
+		d.say(LevelWarn, "%v", n.portErr)
+	case n.port != nil && n.portOurs:
+		d.say(LevelWarn, "%s, closed its RPC port, and the next apply opens it", n.port.Restore)
+	case n.port != nil:
+		d.say(LevelWarn, "%s, closed its RPC port", n.port.Restore)
 	}
 	return d.line()
 }

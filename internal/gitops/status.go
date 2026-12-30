@@ -881,6 +881,15 @@ func (v *VariableStore) Change(ctx context.Context, b *config.GitOpsBinding, cha
 
 // write writes the status of a binding if the index of its Variable is still index.
 func (v *VariableStore) write(ctx context.Context, b *config.GitOpsBinding, st *BindingStatus, index uint64) error {
+	return v.put(ctx, b, st, "&cas="+strconv.FormatUint(index, 10))
+}
+
+// reset writes the status of a binding, whatever its Variable has.
+func (v *VariableStore) reset(ctx context.Context, b *config.GitOpsBinding, st *BindingStatus) error {
+	return v.put(ctx, b, st, "")
+}
+
+func (v *VariableStore) put(ctx context.Context, b *config.GitOpsBinding, st *BindingStatus, cas string) error {
 	raw, err := json.Marshal(st)
 	if err != nil {
 		return err
@@ -897,7 +906,7 @@ func (v *VariableStore) write(ctx context.Context, b *config.GitOpsBinding, st *
 	defer cancel()
 
 	status, answer, err := v.Client.API(ctx, http.MethodPut,
-		"/v1/var/"+statusPath(b.Name)+"?"+storeQuery(b)+"&cas="+strconv.FormatUint(index, 10), body)
+		"/v1/var/"+statusPath(b.Name)+"?"+storeQuery(b)+cas, body)
 	if err != nil {
 		return fmt.Errorf("writing the status of the binding %s: %w", b.Name, err)
 	}

@@ -47,13 +47,20 @@ const (
 	minSecretWord = 4
 )
 
-func newRedactor(secrets []string) *redactor {
+// newRedactor hides the secrets. It hides the names only where they stand alone: the name of a login is
+// often a part of the name of a bucket or of a machine, and a text without that helps nobody.
+func newRedactor(secrets []string, names ...string) *redactor {
 	var long, words, escaped, joined []knownForm
 	add := func(s string, base64 bool) {
 		if n := utf8.RuneCountInString(s); n >= minSecretPart {
 			long = append(long, knownForm{s, base64})
 		} else if n >= minSecretWord {
 			words = append(words, knownForm{s, base64})
+		}
+	}
+	for _, name := range names {
+		if utf8.RuneCountInString(name) >= minSecretWord {
+			words = append(words, knownForm{text: name})
 		}
 	}
 	seen := map[string]bool{} // each node can have the same login
@@ -203,7 +210,25 @@ func (rd *reading) keepSecret(values ...string) {
 }
 
 // redactor takes out every secret that the run has read until now.
-func (r *Runner) redactor() *redactor { return newRedactor(r.knownSecrets()) }
+func (r *Runner) redactor() *redactor { return newRedactor(r.knownSecrets(), r.accessKeys()...) }
+
+// accessKeys are the names of the logins of the backup stores.
+func (r *Runner) accessKeys() []string {
+	var res []string
+	for _, s := range r.backupStores {
+		if s.login != nil {
+			res = append(res, s.login.AccessKey)
+		}
+	}
+	if r.plan.Backup != nil {
+		for _, d := range r.plan.Backup.AllDestinations() {
+			if d.Auth != nil && !strings.HasPrefix(d.Auth.AccessKey, crypto.EncryptedPrefix) {
+				res = append(res, d.Auth.AccessKey)
+			}
+		}
+	}
+	return res
+}
 
 // HideSecrets returns what takes the secrets that the run knows out of a text about the
 // plan: at the start those that the plan has in plain text. The names of settings stay.
@@ -234,6 +259,7 @@ func (r *Runner) knownSecrets() []string {
 			secrets = append(secrets, string(f.content))
 		}
 	}
+	secrets = append(secrets, r.backupStores.secrets()...)
 	for _, auth := range r.dockerAuth {
 		secrets = append(secrets, dockerSecrets(auth)...)
 	}

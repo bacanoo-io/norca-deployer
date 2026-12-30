@@ -51,8 +51,11 @@ func (s *Store) out() io.Writer {
 
 // New returns the store of a plan. Its directory is made by the first write.
 func New(plan *config.DeploymentPlan, vault *crypto.Vault) *Store {
-	return &Store{Dir: filepath.Join(plan.BaseDir(), config.StateDirName), vault: vault}
+	return At(filepath.Join(plan.BaseDir(), config.StateDirName), vault)
 }
+
+// At returns the store of a directory, for a plan that is not written yet.
+func At(dir string, vault *crypto.Vault) *Store { return &Store{Dir: dir, vault: vault} }
 
 // Open returns the store of a plan and creates its directory.
 func Open(plan *config.DeploymentPlan, vault *crypto.Vault) (*Store, error) {

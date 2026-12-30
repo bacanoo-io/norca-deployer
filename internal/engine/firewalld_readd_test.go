@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bacanoo-io/norca-deployer/internal/platform/disks"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
 	"github.com/bacanoo-io/norca-deployer/internal/shelltest"
@@ -81,10 +82,10 @@ inventory:
 				h.remove(service.UnitPath)
 			}
 			if strings.HasPrefix(cmd, "# apply: norca files removed\n") {
-				if !strings.Contains(cmd, deployerDirCleanup) {
+				if !strings.Contains(cmd, deployerDirCleanup(nil)) {
 					t.Fatalf("the uninstall has another part for the directory of the deployer:\n%s", cmd)
 				}
-				inShell(t, sh, h, deployerDirCleanup)
+				inShell(t, sh, h, disks.UninstallScript(deployerDirCleanup(nil)))
 				uninstalled = true
 			}
 			return "", nil, false

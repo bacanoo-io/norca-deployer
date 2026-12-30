@@ -141,6 +141,7 @@ func TestLimit_Usage(t *testing.T) {
 		{"apply|--yes", "--yes goes with --limit only"},
 		{"apply|--limit|c1|--ca-rotation-confirm|trust", "--ca-rotation-confirm does not go with --limit"},
 		{"apply|--limit|c1|--replace-machines", "--replace-machines does not go with --limit"},
+		{"apply|--limit|c1|--after-restore", "--after-restore does not go with --limit"},
 		{"apply|--ca-rotation-confirm|drop", `trust or issue, and not "drop"`},
 		{"plan|--offline|--limit|c1", "--limit does not go with --offline"},
 	} {

@@ -300,7 +300,7 @@ func TestBackupSigningUnset(t *testing.T) {
 
 // The uninstall removes the key on both platforms.
 func TestUninstallRemovesBackupSigningKey(t *testing.T) {
-	linux := linuxUninstallScript(&storage.ResolvedPaths{Platform: "linux", TLSDir: "/etc/norca.d/tls"}, false, "")
+	linux := linuxUninstallScript(&storage.ResolvedPaths{Platform: "linux", TLSDir: "/etc/norca.d/tls"}, false, "", nil)
 	windows := windowsUninstallScript(&storage.ResolvedPaths{Platform: "windows", TLSDir: `C:\norca\tls`}, false)
 	if !strings.Contains(linux, "'/etc/norca.d/tls/backup-signing-key.pem'") {
 		t.Errorf("Linux: %s", linux)

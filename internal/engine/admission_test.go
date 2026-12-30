@@ -163,24 +163,24 @@ func TestAdmissionFilesErrors(t *testing.T) {
 // admission file, on Linux and Windows.
 func TestAdmissionCleanupCommand(t *testing.T) {
 	linux := &storage.ResolvedPaths{Platform: "linux", TLSDir: "/etc/norca.d/tls"}
-	if got := admissionCleanupCommand(linux, nil); got != "rm -f '/etc/norca.d/tls'/admission-*.pem" {
+	if got := tlsCleanupCommand(linux, admissionFiles, nil); got != "rm -f '/etc/norca.d/tls'/admission-*.pem" {
 		t.Errorf("linux, nothing kept: %s", got)
 	}
-	got := admissionCleanupCommand(linux, []string{"admission-b.pem", "admission-a-ca.pem"})
+	got := tlsCleanupCommand(linux, admissionFiles, []string{"admission-b.pem", "admission-a-ca.pem"})
 	if !strings.Contains(got, `case "${f##*/}" in 'admission-a-ca.pem'|'admission-b.pem') ;; *) rm -f "$f" ;; esac`) {
 		t.Errorf("linux: %s", got)
 	}
 	windows := &storage.ResolvedPaths{Platform: "windows", TLSDir: `C:\norca\tls`}
-	got = admissionCleanupCommand(windows, []string{"admission-a.pem"})
+	got = tlsCleanupCommand(windows, admissionFiles, []string{"admission-a.pem"})
 	if !strings.Contains(got, `Get-ChildItem -LiteralPath 'C:\norca\tls' -Filter 'admission-*.pem'`) ||
 		!strings.Contains(got, "@('admission-a.pem') -notcontains $_.Name") {
 		t.Errorf("windows: %s", got)
 	}
-	if got := admissionCleanupCommand(windows, nil); !strings.Contains(got, "@() -notcontains") {
+	if got := tlsCleanupCommand(windows, admissionFiles, nil); !strings.Contains(got, "@() -notcontains") {
 		t.Errorf("windows, nothing kept: %s", got)
 	}
 	// The uninstall removes them too.
-	if !strings.Contains(linuxUninstallScript(linux, true, ""), "'/etc/norca.d/tls'/admission-*.pem") {
+	if !strings.Contains(linuxUninstallScript(linux, true, "", nil), "'/etc/norca.d/tls'/admission-*.pem") {
 		t.Error("the Linux uninstall leaves the admission files")
 	}
 }

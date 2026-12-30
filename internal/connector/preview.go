@@ -35,6 +35,23 @@ func QueryStdout(conn Connector, cmd string) (string, error) {
 	return ExecuteStdout(conn, cmd)
 }
 
+// WithoutOutput is the error of a command without what the command wrote: that can have a secret.
+func WithoutOutput(err error) error {
+	text, _, cut := strings.Cut(err.Error(), " (output: ")
+	if !cut {
+		return err
+	}
+	return &shortError{text, err}
+}
+
+type shortError struct {
+	text string
+	err  error
+}
+
+func (e *shortError) Error() string { return e.text }
+func (e *shortError) Unwrap() error { return e.err }
+
 // Change runs a command that changes the node. It is ExecuteCommand; a
 // PreviewConn records what the command does, in words for a person, and
 // answers with an empty output.
