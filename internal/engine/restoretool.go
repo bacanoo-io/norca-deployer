@@ -34,6 +34,15 @@ const giveTool = "give the norca program for this machine with --norca-binary"
 // operator gives the program then. The release is asked for after the binaries of the nodes: one
 // checksum in the plan belongs to the first platform that somebody asks for.
 func (r *Runner) norcaTool(ctx context.Context, flag string) (path string, err error) {
+	if path, err = r.findTool(ctx, flag); err != nil {
+		return "", err
+	}
+	// It gets the identity that opens the backup and the management token.
+	r.printf("    The norca program of this machine: %s\n", path)
+	return path, nil
+}
+
+func (r *Runner) findTool(ctx context.Context, flag string) (path string, err error) {
 	rel := r.plan.Release
 	promised := rel.Source == config.ReleaseOfficial || rel.Source == config.ReleaseCustomURL
 	if flag != "" {
@@ -89,11 +98,12 @@ func machineLibc() string {
 // versionLimit is how long the norca program may take to say its version.
 const versionLimit = time.Minute
 
-// toolVersion asks a norca program for its version.
+// toolVersion asks a norca program for its version. Nobody knows yet that it is one, so it does
+// not get the login to the store of the backups.
 func (r *Runner) toolVersion(ctx context.Context, path string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, versionLimit)
 	defer cancel()
-	out, err := r.runTool(ctx, path, toolAccess{}, "version")
+	out, err := r.runTool(ctx, path, toolAccess{noStore: true}, "version")
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", path, err)
 	}
@@ -114,6 +124,8 @@ type toolAccess struct {
 	// ServerName is the name that the certificate of the server must have. The address of a
 	// forwarded port is no name of it.
 	ServerName string
+	// noStore: the call gets no login to the store of the backups.
+	noStore bool
 }
 
 // env is the environment of a call: that of the deployer, which has the login to the store of
@@ -121,8 +133,12 @@ type toolAccess struct {
 // switches the check of the certificate off.
 func (a *toolAccess) env() []string {
 	var res []string
+	leaveOut := []string{"NORCA_"}
+	if a.noStore {
+		leaveOut = append(leaveOut, "AWS_", "MINIO_")
+	}
 	for _, e := range os.Environ() {
-		if !strings.HasPrefix(strings.ToUpper(e), "NORCA_") {
+		if !slices.ContainsFunc(leaveOut, func(p string) bool { return strings.HasPrefix(strings.ToUpper(e), p) }) {
 			res = append(res, e)
 		}
 	}

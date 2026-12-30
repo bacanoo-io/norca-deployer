@@ -39,6 +39,12 @@ func fakeNorca(does string) int {
 	}
 	switch mode {
 	case "version":
+		for _, e := range os.Environ() {
+			if strings.HasPrefix(e, "AWS_") || strings.HasPrefix(e, "MINIO_") {
+				fmt.Println("it got", e)
+				return 1
+			}
+		}
 		fmt.Printf("Norca %s\nBuildDate 2026-12-01\nRevision abc\n", value)
 	case "env":
 		for _, e := range os.Environ() {
@@ -154,6 +160,10 @@ func toolRunner(t *testing.T, source string) *Runner {
 }
 
 func TestNorcaTool(t *testing.T) {
+	// A program that nobody checked yet does not get the login to the store of the backups.
+	for _, name := range append([]string{"AWS_ACCESS_KEY_ID", "MINIO_ACCESS_KEY"}, storeSecrets...) {
+		t.Setenv(name, "of the store")
+	}
 	const other = " is Norca v0.1.0, and the plan has v0.2.0"
 	tests := []struct {
 		name   string
@@ -213,8 +223,12 @@ func TestNorcaTool(t *testing.T) {
 					t.Errorf("got %v, want %q", err, tt.want)
 				}
 			}
-			if !strings.Contains(out, tt.notes) || tt.notes == "" && strings.Contains(out, "PATH") {
+			if !strings.Contains(out, tt.notes) || tt.notes == "" && strings.Contains(out, "is not used") {
 				t.Errorf("printed %q", out)
+			}
+			// The operator sees which program gets the identity and the token.
+			if used := "The norca program of this machine: " + path + "\n"; err == nil && !strings.Contains(out, used) {
+				t.Errorf("printed %q, want %q", out, used)
 			}
 		})
 	}
