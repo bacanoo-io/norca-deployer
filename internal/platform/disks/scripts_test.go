@@ -637,7 +637,10 @@ func TestBelowMount(t *testing.T) {
 		"locked":                    {change: func(n *fakeNode) { n.write("mode", "0"); n.write("flags", "----i--------e--- x\n") }, state: "locked", lock: true},
 		"locked, and no flags here": {change: func(n *fakeNode) { n.write("mode", "0") }, state: "locked", lock: true},
 		"files below":               {change: func(n *fakeNode) { n.write("under/vms/a file", "") }, state: "full a file"},
-		"no directory below":        {change: func(n *fakeNode) { n.sh("rmdir '" + n.posix + "/under/vms'") }, state: "unknown"},
+		"a line break as a name": {change: func(n *fakeNode) {
+			n.sh("d=$(printf '\\n.'); echo >'" + n.posix + "/under/vms/'\"${d%.}\"")
+		}, state: "full a file without a readable name"},
+		"no directory below": {change: func(n *fakeNode) { n.sh("rmdir '" + n.posix + "/under/vms'") }, state: "unknown"},
 		"a link below": {change: func(n *fakeNode) {
 			n.mkdir("elsewhere")
 			n.sh("rmdir '" + n.posix + "/under/vms'")
@@ -869,8 +872,9 @@ func TestDirState(t *testing.T) {
 		n.write("srv/file", "")
 		n.mkdir("srv/real/below")
 		n.link("srv/real", "srv/link")
+		n.sh("d=$(printf '\\n.'); mkdir '" + n.posix + "/srv/odd' && echo >'" + n.posix + "/srv/odd/'\"${d%.}\"")
 		for dir, want := range map[string]string{
-			"srv/a/b/c": "absent", "srv/empty": "empty", "srv/full": "full .hidden", "srv/file": "file", "srv/file/below": "file",
+			"srv/a/b/c": "absent", "srv/empty": "empty", "srv/full": "full .hidden", "srv/odd": "full a file without a readable name", "srv/file": "file", "srv/file/below": "file",
 			"srv/link": "link " + n.posix + "/srv/real", "srv/link/below": "link " + n.posix + "/srv/real/below", "srv/link/new": "link " + n.posix + "/srv/real",
 		} {
 			out, err := n.run(n.roots().vars() + functions + "dir_state '" + n.posix + "/" + dir + "'")

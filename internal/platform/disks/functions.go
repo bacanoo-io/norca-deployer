@@ -240,8 +240,11 @@ dir_state() {
   s_real=$(cd -P "$s_dir" 2>/dev/null && pwd -P) || { echo failed; return; }
   if [ "$s_real" != "$s_dir" ]; then echo "link $s_real"; return; fi
   if [ "$s_dir" != "$1" ]; then echo absent; return; fi
-  if ! s_list=$(ls -A "$s_dir" 2>/dev/null); then echo failed; return; fi
-  if [ -z "$s_list" ]; then echo empty; else echo "full $(printf '%s' "$s_list" | text)"; fi
+  # Without the dot, the shell takes a name of line breaks from the end of the list.
+  if ! s_list=$(ls -A "$s_dir" 2>/dev/null && echo .); then echo failed; return; fi
+  if [ "$s_list" = . ]; then echo empty; return; fi
+  s_list=$(printf '%s' "${s_list%.}" | text)
+  echo "full ${s_list:-a file without a readable name}"
 }
 
 # dev_uuid NAME prints the UUID of what is on a disk, a partition or a volume, by
@@ -313,12 +316,17 @@ below_mount() {
     mount --make-rprivate / && mount --bind "${1%/*}/" "$4" || exit 1
     dir=$4/${1##*/}
     if [ ! -d "$dir" ] || [ -L "$dir" ]; then exit 1; fi
-    list=$(ls -A "$dir") || exit 1
+    list=$(ls -A "$dir" && echo .) || exit 1
     if [ "$5" = lock ]; then
-      [ -z "$list" ] && chmod 0000 "$dir" && chattr +i "$dir"
+      [ "$list" = . ] && chmod 0000 "$dir" && chattr +i "$dir"
       exit
     fi
-    if [ -n "$list" ]; then echo "full $(printf %s "$list" | tr "\n" " " | cut -c 1-200)"; exit 0; fi
+    if [ "$list" != . ]; then
+      list=$(printf %s "${list%.}" | tr -s "\n" " " | cut -c 1-200)
+      if [ "$list" = " " ]; then list="a file without a readable name"; fi
+      echo "full $list"
+      exit 0
+    fi
     # Not each file system knows the flag.
     flags=$(lsattr -d "$dir" 2>/dev/null)
     case "$(stat -c %a "$dir") ${flags%% *}" in "0 " | "0 "*i*) echo locked ;; *) echo open ;; esac

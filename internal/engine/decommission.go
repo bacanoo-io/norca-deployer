@@ -903,12 +903,13 @@ func linuxUninstallScript(p *storage.ResolvedPaths, purge bool, libvirt string, 
 }
 
 // failIfLeft names what is still there of paths, words of the shell, and ends the script. The
-// place of a mount cannot be removed: such a directory is gone when it is empty.
+// place of a mount cannot be removed: such a directory is gone when it is empty. The dot is there
+// because the shell takes line breaks from the end of an answer, and a file can have such a name.
 func failIfLeft(paths string) string {
 	return "left=\n" +
 		"for f in " + paths + "; do\n" +
 		"  if [ ! -e \"$f\" ] && [ ! -L \"$f\" ] || [ \"$f\" = " + firewall.FirewalldRecord + " ]; then continue; fi\n" +
-		"  if [ -d \"$f\" ] && [ ! -L \"$f\" ] && rest=$(ls -A \"$f\" 2>/dev/null) && [ -z \"$rest\" ]; then continue; fi\n" +
+		"  if [ -d \"$f\" ] && [ ! -L \"$f\" ] && rest=$(ls -A \"$f\" 2>/dev/null && echo .) && [ \"$rest\" = . ]; then continue; fi\n" +
 		"  left=\"$left, $f\"\n" +
 		"done\n" +
 		"if [ -n \"$left\" ]; then echo \"still there: ${left#, }\"; exit 1; fi\n"
