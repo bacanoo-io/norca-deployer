@@ -15,7 +15,8 @@ import (
 // Amazon S3.
 func TestSign(t *testing.T) {
 	login := Login{AccessKey: "AKIAIOSFODNN7EXAMPLE", SecretKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"}
-	now := time.Date(2013, 5, 24, 0, 0, 0, 0, time.UTC)
+	// The date is the one of UTC, wherever the program runs.
+	now := time.Date(2013, 5, 24, 0, 0, 0, 0, time.UTC).In(time.FixedZone("", -3600))
 	for _, tc := range []struct {
 		name, url string
 		header    map[string]string

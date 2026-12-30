@@ -297,6 +297,7 @@ func TestCheckStore(t *testing.T) {
 		{name: "forward refused", d: s3("http://store"), s: backupStore{login: login}, dial: refused, want: "not checked: the store store: ", warns: true},
 		{name: "a proxy", d: s3("http://store"), dial: nobody, proxy: true, want: "uses a proxy", warns: true},
 		{name: "a proxy of Windows", platform: "windows", d: s3("http://store"), dial: nobody, proxy: true, want: "uses a proxy", warns: true},
+		{name: "a proxy, and another CA", d: s3("https://example.com"), s: backupStore{login: login, ca: []byte(other)}, dial: secure.from("a"), proxy: true, want: "not trusted"},
 		{name: "the CA of the plan", d: s3("https://example.com"), s: backupStore{login: login, ca: ca}, dial: secure.from("a")},
 		{name: "another CA of the plan", d: s3("https://example.com"), s: backupStore{login: login, ca: []byte(other)}, dial: secure.from("a"), want: "not trusted"},
 		{name: "the CAs of the server", d: s3("https://example.com"), s: backupStore{login: login}, dial: secure.from("a"), files: map[string]string{rootFiles[1]: string(ca)}},
@@ -325,6 +326,30 @@ func TestCheckStore(t *testing.T) {
 				t.Errorf("the check changes the server: %q, %v", conn.Commands, conn.Modes)
 			}
 		})
+	}
+}
+
+// A server has a destination only with the same CA. Without that its backups fail.
+func TestHasStore_CA(t *testing.T) {
+	d := &config.BackupDestinationConfig{Name: "a", Endpoint: "https://store", Bucket: "b", CAFile: "ca.pem"}
+	node := &config.NodeConfig{Host: "10.0.0.1"}
+	p := &config.DeploymentPlan{}
+	conn := connector.NewFakeConnector()
+	server := &target{node: node, conn: conn, paths: storage.ResolveNodePaths(node, p)}
+	conf := []byte(backupDestination(d, server.paths))
+	s := backupStore{name: "a", ca: []byte("new")}
+	r := NewRunner(p, nil)
+	file := joinPath(server.paths, server.paths.TLSDir, backupCAFileName("a"))
+	if r.hasStore(server, d, s, conf, nil) {
+		t.Error("the server has no CA")
+	}
+	conn.Files[file] = []byte("old")
+	if r.hasStore(server, d, s, conf, nil) {
+		t.Error("the server has another CA")
+	}
+	conn.Files[file] = []byte("new")
+	if !r.hasStore(server, d, s, conf, nil) {
+		t.Error("the server has all of the destination")
 	}
 }
 

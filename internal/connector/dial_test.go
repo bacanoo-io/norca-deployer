@@ -116,6 +116,24 @@ func TestDialFromNode_LimitOfTheCaller(t *testing.T) {
 	}
 }
 
+// The end of the run ends an attempt to connect.
+func TestDialFromNode_EndOfTheRun(t *testing.T) {
+	asked, open := make(chan struct{}), make(chan struct{})
+	node := dialNode(t, func(string) (string, error) {
+		close(asked)
+		<-open
+		return "", errors.New("too late")
+	})
+	defer close(open)
+	run, stop := context.WithCancel(t.Context())
+	defer stop()
+	conn := Limit(run, node, time.Minute)
+	go func() { <-asked; stop() }()
+	if _, err := DialFromNode(t.Context(), conn, "store.inside:443"); !errors.Is(err, context.Canceled) {
+		t.Errorf("got %v", err)
+	}
+}
+
 func TestDialFromNode_Local(t *testing.T) {
 	c, err := DialFromNode(t.Context(), NewLocalConnector(t.Context()), lineEcho(t))
 	if err != nil {

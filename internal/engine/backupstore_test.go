@@ -207,6 +207,10 @@ func TestBackupStoreFiles(t *testing.T) {
 			if changed, err := syncBackupStores(conn, paths, stores); err != nil || changed {
 				t.Errorf("the second time: changed %v, %v", changed, err)
 			}
+			conn.Files[ca] = []byte("the CA before")
+			if changed, err := syncBackupStores(conn, paths, stores); err != nil || !changed || string(conn.Files[ca]) != string(stores[0].ca) {
+				t.Errorf("another CA: changed %v, %v", changed, err)
+			}
 
 			hcl := GenerateNorcaConfig(node, plan, paths, true, GenOptions{})
 			minio := fmt.Sprintf("    destination \"minio\" {\n"+

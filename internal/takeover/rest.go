@@ -257,7 +257,7 @@ var ofOperator = []string{
 var notInExtra = []string{"client.options", "server.start_join", "server.retry_join", "server.retry_max", "server.retry_interval"}
 
 func (l leaf) canBeExtra() bool {
-	return l.unit != "" && !l.secret() && !l.saysLogin() && !slices.Contains(ofOperator, l.agent) && !slices.Contains(notInExtra, l.unit)
+	return l.unit != "" && !l.secret() && !slices.Contains(ofOperator, l.agent) && !slices.Contains(notInExtra, l.unit)
 }
 
 // saysLogin says that a key is one of loginKeys.

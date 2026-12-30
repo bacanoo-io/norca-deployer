@@ -4,6 +4,7 @@
 package takeover
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -100,13 +101,21 @@ func TestMachine_BackupStores(t *testing.T) {
 		})
 	}
 
-	// Backups that are off, and a client, need no login.
+	// The error of a command can have its output.
+	m := &machine{Service: Service{pid: "77"}, conn: connector.NewFakeConnector()}
+	m.conn.(*connector.FakeConnector).Handler = func(string) (string, error, bool) { return "", errors.New("exit status 1 (output: marker)"), true }
+	if _, err := m.envLogin(); err == nil || strings.Contains(err.Error(), "marker") {
+		t.Errorf("got %v", err)
+	}
+
+	// Backups that are off, a client, and a directory need no login.
 	for name, text := range map[string]string{
-		"off":    "server {\n enabled = true\n backup {\n enabled = false\n destination \"far\" { type = \"s3\" }\n }\n}\n",
-		"client": "server {\n enabled = false\n backup {\n enabled = true\n destination \"far\" { type = \"s3\" }\n }\n}\n",
+		"off":       "server {\n enabled = true\n backup {\n enabled = false\n destination \"far\" { type = \"s3\" }\n }\n}\n",
+		"client":    "server {\n enabled = false\n backup {\n enabled = true\n destination \"far\" { type = \"s3\" }\n }\n}\n",
+		"directory": "server {\n enabled = true\n backup {\n enabled = true\n destination \"far\" {\n type = \"directory\"\n path = \"/srv\"\n }\n }\n}\n",
 	} {
 		n := aNode("s1", RoleServer, "10.0.0.11", text)
-		if readStores(t, &n, nil); n.BackupStores != nil {
+		if readStores(t, &n, nil); len(n.BackupStores) != 0 {
 			t.Errorf("%s: %v", name, n.BackupStores)
 		}
 	}
@@ -140,6 +149,7 @@ func TestMap_BackupLogin(t *testing.T) {
 		{name: "two", configs: []string{keysInConfig, keysInConfig, other}, problem: "the servers have different logins"},
 		{name: "one without", configs: []string{keysInConfig, ""}, problem: "the servers have different logins"},
 		{name: "one not read", configs: []string{keysInConfig, "credentials_file = \"/gone\""}, problem: "it was not read on s2, because the credentials file /gone: "},
+		{name: "a profile not read", configs: []string{keysInConfig, "credentials_file = \"/etc/aws\"\nprofile = \"q\""}, problem: "it was not read on s2, because the credentials file /etc/aws: "},
 		{name: "none", configs: []string{"", ""}},
 		{name: "a name that no file can have", dest: "to s3", configs: []string{keysInConfig}, problem: "the name of the destination cannot be"},
 	} {
@@ -201,6 +211,67 @@ func TestMap_BackupLoginInExtra(t *testing.T) {
 	if _, problems := w.backupLogins(); p.Backup != nil || !strings.Contains(problems["far"], "is in an `extra`") {
 		t.Errorf("backup %v, problems %q", p.Backup, problems)
 	}
+
+	n.BackupStores["far"] = &BackupStore{inEnv: true, problem: "not read"}
+	if _, problems := (&writer{cluster: &Cluster{Nodes: []Node{n}}, plan: p}).backupLogins(); !strings.Contains(problems["far"], "is in an `extra`") {
+		t.Errorf("variables that were not read: problems %q", problems)
+	}
+}
+
+// An extra names a credentials file as before, and no apply deletes that. So the backups go on
+// with a login that the plan cannot have.
+func TestMap_CredentialsFileInExtra(t *testing.T) {
+	const files = "[p]\naws_access_key_id = AKmarker-1\naws_secret_access_key = marker-2+/\n[q]\naws_access_key_id = AKmarker-3\naws_secret_access_key = marker-4\n[r]\nrole_arn = x\n"
+	for name, tc := range map[string]struct {
+		setting  string // of the block
+		profiles []string
+	}{
+		"an unknown setting": {"new_setting = true", []string{"p"}},
+		"two logins":         {"", []string{"p", "q"}},
+		"a role":             {"", []string{"r", "r"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := &Cluster{Region: "eu"}
+			for i, profile := range tc.profiles {
+				n := backupServer(fmt.Sprintf("s%d", i+1), map[string]string{"far": "credentials_file = \"/etc/aws\"\nprofile = \"" + profile + "\""})
+				n.Config[0].Data = []byte(strings.Replace(string(n.Config[0].Data), "schedule =", tc.setting+"\n  schedule =", 1))
+				readStores(t, &n, map[string]string{"/etc/aws": files})
+				c.Nodes = append(c.Nodes, n)
+			}
+			p, rest, err := Map(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := &writer{cluster: c, plan: p, rest: rest, res: &Written{}}
+			if there, problems := w.backupLogins(); p.Backup != nil || len(there)+len(problems) != 0 {
+				t.Errorf("logins %q, problems %q, backup %v", there, problems, p.Backup)
+			}
+			for i, profile := range tc.profiles {
+				extra := p.Inventory.Masters[i].ServerSettings.Extra
+				if !strings.Contains(extra, "credentials_file = \"/etc/aws\"") || !strings.Contains(extra, "profile = \""+profile+"\"") {
+					t.Errorf("the extra of the server %d is\n%s", i+1, extra)
+				}
+			}
+			if text := w.report(); strings.Contains(text, "marker") || strings.Contains(text, "The plan does not have the login of the backup") {
+				t.Errorf("the report:\n%s", text)
+			}
+		})
+	}
+}
+
+// The plan has one CA for a destination, and none when the servers have different ones.
+func TestCluster_PlanStoresCA(t *testing.T) {
+	c := &Cluster{}
+	for _, ca := range []string{"one", "one"} {
+		c.Nodes = append(c.Nodes, Node{Role: RoleServer, BackupStores: map[string]*BackupStore{"far": {CA: ca}}})
+	}
+	if s := c.planStores()["far"]; s.ca != "one" {
+		t.Errorf("got %q", s.ca)
+	}
+	c.Nodes[1].BackupStores["far"].CA = "two"
+	if s := c.planStores()["far"]; s.ca != "" {
+		t.Errorf("got %q for two CAs", s.ca)
+	}
 }
 
 // The logins of two destinations and the CA of one are in the new directory. No file has a login
@@ -236,6 +307,9 @@ func TestWrite_BackupLogin(t *testing.T) {
 		if strings.Contains(data, "marker") {
 			t.Errorf("%s has a login", name)
 		}
+	}
+	if strings.Contains(files["IMPORT.md"], "ca_file") {
+		t.Errorf("the report says that the CA goes:\n%s", files["IMPORT.md"])
 	}
 	if files["certs/backup-far-ca.pem"] != ca {
 		t.Error("the CA of the store is not there")

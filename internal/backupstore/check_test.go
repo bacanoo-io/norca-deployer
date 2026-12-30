@@ -183,6 +183,29 @@ func TestCheck_Answers(t *testing.T) {
 	}
 }
 
+// The region of the answer is in the error, so it must be no part of the login.
+func TestCheck_RegionWithTheLogin(t *testing.T) {
+	s := &store{answer: status(400, fault("AuthorizationHeaderMalformed", "<Region>findme</Region>"))}
+	dial, _, _ := s.start(t)
+	err := Store{Endpoint: "http://store.example", Bucket: "b", Region: "eu-1", Login: &Login{AccessKey: "findme", SecretKey: "s"}}.Check(t.Context(), dial)
+	if err == nil || strings.Contains(err.Error(), "findme") {
+		t.Errorf("got %v", err)
+	}
+}
+
+// Only the start of an answer is read, so one without an end does not fill the memory.
+func TestCheck_AnswerWithoutEnd(t *testing.T) {
+	s := &store{answer: func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, list+strings.Repeat(" ", maxAnswer))
+		_ = http.NewResponseController(w).Flush()
+		<-r.Context().Done()
+	}}
+	dial, _, _ := s.start(t)
+	if err := (Store{Endpoint: "http://store.example", Bucket: "b", Login: &good}).Check(t.Context(), dial); err != nil {
+		t.Error(err)
+	}
+}
+
 // The login does not go where the store sends the request.
 func TestCheck_NoRedirect(t *testing.T) {
 	s := &store{answer: func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other, http.StatusTemporaryRedirect) }}

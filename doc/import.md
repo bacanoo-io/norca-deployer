@@ -114,7 +114,10 @@ The plan gets the login of each S3 destination of the backups, as an [`auth`](co
 - The `credentials_file` of the destination, with its `profile`.
 - The variables `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` of the service.
 
-If the servers have different logins, or if one of them cannot be read, the plan gets no login. `IMPORT.md` then names the destination and the reason. Give the destination an `auth` block before the first `apply`, because the backups can stop without it.
+If the servers have different logins, or if one of them cannot be read, the plan gets no login. What happens then depends on where the login is:
+
+- If the login is in the configuration or in the variables of a server, the first `apply` removes it. `IMPORT.md` names the destination and the reason. Give the destination an `auth` block before the first `apply`, because the backups can stop without it.
+- If the login is in a `credentials_file` on all servers, `import` keeps the block `backup` as it is in [`extra`](configuration.md#server_settings). The servers use the same file as before, and the backups go on.
 
 If a login comes from a drop-in of systemd or from the role of the machine, the plan gets none and nothing changes: an `apply` leaves both as they are.
 

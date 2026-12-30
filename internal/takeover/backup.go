@@ -100,13 +100,14 @@ func (m *machine) findLogin(s *BackupStore, value func(key string) string) error
 			return fmt.Errorf("the credentials file %s: %w", file, err)
 		}
 	case slices.Contains(m.Service.Env, envAccessKey) && slices.Contains(m.Service.Env, envSecretKey):
+		s.inEnv = true
 		var err error
 		if login, err = m.envLogin(); err != nil {
 			return fmt.Errorf("the variables of the service: %w", err)
 		}
-		s.inEnv = true
 	default:
 		if names := loginVariables(m.Service.Env); len(names) > 0 {
+			s.inEnv = true
 			return fmt.Errorf("the service has %s, and an import takes a login only from %s and %s", strings.Join(names, ", "), envAccessKey, envSecretKey)
 		}
 		if value("profile") != "" {
@@ -254,8 +255,8 @@ func (n *nodePlan) stores() {
 func (n *nodePlan) keepsStore(l leaf, now func(path string) string) bool {
 	name, key := ofDestination(l.path)
 	s := n.planStores[name]
-	if s == nil || n.inExtra["server.backup"] {
-		return false // an extra keeps the keys as they are, but for the secrets
+	if s == nil {
+		return false
 	}
 	at := destinationKey + "." + name + "."
 	if key == "ca_file" {
@@ -267,7 +268,7 @@ func (n *nodePlan) keepsStore(l leaf, now func(path string) string) bool {
 // backupLogins says of which destinations the plan has the login, and why it does not have that of
 // others, although a server has one: nobody would see that before a backup is needed.
 func (w *writer) backupLogins() (there []string, problems map[string]string) {
-	inPlan := map[string]bool{}
+	inPlan := map[string]bool{} // the destinations of the section backup, and if they have a login
 	if w.plan.Backup != nil {
 		for _, d := range w.plan.Backup.AllDestinations() {
 			inPlan[d.Name] = d.AuthType() != config.BackupAuthNode
@@ -278,9 +279,9 @@ func (w *writer) backupLogins() (there []string, problems map[string]string) {
 		switch _, known := inPlan[name]; {
 		case inPlan[name]:
 			there = append(there, name)
-		case s.problem != "":
+		case known && s.problem != "":
 			problems[name] = s.problem
-		case s.login != nil && !known && (s.inConfig || s.inEnv):
+		case !known && (s.inConfig || s.inEnv): // an extra keeps the name of a credentials file
 			problems[name] = "the block `backup` is in an `extra`, where no secret goes and no `auth` is possible. Take the settings out of it that the plan does not know, and make it the section `backup` of the plan"
 		}
 	}
