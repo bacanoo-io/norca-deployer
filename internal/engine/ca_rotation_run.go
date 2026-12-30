@@ -183,6 +183,8 @@ func caPath(t *target) string { return joinPath(t.paths, t.paths.TLSDir, "ca.pem
 func (r *Runner) compareCAs(ts []*target) error {
 	step := r.rotation.Step
 	var others, behind []string
+	var ahead caLevel // the latest one of the nodes, if all others are ahead of the step
+	foreign := false
 	for _, t := range ts {
 		var fits bool
 		fits, t.behind = step.fits(t.caLevel)
@@ -198,28 +200,45 @@ func (r *Runner) compareCAs(ts []*target) error {
 			behind = append(behind, text)
 		} else {
 			others = append(others, text)
+			ahead, foreign = max(ahead, t.caLevel), foreign || t.caLevel == caForeign
 		}
 	}
 	if len(others) > 0 {
-		return r.wrongCAs("the nodes have other CAs than", others)
+		hint := ""
+		if !foreign && step != caCancel { // no node is ahead of a rotation that was given up
+			hint = r.stepOfTheNodes(ahead)
+		}
+		return r.wrongCAs("the nodes have other CAs than", others, hint)
 	}
 	if len(behind) == 0 {
 		return nil
 	}
 	if why := r.tooFarBehind(ts); why != "" {
-		return r.wrongCAs(why+", and the nodes have older CAs than", behind)
+		return r.wrongCAs(why+", and the nodes have older CAs than", behind, "")
 	}
 	r.printf("    [WARN] Nodes have older CAs than the step %q of the rotation of the cluster CA needs, as after a restore of a machine. "+
 		"They have lost the cluster, and this apply gives them the files of the step:\n     - %s\n", step, strings.Join(behind, "\n     - "))
 	return nil
 }
 
-func (r *Runner) wrongCAs(what string, nodes []string) error {
+// stepOfTheNodes says how to go on with an older copy of the directory when there is no newer one.
+// It has the keys of both CAs since the rotation was prepared, so only the step is wrong.
+func (r *Runner) stepOfTheNodes(level caLevel) string {
+	for _, step := range []caStep{caTrust, caIssue, caDrop} {
+		if step.level() == level {
+			return fmt.Sprintf("\n - if this copy is all that is left of the directory, correct \"step\" from %q to %q in %s, as the CAs of "+
+				"the nodes are those of that step, and apply again", r.rotation.Step, step, r.caRotationFiles().state)
+		}
+	}
+	return ""
+}
+
+func (r *Runner) wrongCAs(what string, nodes []string, hint string) error {
 	return fmt.Errorf("%s the step %q of the rotation of the cluster CA can follow (nothing was changed):\n - %s\n"+
 		"The rotation goes %s. Its state is %s.\nDo one of these:\n"+
-		" - use the directory of the plan that did the last apply, with its certs/: this one can be an old copy\n"+
+		" - use the directory of the plan that did the last apply, with its certs/: this one can be an old copy%s\n"+
 		" - decommission the nodes, or reset them (stop Norca and remove its configuration and data), to add them again",
-		what, r.rotation.Step, strings.Join(nodes, "\n - "), r.rotation.describe(), r.caRotationFiles().state)
+		what, r.rotation.Step, strings.Join(nodes, "\n - "), r.rotation.describe(), r.caRotationFiles().state, hint)
 }
 
 // tooFarBehind says why the nodes that are behind are no single machines that were away, "" when

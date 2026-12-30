@@ -394,6 +394,16 @@ func TestApplyRotation_OldCopy(t *testing.T) {
 		if len(c.starts) > 0 || !mapsEqual(files, c.caFiles()) {
 			t.Errorf("%s: the nodes were changed, and %q started", step, c.starts)
 		}
+
+		// If the copy is all that is left, the error says how to go on with it.
+		state := filepath.Join(dir, "certs", caRotationFile)
+		shown := map[caStep]caStep{caPrepared: caIssue, caTrust: caDrop, caIssue: caDrop}[step]
+		_, next := c.caPEMs()
+		nextKey := c.nextKey()
+		contains(t, err.Error(), fmt.Sprintf(`correct "step" from %q to %q`, step, shown), state)
+		writeFiles(t, dir, map[string]string{"certs/" + caRotationFile: strings.Replace(readFile(t, state),
+			fmt.Sprintf(`"step": %q`, step), fmt.Sprintf(`"step": %q`, shown), 1)})
+		c.ends("corrected from "+string(step), next, nextKey)
 	}
 }
 
