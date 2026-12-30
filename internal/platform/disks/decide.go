@@ -148,7 +148,7 @@ func decide(c *config.StorageConfig, rec *Entry, known Known, f *Facts, e *Entry
 	if ours || c.Adopt {
 		// A virtual machine that has the raw disk and the node must not have the file system at the same time.
 		if r := e.Checks["programs"]; r.State != checkOK {
-			return stop("the disk %s (%s) is not mounted, because nobody can be sure that no program uses it: %s", c.Device, e.Device, cmp.Or(r.Detail, "the check gave no answer"))
+			return stop("the disk %s (%s) is not mounted, because nobody can be sure that no program uses it: %s", c.Device, e.Device, cmp.Or(usedBy(r.Detail), "the check gave no answer"))
 		}
 	}
 	if ours {
@@ -374,7 +374,7 @@ func empty(c *config.StorageConfig, rec *Entry, e *EntryFacts) (hasData bool, er
 			failed = append(failed, "the check "+name+" gave no answer")
 		case r.State == checkOK && r.Detail == "":
 		case r.State == checkFound:
-			found = append(found, r.Detail)
+			found = append(found, usedBy(r.Detail))
 		default:
 			failed = append(failed, r.Detail)
 		}
@@ -405,6 +405,17 @@ func dataError(c *config.StorageConfig, rec *Entry, e *EntryFacts, found string)
 		text += "If nobody needs what is on it, clean it by hand"
 	}
 	return errors.New(text)
+}
+
+// usedBy adds the way out for multipathd. It takes a disk that has only one path too, if its
+// configuration says so, and nobody can stop it like another program. The check has no
+// exception for it: a disk with several paths has to be refused.
+func usedBy(detail string) string {
+	if !strings.Contains(detail, " multipathd (") {
+		return detail
+	}
+	return detail + ". multipathd manages the disk as one that the node reaches over several paths. If it is not, " +
+		"leave it out in /etc/multipath.conf (blacklist), restart multipathd, and apply again"
 }
 
 // content names what blkid knows of a disk.

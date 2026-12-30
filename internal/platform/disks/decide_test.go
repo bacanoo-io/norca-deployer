@@ -195,6 +195,18 @@ func TestDecide(t *testing.T) {
 		"nobody knows who has it open": {
 			facts: xfsFacts(uuidA), plan: adopt, err: "the check gave no answer", change: []func(e *EntryFacts){func(e *EntryFacts) { delete(e.Checks, "programs") }},
 		},
+		"multipathd has it": {
+			facts: emptyFacts(), err: "leave it out in /etc/multipath.conf (blacklist)",
+			change: []func(e *EntryFacts){func(e *EntryFacts) {
+				e.Checks["programs"] = CheckResult{"found", "it is open in multipathd (7) "}
+			}},
+		},
+		"multipathd has one of the record": {
+			facts: xfsFacts(uuidA), known: []Entry{record(uuidA, true)}, err: "leave it out in /etc/multipath.conf (blacklist)",
+			change: []func(e *EntryFacts){func(e *EntryFacts) {
+				e.Checks["programs"] = CheckResult{"found", "it is open in multipathd (7) "}
+			}},
+		},
 		"a format still runs": {
 			facts: xfsFacts(uuidA), known: []Entry{record(uuidA, false)}, err: "has the lock of the disk",
 			change: []func(e *EntryFacts){func(e *EntryFacts) { e.Locked = true }},

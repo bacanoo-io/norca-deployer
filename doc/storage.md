@@ -203,6 +203,11 @@ To use the disk again, set `adopt: true`, or clean the disk.
 
 A virtual machine or a storage server can use the whole disk without a mount. The `apply` names the program and its process number, and does not format or mount the disk. Stop the program, or take another disk.
 
+If the program is `multipathd`, it manages the disk as one that the node reaches over several paths. The deployer does not take a single path of such a disk. With its default configuration, `multipathd` does not take a disk with only one path. But with `find_multipaths greedy`, for example, it takes every disk. Then do these steps, and apply again:
+
+1. Leave the disk out in the `blacklist` section of `/etc/multipath.conf`. `multipath -ll` shows its WWID and the name of its map.
+2. Restart `multipathd`. This also removes the map.
+
 If another program has the lock of the disk, the format of an `apply` that lost its connection can still run. Wait until it has ended, and apply again.
 
 ### A disk that is not empty
