@@ -516,9 +516,12 @@ GitHub release.
 - Security: the key of the next link root (`link-root-next.key` in the `ca_dir` of the region links) is as safe as the
   one of the root. When that one is encrypted and a run has no master key, or another one, `apply`, `gitops run` and
   `gitops daemon` make no next root: they say that it is due and needs the master key, and `gitops` goes on with its
-  bindings. They wrote the new key in the clear before. `pki rotate-link-root` without `--immediately` refuses it too.
-  An `apply` with the master key encrypts a `link-root-next.key` in the clear in place. If you committed such a key,
-  replace the root with `pki rotate-link-root --immediately` and a master key.
+  bindings. They wrote the new key in the clear before. The switch to the next root waits for the master key in the
+  same way: a run without it moved the root in `ca_dir`, and then every `gitops run` of the region ended with an error
+  before its bindings. Now a warning says how long the present root is good. `apply` still stops without the master
+  key, because it reads the key of the root in every run, and it changes nothing before. `pki rotate-link-root`
+  without `--immediately` refuses it too. An `apply` with the master key encrypts a `link-root-next.key` in the clear in
+  place. If you committed such a key, replace the root with `pki rotate-link-root --immediately` and a master key.
 - With `default_deny`, a ufw that refuses the policy or does not turn on is an error of the node, as with nftables. It
   was a warning, and the node stayed open. A refused rule for a port of SSH, or for the HTTP, RPC or Serf port of a
   server, ends the firewall step before ufw denies anything: ufw denied after it, and could lock the deployer out or

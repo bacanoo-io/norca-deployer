@@ -120,6 +120,10 @@ type LinkCAResult struct {
 	// the key of the root, which is encrypted, so it could not encrypt the one of the next
 	// root with the same master key.
 	NextRootWaits string
+	// SwitchWaits is why ca_dir or the region stays with its root although the switch to the
+	// next one is due: the step cannot read the key of the next root, and could sign nothing
+	// with it. It says how long the present root is good.
+	SwitchWaits string
 }
 
 // Changed reports whether the step created or rewrote the root, installed
@@ -201,6 +205,9 @@ func (r LinkCAResult) steadyWarnings() []string {
 	if r.NextRootWaits != "" {
 		lines = append(lines, "[WARN] Link root rotation: a next link root is due, and this run does not make it: "+r.NextRootWaits)
 	}
+	if r.SwitchWaits != "" {
+		lines = append(lines, "[WARN] Link root rotation: the switch to the next link root is due, and this run does not do it: "+r.SwitchWaits)
+	}
 	if r.Warning != "" {
 		lines = append(lines, "[WARN] "+r.Warning)
 	}
@@ -275,6 +282,8 @@ func EnsureLinkCA(ctx context.Context, p *config.DeploymentPlan, client gitops.A
 	var (
 		rot  linkRotation
 		next *linkRoot
+		// switches: the next root becomes the root of ca_dir in this run.
+		switches bool
 	)
 	if auto {
 		was, hadNext := root.fingerprint, !noLocalFile(files.nextCert)
@@ -294,8 +303,17 @@ func EnsureLinkCA(ctx context.Context, p *config.DeploymentPlan, client gitops.A
 			res.CADirChanged = true
 			res.Rotation = append(res.Rotation, fmt.Sprintf("the rotation that an earlier run began is finished: the root of ca_dir is %s", root.fingerprint))
 		}
+		switches = next != nil && !now.Before(rot.ActivateAt)
+		if switches && (!opts.ReportOnly || opts.Plan) {
+			if _, noKey := next.readKey(opts.Vault); noKey != nil {
+				switches = false
+				res.SwitchWaits = fmt.Sprintf("%v. The present root %s is valid until %s", noKey, root.fingerprint, root.cert.NotAfter.UTC().Format(time.DateOnly))
+			} else if _, err := next.key(opts.Vault); err != nil {
+				return res, err // a damaged key: no master key helps
+			}
+		}
 		if !opts.ReportOnly {
-			if root, next, err = res.keepCADir(files, &rot, root, next, opts.Vault, now); err != nil {
+			if root, next, err = res.keepCADir(files, &rot, root, next, switches, opts.Vault, now); err != nil {
 				return res, err
 			}
 		}
@@ -358,7 +376,7 @@ func EnsureLinkCA(ctx context.Context, p *config.DeploymentPlan, client gitops.A
 		// An apply reads the key of the root that ca_dir has after the steps of the
 		// rotation.
 		signer := root
-		if next != nil && !now.Before(rot.ActivateAt) {
+		if switches {
 			signer = next
 		}
 		if _, err := signer.key(opts.Vault); err != nil {
@@ -386,7 +404,7 @@ func EnsureLinkCA(ctx context.Context, p *config.DeploymentPlan, client gitops.A
 	if opts.ReportOnly {
 		res.Due = reason
 		if auto {
-			res.RotationDue = reportRotation(files, st, rot, root, next, move, now)
+			res.RotationDue = reportRotation(files, st, rot, root, next, switches, move, now)
 		}
 		return res, nil
 	}
@@ -400,9 +418,20 @@ func EnsureLinkCA(ctx context.Context, p *config.DeploymentPlan, client gitops.A
 		}
 		if keyPEM == nil {
 			if keyPEM, err = root.key(opts.Vault); err != nil {
-				return res, err
+				if _, noKey := root.readKey(opts.Vault); noKey == nil || move != linkReasonSwitch || linkRenewal(st, now) != "" {
+					return res, err
+				}
+				// The intermediate of the region is good, so nothing but the switch needs the key.
+				until := "the other regions no longer trust it"
+				if strings.EqualFold(st.RootFingerprint, rot.PreviousFingerprint) {
+					until = "the other regions trust it until " + rot.DropPreviousAt.Format(time.RFC3339)
+				}
+				res.SwitchWaits = fmt.Sprintf("%v. The region stays with the root %s, and %s", err, st.RootFingerprint, until)
+				reason = ""
 			}
 		}
+	}
+	if reason != "" {
 		csr, err := api.request(ctx)
 		if err != nil {
 			return res, err
@@ -445,14 +474,14 @@ func EnsureLinkCA(ctx context.Context, p *config.DeploymentPlan, client gitops.A
 
 // keepCADir does the steps of the rotation of an AUTO_GENERATE link root in
 // ca_dir that are due at now: the next root becomes the root once its
-// activation time came, the previous root is let go once its leaves can
+// activation time came (switches), the previous root is let go once its leaves can
 // have expired, and a root that nears its end gets its next root, unless the
 // run cannot read the encrypted key of the root (NextRootWaits). It returns the
 // root and the next root after them.
-func (r *LinkCAResult) keepCADir(f linkCADirFiles, rot *linkRotation, root, next *linkRoot, vault *crypto.Vault,
+func (r *LinkCAResult) keepCADir(f linkCADirFiles, rot *linkRotation, root, next *linkRoot, switches bool, vault *crypto.Vault,
 	now time.Time,
 ) (*linkRoot, *linkRoot, error) {
-	if next != nil && !now.Before(rot.ActivateAt) {
+	if switches {
 		previous := root.fingerprint
 		if err := f.switchToNext(rot, root, next, now); err != nil {
 			return root, next, err
@@ -515,10 +544,10 @@ func (r *LinkCAResult) keepTrust(ctx context.Context, api linkCAClient, st linkC
 
 // reportRotation returns the steps of the rotation that a run that only reports
 // would do.
-func reportRotation(f linkCADirFiles, st linkCAStatus, rot linkRotation, root, next *linkRoot, move string, now time.Time) []string {
+func reportRotation(f linkCADirFiles, st linkCAStatus, rot linkRotation, root, next *linkRoot, switches bool, move string, now time.Time) []string {
 	var due []string
 	switch {
-	case next != nil && !now.Before(rot.ActivateAt):
+	case switches:
 		due = append(due, fmt.Sprintf("the next link root %s becomes the root", next.fingerprint))
 	case next != nil && !strings.EqualFold(st.NextRootFingerprint, next.fingerprint):
 		due = append(due, fmt.Sprintf("the region must trust the next link root %s", next.fingerprint))
