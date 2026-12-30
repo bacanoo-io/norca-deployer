@@ -91,11 +91,10 @@ func (a *apiRecorder) answerMark(method, query, body string) (string, error, boo
 	}
 	switch {
 	case method == http.MethodPut:
-		a.mark = &stackMarkVar{}
-		if json.Unmarshal([]byte(body), a.mark) != nil {
-			return "< HTTP/1.1 400 Bad Request\nno Variable", nil, true
-		}
-		a.mark.ModifyIndex = 7
+		var v stackMarkVar
+		err := json.Unmarshal([]byte(body), &v)
+		v.ModifyIndex, a.mark = 7, &v
+		return "< HTTP/1.1 200 OK\n{}", err, true
 	case a.mark == nil:
 		return "< HTTP/1.1 404 Not Found\nvariable not found", nil, true
 	case method == http.MethodDelete:
