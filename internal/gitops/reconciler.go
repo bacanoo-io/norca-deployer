@@ -1158,17 +1158,18 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 	log("SUCCESS", fmt.Sprintf("%s, in %dms", res, time.Since(start).Milliseconds()), nil)
 	r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
 		res.spec = deployPrint(&registered) // as the polls and the next runs see the binding
-		refused := *st
+		before := *st
 		st.Succeeded(res, r.now())
-		if ran, _ := chosenRef(&binding, event); ran != followedRef(&binding, st) && refused.RejectedCommit != res.Commit {
+		if ran, _ := chosenRef(&binding, event); ran != followedRef(&binding, st) && before.RejectedCommit != res.Commit {
 			// A sync that ran late: the binding goes on with a newer push, and what was
 			// rejected of that stays so.
-			st.RejectedCommit, st.RejectedReason, st.RejectedSpec = refused.RejectedCommit, refused.RejectedReason, refused.RejectedSpec
+			st.RejectedCommit, st.RejectedReason, st.RejectedSpec = before.RejectedCommit, before.RejectedReason, before.RejectedSpec
 		}
 		st.take(asked)
 		st.endRequest(req)
 		if !windowWait.IsZero() {
 			st.WindowWait = windowWait
+			st.SyncDue = before.SyncDue // it applies outside the change window too
 		}
 	})
 	if !windowWait.IsZero() {

@@ -523,3 +523,22 @@ func requestTakenBack(t *testing.T, status bool) {
 	f.polls(t, 3)
 	f.wantApplied(t, "without the request", "the head of the branch")
 }
+
+// Before the retry of a sync, a poll finds a new commit outside the change window. That run
+// only plans, so the sync is still due.
+func TestDueSync_AfterARunThatOnlyPlans(t *testing.T) {
+	f := newFollower(t)
+	f.b.Policy.Window = "Mon-Fri 07:00-08:00 UTC"
+	f.RegisterBinding(f.b)
+	f.repo.away(t, true)
+	f.sync(t)
+	f.repo.away(t, false)
+	f.repo.head = f.repo.commit(t)
+	f.poll(t)
+	f.wantApplied(t, "outside the change window")
+	if st := f.status(t); st.WindowWait.IsZero() {
+		t.Fatalf("status %+v", st)
+	}
+	f.polls(t, 3)
+	f.wantApplied(t, "the sync", "the head of the branch")
+}
