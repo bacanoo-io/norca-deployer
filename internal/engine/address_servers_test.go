@@ -753,6 +753,8 @@ func TestApply_OldAddressAnswersForEver(t *testing.T) {
 		{name: "a run about one server", plan: addressPlan(3), address: "10.8.0.72", limit: []string{"s2"}, want: one("10.0.0.2")},
 		{name: "nobody can read what the others know", plan: addressPlan(3), address: "10.8.0.72", stored: "another-token",
 			want: slices.Concat([]string{"restart 10.0.0.1"}, one("10.0.0.2"), []string{"restart 10.0.0.3"}), says: "(10.8.0.2)"},
+		{name: "how long it takes then", plan: addressPlan(3), address: "10.8.0.72", stored: "another-token", limit: []string{"s2"}, want: one("10.0.0.2"),
+			says: "It starts after 0s, as the run cannot read when they gave that up (the servers refuse the stored token)\n"},
 		{name: "a server that is a client too", plan: strings.Replace(addressPlan(3), "hostname: s2,", "hostname: s2, client_settings: {},", 1), address: "10.8.0.72", limit: []string{"s2"},
 			want: one("10.0.0.2"), says: "at most. Norca can move the allocations of its client in that time\n"},
 	} {
@@ -885,6 +887,83 @@ func TestApply_MarkedBeforeServerStandsStill(t *testing.T) {
 	run := c.limitedApply(t, nil, "s2")
 	if run.err != nil || !marked || !slices.Equal(f.events, []string{"stop 10.0.0.2", "start 10.0.0.2"}) {
 		t.Errorf("err = %v, marked: %t, events %q\n%s", run.err, marked, f.events, run.out)
+	}
+}
+
+// With fewer than three voters the others are no majority, so nobody is the leader while a voter stands still.
+func TestApply_NoLeaderWhileServerStandsStill(t *testing.T) {
+	const says = ". The cluster has no leader in that time"
+	standby := func(plan, name string) string {
+		return strings.Replace(plan, "hostname: "+name+",", "hostname: "+name+", server_settings: {role: standby},", 1)
+	}
+	for _, tt := range []struct {
+		name, plan string
+		leaderless bool
+	}{
+		{"two voters", addressPlan(2), true},
+		{"one voter and a standby", standby(addressPlan(2), "s1"), true},
+		{"the standby of one voter", standby(addressPlan(2), "s2"), false},
+		{"three voters", addressPlan(3), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, f := appliedRaftServers(t, tt.plan)
+			noPatience(t, c)
+			shortGone(t)
+			c.plan.Inventory.Masters[1].ClusterAddress, f.next["10.0.0.2"] = "10.8.0.72", "10.8.0.72"
+			run := c.limitedApply(t, nil)
+			if !strings.Contains(run.out, "[10.0.0.2] its agent stands still") || strings.Contains(run.out, says) != tt.leaderless {
+				t.Errorf("err = %v, want that it says %q: %t\n%s", run.err, says, tt.leaderless, run.out)
+			}
+		})
+	}
+}
+
+// The stop of an agent fails, or its start after the others gave the old address up. The error says that the
+// agent does not run, and the next apply starts it before it restarts another server.
+func TestApply_ServerLeftStandingStill(t *testing.T) {
+	for _, tt := range []struct{ command, want string }{
+		{"systemctl restart norca", ". Its agent stands still. The next apply starts it before it restarts another server"},
+		{"systemctl stop norca", ". Its agent can stand still now. The next apply starts it before it restarts another server"},
+	} {
+		t.Run(tt.command, func(t *testing.T) {
+			c, f := appliedRaftServers(t, addressPlan(3))
+			c.plan.Inventory.Masters[1].ClusterAddress, f.next["10.0.0.2"] = "10.8.0.72", "10.8.0.72"
+			f.keeps = forEver
+			broken := true
+			answerFirst(c.hosts["10.0.0.2"], func(cmd string) (string, error, bool) {
+				if !broken || !strings.Contains(cmd, tt.command) {
+					return "", nil, false
+				}
+				if strings.Contains(cmd, "stop") { // the answer is lost
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					f.event("stop", "10.0.0.2")
+					f.stopped["10.0.0.2"] = 3
+				}
+				return "", errors.New("the connection is lost"), true
+			})
+			run := c.limitedApply(t, nil, "s2")
+			if run.err == nil || !strings.Contains(run.err.Error(), "the connection is lost") || !strings.HasSuffix(run.err.Error(), tt.want) || !slices.Equal(f.events, []string{"stop 10.0.0.2"}) {
+				t.Errorf("err = %v\nwant  %s\nevents %q", run.err, tt.want, f.events)
+			}
+			broken, f.events = false, nil
+			run = c.limitedApply(t, nil)
+			if want := []string{"start 10.0.0.2", "restart 10.0.0.1", "restart 10.0.0.3"}; run.err != nil || !slices.Equal(f.events, want) {
+				t.Errorf("err = %v, events %q, want %q", run.err, f.events, want)
+			}
+		})
+	}
+}
+
+// A start that fails without a stop before says nothing of an agent that stands still.
+func TestApply_RestartFails(t *testing.T) {
+	c, _ := appliedRaftServers(t, serversPlan(3))
+	c.hosts["10.0.0.1"].remove(agentConfig)
+	answerFirst(c.hosts["10.0.0.1"], func(cmd string) (string, error, bool) {
+		return "", errors.New("the connection is lost"), strings.Contains(cmd, "systemctl restart norca")
+	})
+	if run := c.limitedApply(t, nil, "s1"); run.err == nil || !strings.Contains(run.err.Error(), "the connection is lost") || strings.Contains(run.err.Error(), "still") {
+		t.Errorf("err = %v", run.err)
 	}
 }
 

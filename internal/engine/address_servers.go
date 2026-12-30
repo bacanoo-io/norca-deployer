@@ -95,6 +95,10 @@ func (r *Runner) answersAt(t *target, old string) bool {
 	return err != nil || !slices.ContainsFunc(have, func(a cardAddress) bool { return a.addr == before })
 }
 
+// startsFirst is what follows for a server whose agent a run left standing still: the marker of its restart
+// is there.
+const startsFirst = "The next apply starts it before it restarts another server"
+
 // leaveOldAddress makes the others give up the address from before of a server whose agent is about to
 // start with another one. As long as something answers for the server there, they keep it and refuse
 // the new one, and the server gets no vote with it. That is so when the agent listens on all addresses,
@@ -103,30 +107,30 @@ func (r *Runner) answersAt(t *target, old string) bool {
 // its new address, and they take that one about a minute later.
 //
 // The marker of the restart is there first: if the run ends here, the next one starts the server before
-// it restarts another one.
-func (r *Runner) leaveOldAddress(t *target, masters []*target, lost map[*target]string, change addressChange) error {
+// it restarts another one. stands says that the agent stands still now, and nothing started it.
+func (r *Runner) leaveOldAddress(t *target, masters []*target, lost map[*target]string, change addressChange) (stands bool, err error) {
 	others := othersThatRun(t, masters)
 	if _, away := lost[t]; away || !change.changed || len(others) == 0 {
-		return nil // nobody reaches it at the old address, or there is none, or nobody knows it
+		return false, nil // nobody reaches it at the old address, or there is none, or nobody knows it
 	}
 	kept, unread, err := r.addressesKept(t, others)
 	if unread != "" || err != nil {
 		before := cmp.Or(change.before, r.addressInLastPlan(t))
 		stoppedNow := t.wasRunning || t.openRestart // another one stands still since some time
 		if !stoppedNow || r.hasNewAddress(t, others, before) {
-			return nil
+			return false, nil
 		}
 		kept = []string{before}
 	}
 	if kept = slices.DeleteFunc(kept, func(old string) bool { return !r.answersAt(t, old) }); len(kept) == 0 {
-		return nil
+		return false, nil
 	}
 	if err := r.markRestartPending(t); err != nil {
-		return fmt.Errorf("node [%s]: %w", t.node.Host, err)
+		return false, fmt.Errorf("node [%s]: %w", t.node.Host, err)
 	}
 	if t.wasRunning {
 		if err := t.serviceManager().Stop(t.conn); err != nil {
-			return fmt.Errorf("node [%s]: %w", t.node.Host, err)
+			return false, fmt.Errorf("node [%s]: %w. Its agent can stand still now. %s", t.node.Host, err, startsFirst)
 		}
 	}
 	old, moves := "", ""
@@ -136,13 +140,19 @@ func (r *Runner) leaveOldAddress(t *target, masters []*target, lost map[*target]
 	if t.needsClient() {
 		moves = ". Norca can move the allocations of its client in that time"
 	}
-	r.printf("    [%s] its agent stands still: the others would keep its address from before%s. It starts when they gave that up, after %.0fs at most%s\n",
-		t.node.Host, old, goneTimeout.Seconds(), moves)
+	starts := fmt.Sprintf("when they gave that up, after %.0fs at most", goneTimeout.Seconds())
+	if unread != "" {
+		starts = fmt.Sprintf("after %.0fs, as the run cannot read when they gave that up (%s)", goneTimeout.Seconds(), unread)
+	}
+	if isVoter(t.node) && planVoters(masters) < 3 {
+		starts += ". The cluster has no leader in that time"
+	}
+	r.printf("    [%s] its agent stands still: the others would keep its address from before%s. It starts %s%s\n", t.node.Host, old, starts, moves)
 	reason := ""
 	for deadline := time.Now().Add(goneTimeout); ; {
 		if unread == "" {
 			if kept, unread, err = r.addressesKept(t, others); unread == "" && err == nil && len(kept) == 0 {
-				return nil
+				return true, nil
 			}
 			if reason = "they have " + strings.Join(kept, ", "); err != nil {
 				reason = err.Error()
@@ -152,14 +162,14 @@ func (r *Runner) leaveOldAddress(t *target, masters []*target, lost map[*target]
 			break
 		}
 		if err := sleep(r.abortCtx(), healthPollInterval); err != nil {
-			return fmt.Errorf("node [%s]: its agent stands still, and waiting for the others to give up its address from before aborted: %w. "+
-				"The next apply starts it before it restarts another server", t.node.Host, err)
+			return true, fmt.Errorf("node [%s]: its agent stands still, and waiting for the others to give up its address from before aborted: %w. %s",
+				t.node.Host, err, startsFirst)
 		}
 	}
 	if unread == "" {
 		r.printf("    [WARN] [%s] the others did not give up its address from before (%s): it starts all the same\n", t.node.Host, reason)
 	}
-	return nil
+	return true, nil
 }
 
 // addressInLastPlan is the address of a server that the plan of its last apply told, "" when nobody
@@ -426,14 +436,17 @@ func (r *Runner) addressChange(t *target) addressChange {
 // to restart again, also when this run stops before it is healthy.
 func (r *Runner) restartServer(t *target, masters []*target, lost map[*target]string) (addressChange, error) {
 	change := r.addressChange(t)
-	if err := r.leaveOldAddress(t, masters, lost, change); err != nil {
+	stands, err := r.leaveOldAddress(t, masters, lost, change)
+	if err != nil {
 		return change, err
 	}
-	err := t.serviceManager().Restart(t.conn, t.paths)
-	if err == nil {
-		err = r.recordAgentAddress(t)
+	if err := t.serviceManager().Restart(t.conn, t.paths); err != nil {
+		if stands {
+			err = fmt.Errorf("%w. Its agent stands still. %s", err, startsFirst)
+		}
+		return change, fmt.Errorf("node [%s]: %w", t.node.Host, err)
 	}
-	if err != nil {
+	if err := r.recordAgentAddress(t); err != nil {
 		return change, fmt.Errorf("node [%s]: %w", t.node.Host, err)
 	}
 	return change, nil
