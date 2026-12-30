@@ -117,7 +117,17 @@ func needsRoot(t *testing.T) {
 func TestSendCAFiles_OfAUser(t *testing.T) {
 	needsRoot(t)
 	shelltest.Each(t, func(t *testing.T, shell []string) {
+		for _, mode := range []os.FileMode{0o755, 0o775 | os.ModeSetgid} {
+			testFilesOfAUser(t, shell, mode)
+		}
+	})
+}
+
+// testFilesOfAUser does it in a directory of the user with this mode.
+func testFilesOfAUser(t *testing.T, shell []string, mode os.FileMode) {
+	t.Run(mode.String(), func(t *testing.T) {
 		c := newTwoUsers(t, shell)
+		c.must(os.Chmod(filepath.Join(c.dir, "home/norca"), mode))
 		c.user("mkdir sub && ln -s ../norca/ca.pem sub/ca.pem")
 		m := c.files()
 		f, err := m.look(c.path("home/sub/ca.pem"))
@@ -133,6 +143,9 @@ func TestSendCAFiles_OfAUser(t *testing.T) {
 		c.has("home/norca/ca.pem"+keptSuffix, otherUser, 0o644, "old")
 		c.has("home/norca/cli.pem", otherUser, 0o644, "cert")
 		c.has("home/norca/cli-key.pem", otherUser, 0o600, "key")
+		if entries, err := os.ReadDir(filepath.Join(c.dir, "home/norca")); err != nil || len(entries) != 5 {
+			t.Errorf("the directory has %v, %v", entries, err)
+		}
 		c.roots()
 	})
 }

@@ -287,6 +287,96 @@ func TestRemoteFiles_AccessList(t *testing.T) {
 	})
 }
 
+// In a directory with the setgid bit a new directory gets the bit too, also with the mode 0700. Many
+// directories that a group shares have it.
+func TestSendCAFiles_Setgid(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		c := newShellConn(t, shell)
+		dir := filepath.Join(c.dir, "d")
+		left := "d/ca.pem" + uploadSuffix + "0123456789abcdef"
+		c.mkdir("d")
+		if runtime.GOOS == "windows" {
+			c.first = strings.Replace(windowsModes, "drwx------", "drwx--S---", 1)
+		} else {
+			if os.Geteuid() == 0 {
+				if err := os.Chown(dir, 1234, 1235); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Chmod(dir, 0o775|os.ModeSetgid); err != nil {
+				t.Fatal(err)
+			}
+		}
+		c.mkdir(left, left+"/norca-old", left+"/norca-new")
+		if info, err := os.Stat(filepath.Join(c.dir, left)); err != nil || runtime.GOOS != "windows" && info.Mode()&os.ModeSetgid == 0 {
+			t.Skipf("no directory gets the bit here: %v, %v", info, err)
+		}
+		then := time.Now().Add(-3 * time.Hour)
+		if err := os.Chtimes(filepath.Join(c.dir, left), then, then); err != nil {
+			t.Fatal(err)
+		}
+		c.write("d/ca.pem", "old", 0o644)
+		owner := c.ownerOf("d/ca.pem")
+		m := c.files()
+		f, err := m.look(c.path("d/ca.pem"))
+		if err != nil || !slices.Equal(f.left, []string{c.path(left)}) {
+			t.Fatalf("got %+v, %v", f, err)
+		}
+		if left, err := m.clean(f.path); err != nil || len(left) > 0 {
+			t.Errorf("there is still %q, %v", left, err)
+		}
+		f.data = []byte("old")
+		p := &pairCopy{cert: remoteFile{path: c.path("d/cli.pem")}, key: remoteFile{path: c.path("d/cli-key.pem")}}
+		if err := errors.Join(m.keep(f.path), m.replace(f, []byte("new"), f.mark()), m.replace(remoteFile{path: c.path("d/new.pem")}, []byte("first"), ""),
+			m.writePair(p, f.path, []byte("cert"), []byte("key"), f.mark())); err != nil {
+			t.Error(err)
+		}
+		for name, text := range map[string]string{"ca.pem": "new", "ca.pem" + keptSuffix: "old", "ca.pem" + openSuffix: "", "new.pem": "first", "cli.pem": "cert", "cli-key.pem": "key"} {
+			c.want("d/"+name, text)
+		}
+		for _, name := range []string{"ca.pem", "ca.pem" + keptSuffix, "cli.pem"} {
+			if got := c.ownerOf("d/" + name); got != owner {
+				t.Errorf("%s has %q, want %q", name, got, owner)
+			}
+		}
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 6 {
+			t.Errorf("the directory has %v, %v", entries, err)
+		}
+		c.noUpload()
+	})
+}
+
+// The scripts work only in a directory that nobody else can open.
+func TestSendCAFiles_OwnDirectory(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		c := newShellConn(t, shell)
+		const list = `drwx------ me
+drwx--S--- me
+drwx------. me
+drwx--S---+ me
+drwx------ 4294967294
+drwx--S--- 4294967294
+drwx--s--- me
+drwx--x--- me
+drwxr-S--- me
+drwx-wS--- me
+drwx--S--x me
+drwx---r-- me
+drwx-----t me
+-rwx------ me
+`
+		out, err := c.ExecuteCommand(safePosix + `ls() { echo "$norca_mode 2 $norca_user 0 0"; }
+while read -r norca_mode norca_user; do
+  if [ "$norca_user" = me ]; then norca_user=$(id -u); fi
+  if norca_own; then echo yes; else echo no; fi
+done <<'END'
+` + list + "END")
+		if want := strings.Repeat("yes\n", 4) + strings.Repeat("no\n", 10); err != nil || out != want {
+			t.Errorf("got %q, %v, want %q", out, err, want)
+		}
+	})
+}
+
 func TestRemoteFiles_New(t *testing.T) {
 	shelltest.Each(t, func(t *testing.T, shell []string) {
 		c := newShellConn(t, shell)

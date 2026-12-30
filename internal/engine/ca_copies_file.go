@@ -84,7 +84,7 @@ norca_in() {
 norca_own() (
   set -f
   set -- $(ls -ldn .)
-  case $1 in drwx------*) [ "$3" = "$(id -u)" ] ;; *) false ;; esac
+  case $1 in drwx------*|drwx--S---*) [ "$3" = "$(id -u)" ] ;; *) false ;; esac
 )
 norca_back() {
   norca_in "$1/$2"
