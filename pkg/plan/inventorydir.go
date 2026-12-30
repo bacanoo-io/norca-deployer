@@ -71,6 +71,7 @@ var machineKeys = [][]string{
 	{"cluster_address"},
 	{"connection", "forward_port"},
 	{"libvirt", "migration_address"},
+	{"storage_devices"},
 }
 
 // inventoryReader reads the files of an inventory directory for a plan. The

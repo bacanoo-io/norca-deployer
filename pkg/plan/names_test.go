@@ -73,6 +73,11 @@ inventory: {masters: [{host: 10.0.0.1}]}
 host_packages: {apk: {repositories: [{name: r, url: "https://h/apk"}]}}
 workbook: {path: w}
 inventory: {masters: [{host: 10.0.0.1}]}
+`, `
+storage: [{name: s, hosts: [10.0.0.1], device: /dev/disk/by-id/a, filesystem: ext4, mount: /srv/s, adopt: true}]
+inventory:
+  masters: [{host: 10.0.0.1, storage_devices: {s: /dev/disk/by-id/b}}]
+  decommission: [{host: 10.0.0.2, storage_devices: {s: /dev/disk/by-id/c}}]
 `}
 
 const sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"

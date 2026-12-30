@@ -299,15 +299,12 @@ host_packages {
   }
 }
 
-scripts {
-  name    = "prepare-data-disk"
-  phase   = "pre_install"              # Before packages, directories and the agent.
-  path    = "scripts/prepare-data-disk.sh"
-  roles   = ["master"]
-  timeout = 300
-  env {
-    DATA_DEVICE = "/dev/sdb"
-  }
+storage "norca-data" {                 # A file system on an empty disk of its own (Linux nodes).
+  hosts      = ["norca-server-01", "norca-server-02", "norca-server-03"]
+  filesystem = "xfs"                   # xfs (default) or ext4.
+  mount      = "/srv/norca"            # data_dir (paths above) is in it.
+  # adopt    = true                    # Mount a file system that is on the disk already. A disk that
+                                       # is not empty is never formatted, whatever the plan says.
 }
 
 scripts {
@@ -499,6 +496,10 @@ inventory {
     cluster_address = "10.8.0.10"      # Address the other nodes use (VPN); or: cluster_interface = "wg0"
                                        # (you name the card), cluster_network = "10.8.0.0/16" (the provider does).
 
+    storage_devices {                  # The disks of this node for storage (ls -l /dev/disk/by-id/).
+      norca-data = "/dev/disk/by-id/nvme-Example_SSD_1TB_S4EV0001"
+    }
+
     connection {
       mode         = "ssh"
       ssh_user     = "devops"
@@ -520,6 +521,10 @@ inventory {
     hostname        = "norca-server-02"
     cluster_address = "10.8.0.11"
 
+    storage_devices {
+      norca-data = "/dev/disk/by-id/nvme-Example_SSD_1TB_S4EV0002"
+    }
+
     connection {
       mode         = "ssh"
       ssh_user     = "devops"
@@ -537,6 +542,10 @@ inventory {
     hostname        = "norca-server-03"
     cluster_address = "10.8.0.12"
     arch            = "arm64"          # Each node gets the binary of its architecture.
+
+    storage_devices {
+      norca-data = "/dev/disk/by-id/nvme-Example_SSD_1TB_S4EV0003"
+    }
 
     connection {
       mode         = "ssh"

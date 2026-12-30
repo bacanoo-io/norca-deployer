@@ -263,6 +263,8 @@ func (p *DeploymentPlan) SetDefaults() {
 		p.Metadata.Region = defaultRegion
 	}
 
+	p.setStorageDefaults()
+
 	// Release defaults
 	if p.Release.Version == "" {
 		p.Release.Version = "v0.1.0"
@@ -675,6 +677,9 @@ func (p *DeploymentPlan) Validate() error {
 		return err
 	}
 	if err := p.validateLibvirt(); err != nil {
+		return err
+	}
+	if err := p.validateStorage(); err != nil {
 		return err
 	}
 	if err := p.validateGitOps(); err != nil {

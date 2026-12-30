@@ -64,6 +64,9 @@ type DeploymentPlan struct {
 	Consul       *ConsulConfig  `yaml:"consul,omitempty" json:"consul,omitempty"`
 	HostPackages *HostPackages  `yaml:"host_packages,omitempty" json:"host_packages,omitempty"`
 	Libvirt      *LibvirtConfig `yaml:"libvirt,omitempty" json:"libvirt,omitempty"`
+	// Storage are file systems that the deployer makes on empty disks of the
+	// nodes and mounts.
+	Storage []StorageConfig `yaml:"storage,omitempty" json:"storage,omitempty"`
 	// Hosts are names written into /etc/hosts of the Linux nodes.
 	Hosts   *HostsConfig   `yaml:"hosts,omitempty" json:"hosts,omitempty"`
 	Scripts []ScriptConfig `yaml:"scripts,omitempty" json:"scripts,omitempty"`
@@ -1374,6 +1377,9 @@ type NodeConfig struct {
 	// Libvirt overrides the migration address of this node when the top-level
 	// libvirt block selects it.
 	Libvirt *NodeLibvirt `yaml:"libvirt,omitempty" json:"libvirt,omitempty"`
+	// StorageDevices are the disks of this node for entries of storage, by
+	// the name of the entry. They win over the device of the entry.
+	StorageDevices map[string]string `yaml:"storage_devices,omitempty" json:"storage_devices,omitempty"`
 
 	// Source is the file and entry of a node that comes from inventory.dir
 	// ("../inventory/us-east/clients-web.hcl: clients[1]"), empty for a

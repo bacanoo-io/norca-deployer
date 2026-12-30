@@ -285,14 +285,16 @@ host_packages:
       #   version: "2.4.1-r0"         # version-rN
       #   hold: true                  # The version stays in /etc/apk/world.
 
+storage:                            # File systems on empty disks of their own (Linux nodes).
+  - name: norca-data
+    hosts: [norca-server-01, norca-server-02, norca-server-03]
+    # device: /dev/disk/by-id/...   # Here for one node; storage_devices of a node wins over it.
+    filesystem: xfs                 # xfs (default) or ext4.
+    mount: /srv/norca               # data_dir (paths above) is in it.
+    # adopt: true                   # Mount a file system that is on the disk already. A disk that
+                                    # is not empty is never formatted, whatever the plan says.
+
 scripts:
-  - name: prepare-data-disk
-    phase: pre_install              # Before packages, directories and the agent.
-    path: scripts/prepare-data-disk.sh   # Relative to this file.
-    roles: [master]                 # Only on the servers.
-    env:
-      DATA_DEVICE: /dev/sdb
-    timeout: 300                    # Seconds (default 600).
   - name: docker-log-limits
     phase: post_packages            # After Docker is installed, before the agent starts.
     roles: [client]
@@ -459,6 +461,8 @@ inventory:
       hostname: norca-server-01     # Node name.
       cluster_address: 10.8.0.10    # Address the other nodes use (VPN); or: cluster_interface: wg0
                                     # (you name the card), cluster_network: 10.8.0.0/16 (the provider does).
+      storage_devices:              # The disks of this node for storage (ls -l /dev/disk/by-id/).
+        norca-data: /dev/disk/by-id/nvme-Example_SSD_1TB_S4EV0001
       connection:
         mode: ssh
         ssh_user: devops
@@ -475,6 +479,8 @@ inventory:
     - host: 203.0.113.11
       hostname: norca-server-02
       cluster_address: 10.8.0.11
+      storage_devices:
+        norca-data: /dev/disk/by-id/nvme-Example_SSD_1TB_S4EV0002
       connection:
         mode: ssh
         ssh_user: devops
@@ -485,6 +491,8 @@ inventory:
     - host: 203.0.113.12
       hostname: norca-server-03
       cluster_address: 10.8.0.12
+      storage_devices:
+        norca-data: /dev/disk/by-id/nvme-Example_SSD_1TB_S4EV0003
       arch: arm64                   # Mixed architectures are fine; each node gets its own binary.
       connection:
         mode: ssh
