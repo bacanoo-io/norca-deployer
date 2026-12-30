@@ -154,6 +154,9 @@ func TestWrite_SameConfiguration(t *testing.T) {
 	if !strings.Contains(files[PlanFile], "\n  extra {\n    gc_interval") || !strings.Contains(files["inventory/eu/servers.hcl"], "    extra {\n      event_buffer_size") {
 		t.Errorf("the settings in extra are no block:\n%s", files[PlanFile])
 	}
+	if text := files["inventory/eu/clients.hcl"]; strings.Contains(text, "become") {
+		t.Errorf("a login of root without a difference:\n%s", text)
+	}
 	if files["certs/norca-ca.pem"] != string(o.CACert) || files[".norca-deployer/known_hosts"] != string(o.KnownHosts) {
 		t.Error("the CA or the known hosts are other ones")
 	}
@@ -501,5 +504,47 @@ func TestSameNodes(t *testing.T) {
 		if err := sameNodes(load("", ""), load(old, change)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: got %v", old, err)
 		}
+	}
+}
+
+// A machine with Windows has no sudo. The login of an administrator is the same one for all.
+func TestWrite_BecomeWithWindows(t *testing.T) {
+	c, o := importable(t)
+	c.Connection = config.ConnectionConfig{Mode: "ssh", SSHUser: "ops", SSHAgent: true, Become: true}
+	c.Nodes = append(c.Nodes, Node{Name: "w9", Address: "10.0.0.99", Role: RoleClient, Platform: "windows", Error: "x"})
+	asked := false
+	o.Proof = func(string) (string, error) { asked = true; return "", nil }
+	res, err := Write(c, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !asked || res.NoProof != "" {
+		t.Errorf("not compared: %s", res.NoProof)
+	}
+	loaded, err := config.LoadFromFile(filepath.Join(o.Dir, PlanFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	platforms := map[string]bool{}
+	for _, n := range slices.Concat(loaded.Inventory.Masters, loaded.Inventory.Clients) {
+		platforms[n.Platform] = true
+		if n.Connection.Become != (n.Platform == "linux") || n.Connection.SSHUser != "ops" {
+			t.Errorf("%s with %s: %+v", n.Hostname, n.Platform, n.Connection)
+		}
+	}
+	if len(platforms) != 2 {
+		t.Errorf("only %v", platforms)
+	}
+	inst, err := state.New(loaded, o.Vault).LoadInstalled("eu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, n := range inst.Nodes {
+		if n.Node.Connection.Become != (n.Node.Platform == "linux") {
+			t.Errorf("%s is installed with %+v", name, n.Node.Connection)
+		}
+	}
+	if text := filesOf(t, o.Dir)["inventory/eu/clients.hcl"]; !strings.HasSuffix(text, "#   platform = \"windows\"\n#   connection {\n#     become = false\n#   }\n# }\n") {
+		t.Errorf("the client that was not read: %s", text)
 	}
 }

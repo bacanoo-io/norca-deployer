@@ -336,7 +336,7 @@ func (w *writer) interrupted() error {
 }
 
 // encryptLogins encrypts what the options have to log in with. The nodes have the login of the
-// cluster, which goes into the defaults of the inventory.
+// cluster, which goes into the defaults of the inventory (planFiles).
 func (w *writer) encryptLogins() error {
 	c := &w.cluster.Connection
 	secrets := []*string{&c.SSHPassword, &c.SSHKeyPassphrase, &c.SSHPrivateKey, &c.BecomePassword}
@@ -356,6 +356,9 @@ func (w *writer) encryptLogins() error {
 	for _, list := range [][]config.NodeConfig{w.plan.Inventory.Masters, w.plan.Inventory.Clients} {
 		for i := range list {
 			list[i].Connection = *c
+			if list[i].Platform == "windows" {
+				list[i].Connection.Become = false // there is no sudo
+			}
 		}
 	}
 	return nil
@@ -420,15 +423,22 @@ func (w *writer) planFiles(blocks bool) map[string]string {
 	defaults.key("node", reflect.ValueOf(config.NodeConfig{Connection: c.Connection}), false, "")
 	defaults.key("bastions", reflect.ValueOf(inv.Bastions), false, "")
 
+	node := func(key string, n config.NodeConfig) string {
+		n.Connection = config.ConnectionConfig{}
+		one := &planWriter{extraBlocks: blocks}
+		one.key(key, reflect.ValueOf(n), false, "")
+		if n.Platform != "windows" || !c.Connection.Become {
+			return one.String()
+		}
+		return strings.TrimSuffix(one.String(), "}\n") + "  connection {\n    become = false\n  }\n}\n" // the defaults have true
+	}
 	at := func(name string) string { return filepath.Join(inventoryDir, c.Region, name) }
 	res := map[string]string{PlanFile: plan.String(), at("defaults.hcl"): defaults.String()}
 	nodes := func(file, head, key string, list []config.NodeConfig) *planWriter {
 		one := &planWriter{extraBlocks: blocks}
 		one.write(head)
 		for _, n := range list {
-			n.Connection = config.ConnectionConfig{}
-			one.write("\n")
-			one.key(key, reflect.ValueOf(n), false, "")
+			one.write("\n" + node(key, n))
 		}
 		res[at(file)] = one.String()
 		return one
@@ -439,9 +449,7 @@ func (w *writer) planFiles(blocks bool) map[string]string {
 	for _, n := range c.Nodes {
 		if n.Error != "" && !n.Scaled {
 			w.res.LeftOut = append(w.res.LeftOut, n.Name)
-			one := &planWriter{}
-			one.key("clients", reflect.ValueOf(config.NodeConfig{Host: n.Address, Hostname: n.Name, Platform: n.Platform}), false, "")
-			clients.write("\n" + commented(n.Name+" was not read: "+n.Error) + commented(one.String()))
+			clients.write("\n" + commented(n.Name+" was not read: "+n.Error) + commented(node("clients", config.NodeConfig{Host: n.Address, Hostname: n.Name, Platform: n.Platform})))
 		}
 	}
 	res[at("clients.hcl")] = clients.String()
