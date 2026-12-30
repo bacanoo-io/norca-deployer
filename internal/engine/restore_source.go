@@ -149,21 +149,22 @@ func (s *restoreRun) otherDestinations() string {
 	if len(all) < 2 {
 		return ""
 	}
-	text := "\nThe plan has other destinations. The restore does not take one by itself, because its newest backup can be another one:"
+	var text strings.Builder
+	text.WriteString("\nThe plan has other destinations. The restore does not take one by itself, because its newest backup can be another one:")
 	for i := range all[1:] {
 		d := &all[i+1]
 		from, name, note := s.address(d), cmp.Or(d.Name, s.r.plan.Backup.DestinationAt(i+1)), ""
 		if !d.IsS3() {
 			note = " (this machine needs the directory)"
 		} else if found, _ := s.store(from); *found != *d {
-			text += fmt.Sprintf("\n - %s: --from cannot name it, because %s has the same bucket and prefix. To use it, put it first in the plan", name, found.Name)
+			fmt.Fprintf(&text, "\n - %s: --from cannot name it, because %s has the same bucket and prefix. To use it, put it first in the plan", name, found.Name)
 			continue
 		} else if d.Auth == nil || d.Auth.Type == config.BackupAuthNode {
 			note = " (the plan has no login for it: put one into the environment, or add --credentials-file)"
 		}
-		text += fmt.Sprintf("\n - %s%s:\n     %s", name, note, s.o.Again(from.String()))
+		fmt.Fprintf(&text, "\n - %s%s:\n     %s", name, note, s.o.Again(from.String()))
 	}
-	return text + "\nChoose one, and run its command"
+	return text.String() + "\nChoose one, and run its command"
 }
 
 // whereBackupsAre helps when this machine cannot read the destination of the plan. The directory of
