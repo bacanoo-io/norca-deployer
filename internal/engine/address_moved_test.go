@@ -301,6 +301,13 @@ func TestApply_CardToNetwork(t *testing.T) {
 	if run = c.limitedApply(t, nil); run.err != nil || len(run.restarted()) != 0 {
 		t.Errorf("another name: err = %v, restarts of %v", run.err, run.restarted())
 	}
+
+	f.keeps = 0
+	f.move("10.0.0.2", "10.8.0.72")
+	const says = "the server s2 had the address 10.8.0.2 before and has 10.8.0.72 (wg0) now"
+	if run = c.limitedApply(t, nil); run.err != nil || !strings.Contains(run.out, says) {
+		t.Errorf("err = %v, want %q in\n%s", run.err, says, run.out)
+	}
 }
 
 // retryJoinOf is the list of the servers in the file of an agent.
