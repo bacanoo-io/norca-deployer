@@ -118,7 +118,7 @@ Disks of virtual machines can have the same serial number by mistake. Give each 
 
 Before the first change on any node, `apply` reads the disks of all nodes and decides about each entry. If it refuses one, the run stops, and the error names every entry that it refuses.
 
-If a command for the checks or for the format is missing on a node, the deployer installs `util-linux`, `xfsprogs` or `e2fsprogs`. It then reads the disks again and decides. The packages come from the repositories that the node has at this moment, because `host_packages` sets up its repositories later.
+If a command for the checks or for the format is missing on a node, the deployer installs `util-linux`, `findutils`, `xfsprogs` or `e2fsprogs`. It then reads the disks again and decides. The packages come from the repositories that the node has at this moment, because `host_packages` sets up its repositories later.
 
 Then `apply` does this on each node, before all other changes of the node:
 
@@ -128,7 +128,7 @@ Then `apply` does this on each node, before all other changes of the node:
 4. It writes a line for the file system into a marked part of `/etc/fstab`. The line has the UUID and the option `nofail`, so the node also starts without the disk.
 5. It mounts the file system. With SELinux, it restores the label of the mounted directory.
 
-After a restart of the node, the system mounts the file system before it starts the agent.
+After a restart of the node, the system mounts the file system before it starts the agent. If the disk is missing, systemd waits for it, by default for 90 seconds, and then starts the agent without it. You can log in to the node during this time.
 
 If an `apply` stops at any of these steps, the next one finds by the records and by the UUID on the disk what is done, and goes on. If it stops in the middle of the format itself, the disk is not empty and does not have the whole file system. The next `apply` then refuses the disk, and [you clean it by hand](#clean-a-disk).
 
