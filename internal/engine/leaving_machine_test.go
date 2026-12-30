@@ -5,6 +5,7 @@ package engine
 
 import (
 	"cmp"
+	"errors"
 	"os"
 	"slices"
 	"strings"
@@ -425,6 +426,34 @@ func TestUninstall_ServiceFirstAndConfigurationLast(t *testing.T) {
 			if err != nil || gone < 0 || files < gone || own < files || last < own || last < strings.LastIndex(all, n.paths.AppsDir) {
 				t.Errorf("%T: err %v, the service at %d, the files at %d, the directory of the deployer at %d, the configuration at %d of\n%s", tt.driver, err, gone, files, own, last, all)
 			}
+		}
+	}
+}
+
+// Windows does not remove a file that is in use, so the error says what can hold it.
+func TestUninstall_FileInUse(t *testing.T) {
+	const hint = "\n  On Windows, a task or a program that still runs can hold a file. The next apply tries again"
+	for _, tt := range []struct {
+		platform, out string
+		want          bool
+	}{
+		{"windows", `still there: C:\ProgramData\norca\data`, true},
+		{"windows", "Access is denied.", false},
+		{"linux", "still there: /var/lib/norca", false},
+	} {
+		d := &config.DecommissionNode{Hostname: "w2", Host: "10.9.0.2", PurgeData: true}
+		d.Platform = tt.platform
+		plan := loadPlan(t, restartPendingPlan)
+		conn := connector.NewFakeConnector()
+		conn.Responses["if (Get-Service -Name norca"] = "absent"
+		conn.Handler = func(cmd string) (string, error, bool) {
+			files := strings.Contains(cmd, "function Remove-All") || strings.Contains(cmd, "rm -f '/usr/local/bin/norca'")
+			return tt.out + "\n", errors.New("exit status 1"), files
+		}
+		n := &decomNode{conn: conn, drivers: &platform.Drivers{Service: service.For(tt.platform == "windows")}, paths: storage.ResolveNodePaths(&d.NodeConfig, plan)}
+		err := NewRunner(plan, nil).uninstall(n, d)
+		if err == nil || !strings.Contains(err.Error(), tt.out) || strings.HasSuffix(err.Error(), hint) != tt.want {
+			t.Errorf("%s, %s: err %v", tt.platform, tt.out, err)
 		}
 	}
 }

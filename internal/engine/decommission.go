@@ -746,7 +746,11 @@ func (r *Runner) uninstall(n *decomNode, d *config.DecommissionNode) error {
 		return nil
 	}
 	if err := r.removeNorca(n, d); err != nil {
-		return fmt.Errorf("uninstall from %s failed (the node stays in the installed list; fix the cause and apply again): %w", d.Host, err)
+		var hint string
+		if strings.EqualFold(d.Platform, "windows") && strings.Contains(err.Error(), "still there") {
+			hint = "\n  On Windows, a task or a program that still runs can hold a file. The next apply tries again"
+		}
+		return fmt.Errorf("uninstall from %s failed (the node stays in the installed list; fix the cause and apply again): %w%s", d.Host, err, hint)
 	}
 	what := "service, configuration, certificates and binary"
 	if d.PurgeData {
