@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -525,6 +526,13 @@ func (r *Runner) waitFor(what string, check func() (bool, string)) error {
 
 // waitAtLeast is waitFor for something that can need longer than upgrade.health_timeout.
 func (r *Runner) waitAtLeast(least time.Duration, what string, check func() (bool, string)) error {
+	return r.waitUntil(r.abortCtx(), least, what, check)
+}
+
+// waitUntil is waitAtLeast that ends with ctx. A step that has begun waits until abortCtx is done,
+// which is the second interrupt. Before a step there is nothing to finish, and the first one is
+// enough.
+func (r *Runner) waitUntil(ctx context.Context, least time.Duration, what string, check func() (bool, string)) error {
 	limit := r.timeout(least)
 	deadline := time.Now().Add(limit)
 	for {
@@ -535,7 +543,7 @@ func (r *Runner) waitAtLeast(least time.Duration, what string, check func() (boo
 		if time.Now().After(deadline) {
 			return fmt.Errorf("not %s after %.0fs: %s", what, limit.Seconds(), reason)
 		}
-		if err := sleep(r.abortCtx(), healthPollInterval); err != nil {
+		if err := sleep(ctx, healthPollInterval); err != nil {
 			return fmt.Errorf("waiting for %s aborted: %w", what, err)
 		}
 	}

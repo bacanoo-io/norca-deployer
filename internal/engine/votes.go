@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -273,7 +274,9 @@ func removePeers(gone []raftServer) string {
 //
 // unsure are the voters that can miss their vote (unsureVoters). If the run cannot read the votes,
 // they get the time in which autopilot gives them back, once.
-func (r *Runner) waitVoters(t *target, masters []*target, lost map[*target]string, unsure map[*target]bool) error {
+//
+// No server stands still yet, so the first interrupt (ctx) ends the wait.
+func (r *Runner) waitVoters(ctx context.Context, t *target, masters []*target, lost map[*target]string, unsure map[*target]bool) error {
 	i := slices.IndexFunc(masters, func(o *target) bool {
 		_, away := lost[o]
 		return o != t && !away
@@ -286,7 +289,7 @@ func (r *Runner) waitVoters(t *target, masters []*target, lost map[*target]strin
 	token, unread := r.voteToken()
 	if unread == "" {
 		cli := masters[i].cli(r, token)
-		err := r.waitAtLeast(voteTimeout, "enough voters without it", func() (bool, string) {
+		err := r.waitUntil(ctx, voteTimeout, "enough voters without it", func() (bool, string) {
 			servers, status, err := raftConfiguration(cli)
 			if err == nil {
 				err = r.markDown(cli, servers, masters)
@@ -322,7 +325,7 @@ func (r *Runner) waitVoters(t *target, masters []*target, lost map[*target]strin
 			waited = true
 			r.printf("    [WARN] [%s] not restarted yet: %s can be without a vote, and the run cannot read that (%s): waiting %s, as long as autopilot needs by default\n",
 				t.node.Host, strings.Join(names, ", "), unread, voteUnread)
-			if err := sleep(r.abortCtx(), voteUnread); err != nil {
+			if err := sleep(ctx, voteUnread); err != nil {
 				return fmt.Errorf("server [%s]: waiting for the votes of the others aborted: %w", t.node.Host, err)
 			}
 			clear(unsure)
@@ -331,7 +334,7 @@ func (r *Runner) waitVoters(t *target, masters []*target, lost map[*target]strin
 	if !waited {
 		return nil
 	}
-	return r.othersHealthy(t, masters, lost) // time went by since the first look
+	return r.othersHealthy(ctx, t, masters, lost) // time went by since the first look
 }
 
 // unsureVoters are the voters that can miss their vote although they are healthy: autopilot took

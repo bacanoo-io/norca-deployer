@@ -6,6 +6,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -325,6 +326,61 @@ func TestApplyLimit_InterruptedBeforeVotes(t *testing.T) {
 	run := c.limitedApplyUntil(ctx, t, nil, "s1")
 	if !errors.Is(run.err, context.Canceled) || len(f.events) != 0 {
 		t.Errorf("err = %v, events %q\n%s", run.err, f.events, run.out)
+	}
+}
+
+// lineReader sees what a run prints.
+type lineReader func(p []byte) (int, error)
+
+func (f lineReader) Write(p []byte) (int, error) { return f(p) }
+
+// The first interrupt ends each wait before a stop, and the error tells of it. What the run waits for
+// does not come here, so only the interrupt ends the wait.
+func TestApplyLimit_InterruptedWhileWaiting(t *testing.T) {
+	for _, tt := range []struct {
+		name, plan, says string
+		change           func(c *readCluster, f *raftServers)
+	}{
+		{"for a vote", serversPlan(3), "] not restarted yet: only 1 of the 2 voters of Raft would be left. Not among them: s2 (it has no vote)\n",
+			func(_ *readCluster, f *raftServers) {
+				f.noVote("10.0.0.2")
+				f.votes = func(*raftEntry) bool { return false }
+			}},
+		{"for the health of another one", serversPlan(3), "] not restarted yet: server [10.0.0.2] is not healthy (no leader elected yet)\n",
+			func(_ *readCluster, f *raftServers) { f.starting["10.0.0.2"] = 1 << 30 }},
+		{"for a vote that it cannot read", strings.Replace(serversPlan(3), "tls_enabled: true", "tls_enabled: true, acl: {enabled: true}", 1),
+			"] not restarted yet: s2 can be without a vote, and the run cannot read that",
+			func(c *readCluster, _ *raftServers) {
+				c.storeToken(t, "")
+				c.hosts["10.0.0.2"].files["/var/lib/norca-deployer/restart-pending"] = nil
+				old := voteUnread
+				voteUnread = time.Hour
+				t.Cleanup(func() { voteUnread = old })
+			}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, f := appliedRaftServers(t, tt.plan)
+			c.hosts["10.0.0.1"].remove(agentConfig)
+			tt.change(c, f)
+			c.plan.Upgrade.HealthTimeout = 3600
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			run := c.limitedApplyUntil(ctx, t, func(r *Runner) {
+				r.Out = lineReader(func(p []byte) (int, error) {
+					if strings.Contains(string(p), tt.says) {
+						cancel()
+					}
+					return os.Stdout.Write(p)
+				})
+			}, "s1")
+			const want = "interrupted before the restart of 10.0.0.1: context canceled (rolling restart stopped; the remaining servers were not restarted)"
+			if run.err == nil || run.err.Error() != want || len(f.events) != 0 {
+				t.Errorf("err = %v\nwant  %s\nevents %q", run.err, want, f.events)
+			}
+			if strings.Count(run.out, notRestartedYet) != 1 {
+				t.Errorf("want one line %q in\n%s", tt.says, run.out)
+			}
+		})
 	}
 }
 

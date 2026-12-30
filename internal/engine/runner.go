@@ -1185,11 +1185,11 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 				t.settled = true
 				continue
 			}
-			err := r.othersHealthy(t, masters, lost)
+			err := r.othersHealthy(ctx, t, masters, lost)
 			if err == nil {
-				err = r.waitVoters(t, masters, lost, unsure)
+				err = r.waitVoters(ctx, t, masters, lost, unsure)
 			}
-			if err == nil && ctx.Err() != nil { // during the waits
+			if ctx.Err() != nil { // during the waits, whatever they say
 				err = interrupted(ctx, "the restart of "+t.node.Host)
 			}
 			if err != nil {
@@ -1300,8 +1300,11 @@ func (r *Runner) restartClients(ctx context.Context, clients []*target) error {
 // lost are the servers that nobody reaches until their restart (lostServers).
 // One of them does not wait for the others of them: it is no part of the
 // quorum now, so its restart cannot cost it.
-func (r *Runner) othersHealthy(t *target, masters []*target, lost map[*target]string) error {
+//
+// No server stands still yet, so the first interrupt (ctx) ends the wait.
+func (r *Runner) othersHealthy(ctx context.Context, t *target, masters []*target, lost map[*target]string) error {
 	deadline := time.Now().Add(time.Duration(r.plan.Upgrade.HealthTimeout) * time.Second)
+	said := false
 	for _, o := range masters {
 		_, away := lost[o]
 		if _, bothAway := lost[t]; o == t || away && bothAway {
@@ -1316,7 +1319,11 @@ func (r *Runner) othersHealthy(t *target, masters []*target, lost map[*target]st
 			if time.Now().After(deadline) {
 				return fmt.Errorf("server [%s] is not healthy (%s): restarting [%s] now could lose the quorum; bring it back first%s", o.node.Host, reason, t.node.Host, lostHint(o, masters, lost))
 			}
-			if err := sleep(r.abortCtx(), healthPollInterval); err != nil {
+			if !said {
+				said = true
+				r.printf("    [%s] not restarted yet: server [%s] is not healthy (%s)\n", t.node.Host, o.node.Host, reason)
+			}
+			if err := sleep(ctx, healthPollInterval); err != nil {
 				return fmt.Errorf("node [%s]: waiting for the other servers to be healthy aborted: %w", t.node.Host, err)
 			}
 		}
