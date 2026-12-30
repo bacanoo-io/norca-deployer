@@ -16,7 +16,7 @@ import (
 var linuxSharedDirs = []string{
 	"/opt", "/opt/bin", "/srv", "/mnt", "/media",
 	"/etc/ssl", "/etc/ssl/certs", "/etc/ssl/private", "/etc/pki", "/etc/pki/tls", "/etc/pki/tls/certs", "/etc/pki/tls/private",
-	"/etc/pki/ca-trust", "/etc/ca-certificates", "/etc/default", "/etc/sysconfig", "/etc/init.d", "/etc/conf.d", "/etc/systemd", "/etc/systemd/system",
+	"/etc/pki/ca-trust", "/etc/ca-certificates", "/etc/ssh", "/etc/default", "/etc/sysconfig", "/etc/init.d", "/etc/conf.d", "/etc/systemd", "/etc/systemd/system",
 	"/usr/bin", "/usr/sbin", "/usr/lib", "/usr/lib64", "/usr/libexec", "/usr/share", "/usr/local", "/usr/local/bin", "/usr/local/sbin",
 	"/usr/local/etc", "/usr/local/lib", "/usr/local/share", "/usr/local/share/ca-certificates",
 	"/var/lib", "/var/log", "/var/cache", "/var/run", "/var/lock", "/var/spool", "/var/tmp", "/var/opt", "/var/db", "/var/lib/docker", "/var/lib/containerd",
@@ -58,7 +58,7 @@ func sharedDirs(windows bool) []string {
 
 // closedLinuxDirs are directories that lose their purpose or their protection when everybody
 // may read them and only root may write there, as in the directories of programs.
-var closedLinuxDirs = []string{"/root", "/tmp", "/var/tmp", "/dev", "/proc", "/sys"}
+var closedLinuxDirs = []string{"/root", "/tmp", "/var/tmp", "/dev", "/proc", "/sys", "/boot", "/home", "/etc/ssl/private", "/etc/pki/tls/private"}
 
 // CheckProgramsOf refuses a directory for the norca program or the CNI plugins that must keep
 // the rights that it has. Others, like /usr/local/bin, have these programs beside their own.
@@ -82,7 +82,7 @@ func CheckProgramsOf(dir string) error {
 // the system.
 func (p *DeploymentPlan) CheckPurge(d *DecommissionNode) error {
 	if !d.PurgeData || d.Unreachable {
-		return nil
+		return []string{`C:\ProgramData\ssh`} // the keys of the SSH server
 	}
 	c := p.PathsOf(&d.NodeConfig)
 	for _, dir := range [][2]string{{"data_dir", c.DataDir}, {"log_dir", c.LogDir}, {"apps_dir", c.AppsDir}} {

@@ -136,6 +136,8 @@ func TestValidate_WindowsDirs(t *testing.T) {
 		`data_dir: /srv/data, log_dir: /srv/data/alloc/logs`,
 		`config_dir: /usr/norca, tls_dir: /etc/ssl/norca, log_dir: /var/log/norca, bin_dir: /usr/bin, apps_dir: /srv/norca`,
 		`data_dir: /data, cni_bin_dir: /usr/lib/cni`,
+		`data_dir: /mnt/norca`,
+		`data_dir: /home/norca`,
 	} {
 		if _, err := Parse([]byte(windowsPathsPlan("linux", paths, "")), FormatYAML, t.TempDir()); err != nil {
 			t.Errorf("%s: %v", paths, err)
@@ -155,6 +157,7 @@ func TestValidate_WindowsDirs(t *testing.T) {
 		{"data_dir: /opt", "data_dir: /opt is"},
 		{"data_dir: /", "data_dir: / is the root"},
 		{"data_dir: /var/lib", "data_dir: /var/lib is"},
+		{"tls_dir: /etc/ssh", "tls_dir: /etc/ssh is"},
 		{"data_dir: /proc/x", "data_dir: /proc/x is inside /proc"},
 		{"log_dir: logs", "log_dir: \"logs\" is no absolute path"},
 		{"log_dir: /var/log/norca/..", "has a .."},
@@ -163,6 +166,10 @@ func TestValidate_WindowsDirs(t *testing.T) {
 		{"cni_bin_dir: /", "cni_bin_dir: / is the root"},
 		{"cni_config_dir: /var/tmp", "cni_config_dir: /var/tmp is"},
 	} {
+		{"bin_dir: /etc/ssl/private", "bin_dir: /etc/ssl/private is"},
+		{"bin_dir: /etc/pki/tls/private/", "bin_dir: /etc/pki/tls/private/ is"},
+		{"cni_bin_dir: /boot", "cni_bin_dir: /boot is"},
+		{"cni_config_dir: /home", "cni_config_dir: /home is"},
 		if _, err := Parse([]byte(windowsPathsPlan("linux", "", tt.paths)), FormatYAML, t.TempDir()); err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%s: %v, want %q", tt.paths, err, tt.want)
 		}
