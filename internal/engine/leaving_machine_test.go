@@ -30,6 +30,11 @@ const (
 	onlyIfGone = "\n  If the old node is gone for good, set unreachable: true on its inventory.decommission entry, which only takes it out of this cluster"
 )
 
+// unitOf is a unit of systemd whose agent gets these arguments.
+func unitOf(args string) string {
+	return "# norca agent -config=/etc/norca.d\n[Service]\nExecStart=/usr/local/bin/norca agent " + args + "\n"
+}
+
 func agentHCL(region, name string) string {
 	return "region     = \"" + region + "\"\nname       = \"" + name + "\"\nserver {\n  name = \"other\"\n}\n"
 }
@@ -93,6 +98,9 @@ func TestDecommission_MachineWithAnotherOwner(t *testing.T) {
 		noCA      = "there is no CA in " + leavingCA
 		planNoCA  = "the plan has no CA to compare with that of the machine (" + leavingCA + ")"
 		looked    = ", and " + fakeHCL + " does not exist (the program was looked for in /usr/local/bin)"
+		runsWith  = "the machine 10.9.0.2 has Norca, but not in the directories of the node w2: the service norca runs with "
+		instead   = ", and not with " + fakeHCL
+		noPath    = "the service norca does not say where its configuration is"
 		agent     = "/srv/norca/bin/norca agent -config=/srv/norca/etc -encrypt=c2VjcmV0 \n"
 	)
 	for _, tt := range []struct {
@@ -134,7 +142,24 @@ func TestDecommission_MachineWithAnotherOwner(t *testing.T) {
 		{name: "only an agent", files: map[string]string{fakeHCL: "", leavingProgram: ""}, runs: agent, stops: notHere + "a running agent with the configuration /srv/norca/etc" + looked},
 		{name: "a service and an agent", files: map[string]string{fakeHCL: "", service.UnitPath: "x"}, runs: agent,
 			stops: notHere + "the service norca and a running agent with the configuration /srv/norca/etc" + looked},
-		{name: "our node with a service", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: agentHCL("global", "w2"), service.UnitPath: "x"}, runs: agent},
+		{name: "our node with a service", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: agentHCL("global", "w2"), service.UnitPath: unitOf("-config=" + fakeHCL)}, runs: agent},
+		{name: "a service with our directory", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: agentHCL("global", "w2"), service.UnitPath: unitOf("-config /etc//norca.d/")}},
+		{name: "a service with our configuration and one more", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: agentHCL("global", "w2"),
+			service.UnitPath: unitOf("-config=/srv/more.hcl -config=" + fakeHCL)}},
+		{name: "a service with other directories", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: agentHCL("global", "w2"),
+			service.UnitPath: unitOf("-config=/srv/norca/etc/norca.hcl -config=/srv/more.hcl -encrypt=c2VjcmV0")}, stops: runsWith + "/srv/norca/etc/norca.hcl, /srv/more.hcl" + instead},
+		{name: "a service with a directory of nearly our name", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: agentHCL("global", "w2"),
+			service.UnitPath: unitOf("-config=/etc/norca.d2/norca.hcl")}, stops: runsWith + "/etc/norca.d2/norca.hcl" + instead},
+		{name: "a service with other directories, a configuration that cannot be read", files: map[string]string{leavingCA: string(ours.CertPEM), service.UnitPath: unitOf("-config=/srv/norca/etc")},
+			noRead: fakeHCL, stops: runsWith + "/srv/norca/etc" + instead},
+		{name: "a service that cannot be read", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: agentHCL("global", "w2"), service.UnitPath: "x"}, noRead: service.UnitPath,
+			unsure: service.UnitPath + " cannot be read: permission denied"},
+		{name: "a service without a configuration", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: agentHCL("global", "w2"), service.UnitPath: unitOf("-dev")}, unsure: noPath},
+		{name: "a service with a variable", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: agentHCL("global", "w2"), service.UnitPath: unitOf("-config=${NORCA_CONFIG}")}, unsure: noPath},
+		{name: "a service with a variable in the path", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: agentHCL("global", "w2"), service.UnitPath: unitOf("-config=/srv/%i/norca.hcl")}, unsure: noPath},
+		{name: "a service with a directory in capital letters", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: agentHCL("global", "w2"),
+			service.UnitPath: unitOf("-config=/etc/Norca.d/norca.hcl")}, stops: runsWith + "/etc/Norca.d/norca.hcl" + instead},
+		{name: "a service with a path that is not full", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: agentHCL("global", "w2"), service.UnitPath: unitOf("-config=norca.hcl")}, unsure: noPath},
 		{name: "a plan without TLS, our node", noTLS: true, files: map[string]string{leavingCA: string(other.CertPEM), fakeHCL: agentHCL("global", "w2")}, unsure: planNoCA},
 		{name: "a plan without TLS, another node", noTLS: true, files: map[string]string{leavingCA: string(other.CertPEM), fakeHCL: agentHCL("us", "w2")},
 			stops: isAnother + `the name "w2" and the region "us"`},
@@ -161,7 +186,7 @@ func TestDecommission_MachineWithAnotherOwner(t *testing.T) {
 			}
 			want := "decommission w2 (10.9.0.2): " + tt.stops
 			switch {
-			case strings.HasPrefix(tt.stops, notHere):
+			case strings.HasPrefix(tt.stops, notHere), strings.HasPrefix(tt.stops, runsWith):
 				want += " (nothing was changed for it)" + otherDirs
 			case tt.noRead == "":
 				want += " (nothing was changed for it)" + onlyIfGone
@@ -325,6 +350,45 @@ func TestCheckMachine_Windows(t *testing.T) {
 	}
 }
 
+// The service of Windows has its command line in the registry, and a path has no case there.
+func TestCheckMachine_WindowsService(t *testing.T) {
+	d := &config.DecommissionNode{Hostname: "w2", Host: "10.9.0.2"}
+	d.Platform = "windows"
+	plan := loadPlan(t, restartPendingPlan)
+	paths := storage.ResolveNodePaths(&d.NodeConfig, plan)
+	hcl := paths.ConfigDir + `\norca.hcl`
+	for _, tt := range []struct {
+		name, line string
+		answer     error
+		err, warns string
+	}{
+		{"ours", service.WindowsImagePath(paths), nil, "", ""},
+		{"ours, in another spelling", `norca.exe agent -config="` + strings.ToUpper(strings.ReplaceAll(paths.ConfigDir, `\`, "/")) + `/"`, nil, "", ""},
+		{"other directories", `"D:\second place\norca.exe" agent -config="D:\second place\norca.hcl" -encrypt=c2VjcmV0`, nil,
+			`the service norca runs with D:\second place\norca.hcl, and not with ` + hcl + " (nothing was changed for it)", ""},
+		{"no configuration", `"D:\norca.exe" agent -dev`, nil, "", "the service norca does not say where its configuration is"},
+		{"no answer", "", os.ErrPermission, "", "the command line of the service norca cannot be read: permission denied"},
+	} {
+		conn := connector.NewFakeConnector()
+		conn.Responses["if (Get-Service -Name norca"] = "present"
+		conn.Handler = func(cmd string) (string, error, bool) {
+			return tt.line + "\r\n", tt.answer, strings.Contains(cmd, "ImagePath")
+		}
+		conn.Files[hcl] = []byte(agentHCL("eu", "w2"))
+		n := &decomNode{conn: conn, drivers: &platform.Drivers{Service: service.Windows{}}, paths: paths}
+		r := NewRunner(plan, nil)
+		r.installed = &state.Installed{}
+		var err error
+		out := captureStdout(t, func() { err = r.checkMachine(n, d) })
+		if tt.err == "" && err != nil || tt.err != "" && (err == nil || !strings.Contains(err.Error(), tt.err)) {
+			t.Errorf("%s: err %v, want %q", tt.name, err, tt.err)
+		}
+		if tt.warns == "" && strings.Contains(out, "service norca") || !strings.Contains(out, tt.warns) {
+			t.Errorf("%s printed\n%s", tt.name, out)
+		}
+	}
+}
+
 // The next apply takes a service without a configuration for that of another node. So the service
 // goes first, the configuration last, and no file goes while the service is there.
 func TestUninstall_ServiceFirstAndConfigurationLast(t *testing.T) {
@@ -374,7 +438,7 @@ func TestDecommission_OtherDirectories(t *testing.T) {
 			PathOverrides: &config.PathConfig{ConfigDir: "/srv/norca/etc", TLSDir: "/srv/norca/etc/tls", DataDir: "/srv/norca/data"}}
 		api := &fakeAPI{servers: []string{"s1"}}
 		r, first, nodes := machineRunner(t, planWith([]string{"s1"}, nil, d), config.RoleClient, api, ours, map[string]string{
-			fakeHCL: "", service.UnitPath: "x", "/srv/norca/etc/norca.hcl": agentHCL("global", "w2"), "/srv/norca/etc/tls/ca.pem": string(ca.CertPEM)}, "")
+			fakeHCL: "", service.UnitPath: unitOf("-config=/srv/norca/etc/norca.hcl"), "/srv/norca/etc/norca.hcl": agentHCL("global", "w2"), "/srv/norca/etc/tls/ca.pem": string(ca.CertPEM)}, "")
 		err := r.decommission(first, "")
 		if name != "" {
 			if err == nil || !strings.Contains(err.Error(), name) {
@@ -450,6 +514,11 @@ func TestPreview_MachineOfAnotherOwner(t *testing.T) {
 			})
 		}, want: stops + "the machine 10.0.0.5 has Norca, but not in the directories of the node c2: there is the service norca, and " + hcl +
 			" does not exist (the program was looked for in /usr/local/bin) (nothing was changed for it). If the node has other directories, set path_overrides on its " +
+			"inventory.decommission entry. If the old node is gone for good, set unreachable: true on it, which only takes it out of this cluster; the nodes of the plan are done by then"},
+		{name: "a service with other directories", change: func(_ *readCluster, h *previewHost) {
+			h.files[service.UnitPath] = []byte(unitOf("-config=/srv/norca/etc/norca.hcl"))
+		}, want: stops + "the machine 10.0.0.5 has Norca, but not in the directories of the node c2: the service norca runs with /srv/norca/etc/norca.hcl, and not with " + hcl +
+			" (nothing was changed for it). If the node has other directories, set path_overrides on its " +
 			"inventory.decommission entry. If the old node is gone for good, set unreachable: true on it, which only takes it out of this cluster; the nodes of the plan are done by then"},
 		{name: "no Norca", entry: "{hostname: c2, purge_data: true}", change: func(_ *readCluster, h *previewHost) {
 			for _, path := range []string{hcl, "/usr/local/bin/norca", service.UnitPath} {

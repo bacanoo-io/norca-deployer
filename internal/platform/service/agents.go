@@ -28,6 +28,7 @@ var (
 	// The program has other processes too, which run the tasks.
 	agentLineRe  = regexp.MustCompile(`(?m)^[ \t]*"?(?:[^"\n]*[/\\])?norca(?:\.exe)?"?[ \t]+agent(?:[ \t\r].*)?$`)
 	configFlagRe = regexp.MustCompile(`[ \t]--?config(?:=|[ \t]+)("[^"\n]+"|[^\s"]+)`)
+	commentRe    = regexp.MustCompile(`(?m)^[ \t]*[#;].*$`)
 )
 
 // Agents are the agents of Norca that run on a node, also those that no service of the deployer
@@ -48,14 +49,28 @@ func Agents(conn connector.Connector, windows bool) ([]string, error) {
 	var res []string
 	for _, line := range agentLineRe.FindAllString(out, -1) {
 		agent := "a running agent"
-		var configs []string
-		for _, m := range configFlagRe.FindAllStringSubmatch(line, -1) {
-			configs = append(configs, strings.Trim(m[1], `"`))
-		}
-		if len(configs) > 0 {
+		if configs := configsIn(line); len(configs) > 0 {
 			agent += " with the configuration " + strings.Join(configs, ", ")
 		}
 		res = append(res, agent)
 	}
 	return res, nil
+}
+
+// configsIn are the values of -config in a command line.
+func configsIn(line string) []string {
+	var res []string
+	for _, m := range configFlagRe.FindAllStringSubmatch(line, -1) {
+		res = append(res, strings.Trim(m[1], `"`))
+	}
+	return res
+}
+
+// configsOf is configsIn for a unit or a script, whose comments do not count.
+func configsOf(conn connector.Connector, path string) ([]string, error) {
+	text, err := conn.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("%s cannot be read: %w", path, err)
+	}
+	return configsIn(commentRe.ReplaceAllString(string(text), "")), nil
 }

@@ -185,3 +185,8 @@ func (OpenRC) IsRunning(conn connector.Connector) bool {
 func (OpenRC) IsInstalled(conn connector.Connector) (bool, error) {
 	return conn.FileExists(InitScriptPath)
 }
+
+// Configs implements Manager.
+func (OpenRC) Configs(conn connector.Connector) ([]string, error) {
+	return configsOf(conn, InitScriptPath)
+}

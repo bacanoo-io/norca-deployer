@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
 	"github.com/bacanoo-io/norca-deployer/internal/shelltest"
 )
 
@@ -49,6 +50,40 @@ func TestAgents(t *testing.T) {
 	conn.Failures["for norca_proc in"] = errors.New("the connection broke")
 	if got, err := Agents(conn, false); err == nil {
 		t.Errorf("no answer: %q", got)
+	}
+}
+
+// The paths of a service are those that its definition gives the agent.
+func TestConfigs(t *testing.T) {
+	paths := &storage.ResolvedPaths{BinDir: "/opt/norca", ConfigDir: "/srv/etc"}
+	windows := &storage.ResolvedPaths{BinDir: `C:\Program Files\norca`, ConfigDir: `C:\x y`}
+	for name, tt := range map[string]struct {
+		m    Manager
+		file string
+		text string
+		want []string
+	}{
+		"systemd":              {m: Systemd{}, file: UnitPath, text: LinuxUnit(paths, Unit{}), want: []string{"/srv/etc/norca.hcl"}},
+		"OpenRC":               {m: OpenRC{}, file: InitScriptPath, text: OpenRCScript(paths, Unit{}), want: []string{"/srv/etc/norca.hcl"}},
+		"Windows":              {m: Windows{}, text: WindowsImagePath(windows) + "\r\n", want: []string{`C:\x y\norca.hcl`}},
+		"only in a comment":    {m: Systemd{}, file: UnitPath, text: " # norca agent -config=/a\n; norca agent -config=/b\n"},
+		"two, and a comment":   {m: OpenRC{}, file: InitScriptPath, text: "# agent -config=/a\ncommand_args=\"agent -config=/b -config /c\"\n", want: []string{"/b", "/c"}},
+		"no file":              {m: Systemd{}, file: "/other"},
+		"no file, OpenRC":      {m: OpenRC{}, file: "/other"},
+		"no answer of Windows": {m: Windows{}},
+	} {
+		conn := connector.NewFakeConnector()
+		if tt.file != "" {
+			conn.Files[tt.file] = []byte(tt.text)
+		} else if tt.text != "" {
+			conn.Responses["(Get-ItemProperty -LiteralPath 'HKLM:"] = tt.text
+		} else {
+			conn.Failures["(Get-ItemProperty -LiteralPath 'HKLM:"] = errors.New("the connection broke")
+		}
+		got, err := tt.m.Configs(conn)
+		if fails := strings.HasPrefix(name, "no "); (err != nil) != fails || !slices.Equal(got, tt.want) {
+			t.Errorf("%s: %q, %v, want %q", name, got, err, tt.want)
+		}
 	}
 }
 

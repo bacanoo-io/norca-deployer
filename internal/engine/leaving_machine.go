@@ -4,7 +4,9 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -28,6 +30,8 @@ func (r *Runner) checkMachine(n *decomNode, d *config.DecommissionNode) error {
 	if err != nil {
 		return fmt.Errorf("cannot tell to which cluster the machine %s belongs (nothing was changed for it): %s: %w", d.Host, caPath, err)
 	}
+	const otherDirs = "If the node has other directories, set path_overrides on its inventory.decommission entry. "
+	goneToo := r.ifGone(d, "If the old node is gone for good, set unreachable: true on it, which only takes it out of this cluster")
 	var unsure []string
 	switch ofNode := len(certs) > 0; {
 	case ofNode && !r.hasCA():
@@ -57,8 +61,7 @@ func (r *Runner) checkMachine(n *decomNode, d *config.DecommissionNode) error {
 			return fmt.Errorf("cannot tell whether Norca is on the machine %s (nothing was changed for it): %w", d.Host, err)
 		}
 		if len(found) > 0 {
-			return leftAlone("If the node has other directories, set path_overrides on its inventory.decommission entry. "+
-				r.ifGone(d, "If the old node is gone for good, set unreachable: true on it, which only takes it out of this cluster"),
+			return leftAlone(otherDirs+goneToo,
 				"the machine %s has Norca, but not in the directories of the node %s: there is %s, and %s does not exist (the program was looked for in %s)",
 				d.Host, d.Hostname, strings.Join(found, " and "), path, n.paths.BinDir)
 		}
@@ -77,6 +80,13 @@ func (r *Runner) checkMachine(n *decomNode, d *config.DecommissionNode) error {
 			unsure = append(unsure, path+" does not have both its region and its name")
 		}
 	}
+	switch configs, ours, err := serviceConfigs(n); {
+	case err != nil:
+		unsure = append(unsure, err.Error())
+	case !ours:
+		return leftAlone(otherDirs+goneToo, "the machine %s has Norca, but not in the directories of the node %s: the service norca runs with %s, and not with %s",
+			d.Host, d.Hostname, strings.Join(configs, ", "), path)
+	}
 	if len(unsure) > 0 {
 		r.printf("    [WARN] %s: the deployer could not fully check that the machine is still the node %s of the region %s: %s. Norca is uninstalled from it all the same\n",
 			d.Host, d.Hostname, r.plan.Metadata.Region, strings.Join(unsure, ", and "))
@@ -88,6 +98,44 @@ func (r *Runner) checkMachine(n *decomNode, d *config.DecommissionNode) error {
 // error that it wraps has only the reason, for a plan.
 func leftAlone(todo, format string, args ...any) error {
 	return fmt.Errorf("%w (nothing was changed for it)\n  %s", fmt.Errorf(format, args...), todo)
+}
+
+// serviceConfigs are the configurations with which the service of the machine runs the agent. ours
+// says that one of them is in the directory of the node, or that there is no service: an uninstall
+// that broke off can have removed it. The norca.hcl of the node can also be one that nobody uses.
+func serviceConfigs(n *decomNode) (configs []string, ours bool, err error) {
+	if there, err := n.drivers.Service.IsInstalled(n.conn); err != nil || !there {
+		return nil, true, err
+	}
+	if configs, err = n.drivers.Service.Configs(n.conn); err != nil {
+		return nil, false, err
+	}
+	windows := strings.EqualFold(n.paths.Platform, "windows")
+	dir := onePath(n.paths.ConfigDir, windows)
+	full := len(configs) > 0
+	for _, c := range configs {
+		c = onePath(c, windows)
+		if c == dir || strings.HasPrefix(c, dir+"/") {
+			return configs, true, nil
+		}
+		full = full && fullPathRe.MatchString(c)
+	}
+	if !full {
+		return nil, false, errors.New("the service norca does not say where its configuration is")
+	}
+	return configs, false, nil
+}
+
+// fullPathRe finds a path of onePath that does not depend on a variable or on a working directory.
+var fullPathRe = regexp.MustCompile(`^([a-z]:)?/[^$%]*$`)
+
+// onePath is the one spelling of a path, for a comparison: Windows does not tell small letters from
+// capital ones.
+func onePath(p string, windows bool) string {
+	if windows {
+		p = strings.ToLower(strings.ReplaceAll(p, `\`, "/"))
+	}
+	return path.Clean(p)
 }
 
 // elsewhere finds the service and the running agents of a machine that has no norca.hcl where the
