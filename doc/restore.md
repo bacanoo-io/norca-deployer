@@ -11,6 +11,11 @@ Do not use it for a cluster that still runs. The command refuses a server that r
 - What changed in the cluster after the backup is lost.
 - Every task on a client that survived stops, and the scheduler starts it again. The data in `ephemeral_disk` is lost, also with `sticky` or `migrate`. The command names the jobs that keep data there. Data in a host volume or a CSI volume stays.
 - Deployments that waited for an approval at the time of the backup wait again.
+- What you stopped or purged after the backup runs again. This is also true for a batch job that ended after the backup, so its work is done twice. Stop such a job as soon as the cluster runs, or make sure that its work can be done twice.
+- [Node scaling](node-scaling-machines.md) takes its node groups from the restored state. If a group is newer than the backup, the operator deletes the machines of this group that have no node in the cluster. If a group had fewer machines at the time of the backup, the operator can remove the others. If the restore makes a new CA, the operator replaces the machines of every group.
+
+> [!WARNING]
+> Look at the node groups before the clients come back, because the node scaling operator is a job and starts again on the first client. Compare the machines at the provider with the groups that you had at the time of the backup. If the operator would remove a machine whose data you need, protect this machine at the provider before you run the restore.
 
 ## What you need
 
@@ -22,7 +27,7 @@ Do not use it for a cluster that still runs. The command refuses a server that r
 - The management token from the time of the backup. It is in the state directory if the deployer bootstrapped the ACLs. Otherwise, give it in a file with `--token-file`.
 - With `keyring.seal = "shares"`, a person who can make new unseal shares. If the backup has no keyring, you also need the holders of the old shares.
 
-The identity, the token and the login never go to a node, and the command shows none of them.
+The age identity and the login to the S3 store never go to a node. The management token goes to the first server, because this server gets it at the bootstrap of the ACLs and in later requests. It goes over SSH in a temporary file that only the login user can read, and never as an argument of a program. The command shows none of the three.
 
 The command runs a `norca` program on your machine. It takes the one of `--norca-binary`, then the one on the `PATH` if it has the version of the plan, and then the release of the plan. With `release.source` `local-path` or `host-package`, the plan does not say the version, so you must give `--norca-binary`.
 
