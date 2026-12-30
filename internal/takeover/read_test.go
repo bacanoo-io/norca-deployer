@@ -537,7 +537,7 @@ const twoCAs = "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n--
 func TestRead_RotationOfTheCA(t *testing.T) {
 	c := startCluster(t, 1, 0)
 	h := c.nodes[0]
-	h.files["/etc/norca.d/norca.hcl"] += "tls {\n http = true\n rpc = true\n ca_file = \"/etc/norca.d/ca.pem\"\n cert_file = \"c\"\n key_file = \"k\"\n}\n"
+	h.files["/etc/norca.d/norca.hcl"] += "tls {\n http = true\n rpc = true\n ca_file = \"/etc/norca.d/ca.pem\"\n cert_file = \"pki/c.pem\"\n key_file = \"/k\"\n}\n"
 	h.files["/etc/norca.d/ca.pem"] = twoCAs
 	got := readCluster(t, c, c.options())
 	if n := got.Nodes[0]; n.CA != twoCAs {
@@ -547,7 +547,7 @@ func TestRead_RotationOfTheCA(t *testing.T) {
 		t.Errorf("notes: %q", got.Notes)
 	}
 	call := h.commands[slices.IndexFunc(h.commands, func(c string) bool { return strings.Contains(c, "'operator' 'api'") })]
-	for _, want := range []string{"NORCA_ADDR='https://127.0.0.1:4646'", "NORCA_CACERT='/etc/norca.d/ca.pem'", "NORCA_CLIENT_CERT='c'", "NORCA_CLIENT_KEY='k'"} {
+	for _, want := range []string{"NORCA_ADDR='https://127.0.0.1:4646'", "NORCA_CACERT='/etc/norca.d/ca.pem'", "NORCA_CLIENT_CERT='/pki/c.pem'", "NORCA_CLIENT_KEY='/k'"} {
 		if !strings.Contains(call, want) {
 			t.Errorf("no %s in %s", want, call)
 		}

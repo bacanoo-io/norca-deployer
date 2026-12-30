@@ -49,7 +49,7 @@ func newAPI(m *machine, token string) (*api, error) {
 	if tls := child(m.tree, "tls"); isTrue(child(tls, "http")) {
 		for _, v := range [][2]string{{"NORCA_CACERT", "ca_file"}, {"NORCA_CLIENT_CERT", "cert_file"}, {"NORCA_CLIENT_KEY", "key_file"}} {
 			if n := child(tls, v[1]); n != nil && n.Value != "" {
-				a.env = append(a.env, [2]string{v[0], n.Value})
+				a.env = append(a.env, [2]string{v[0], m.inDir(n.Value)})
 			}
 		}
 	}
