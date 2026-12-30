@@ -72,6 +72,25 @@ func (m *stackMark) waits() string {
 		m.StartedAt.UTC().Format(format), printable(m.Backup, ""), m.BackupTime.UTC().Format(format))
 }
 
+// Waiting says what an apply leaves out of every plan of a region, with the commands that end it: a
+// workbook that is paused, and the Rigger stack after a restore. The plan does not matter, so it is for
+// a cluster whose plan is not there yet. unknown is what nobody could read.
+func Waiting(ctx context.Context, client gitops.APIClient, region string) (waits, unknown []string) {
+	p := &config.DeploymentPlan{Metadata: config.MetadataConfig{Region: region}, Tree: &config.TreeStage{}}
+	store := &gitops.VariableStore{Client: client}
+	if st, err := store.Load(ctx, p.WorkbookBinding()); err != nil {
+		unknown = append(unknown, fmt.Sprintf("nobody knows if the workbook is paused: %v", err))
+	} else if st.Paused {
+		waits = append(waits, "the workbook: "+pausedFor(st)+", and `norca-deployer gitops resume --workbook` ends the pause")
+	}
+	if m, err := heldStack(ctx, client, p); err != nil {
+		unknown = append(unknown, err.Error())
+	} else if m != nil {
+		waits = append(waits, "the Rigger stack: "+m.waits())
+	}
+	return waits, unknown
+}
+
 func stackMarkQuery(p *config.DeploymentPlan) string {
 	return url.Values{"namespace": {stackMarkNamespace}, "region": {p.Metadata.Region}}.Encode()
 }

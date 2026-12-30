@@ -557,6 +557,7 @@ func TestReport_Special(t *testing.T) {
 		"added":             {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "x", Value: "1", Added: true}} }, "## Settings that an apply adds"},
 		"without a place":   {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "x", Value: "1"}} }, "## Settings without a place in the plan"},
 		"client of the API": {func(w *writer) { w.plan.Security.VerifyHTTPSClient, w.res.NoCAKey = true, "x" }, "begin the rotation of the CA before the first apply"},
+		"waits":             {func(w *writer) { w.cluster.Waits = []string{"the workbook: it is paused"} }, "Then run the command:\n\n- the workbook: it is paused\n"},
 		"scaled machines":   {func(w *writer) { w.cluster.Nodes = []Node{{Name: "web-a", Scaled: true}} }, "Node scaling made 1 machine: web-a."},
 		"fences":            {func(w *writer) { w.res.Proof = "a ``` b" }, "````text\na ``` b\n````\n"},
 	} {

@@ -210,6 +210,7 @@ func (w *writer) report() string {
 	r.item("Namespaces, ACL policies, node pools, Variables and jobs are not in the plan, and an apply does not change them. `norca-deployer workbook import` writes them as the files of a workbook.")
 	r.item("An apply creates the namespace `norca-system` if it is not there.")
 	w.releases(r)
+	w.waits(r)
 	w.nodeScaling(r)
 
 	r.part("What nobody looked at")
@@ -440,6 +441,19 @@ func (w *writer) releases(r *reportWriter) {
 		for _, b := range c.Bindings {
 			r.item("%s", inCode(b))
 		}
+	}
+}
+
+// waits names what a later apply leaves out, which nothing in the new plan shows.
+func (w *writer) waits(r *reportWriter) {
+	if len(w.cluster.Waits) == 0 {
+		return
+	}
+	r.part("What waits")
+	r.text("If you write a workbook or a Rigger stack into the plan, an apply leaves it out as long as the cluster holds it back. A restore does that, because the plan can be newer than the backup. " +
+		"First write the block into the plan and look at the output of `norca-deployer plan`. Then run the command:\n")
+	for _, s := range w.cluster.Waits {
+		r.item("%s", s)
 	}
 }
 

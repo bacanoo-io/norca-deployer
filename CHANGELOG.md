@@ -28,7 +28,8 @@ GitHub release.
   everything in it is of Norca. For the others the plan has the default of the deployer. The file systems that the
   deployer made (`storage`) come back into the plan from their records on the nodes. A cluster to which an apply would
   do harm is refused, with the reason: for example one with TLS on a part of the nodes, or in the middle of a rotation of
-  its CA, or while a restore of the region is not over. See [Taking over a running cluster](doc/import.md).
+  its CA, or while a restore of the region is not over. `IMPORT.md` names the workbook and the Rigger stack that wait
+  since a restore, with the commands that end it. See [Taking over a running cluster](doc/import.md).
 - `norca-deployer restore`: leads from empty servers to the state of a backup, after the loss of all servers. It checks
   the whole backup on your machine before it changes a server, starts one server alone with a closed RPC port, puts the
   state of the backup into it, and then lets the other servers and the clients in. Before that it pauses the GitOps

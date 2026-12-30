@@ -234,6 +234,8 @@ You can run the command only after you added the block, because it needs the blo
 
 The [Rigger stack](rigger.md) waits in the same way: if a region gets its first `rigger` stack months after a restore, `apply` leaves the stack out until you run `norca-deployer apply --after-restore` once.
 
+If you write a new plan for the region with [`import`](import.md#the-objects-of-the-cluster), its report names what waits, with these commands.
+
 ## When a run fails
 
 Run the same command again. It goes on with the same backup from the step that did not end, and it asks again. You can press Ctrl-C at any time. The command ends the change in progress and stops. Only the restore of the backup itself (step 7) runs to its end, unless you press Ctrl-C a second time.

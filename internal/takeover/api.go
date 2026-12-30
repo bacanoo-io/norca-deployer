@@ -4,12 +4,14 @@
 package takeover
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
 	"regexp"
 	"strconv"
@@ -141,6 +143,8 @@ func (a *api) close() {
 type statusError struct {
 	path   string
 	status int
+	// out is the output of the program, with the reason of the agent.
+	out string
 }
 
 func (e *statusError) Error() string {
@@ -165,7 +169,7 @@ func (a *api) get(path string, v any) error {
 	if err != nil {
 		if m := badStatusRe.FindStringSubmatch(out); m != nil {
 			status, _ := strconv.Atoi(m[1])
-			return &statusError{path, status}
+			return &statusError{path, status, out}
 		}
 		if i := strings.Index(out, "Error performing request: "); i >= 0 {
 			line, _, _ := strings.Cut(out[i:], "\n")
@@ -177,6 +181,22 @@ func (a *api) get(path string, v any) error {
 		return fmt.Errorf("%s: the answer of the agent cannot be read", path)
 	}
 	return nil
+}
+
+// asker is an api for the packages that read an object of the cluster by themselves.
+type asker struct{ *api }
+
+// API implements gitops.APIClient for a GET.
+func (a asker) API(_ context.Context, method, path string, _ []byte) (int, string, error) {
+	if method != http.MethodGet {
+		return 0, "", errors.New("an import changes nothing in the cluster")
+	}
+	var body json.RawMessage
+	err := a.get(path, &body)
+	if e, ok := errors.AsType[*statusError](err); ok {
+		return e.status, e.out, nil
+	}
+	return http.StatusOK, string(body), err
 }
 
 func (a *api) call(path string) (string, error) {

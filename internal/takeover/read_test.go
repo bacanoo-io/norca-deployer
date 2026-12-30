@@ -5,6 +5,7 @@ package takeover
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -193,6 +194,76 @@ func TestRead_AnotherService(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("no %q in: %v", want, err)
 		}
+	}
+}
+
+// A restore leaves Variables with which an apply leaves out a workbook and a Rigger stack.
+func TestRead_WhatWaitsSinceARestore(t *testing.T) {
+	const (
+		workbook = "/v1/var/gitops/_workbook/status"
+		mark     = "/v1/var/gitops/_rigger/after-restore"
+	)
+	item := func(key, value string) string {
+		data, err := json.Marshal(map[string]any{"Items": map[string]string{key: value}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	stack := item("restore", `{"restore":"r-7","backup":"b-1","backup_time":"2026-12-28T08:00:00Z","started_at":"2026-12-28T10:00:00Z"}`)
+	paused := item("status", `{"paused":true,"pauseReason":"restored from backup b-1"}`)
+	for name, tt := range map[string]struct {
+		vars        map[string]string
+		waits, note []string
+	}{
+		"nothing": {nil, nil, nil},
+		"both": {map[string]string{workbook: paused, mark: stack}, []string{
+			"the workbook: it is paused (restored from backup b-1), and `norca-deployer gitops resume --workbook` ends the pause",
+			"the Rigger stack: the restore of 2026-12-28 10:00 UTC brought the releases of the backup b-1 back, taken on 2026-12-28 08:00 UTC, and the stack of the plan can be newer. " +
+				"`norca-deployer plan` shows what it changes, and `norca-deployer apply --after-restore` applies it",
+		}, nil},
+		"the workbook goes on": {map[string]string{workbook: item("status", `{"paused":false}`)}, nil, nil},
+		"a lost root key": {map[string]string{workbook: "", mark: ""}, nil, []string{
+			"nobody knows if the workbook is paused: reading the status of the binding _workbook: ",
+			"the Variable gitops/_rigger/after-restore of the namespace default, with which a restore holds the Rigger stack back, cannot be read: ",
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := startCluster(t, 1, 0)
+			var list []map[string]string
+			for p := range tt.vars {
+				list = append(list, map[string]string{"Namespace": "default", "Path": strings.TrimPrefix(p, "/v1/var/")})
+			}
+			vars, err := json.Marshal(list)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.vars = string(vars); list == nil {
+				c.vars = "[]"
+			}
+			c.items = tt.vars
+			got := readCluster(t, c, c.options())
+			if !slices.Equal(got.Waits, tt.waits) {
+				t.Errorf("got %q", got.Waits)
+			}
+			if len(got.Bindings) > 0 {
+				t.Errorf("bindings: %q", got.Bindings)
+			}
+			notes := strings.Join(got.Notes, "\n")
+			for _, n := range tt.note {
+				if !strings.Contains(notes, n) {
+					t.Errorf("no %q in %q", n, notes)
+				}
+			}
+			if len(tt.note) == 0 && strings.Contains(notes, "gitops") {
+				t.Errorf("notes: %q", notes)
+			}
+			for _, p := range c.asked {
+				if strings.HasPrefix(p, "/v1/var/") && !strings.HasSuffix(p, "?namespace=default&region=eu") {
+					t.Errorf("asked for %s", p)
+				}
+			}
+		})
 	}
 }
 
@@ -1113,6 +1184,23 @@ func TestRead_GossipKey(t *testing.T) {
 		if tt.note == "" && notes != "" || !strings.Contains(notes, tt.note) || strings.Contains(notes, "b2xk") || strings.Contains(notes, "bmV3") {
 			t.Errorf("%s: notes %q", name, notes)
 		}
+	}
+}
+
+// What reads the cluster for another package cannot change it.
+func TestAsker_OnlyReads(t *testing.T) {
+	c := startCluster(t, 1, 0)
+	conn, err := c.connect(t.Context(), &config.NodeConfig{Host: c.nodes[0].Host, Platform: "linux", Connection: c.options().Connection})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	ask := asker{&api{conn: conn, program: "/usr/local/bin/norca"}}
+	if status, _, err := ask.API(t.Context(), "PUT", "/v1/regions", nil); err == nil || status != 0 || len(c.asked) > 0 {
+		t.Errorf("status %d, error %v, asked %q", status, err, c.asked)
+	}
+	if status, body, err := ask.API(t.Context(), "GET", "/v1/regions", nil); err != nil || status != 200 || body != `["eu"]` {
+		t.Errorf("status %d, body %q, error %v", status, body, err)
 	}
 }
 

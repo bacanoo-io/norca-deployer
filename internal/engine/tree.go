@@ -92,9 +92,12 @@ func (r *Runner) deployTree(first *target, token string) error {
 
 // workbookPaused says why an apply leaves the paused workbook of the plan out, and what ends that.
 func workbookPaused(st *gitops.BindingStatus) string {
-	why := "it is paused"
-	if st.PauseReason != "" {
-		why += " (" + printable(st.PauseReason, "") + ")"
+	return pausedFor(st) + "; gitops resume --workbook ends the pause"
+}
+
+func pausedFor(st *gitops.BindingStatus) string {
+	if st.PauseReason == "" {
+		return "it is paused"
 	}
-	return why + "; gitops resume --workbook ends the pause"
+	return "it is paused (" + printable(st.PauseReason, "") + ")"
 }

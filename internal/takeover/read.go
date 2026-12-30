@@ -78,6 +78,8 @@ type Cluster struct {
 	Releases   []Release
 	// Bindings are the Variables with the status of a GitOps daemon.
 	Bindings []string
+	// Waits is what every apply leaves out, and the commands that end that: engine.Waiting.
+	Waits []string
 	// LinkCA: the region has a link CA, which a link root signed.
 	LinkCA bool
 	// Scaling is what the Variable of node scaling says, nil without one.
@@ -216,7 +218,7 @@ func Read(ctx context.Context, o Options, connect Connect) (*Cluster, error) {
 		return nil, fmt.Errorf("no server can be asked for the cluster: %w", errors.Join(errs...))
 	}
 	c.Region, c.Releases, c.Bindings, c.Notes = lists.region, lists.releases, lists.bindings, lists.notes
-	c.LinkCA, c.Scaling = lists.linkCA, lists.scaling
+	c.LinkCA, c.Scaling, c.Waits = lists.linkCA, lists.scaling, lists.waits
 	c.Nodes = lists.nodes
 	for _, err := range errs {
 		c.Notes = append(c.Notes, fmt.Sprintf("the server %v", err))
@@ -838,6 +840,7 @@ type lists struct {
 	nodes    []Node
 	releases []Release
 	bindings []string
+	waits    []string
 	linkCA   bool
 	scaling  *Scaling
 	notes    []string
@@ -884,7 +887,7 @@ func (r *run) lists(m *machine) (*lists, error) {
 		}
 		return nil, err
 	}
-	l.others(a)
+	l.others(r.ctx, a)
 	return l, nil
 }
 
@@ -1018,7 +1021,7 @@ func clientList(a *api, filter string) ([]clientEntry, error) {
 
 // others reads what the plan will not have, so that the operator knows of it. A
 // token can have no right for it.
-func (l *lists) others(a *api) {
+func (l *lists) others(ctx context.Context, a *api) {
 	var releases []struct {
 		Namespace, Name string
 		Spec            struct {
@@ -1035,16 +1038,22 @@ func (l *lists) others(a *api) {
 		}
 		l.releases = append(l.releases, Release{r.Namespace, r.Name, owner})
 	}
-	// Only the paths are read, and no value.
+	// Of a binding, only the path is read, and no value.
 	var vars []struct{ Path string }
 	if err := a.get("/v1/vars?namespace=*&prefix=gitops%2F", &vars); err != nil {
-		l.notes = append(l.notes, fmt.Sprintf("the bindings of a GitOps daemon are not known: %v", err))
+		l.notes = append(l.notes, fmt.Sprintf("the bindings of a GitOps daemon are not known, and nobody knows if a workbook or a Rigger stack waits since a restore: %v", err))
 	}
 	for _, v := range vars {
 		// The pause of the workbook of a plan is no binding.
 		if strings.HasPrefix(v.Path, "gitops/") && strings.HasSuffix(v.Path, "/status") && v.Path != "gitops/"+config.WorkbookStatus+"/status" {
 			l.bindings = append(l.bindings, v.Path)
 		}
+	}
+	// The name of a binding cannot begin so.
+	if slices.ContainsFunc(vars, func(v struct{ Path string }) bool { return strings.HasPrefix(v.Path, "gitops/_") }) {
+		var unknown []string
+		l.waits, unknown = engine.Waiting(ctx, asker{a}, l.region)
+		l.notes = append(l.notes, unknown...)
 	}
 	var link struct{ Installed bool }
 	if err := a.get("/v1/mtls/link-ca/status", &link); err != nil {

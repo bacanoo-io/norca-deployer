@@ -372,6 +372,8 @@ type fakeCluster struct {
 	vars     string
 	scaling  string // the Variable of node scaling, "" for none
 	linkCA   string
+	// items are the answers for single Variables by their paths, "" for one whose root key is lost.
+	items map[string]string
 	// more are entries of the node list without a machine.
 	more []map[string]any
 	// members are more servers in the list of the members.
@@ -482,6 +484,12 @@ func (c *fakeCluster) answer(p, token string) (int, string) {
 			return 500, err.Error()
 		}
 		return 200, string(data)
+	}
+	if v, ok := c.items[u.Path]; ok {
+		if v == "" {
+			return 500, "no such key \"k-1\" in keyring"
+		}
+		return 200, v
 	}
 	switch u.Path {
 	case "/v1/regions":
