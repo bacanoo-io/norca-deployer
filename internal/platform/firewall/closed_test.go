@@ -9,13 +9,20 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
 	"github.com/bacanoo-io/norca-deployer/internal/shelltest"
 )
+
+// testRestore is the restore of the tests, and closedText the start of its file on a node.
+var testRestore = Restore{ID: "0a1b2c3d", Region: "eu-1", Since: time.Date(2026, 12, 30, 9, 15, 0, 0, time.UTC)}
+
+const closedText = "restore 0a1b2c3d\nregion eu-1\nsince 2026-12-30T09:15:00Z\nport 4647\n"
 
 // closeNode is a Linux node whose commands run in a shell of this machine, with stubs of the
 // firewall programs only: those of this machine are not on the PATH.
@@ -164,7 +171,7 @@ func (n *closeNode) open(want bool) {
 
 func (n *closeNode) close(port int) {
 	n.t.Helper()
-	if err := ClosePort(n, false, port); err != nil {
+	if err := ClosePort(n, false, port, testRestore); err != nil {
 		n.t.Fatal(err)
 	}
 	if n.read("marker") == "" {
@@ -318,7 +325,9 @@ func TestOpenPort_File(t *testing.T) {
 		n.write("marker", strings.Replace(n.read("marker"), "program nft\n", "", 1))
 		n.write("refuse nft", "")
 		n.open(false)
-		for _, content := range []string{"x\n", "port 4647\nprogram sh -c\n", "port many\n"} {
+		for _, content := range []string{"x\n", closedText + "program sh -c\n", "port 4647\n",
+			strings.Replace(closedText, "4647", "many", 1), strings.Replace(closedText, "2026-12-30T09:15:00Z", "yesterday", 1),
+			strings.Replace(closedText, "restore 0a1b2c3d\n", "", 1), strings.Replace(closedText, "eu-1", "", 1)} {
 			n.write("marker", content)
 			if removed, err := OpenPort(n, false); err == nil || removed || !strings.Contains(err.Error(), closedPortFile) || n.read("marker") != content {
 				t.Errorf("%q: %v, %v", content, removed, err)
@@ -439,7 +448,7 @@ func TestClosePort_CannotClose(t *testing.T) {
 				if tt.refuse != "" {
 					n.write(tt.refuse, "")
 				}
-				err := ClosePort(n, false, 4647)
+				err := ClosePort(n, false, 4647, testRestore)
 				if !errors.Is(err, ErrPortNotClosed) || !strings.Contains(err.Error(), tt.says) || !strings.Contains(err.Error(), "4647") {
 					t.Errorf("got %v", err)
 				}
@@ -462,7 +471,7 @@ func TestClosePort_NoAnswer(t *testing.T) {
 		for _, windows := range []bool{false, true} {
 			c := connector.NewFakeConnector()
 			c.Handler = handler
-			err := ClosePort(c, windows, 4647)
+			err := ClosePort(c, windows, 4647, testRestore)
 			if err == nil || errors.Is(err, ErrPortNotClosed) || !strings.Contains(err.Error(), "connection lost") && !strings.Contains(err.Error(), "no answer") {
 				t.Errorf("%s, Windows %v: got %v", name, windows, err)
 			}
@@ -473,7 +482,7 @@ func TestClosePort_NoAnswer(t *testing.T) {
 	}
 	for _, port := range []int{0, -1, 65536} {
 		c := connector.NewFakeConnector()
-		if err := ClosePort(c, false, port); err == nil || len(c.Commands) != 0 {
+		if err := ClosePort(c, false, port, testRestore); err == nil || len(c.Commands) != 0 {
 			t.Errorf("the port %d: %v, commands %v", port, err, c.Commands)
 		}
 	}
@@ -491,7 +500,7 @@ func TestOpenPort_NothingClosed(t *testing.T) {
 
 func TestOpenPort_Fails(t *testing.T) {
 	c := connector.NewFakeConnector()
-	c.Files[closedPortFile] = []byte("port 4647\nprogram nft\n")
+	c.Files[closedPortFile] = []byte(closedText + "program nft\n")
 	c.Handler = func(string) (string, error, bool) { return "Error: no lock", errors.New("exit status 1"), true }
 	if _, err := OpenPort(c, false); err == nil || !strings.Contains(err.Error(), "no lock") {
 		t.Errorf("got %v", err)
@@ -506,7 +515,7 @@ func TestOpenPort_Preview(t *testing.T) {
 		if removed, err := OpenPort(p, windows); removed || err != nil || len(p.Changes()) != 0 {
 			t.Errorf("nothing is closed: %v, %v, %v", removed, err, p.Changes())
 		}
-		c.Files[closedFile(windows)] = []byte("port 4647\nprogram nft\n")
+		c.Files[closedFile(windows)] = []byte(closedText + "program nft\n")
 		removed, err := OpenPort(p, windows)
 		if !removed || err != nil || len(c.Commands) != 0 {
 			t.Errorf("%v, %v, commands %v", removed, err, c.Commands)
@@ -526,7 +535,7 @@ func TestClosePort_Windows(t *testing.T) {
 		}
 		return "", nil, true
 	}
-	if err := ClosePort(c, true, 4747); err != nil {
+	if err := ClosePort(c, true, 4747, testRestore); err != nil {
 		t.Fatal(err)
 	}
 	file := scripts.WindowsDeployerDir + `\closed-port`
@@ -542,7 +551,66 @@ func TestClosePort_Windows(t *testing.T) {
 	}
 
 	answer = "norca open: the firewall is off for the profile Private"
-	if err := ClosePort(c, true, 4747); !errors.Is(err, ErrPortNotClosed) || !strings.HasSuffix(err.Error(), " 4747: the firewall is off for the profile Private") {
+	if err := ClosePort(c, true, 4747, testRestore); !errors.Is(err, ErrPortNotClosed) || !strings.HasSuffix(err.Error(), " 4747: the firewall is off for the profile Private") {
 		t.Errorf("got %v", err)
+	}
+}
+
+// The node names the restore, so that another machine knows of it, and how a person ends it there.
+func TestReadClosed(t *testing.T) {
+	for _, windows := range []bool{false, true} {
+		c := connector.NewFakeConnector()
+		if got, err := ReadClosed(c, windows); got != nil || err != nil {
+			t.Errorf("nothing is closed: %v, %v", got, err)
+		}
+		c.Handler = func(string) (string, error, bool) { return "norca closed\n", nil, true }
+		if err := ClosePort(c, windows, 4647, testRestore); err != nil {
+			t.Fatal(err)
+		}
+		if text := string(c.Files[closedFile(windows)]); !strings.HasSuffix(text, "\n"+closedText) {
+			t.Errorf("the file:\n%s", text)
+		}
+		got, err := ReadClosed(c, windows)
+		if err != nil || got.Restore != testRestore || got.Port != 4647 {
+			t.Errorf("got %+v, %v", got, err)
+		}
+	}
+	for _, tt := range []struct {
+		text    string
+		windows bool
+		want    []string
+	}{
+		{closedText, false, []string{"rm " + closedPortFile}},
+		{closedText + "program nft\n", false, []string{"nft delete table inet norca_restore", "rm " + closedPortFile}},
+		{closedText + "program iptables\nprogram ip6tables\n", false, []string{
+			"iptables -D INPUT -j NORCA-RESTORE", "iptables -F NORCA-RESTORE", "iptables -X NORCA-RESTORE",
+			"ip6tables -D INPUT -j NORCA-RESTORE", "ip6tables -F NORCA-RESTORE", "ip6tables -X NORCA-RESTORE", "rm " + closedPortFile}},
+		{closedText, true, []string{"Remove-NetFirewallRule -Name norca-restore", `Remove-Item 'C:\ProgramData\norca-deployer\closed-port'`}},
+	} {
+		c := connector.NewFakeConnector()
+		c.Files[closedFile(tt.windows)] = []byte(tt.text)
+		got, err := ReadClosed(c, tt.windows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if by := got.ByHand(); !slices.Equal(by, tt.want) {
+			t.Errorf("got %q, want %q", by, tt.want)
+		}
+	}
+}
+
+// Two restores cannot use one node.
+func TestClosePort_OtherRestore(t *testing.T) {
+	c := connector.NewFakeConnector()
+	c.Files[closedPortFile] = []byte(strings.Replace(closedText, "0a1b2c3d", "ffff", 1))
+	err := ClosePort(c, false, 4647, testRestore)
+	if err == nil || !strings.Contains(err.Error(), "the restore ffff of the region eu-1") || len(c.Commands) != 0 {
+		t.Errorf("got %v, commands %v", err, c.Commands)
+	}
+	for _, r := range []Restore{{}, {ID: "a b", Region: "eu", Since: time.Now()}, {ID: "a", Region: "eu\nport 1", Since: time.Now()}, {ID: "a", Region: "eu"}} {
+		c := connector.NewFakeConnector()
+		if err := ClosePort(c, false, 4647, r); err == nil || len(c.Files) != 0 {
+			t.Errorf("%+v: %v, %v", r, err, c.Files)
+		}
 	}
 }

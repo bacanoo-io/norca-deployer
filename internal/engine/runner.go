@@ -23,6 +23,7 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/crypto"
 	"github.com/bacanoo-io/norca-deployer/internal/host"
 	"github.com/bacanoo-io/norca-deployer/internal/platform"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/libvirt"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/packages"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/programs"
@@ -267,6 +268,8 @@ type target struct {
 	markerWritten bool
 	// openRestart: the marker is from an earlier apply (loadRestartMarker, readOpenRestarts).
 	openRestart bool
+	// closed is the port of a server that a restore closed (checkRestores).
+	closed *firewall.Closed
 	// settled: the agent runs what this apply wrote and was healthy
 	// (restarted and checked, or running and unchanged).
 	settled bool
@@ -594,6 +597,7 @@ func (r *Runner) checksBeforeChange(ctx context.Context, masters, all []*target)
 			}
 			return nil
 		},
+		func() error { return r.checkRestores(masters) },
 		func() error { return r.checkLimited(all) },
 		// The addresses on the network cards that the plan names: the checks after
 		// this one, and all files, need them.

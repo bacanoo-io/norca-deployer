@@ -759,6 +759,14 @@ func (r *Runner) openDecommissioned(d *config.DecommissionNode) (*decomNode, err
 		n.close()
 		return nil, err
 	}
+	switch c, ours, err := r.askClosedPort(conn, strings.EqualFold(d.Platform, "windows")); {
+	case err != nil:
+		n.close()
+		return nil, fmt.Errorf("%s: %w", d.Host, err)
+	case !ours:
+		n.close()
+		return nil, fmt.Errorf("%s: %w", d.Host, restoreRuns(c))
+	}
 	return n, nil
 }
 

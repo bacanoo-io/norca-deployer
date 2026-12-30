@@ -71,10 +71,48 @@ func (r *Runner) configureFirewall(t *target) error {
 	return nil
 }
 
-// openPort takes away the rule with which a restore closed the RPC port of a server, when the
-// restore did not come to its end or the machine was off then. It is no part of the firewall
-// rules of the plan: a server needs the port in any case.
+// askClosedPort asks a server whether a restore closed its RPC port. ours is false when this
+// directory does not know that the restore is over, so the restore may still run.
+func (r *Runner) askClosedPort(conn connector.Connector, windows bool) (c *firewall.Closed, ours bool, err error) {
+	if c, err = firewall.ReadClosed(conn, windows); c == nil {
+		return nil, true, err
+	}
+	ended, err := r.store.EndedRestore(r.plan.Metadata.Region)
+	return c, c.ID == ended, err
+}
+
+// restoreRuns is the error of a run that would change a server of a restore.
+func restoreRuns(c *firewall.Closed) error {
+	return fmt.Errorf("%s, closed the RPC port of this server, and nothing here says that it is over (nothing was changed).\n"+
+		"  It goes on from its own directory: run `norca-deployer restore` there again.\n"+
+		"  To end it without that directory, run these commands on the server as an administrator:\n    %s",
+		c.Restore, strings.Join(c.ByHand(), "\n    "))
+}
+
+// checkRestores stops a run before its first change when a restore of another directory runs. The
+// servers and clients that such a run starts would reach a server whose state is not there yet.
+func (r *Runner) checkRestores(masters []*target) error {
+	r.eachNode(masters, func(t *target) {
+		if t.err != nil {
+			return
+		}
+		c, ours, err := r.askClosedPort(t.conn, t.isWindows())
+		switch t.closed = c; {
+		case err != nil:
+			t.err = fmt.Errorf("%w (nothing was changed)", err)
+		case !ours:
+			t.err = restoreRuns(c)
+		}
+	})
+	return collect(answeringMasters(masters))
+}
+
+// openPort takes away the rule with which a restore closed the RPC port of a server. It is no
+// part of the firewall rules of the plan: a server needs the port in any case.
 func (r *Runner) openPort(t *target) error {
+	if t.closed == nil {
+		return nil
+	}
 	removed, err := firewall.OpenPort(t.conn, t.isWindows())
 	if err != nil {
 		return fmt.Errorf("firewall: %w", err)

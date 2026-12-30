@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
@@ -178,11 +179,25 @@ if (Test-Path -LiteralPath FILE) { Remove-Item -Force -LiteralPath FILE }
 if ($rule) { '` + portRemoved + `' }
 `
 
+// Restore names the restore that closes a port. The node keeps it, for the machines of other
+// operators and for the daemon: only one directory has the state of the restore.
+type Restore struct {
+	ID, Region string
+	// Since is when the restore began.
+	Since time.Time
+}
+
+func (r Restore) String() string {
+	return fmt.Sprintf("the restore %s of the region %s, which began on %s", r.ID, r.Region, r.Since.UTC().Format("2006-01-02 15:04 MST"))
+}
+
 // Closed is what a node knows about its closed port.
 type Closed struct {
+	Restore
 	Port int
 	// programs made the rule on Linux.
 	programs []string
+	windows  bool
 }
 
 // closedNote is the first line of the file.
@@ -190,7 +205,7 @@ const closedNote = "# written by norca-deployer: a restore closed this port"
 
 func (c *Closed) text() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s\nport %d\n", closedNote, c.Port)
+	fmt.Fprintf(&b, "%s\nrestore %s\nregion %s\nsince %s\nport %d\n", closedNote, c.ID, c.Region, c.Since.UTC().Format(time.RFC3339), c.Port)
 	for _, p := range c.programs {
 		fmt.Fprintf(&b, "program %s\n", p)
 	}
@@ -203,6 +218,12 @@ func parseClosed(text string) (*Closed, error) {
 		key, value, _ := strings.Cut(strings.TrimSpace(line), " ")
 		var err error
 		switch key {
+		case "restore":
+			c.ID = value
+		case "region":
+			c.Region = value
+		case "since":
+			c.Since, err = time.Parse(time.RFC3339, value)
 		case "port":
 			c.Port, err = strconv.Atoi(value)
 		case "program":
@@ -216,10 +237,26 @@ func parseClosed(text string) (*Closed, error) {
 			return nil, err
 		}
 	}
-	if c.Port == 0 {
-		return nil, errors.New("it names no port")
+	if c.ID == "" || c.Region == "" || c.Since.IsZero() || c.Port == 0 {
+		return nil, errors.New("a part of it is missing")
 	}
 	return c, nil
+}
+
+// ByHand are the commands with which a person opens the port on the node.
+func (c *Closed) ByHand() []string {
+	if c.windows {
+		return []string{"Remove-NetFirewallRule -Name norca-restore", "Remove-Item " + connector.PSQuote(closedFile(true))}
+	}
+	var res []string
+	for _, p := range c.programs {
+		if p == "nft" {
+			res = append(res, "nft delete table "+closedTable)
+			continue
+		}
+		res = append(res, p+" -D INPUT -j "+closedChain, p+" -F "+closedChain, p+" -X "+closedChain)
+	}
+	return append(res, "rm "+closedPortFile)
 }
 
 // ReadClosed asks a node for the port that a restore closed. It is nil when there is none.
@@ -238,26 +275,36 @@ func ReadClosed(conn connector.Connector, windows bool) (*Closed, error) {
 	}
 	c, err := parseClosed(string(text))
 	if err != nil {
-		return nil, fmt.Errorf("a restore closed a port of the node, and its file %s cannot be read: %w", file, err)
+		rule := "the rules with the name " + closedChain + " or " + closedTable
+		if windows {
+			rule = "the rule norca-restore"
+		}
+		return nil, fmt.Errorf("a restore closed a port of the node, and its file %s is damaged: %w. Take away %s of the firewall, and then the file", file, err, rule)
 	}
+	c.windows = windows
 	return c, nil
 }
 
 // ClosePort closes a TCP port of the node to everybody but the node itself, until OpenPort. A
 // port that is closed already stays closed. When the node has nothing that closes it, the error
 // is ErrPortNotClosed and nothing is left on the node; after another error the port may be
-// closed or not.
-func ClosePort(conn connector.Connector, windows bool, port int) error {
+// closed or not. Another restore that closed a port of the node is an error too.
+func ClosePort(conn connector.Connector, windows bool, port int, restore Restore) error {
 	if port < 1 || port > 65535 {
 		return fmt.Errorf("%d is no port", port)
 	}
 	open := func(err error) error { return fmt.Errorf("the port %d is not closed: %w", port, err) }
 	file := closedFile(windows)
-	c := &Closed{Port: port}
+	c := &Closed{Restore: restore, Port: port}
+	if _, err := parseClosed(c.text()); err != nil || strings.ContainsAny(c.ID+c.Region, " \r\n") {
+		return open(errors.New("the restore has no ID, no region or no time"))
+	}
 	// The programs of an earlier run can still have a rule.
 	switch before, err := ReadClosed(conn, windows); {
 	case err != nil:
 		return open(err)
+	case before != nil && before.ID != restore.ID:
+		return open(fmt.Errorf("%s, closed a port of the node already", before.Restore))
 	case before != nil:
 		c.programs = before.programs
 	}

@@ -122,7 +122,7 @@ func TestClosePort_PowerShell(t *testing.T) {
 	t.Parallel()
 	n := newStubbedNode(t)
 	for _, port := range []int{4647, 4747} {
-		if err := ClosePort(n, true, port); err != nil {
+		if err := ClosePort(n, true, port, testRestore); err != nil {
 			t.Fatal(err)
 		}
 		if r := n.rule(); r["LocalPort"] != float64(port) || r["Action"] != "Block" || r["Enabled"] != "True" || r["Name"] != "norca-restore" {
@@ -131,12 +131,12 @@ func TestClosePort_PowerShell(t *testing.T) {
 	}
 	// A rule that is there and cannot be changed may be one for another port.
 	n.write("refuse Set", "")
-	if err := ClosePort(n, true, 4647); err == nil || errors.Is(err, ErrPortNotClosed) || !strings.Contains(err.Error(), "Set is refused") {
+	if err := ClosePort(n, true, 4647, testRestore); err == nil || errors.Is(err, ErrPortNotClosed) || !strings.Contains(err.Error(), "Set is refused") {
 		t.Errorf("got %v", err)
 	}
 	n.forget("refuse Set")
 	for _, want := range []bool{true, false} {
-		n.Files[closedFile(true)] = []byte("port 4747\n")
+		n.Files[closedFile(true)] = []byte(closedText)
 		if removed, err := OpenPort(n, true); err != nil || removed != want || n.rule() != nil || len(n.Files) != 0 {
 			t.Errorf("%v, %v, want %v; the rule: %v, the files: %v", removed, err, want, n.rule(), n.Files)
 		}
@@ -147,7 +147,7 @@ func TestClosePort_PowerShellRefused(t *testing.T) {
 	t.Parallel()
 	n := newStubbedNode(t)
 	n.write("refuse New", "")
-	if err := ClosePort(n, true, 4647); err == nil || errors.Is(err, ErrPortNotClosed) || !strings.Contains(err.Error(), "New is refused") {
+	if err := ClosePort(n, true, 4647, testRestore); err == nil || errors.Is(err, ErrPortNotClosed) || !strings.Contains(err.Error(), "New is refused") {
 		t.Errorf("got %v", err)
 	}
 }
@@ -161,7 +161,7 @@ func TestClosePort_PowerShellOff(t *testing.T) {
 			t.Parallel()
 			n := newStubbedNode(t)
 			n.profiles(profileOn, off)
-			if err := ClosePort(n, true, 4647); !errors.Is(err, ErrPortNotClosed) || !strings.HasSuffix(err.Error(), "for the profile Public") {
+			if err := ClosePort(n, true, 4647, testRestore); !errors.Is(err, ErrPortNotClosed) || !strings.HasSuffix(err.Error(), "for the profile Public") {
 				t.Errorf("got %v", err)
 			}
 			if r := n.rule(); r != nil || len(n.Files) != 0 {
@@ -182,7 +182,7 @@ func TestOpenPort_PowerShellNobodyKnows(t *testing.T) {
 		t.Run(refuse, func(t *testing.T) {
 			t.Parallel()
 			n := newStubbedNode(t)
-			if err := ClosePort(n, true, 4647); err != nil {
+			if err := ClosePort(n, true, 4647, testRestore); err != nil {
 				t.Fatal(err)
 			}
 			n.write(refuse, "")
@@ -199,7 +199,7 @@ func TestOpenPort_PowerShellNobodyKnows(t *testing.T) {
 			if _, ok := n.Files[closedFile(true)]; !ok || n.rule() == nil {
 				t.Error("no later run looks for the rule")
 			}
-			if err := ClosePort(n, true, 4647); (err == nil) != (refuse == "refuse Remove" || refuse == "refuse nothing") {
+			if err := ClosePort(n, true, 4647, testRestore); (err == nil) != (refuse == "refuse Remove" || refuse == "refuse nothing") {
 				t.Errorf("it is closed again: %v", err)
 			}
 		})

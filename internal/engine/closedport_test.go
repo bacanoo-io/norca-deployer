@@ -5,6 +5,9 @@ package engine
 
 import (
 	"errors"
+	"fmt"
+	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -13,13 +16,14 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/platform"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
+	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 const (
 	closedPortFile    = "/var/lib/norca-deployer/closed-port"
 	closedPortWindows = `C:\ProgramData\norca-deployer\closed-port`
-	closedPortText    = "port 4647\nprogram nft\n"
+	closedPortText    = "restore 0a1b2c3d\nregion eu-1\nsince 2026-12-30T09:15:00Z\nport 4647\nprogram nft\n"
 	portIsOpenAgain   = "firewall: the port that a restore closed is open again"
 )
 
@@ -38,10 +42,28 @@ func closedCluster(t *testing.T) *readCluster {
 	return c
 }
 
+// endedRestore makes the directory of the plan the one of the restore, which came to its end.
+func (c *readCluster) endedRestore(t *testing.T) {
+	t.Helper()
+	c.endedRestoreOf(t, "0a1b2c3d")
+}
+
+func (c *readCluster) endedRestoreOf(t *testing.T, id string) {
+	t.Helper()
+	store, err := state.Open(c.plan, nil)
+	if err == nil {
+		err = os.WriteFile(store.AfterRestorePath(c.plan.Metadata.Region), []byte(id+"\n"), 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // An apply takes away what a restore left closed, whether or not the plan has firewall rules, and
 // a plan says so before.
 func TestApply_OpensClosedPort(t *testing.T) {
 	c := closedCluster(t)
+	c.endedRestore(t)
 	if c.plan.Tuning.ApplyFirewallRules {
 		t.Fatal("the plan of the test has firewall rules")
 	}
@@ -76,6 +98,7 @@ func TestApply_OpensClosedPort(t *testing.T) {
 // A server whose port stays closed cannot join, so no agent restarts.
 func TestApply_ClosedPortStays(t *testing.T) {
 	c := closedCluster(t)
+	c.endedRestore(t)
 	c.hosts["10.0.0.1"].answer = func(cmd string) (string, error, bool) {
 		if opensPort(cmd) {
 			return "Error: no lock", errors.New("exit status 1"), true
@@ -87,6 +110,62 @@ func TestApply_ClosedPortStays(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "no agent was restarted") || !strings.Contains(err.Error(), "may still be closed") ||
 		!strings.Contains(err.Error(), "no lock") {
 		t.Errorf("got %v\n%s", err, out)
+	}
+}
+
+// A restore that another directory runs is over when that directory says so. Until then no run
+// changes a server, also not one about the clients, and a plan says it before.
+func TestApply_RestoreOfOtherDirectory(t *testing.T) {
+	want := []string{"10.0.0.1", "the restore 0a1b2c3d of the region eu-1, which began on 2026-12-30 09:15 UTC", "nothing was changed",
+		"goes on from its own directory", "nft delete table inet norca_restore", "rm " + closedPortFile}
+	says := func(t *testing.T, err error) {
+		t.Helper()
+		for _, w := range want {
+			if err == nil || !strings.Contains(err.Error(), w) {
+				t.Errorf("no %q in: %v", w, err)
+			}
+		}
+	}
+	for name, marker := range map[string]string{"this directory knows no restore": "", "it had another one": "ffff"} {
+		for _, limit := range [][]string{nil, {"role=client"}} {
+			t.Run(fmt.Sprintf("%s, limit %v", name, limit), func(t *testing.T) {
+				c := closedCluster(t)
+				if marker != "" {
+					c.endedRestoreOf(t, marker)
+				}
+				if limit == nil {
+					r := c.runner()
+					_, _ = c.previewWith(t, r)
+					if n := r.Notes(); len(n.Refusals) != 1 {
+						t.Errorf("the plan refuses %+v", n.Refusals)
+					} else {
+						says(t, errors.New(n.Refusals[0].Reason))
+					}
+				}
+				before := map[string]map[string][]byte{}
+				for host, h := range c.hosts {
+					before[host], h.writes = filesOf(h), 0
+				}
+				run := c.limitedApply(t, nil, limit...)
+				says(t, run.err)
+				for host, h := range c.hosts {
+					if h.writes > 0 || !maps.EqualFunc(before[host], filesOf(h), slices.Equal[[]byte]) || slices.ContainsFunc(h.cmds, opensPort) {
+						t.Errorf("%s was changed", host)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A file that nobody can read tells of a rule all the same.
+func TestApply_ClosedPortDamaged(t *testing.T) {
+	c := closedCluster(t)
+	c.endedRestore(t)
+	c.hosts["10.0.0.1"].files[closedPortFile] = []byte("port")
+	run := c.limitedApply(t, nil)
+	if run.err == nil || !strings.Contains(run.err.Error(), "nothing was changed") || !strings.Contains(run.err.Error(), closedPortFile+" is damaged") {
+		t.Errorf("got %v", run.err)
 	}
 }
 
@@ -113,5 +192,24 @@ func TestUninstall_OpensClosedPort(t *testing.T) {
 		if open < 0 || files < open {
 			t.Errorf("%s: the rule at %d, the files at %d of\n%s", platformName, open, files, all)
 		}
+	}
+}
+
+// A server of a restore that another directory runs is not taken out of the cluster either.
+func TestDecommission_RestoreOfOtherDirectory(t *testing.T) {
+	c := closedCluster(t)
+	r := c.runner()
+	r.store = state.New(c.plan, nil)
+	var err error
+	if r.installed, err = r.store.LoadInstalled(c.plan.Metadata.Region); err != nil {
+		t.Fatal(err)
+	}
+	d := &config.DecommissionNode{NodeConfig: c.plan.Inventory.Masters[0], Role: config.RoleMaster}
+	if n, err := r.openDecommissioned(d); err == nil || n != nil || !strings.Contains(err.Error(), "goes on from its own directory") {
+		t.Errorf("got %v", err)
+	}
+	c.endedRestore(t)
+	if n, err := r.openDecommissioned(d); err != nil || n == nil {
+		t.Errorf("the restore is over: %v", err)
 	}
 }

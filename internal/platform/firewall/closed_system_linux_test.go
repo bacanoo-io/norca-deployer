@@ -23,7 +23,7 @@ func TestClosedPortOnThisSystem(t *testing.T) {
 	case "":
 		t.Skip("NORCA_TEST_CLOSED_PORT is not set: this changes the firewall of the machine")
 	case "close":
-		if err := ClosePort(conn, false, 4647); err != nil {
+		if err := ClosePort(conn, false, 4647, testRestore); err != nil {
 			t.Fatal(err)
 		}
 	case "open":
