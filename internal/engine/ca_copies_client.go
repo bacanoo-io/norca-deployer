@@ -205,25 +205,16 @@ func (r *Runner) sendClient(cs *caCopies, c *caCopy) error {
 		return err
 	}
 	cl, files, open := c.client, c.files(), c.file.open
-	var servers []string
 	if !open {
-		// Without these answers nobody could tell what the change did.
-		cli := cl.cli(r, "")
-		if err := cli.onlyClient(); err != nil {
+		if err := cl.cli(r, "").onlyClient(); err != nil {
 			return fmt.Errorf("%w (nothing was changed there)", err)
 		}
-		leader, err := cli.leader()
-		if err != nil {
-			return fmt.Errorf("it has no connection to the servers now, so nobody could tell whether it has one afterwards "+
-				"(nothing was changed there). Give it its files by hand: %w", err)
-		}
-		servers = []string{leader}
-		if peers, err := cli.peers(); err == nil {
-			servers = append(servers, peers...)
-		}
+	}
+	servers, err := r.serversOf(cs, c)
+	if err != nil {
+		return fmt.Errorf("%w (nothing was changed there)", err)
 	}
 	var cert *pki.CertificateBundle
-	var err error
 	if cl.newCert {
 		if cert, err = r.issueLeaf(cl.id, "the client "+c.Name); err != nil {
 			return fmt.Errorf("%w%s", err, r.keyHint())
@@ -268,6 +259,61 @@ func (r *Runner) sendClient(cs *caCopies, c *caCopy) error {
 	return nil
 }
 
+// serversOf are the servers of which one has to be the leader that the client sees after the change.
+// A client that has a leader names them itself. One without a leader gets its files only when its CA
+// file explains that. Otherwise something else is wrong there, and new files would hide it.
+func (r *Runner) serversOf(cs *caCopies, c *caCopy) ([]string, error) {
+	if c.file.open { // it can be without a leader because of the change that did not end
+		return r.regionServers()
+	}
+	servers, err := serversSeen(c.client.cli(r, ""))
+	switch {
+	case err == nil:
+		return servers, nil
+	case !cs.left(&c.bundle):
+		return nil, fmt.Errorf("it has no connection to the servers now, and its CA file does not explain that: it has a CA that the nodes "+
+			"trust. Look for the cause there first: %w", err)
+	}
+	if servers, err = r.regionServers(); err != nil {
+		return nil, fmt.Errorf("it has lost the servers, and %w", err)
+	}
+	r.printf("    %s has lost the servers. Of this cluster, its CA file has only %s, which the nodes do not trust any more. "+
+		"That explains it, so it gets its new files\n", c.String(), describeCAs(c.bundle.old))
+	return servers, nil
+}
+
+// serversSeen are the leader that an agent sees, and the other servers beside it.
+func serversSeen(cli *remoteCLI) ([]string, error) {
+	leader, err := cli.leader()
+	if err != nil {
+		return nil, err
+	}
+	servers := []string{leader}
+	if peers, err := cli.peers(); err == nil {
+		servers = append(servers, peers...)
+	}
+	return servers, nil
+}
+
+// regionServers asks the servers of the plan who they are, one after the other until one answers.
+func (r *Runner) regionServers() ([]string, error) {
+	var why error
+	for i := range r.plan.Inventory.Masters {
+		t := r.target(&r.plan.Inventory.Masters[i], true)
+		var err error
+		if t.conn, t.facts, err = r.openLimited(t.node, statusLimit); err == nil {
+			var servers []string
+			servers, err = serversSeen(t.cli(r, ""))
+			_ = t.conn.Close()
+			if err == nil {
+				return servers, nil
+			}
+		}
+		why = err
+	}
+	return nil, fmt.Errorf("no server of the plan names a leader now: %w", why)
+}
+
 func (r *Runner) replaceFiles(c *caCopy, cert *pki.CertificateBundle) error {
 	files, mark := c.files(), c.file.mark()
 	if !c.bundle.fits() {
@@ -285,8 +331,7 @@ func (r *Runner) replaceFiles(c *caCopy, cert *pki.CertificateBundle) error {
 }
 
 // restartClient restarts the agent and waits for the proof that it runs with its new files: it
-// loaded the configuration that names them, and one of the servers of before answers it. servers is
-// empty when nobody could ask before.
+// loaded the configuration that names them, and it sees one of these servers as the leader.
 func (r *Runner) restartClient(cl *joinedClient, servers []string) error {
 	if err := cl.drivers.Service.Restart(cl.conn, cl.paths); err != nil {
 		return err
@@ -300,8 +345,8 @@ func (r *Runner) restartClient(cl *joinedClient, servers []string) error {
 		switch {
 		case err != nil:
 			return false, err.Error()
-		case len(servers) > 0 && !slices.Contains(servers, leader):
-			return false, "the leader " + leader + " was no server of its cluster before"
+		case !slices.Contains(servers, leader):
+			return false, "the leader " + leader + " is no server of its cluster"
 		}
 		return true, ""
 	}); err != nil {

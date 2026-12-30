@@ -118,6 +118,10 @@ func (b *caBundle) fits() bool { return len(b.missing) == 0 && len(b.old) == 0 }
 // knows says that a CA of this cluster is in the file that was merged.
 func (c clusterCAs) knows(b *caBundle) bool { return len(b.missing) < len(c.trusted) || len(b.old) > 0 }
 
+// left says that the file has CAs of this cluster, and none of those that the nodes trust now. A
+// client with it cannot have a connection to the servers.
+func (c clusterCAs) left(b *caBundle) bool { return len(b.missing) == len(c.trusted) && len(b.old) > 0 }
+
 // mergeBundle is the file for a machine that has one with these parts. What is missing comes at the
 // end.
 func (c clusterCAs) mergeBundle(there []bundlePart) caBundle {

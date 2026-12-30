@@ -34,11 +34,12 @@ func newSendCACmd() *cobra.Command {
 			"that service restarts after a change, if it runs.\n\n" +
 			"A machine with client: true also gets a new certificate with its key when it needs one, as a\n" +
 			"client of the inventory does. Then its agent restarts, and the command waits until it is healthy\n" +
-			"and reaches the servers again. A client that does not reach them before is not changed, and\n" +
-			"neither is one whose agent uses other files or another region than the plan says. The clients\n" +
-			"come one after the other. If one does not come back, no other client is changed, and the output\n" +
-			"has the commands that bring the old files back. A rotation does not wait for a client that came\n" +
-			"back, so it needs no apply --ca-rotation-confirm. The output says so when one still does.\n\n" +
+			"and reaches the servers again. A client that does not reach them before is changed only when its\n" +
+			"CA file explains that: it has an old CA of this cluster and none that the nodes trust. One whose\n" +
+			"agent uses other files or another region than the plan says is not changed. The clients come one\n" +
+			"after the other. If one does not come back, no other client is changed, and the output has the\n" +
+			"commands that bring the old files back. A rotation does not wait for a client that came back, so\n" +
+			"it needs no apply --ca-rotation-confirm. The output says so when one still does.\n\n" +
 			"With cli: true, a machine also gets certs/cli.pem and its key, beside its CA file. It is the\n" +
 			"certificate of the operator for security.verify_https_client. The key goes only to machines with\n" +
 			"this field, and never with --to. A file with one of these names that is not of this cluster is\n" +

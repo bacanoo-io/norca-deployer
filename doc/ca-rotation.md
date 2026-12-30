@@ -204,9 +204,11 @@ The command changes nothing on a client in these cases, and it says why:
 - The agent is in another region than the plan, or the machine also runs a server.
 - The agent does not run, or it runs with another configuration than the service would give it now. Restart it first.
 - The CA file of the client has no CA of this cluster that the directory of the plan knows. The machine can belong to another cluster.
-- The client has no connection to the servers. Then nobody could tell whether the change was right. Give such a client [its files by hand](#clients-that-somebody-joined-by-hand).
+- The client has no connection to the servers, although its CA file has a CA that the nodes trust. Then something else is wrong there, and new files would hide it. Find the cause first.
 
-Otherwise, the client gets the CAs and, if it needs one, a new certificate and key, as a client of the inventory does. Then its agent restarts. The command waits until the agent is healthy and reaches the servers of before again. The clients follow one after the other. If one does not come back, the command changes no other client, and it prints the commands that bring back the old files.
+A client can also lose the servers because its CA file has only an old CA of this cluster. This is so after `pki rotate-ca --immediately`, and after a restore that made a new CA. The command says that this client has lost the servers and why, and gives it its new files. For this, the directory of the plan must know the old CA, for example from `certs/retired/`. If it does not, give the client [its files by hand](#clients-that-somebody-joined-by-hand).
+
+If no such case stops the command, the client gets the CAs and, if it needs one, a new certificate and key, as a client of the inventory does. Then its agent restarts. The command waits until the agent is healthy and sees the leader of its cluster. The clients follow one after the other. If one does not come back, the command changes no other client, and it prints the commands that bring back the old files.
 
 The rotation then knows that this client followed the step, and you need no `--ca-rotation-confirm` for it. For this, each client restarts once in each step. Before the next step begins, `apply` looks at these clients once more. If one has older files again, for example from a copy of its disk, the rotation waits for it.
 
@@ -328,7 +330,7 @@ The deployer sees that `norca-join` got a new certificate. It does not see wheth
 
 No `apply` gives files to a client that is not in the plan and that node scaling did not make. The deployer also cannot tell what it has. So `apply` names it and waits.
 
-The easy way is to put the client into [`security.pki.ca_copies`](#machines-outside-the-plan) with `client: true`. Then run `norca-deployer pki send-ca` after the step `trust` and after the step `issue`. It does everything that this section describes for a client that reaches the servers, and the next `apply` goes on.
+The easy way is to put the client into [`security.pki.ca_copies`](#machines-outside-the-plan) with `client: true`. Then run `norca-deployer pki send-ca` after the step `trust` and after the step `issue`. It does everything that this section describes for the client, and the next `apply` goes on.
 
 Without that, give the client its files by hand, and tell the deployer that it followed the step.
 
@@ -448,7 +450,7 @@ Whoever has the key of the CA can make a certificate for a server, until the ste
        distrusted_ca_files: [certs/retired/norca-ca-3f9a1c5e7b20d486.pem]
    ```
 
-5. Run `norca-deployer pki send-ca -c cluster-deploy.yaml` for the [machines in `security.pki.ca_copies`](#machines-outside-the-plan). It refuses a client that lost the cluster. Such a client gets its files [by hand](#the-machines-that-lose-the-cluster). Give `certs/norca-ca.pem` to everything else outside the plan, and replace the [certificates that you gave away](#certificates-that-you-gave-away). Open the ports again.
+5. Run `norca-deployer pki send-ca -c cluster-deploy.yaml` for the [machines in `security.pki.ca_copies`](#machines-outside-the-plan). The clients among them get the cluster back with it. Give `certs/norca-ca.pem` to everything else outside the plan, and replace the [certificates that you gave away](#certificates-that-you-gave-away). Open the ports again.
 
 If a rotation runs already, the same command makes it an immediate one, from its present step on. There is no way back to one step for each `apply`. `--cancel` works until the step `issue` begins.
 
@@ -462,7 +464,7 @@ What else can happen:
 ### The machines that lose the cluster
 
 - Machines of node scaling: their node groups make new ones in their place. But nobody replaces a protected machine, or one in a node group with `enforce = false`. Drain and remove these yourself.
-- Clients that somebody joined by hand: give each one the new CA file and a certificate of the next CA, and restart its agent. `pki send-ca` cannot do this, because it changes only clients that reach the servers.
+- Clients that somebody joined by hand: give each one the new CA file and a certificate of the next CA, and restart its agent. `pki send-ca` does this for those in `security.pki.ca_copies`.
 
 ## A lost key
 

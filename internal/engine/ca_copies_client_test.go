@@ -370,7 +370,7 @@ func TestSendCA_ClientRefuses(t *testing.T) {
 		want   string
 	}{
 		"its agent is stopped":     {func(h *joinedHost) { h.silent, h.running = true, "" }, "Start it first"},
-		"no servers":               {func(h *joinedHost) { h.alone = true }, "no connection to the servers now"},
+		"no servers":               {func(h *joinedHost) { h.alone = true }, "its CA file does not explain that"},
 		"no leader":                {func(h *joinedHost) { h.leader = `""` }, "no connection to the servers now"},
 		"no agent":                 {func(h *joinedHost) { h.services = nil }, "no service norca"},
 		"no program":               {func(h *joinedHost) { delete(h.files, "/usr/local/bin/norca") }, "norca is not in"},
@@ -389,7 +389,11 @@ func TestSendCA_ClientRefuses(t *testing.T) {
 		"no client by its answer":  {func(h *joinedHost) { h.parts = `{}` }, "is no client"},
 		"a key in the CA file":     {func(h *joinedHost) { h.files[nodeCAFile] = h.files[joinedKey] }, "it has a private key"},
 		"a certificate and no CA":  {func(h *joinedHost) { h.files[nodeCAFile] = h.files[joinedCert] }, "not one of a CA"},
-		"another cluster":          {func(h *joinedHost) { h.put(nodeCAFile, newTestCA(h.t, "staging")) }, "a client of another cluster"},
+		"another cluster, alone": {func(h *joinedHost) {
+			h.put(nodeCAFile, newTestCA(h.t, "staging"))
+			h.alone = true
+		}, "a client of another cluster"},
+		"another cluster": {func(h *joinedHost) { h.put(nodeCAFile, newTestCA(h.t, "staging")) }, "a client of another cluster"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newCACluster(t)
@@ -536,7 +540,7 @@ func TestSendCA_ClientGetsAnotherCluster(t *testing.T) {
 		}
 	}
 	res, _, err := c.send()
-	if err == nil || states(res) != "failed" || !strings.Contains(res.Machines[0].Detail, "10.9.9.9:4647 was no server of its cluster before") {
+	if err == nil || states(res) != "failed" || !strings.Contains(res.Machines[0].Detail, "10.9.9.9:4647 is no server of its cluster") {
 		t.Errorf("got %+v, %v", res, err)
 	}
 }
@@ -760,5 +764,118 @@ func TestJoinedAgent_Add(t *testing.T) {
 		if err := (&joinedAgent{}).add([]byte(text)); err == nil {
 			t.Errorf("%q: no error", text)
 		}
+	}
+}
+
+// losesServers gives the client files of an earlier CA of the cluster, which its agent runs with. No
+// server trusts it, and it trusts none.
+func (c *caCluster) losesServers(h *joinedHost, ca *pki.CertificateAuthority) {
+	c.t.Helper()
+	b, err := ca.IssueFor(pki.ClientIdentity(c.plan.Metadata.Region), day)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	h.files[nodeCAFile], h.files[joinedCert], h.files[joinedKey] = ca.CertPEM, b.CertPEM, b.KeyPEM
+	cert, err := parseCertificatePEM(b.CertPEM)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.agents["10.0.0.77"], c.apart["10.0.0.77"] = &caAgent{trusted: pemCertificates(ca.CertPEM), cert: cert}, true
+}
+
+// retires puts a CA where the restore puts the old one.
+func (c *caCluster) retires(ca *pki.CertificateAuthority) {
+	c.t.Helper()
+	dir := filepath.Join(c.plan.BaseDir(), "certs", "retired")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		c.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "norca-ca-0123456789abcdef.pem"), ca.CertPEM, 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// After a restore with a new CA, the client has only the old one, and that is why it has no leader.
+func TestSendCA_ClientAfterARestore(t *testing.T) {
+	c := newCACluster(t)
+	h := c.joins("edge-7", "10.0.0.77", edge7)
+	old := newTestCA(t, "prod")
+	c.losesServers(h, old)
+	res, _, err := c.send()
+	if err == nil || !strings.Contains(res.Machines[0].Detail, "no CA of this cluster that the directory of the plan knows") {
+		t.Errorf("an old CA that nobody knows: got %+v, %v", res, err)
+	}
+	c.retires(old)
+	c.restarted("10.0.0.77")
+	out := c.mustSend("new")
+	why := strings.Index(out, "edge-7 (10.0.0.77) has lost the servers. Of this cluster, its CA file has only "+describeCA(old.Certificate))
+	if done := strings.Index(out, "edge-7 (10.0.0.77) has the CA now"); why < 0 || done < why {
+		t.Errorf("the output does not say first why it goes on:\n%s", out)
+	}
+	h.wantCAs(t, nodeCAFile, c.now())
+	if c.restarted("10.0.0.77") != 1 || !c.leads("10.0.0.77") {
+		t.Error("the client does not have the servers again")
+	}
+	if strings.Contains(c.mustSend("has"), "has lost the servers") {
+		t.Error("a client that has the servers again is lost")
+	}
+}
+
+func TestSendCA_ClientAfterAnImmediateRotation(t *testing.T) {
+	c := newCACluster(t)
+	h := c.joins("edge-7", "10.0.0.77", edge7)
+	c.hurries()
+	c.apart["10.0.0.77"] = true
+	c.applied()
+	c.want("")
+	contains(t, c.mustSend("new"), "edge-7 (10.0.0.77) has lost the servers")
+	h.wantCAs(t, nodeCAFile, c.now())
+	if !c.leads("10.0.0.77") {
+		t.Error("the client does not have the servers again")
+	}
+}
+
+// What the CA file does not explain has another cause, and new files would hide it. A client that
+// lost the servers needs the same proof as the others.
+func TestSendCA_ClientStaysLost(t *testing.T) {
+	for name, tt := range map[string]struct {
+		change  func(c *caCluster, h *joinedHost)
+		want    string
+		changed bool
+	}{
+		"the old and the new CA": {func(c *caCluster, h *joinedHost) {
+			h.files[nodeCAFile] = append(h.files[nodeCAFile], c.now().CertPEM...)
+		}, "its CA file does not explain that", false},
+		"no leader in the region": {func(c *caCluster, _ *joinedHost) {
+			c.down["10.0.0.2"], c.down["10.0.0.3"] = true, true
+		}, "no server of the plan names a leader now", false},
+		"another cluster after the restart": {func(_ *caCluster, h *joinedHost) {
+			h.before = func(cmd string) {
+				if strings.Contains(cmd, "systemctl restart norca") {
+					h.leader = `"10.9.9.9:4647"`
+				}
+			}
+		}, "10.9.9.9:4647 is no server of its cluster", true},
+		"no server after the restart": {func(_ *caCluster, h *joinedHost) { h.alone = true }, "not connected to the servers", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newCACluster(t)
+			c.plan.Upgrade.HealthTimeout = 0
+			h := c.joins("edge-7", "10.0.0.77", edge7)
+			old := newTestCA(t, "prod")
+			c.losesServers(h, old)
+			c.retires(old)
+			tt.change(c, h)
+			before := maps.Clone(h.files)
+			res, out, err := c.send()
+			if err == nil || states(res) != "failed" || !strings.Contains(res.Machines[0].Detail, tt.want) {
+				t.Fatalf("got %+v, %v, want %q", res, err, tt.want)
+			}
+			if h.unchanged(before) == tt.changed || (len(res.Machines[0].Back) > 0) != tt.changed || strings.Contains(out, "has lost the servers. ") != tt.changed {
+				t.Errorf("the client was changed: %t, want %t\n%s", !tt.changed, tt.changed, out)
+			}
+		})
 	}
 }
