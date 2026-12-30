@@ -986,7 +986,7 @@ func (r *Runner) plannedMigrationAddress(n *config.NodeConfig) (addr string, ok 
 	ip, err := netip.ParseAddr(a)
 	if err != nil {
 		return "", false, fmt.Errorf("node [%s]: libvirt migration needs an IP address, and the cluster address of the node is the name %s: "+
-			"set its cluster_address or cluster_interface, libvirt.migration.interface, or migration_interface or migration_address in the node's libvirt block (nothing was changed)",
+			"set its cluster_address, cluster_interface or cluster_network, libvirt.migration.interface, or migration_interface or migration_address in the node's libvirt block (nothing was changed)",
 			n.Host, a)
 	}
 	return ip.String(), true, nil

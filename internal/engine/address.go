@@ -19,7 +19,8 @@ import (
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
-// A plan can name the network card of a node in place of its address (DeploymentPlan.AddressCard).
+// A plan can tell the network card of a node in place of its address, by the name of the card or by the
+// range of the cluster network (DeploymentPlan.AddressCard).
 // Each run reads the cards of its nodes once, after the login and before the checks that need an
 // address, and writes the addresses into NodeConfig.FoundAddress. All places that need the address
 // of a node take NodeConfig.Address then. Only the configuration of the agent itself has a
@@ -101,14 +102,24 @@ func isMachine(a netip.Addr) bool {
 	return a.Is4() && !a.IsUnspecified() && !a.IsLoopback() && !a.IsMulticast() && a != netip.AddrFrom4([4]byte{255, 255, 255, 255})
 }
 
-// addressOf is the address that the template of the agent takes for a card
-// (discovery.cardTemplate): the first one of a card with this name that other machines can use, ""
-// when there is none.
+// fitting are the addresses of a machine that fit a card and that other machines can use. The template of
+// the agent takes the first one (discovery.cardTemplate).
+func fitting(card config.Card, have []cardAddress) []cardAddress {
+	return slices.DeleteFunc(slices.Clone(have), func(a cardAddress) bool {
+		return !card.Matches(a.card, a.addr) || !isMachine(a.addr) || a.addr.IsLinkLocalUnicast()
+	})
+}
+
+// several says whether a range fits addresses of more than one card. Nobody knows then which of them the
+// other machines reach.
+func several(card config.Card, fits []cardAddress) bool {
+	return card.Network.IsValid() && slices.ContainsFunc(fits, func(a cardAddress) bool { return a.card != fits[0].card })
+}
+
+// addressOf is the address of a node on its card, "" when there is none or when it is not clear.
 func addressOf(card config.Card, have []cardAddress) string {
-	for _, a := range have {
-		if card.Matches(a.card) && isMachine(a.addr) && !a.addr.IsLinkLocalUnicast() {
-			return a.addr.String()
-		}
+	if fits := fitting(card, have); len(fits) > 0 && !several(card, fits) {
+		return fits[0].addr.String()
 	}
 	return ""
 }
@@ -122,26 +133,39 @@ const (
 
 // noAddress says what a machine has in place of the address that addressOf did not find.
 func noAddress(card config.Card, have []cardAddress) string {
-	var useless, names []string
-	addrs := map[string][]string{} // of the other cards
+	if fits := fitting(card, have); several(card, fits) {
+		return fmt.Sprintf("it has addresses in %s on more than one network card: %s", card, shownList(fits))
+	}
+	others := slices.DeleteFunc(slices.Clone(have), func(a cardAddress) bool { return a.addr.IsLoopback() })
+	if card.Network.IsValid() {
+		return fmt.Sprintf("it has no address in %s. It has %s", card, cmp.Or(shownList(others), "no other one either"))
+	}
+	var useless []string
 	for _, a := range have {
-		switch {
-		case card.Matches(a.card):
+		if card.Matches(a.card, a.addr) {
 			useless = append(useless, a.addr.String())
-		case !a.addr.IsLoopback():
-			if addrs[a.card] == nil {
-				names = append(names, a.card)
-			}
-			addrs[a.card] = append(addrs[a.card], a.addr.String())
 		}
 	}
 	if len(useless) > 0 {
 		return fmt.Sprintf("its network card %s has only %s, which other machines cannot use", card, few(useless, shownAddresses))
 	}
+	return fmt.Sprintf("it has no network card %s with an IPv4 address. It has %s", card, cmp.Or(shownList(others), "no other one either"))
+}
+
+// shownList has the first cards of a machine with their first addresses: "eth0 (10.0.0.1), eth1 (10.8.0.1)".
+func shownList(have []cardAddress) string {
+	var names []string
+	addrs := map[string][]string{}
+	for _, a := range have {
+		if addrs[a.card] == nil {
+			names = append(names, a.card)
+		}
+		addrs[a.card] = append(addrs[a.card], a.addr.String())
+	}
 	for i, name := range names {
 		names[i] = fmt.Sprintf("%s (%s)", printable(name, ""), few(addrs[name], shownAddresses))
 	}
-	return fmt.Sprintf("it has no network card %s with an IPv4 address. It has %s", card, cmp.Or(few(names, shownCards), "no other one either"))
+	return few(names, shownCards)
 }
 
 // foundAddresses is what a run knows of the addresses of the nodes whose plan names a card, by
@@ -149,12 +173,36 @@ func noAddress(card config.Card, have []cardAddress) string {
 type foundAddresses struct {
 	// found are the addresses that the run read.
 	found map[string]string
+	// cards are the names of the cards with the addresses that were found by a range.
+	cards map[string]string
 	// absent are the nodes that were read and do not have the address, true for those that stop the
 	// run. The others use host.
 	absent map[string]bool
 	// unknown are the nodes whose address nobody knows: they were not read, and no earlier run knows
 	// it.
 	unknown map[string]bool
+}
+
+func newFoundAddresses() foundAddresses {
+	return foundAddresses{found: map[string]string{}, cards: map[string]string{}, absent: map[string]bool{}}
+}
+
+// take notes the address of a node that was read, and says whether there is one.
+func (f *foundAddresses) take(key string, card config.Card, have []cardAddress) bool {
+	addr := addressOf(card, have)
+	if addr == "" {
+		return false
+	}
+	f.found[key] = addr
+	if card.Network.IsValid() {
+		f.cards[key] = printable(fitting(card, have)[0].card, "")
+	}
+	return true
+}
+
+// cardOf is the card of a node for a message: the one that has its address, or what the plan tells.
+func (f *foundAddresses) cardOf(key string, card config.Card) string {
+	return cmp.Or(f.cards[key], card.String())
 }
 
 // stopsWithoutCard says whether a run needs the card of a node: the plan names it for this node, or
@@ -175,7 +223,7 @@ func stopsWithoutCard(plan *config.DeploymentPlan, n *config.NodeConfig, isMaste
 // The nodes that a limited run leaves out and does not connect have their address from the list of
 // installed nodes. resolveLeftOutAddresses asks for one that is missing.
 func (r *Runner) resolveAddresses(masters, all []*target) error {
-	r.addrs = foundAddresses{found: map[string]string{}, absent: map[string]bool{}}
+	r.addrs = newFoundAddresses()
 	have := map[*target]*[]cardAddress{}
 	var ts, unread []*target
 	for _, t := range all {
@@ -200,8 +248,8 @@ func (r *Runner) resolveAddresses(masters, all []*target) error {
 	problems = append(problems, r.fillAddresses()...)
 	for _, t := range all {
 		if card, _ := r.plan.AddressCard(t.node); t.silent && r.addrs.unknown[config.NodeKey(t.node)] {
-			problems = append(problems, fmt.Sprintf("%s: it does not answer, and no apply kept the address of its network card %s. "+
-				"The files of the selected nodes have the addresses of all servers. Set cluster_address", config.NodeKey(t.node), card))
+			problems = append(problems, fmt.Sprintf("%s: it does not answer, and no apply kept its address %s. "+
+				"The files of the selected nodes have the addresses of all servers. Set cluster_address", config.NodeKey(t.node), card.Place()))
 		}
 	}
 	r.warnNoRule(all)
@@ -226,17 +274,20 @@ func addressesRefused(problems []string) error {
 func (r *Runner) takeAddress(t *target, have []cardAddress) (problem string) {
 	key := config.NodeKey(t.node)
 	card, _ := r.plan.AddressCard(t.node)
-	addr := addressOf(card, have)
-	if addr != "" {
-		r.addrs.found[key] = addr
+	if r.addrs.take(key, card, have) {
 		return ""
 	}
 	why := noAddress(card, have)
 	if r.addrs.absent[key] = stopsWithoutCard(r.plan, t.node, t.isMaster, card); r.addrs.absent[key] {
-		if slices.ContainsFunc(have, func(a cardAddress) bool { return card.Matches(a.card) }) {
+		switch {
+		case several(card, fitting(card, have)):
+			return why + ". Set cluster_network to a smaller range, cluster_interface to the right card, or cluster_address"
+		case card.Network.IsValid():
+			return why + ". Set cluster_network to the range of the cluster network, or cluster_address"
+		case slices.ContainsFunc(have, func(a cardAddress) bool { return card.Matches(a.card, a.addr) }):
 			return why + ". Set cluster_address"
 		}
-		return why + ". Set cluster_interface to the right card, or cluster_address"
+		return why + ". Set cluster_interface to the right card, cluster_network to the range of the cluster network, or cluster_address"
 	}
 	if r.firstWarning("no card\x00" + key) {
 		r.printf("    [WARN] [%s] %s. The other nodes get its host %s for now. If a script of the plan makes the card, "+
@@ -272,7 +323,7 @@ func (r *Runner) fillAddresses() (problems []string) {
 				own(addr.Unmap().String(), fmt.Sprintf("%s (%s)", key, source))
 			}
 		} else if n.FoundAddress = r.addrs.found[key]; n.FoundAddress != "" {
-			own(n.FoundAddress, fmt.Sprintf("%s (%s)", key, card))
+			own(n.FoundAddress, fmt.Sprintf("%s (%s)", key, r.addrs.cardOf(key, card)))
 			read[n.FoundAddress] = true
 		}
 	}
@@ -300,7 +351,7 @@ func (r *Runner) fillAddresses() (problems []string) {
 	}
 	for _, addr := range order {
 		if names := owners[addr]; read[addr] && len(names) > 1 {
-			problems = append(problems, fmt.Sprintf("%s have the same address %s. Set cluster_interface to the card of the cluster, or cluster_address",
+			problems = append(problems, fmt.Sprintf("%s have the same address %s. Set cluster_interface to the card of the cluster, cluster_network to its range, or cluster_address",
 				listNodes(names), addr))
 		}
 	}
@@ -427,11 +478,14 @@ func (r *Runner) addressTold(n *config.NodeConfig) (addr, from, before string) {
 	}
 	key := config.NodeKey(n)
 	if stops, absent := r.addrs.absent[key]; stops {
+		if card.Network.IsValid() {
+			return "", card.String() + ", but no single card has an address there", ""
+		}
 		return "", card.String() + ", but it has no address there", ""
 	} else if absent {
 		addr, from = n.Host, "host, as it has no address on "+card.String()
 	} else if r.addrs.found[key] != "" {
-		addr, from = n.FoundAddress, card.String()
+		addr, from = n.FoundAddress, r.addrs.cardOf(key, card)
 	} else if n.FoundAddress != "" {
 		return n.FoundAddress, card.String() + " at its last apply, as it was not read now", ""
 	} else {
@@ -454,7 +508,7 @@ func (r *Runner) warnMovedServers() {
 			if r.Selection != nil {
 				what = "only the selected nodes get the new address in their lists of the servers, and the others need an apply without --limit"
 			}
-			r.printf("    [WARN] the server %s had the address %s before and has %s (%s) now: %s\n", config.NodeKey(n), before, n.FoundAddress, card, what)
+			r.printf("    [WARN] the server %s had the address %s before and has %s (%s) now: %s\n", config.NodeKey(n), before, n.FoundAddress, r.addrs.cardOf(config.NodeKey(n), card), what)
 		}
 	}
 }
@@ -483,7 +537,7 @@ func (r *Runner) warnOutsideRanges() {
 	}
 	if len(outside) > 0 && r.firstWarning("outside\x00"+strings.Join(outside, ",")) {
 		r.printf("    [WARN] firewall: with tuning.firewall.default_deny the servers refuse nodes whose address is in none of the cluster_cidrs: %s. "+
-			"Add the network of the addresses, or name another network card\n", fewNames(outside))
+			"Add the network of the addresses, or take another network for the nodes\n", fewNames(outside))
 	}
 }
 
@@ -537,11 +591,11 @@ func LoadAddresses(plan *config.DeploymentPlan, vault *crypto.Vault, warn io.Wri
 		switch {
 		case n.FoundAddress != "":
 		case stopsWithoutCard(plan, n, true, card):
-			return fmt.Errorf("hosts.servers: the address of the server %s is on its network card %s, and no apply has read it on this machine: "+
-				"run apply first, or set cluster_address", config.NodeKey(n), card)
+			return fmt.Errorf("hosts.servers: the address of the server %s is %s, and no apply has read it on this machine: "+
+				"run apply first, or set cluster_address", config.NodeKey(n), card.Place())
 		default:
-			fmt.Fprintf(warn, "[WARN] hosts.servers: no apply has read the address of the server %s on its network card %s on this machine, "+
-				"so its name gets the address %s of host. Run apply first, or set cluster_address\n", config.NodeKey(n), card, n.Host)
+			fmt.Fprintf(warn, "[WARN] hosts.servers: no apply has read the address of the server %s %s on this machine, "+
+				"so its name gets the address %s of host. Run apply first, or set cluster_address\n", config.NodeKey(n), card.Place(), n.Host)
 		}
 	}
 	return nil

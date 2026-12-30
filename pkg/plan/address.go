@@ -6,6 +6,8 @@ package plan
 import (
 	"cmp"
 	"fmt"
+	"net/netip"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -16,27 +18,39 @@ import (
 // first one that is there counts:
 //
 //  1. cluster_address of the node
-//  2. cluster_interface of the node: the address on that network card
+//  2. cluster_interface of the node: the address on that network card, or
+//     cluster_network: the one of the machine that is in that range
 //  3. the keys of network for the cards of all nodes: interface_prefix, interface_suffix, vpn
 //  4. host of the node
 //
 // AddressCard has this order, and nothing else decides it.
 
-// clusterInterfaceKey is the key of NodeConfig.ClusterInterface.
-const clusterInterfaceKey = "cluster_interface"
+// The keys of NodeConfig.ClusterInterface and NodeConfig.ClusterNetwork. One place of a plan has only
+// one of them, and a later place of an inventory directory replaces both (mergeNodes).
+const (
+	clusterInterfaceKey = "cluster_interface"
+	clusterNetworkKey   = "cluster_network"
+)
 
-// Card is a network card of a node by its name.
+// Card is the network card with the address of a node, by its name or by the range of the address.
 type Card struct {
 	// Name is the exact name. Without one the name begins with Prefix, or ends with Suffix.
 	Name, Prefix, Suffix string
-	// Required: the plan names the card of this node (cluster_interface), so a run stops if the
-	// machine does not have it. A card of the keys of network can come during the first apply.
+	// Network is the range of the address. The card can have any name then, but only one card may
+	// have an address there.
+	Network netip.Prefix
+	// Required: the plan tells the card of this node (cluster_interface or cluster_network), so a run
+	// stops if the machine does not have it. A card of the keys of network can come during the first
+	// apply.
 	Required bool
 }
 
-// Matches says whether a card has this name. The names are texts, and never patterns.
-func (c Card) Matches(name string) bool {
+// Matches says whether an address of a card can be the one of the node. The names are texts, and
+// never patterns.
+func (c Card) Matches(name string, addr netip.Addr) bool {
 	switch {
+	case c.Network.IsValid():
+		return c.Network.Contains(addr)
 	case c.Name != "":
 		return name == c.Name
 	case c.Prefix != "":
@@ -46,9 +60,11 @@ func (c Card) Matches(name string) bool {
 	}
 }
 
-// String is the name for a message: wg0, wg* or *vpn.
+// String is the name or the range for a message: wg0, wg*, *vpn or 10.8.0.0/16.
 func (c Card) String() string {
 	switch {
+	case c.Network.IsValid():
+		return c.Network.String()
 	case c.Name != "":
 		return c.Name
 	case c.Prefix != "":
@@ -57,6 +73,14 @@ func (c Card) String() string {
 		return "*" + c.Suffix
 	}
 	return ""
+}
+
+// Place says in a message where the address is: "on its network card wg0" or "in the network 10.8.0.0/16".
+func (c Card) Place() string {
+	if c.Network.IsValid() {
+		return "in the network " + c.String()
+	}
+	return "on its network card " + c.String()
 }
 
 // AddressCard says which card has the address of n. ok is false when the plan tells the address
@@ -68,6 +92,9 @@ func (p *DeploymentPlan) AddressCard(n *NodeConfig) (card Card, ok bool) {
 		return Card{}, false
 	case n.ClusterInterface != "":
 		return Card{Name: n.ClusterInterface, Required: true}, true
+	case n.ClusterNetwork != "":
+		network, _ := netip.ParsePrefix(n.ClusterNetwork) // Validate refuses what is none
+		return Card{Network: network, Required: true}, true
 	case net.InterfacePrefix != "":
 		return Card{Prefix: net.InterfacePrefix}, true
 	case net.InterfaceSuffix != "":
@@ -102,7 +129,70 @@ func validateClusterInterface(n *NodeConfig) error {
 	return nil
 }
 
-// checkEmptyCard refuses a cluster_interface that is written and empty: the node would take
+// validateClusterNetwork checks the range of the cluster network. The deployer and the agent look for an
+// IPv4 address in it that other machines can use.
+func validateClusterNetwork(n *NodeConfig) error {
+	if n.ClusterNetwork == "" {
+		return nil
+	}
+	if n.ClusterInterface != "" {
+		return fmt.Errorf("has %s and %s. Both tell the address of the node: leave one of them out", clusterInterfaceKey, clusterNetworkKey)
+	}
+	bad := func(format string, args ...any) error {
+		return fmt.Errorf("%s %s "+format, slices.Concat([]any{clusterNetworkKey, shownName(n.ClusterNetwork)}, args)...)
+	}
+	network, err := netip.ParsePrefix(n.ClusterNetwork)
+	switch {
+	case err != nil:
+		return bad("must be the IPv4 range of the cluster network, such as 10.8.0.0/16")
+	case !network.Addr().Is4():
+		return bad("is an IPv6 range, and the nodes of a %s have IPv4 addresses", clusterNetworkKey)
+	case network.Bits() == 0:
+		return bad("has every address. Write the range of the cluster network, such as 10.8.0.0/16")
+	case network != network.Masked():
+		return bad("has bits set behind the prefix. The range is %s", network.Masked())
+	case network.Bits() >= 8 && network.Addr().IsLoopback() || network.Bits() >= 16 && network.Addr().IsLinkLocalUnicast():
+		return bad("has only addresses that no other machine can use")
+	}
+	return nil
+}
+
+// checkOneCard refuses a file of defaults with both keys for the card, also in two of its blocks.
+func checkOneCard(defaults *yaml.Node) error {
+	place := func(key string) string {
+		for _, block := range []string{"node", "masters", "clients"} {
+			if !isNull(childOf(defaults, block, key)) {
+				return block + "." + key
+			}
+		}
+		return ""
+	}
+	if card, network := place(clusterInterfaceKey), place(clusterNetworkKey); card != "" && network != "" {
+		return fmt.Errorf("%s and %s: both tell the address of a node, and one file of defaults can have only one of the two keys. "+
+			"A node can have the other one", card, network)
+	}
+	return nil
+}
+
+// mergeNodes merges the keys of nodes, the later ones on top. cluster_interface and cluster_network
+// replace each other, as each of them tells the address.
+func mergeNodes(docs ...*yaml.Node) *yaml.Node {
+	var res *yaml.Node
+	for _, doc := range docs {
+		if res != nil && (!isNull(childOf(doc, clusterInterfaceKey)) || !isNull(childOf(doc, clusterNetworkKey))) {
+			res = cloneNode(res)
+			for _, key := range []string{clusterInterfaceKey, clusterNetworkKey} {
+				if i := keyIndex(res, key); i >= 0 {
+					res.Content = slices.Delete(res.Content, i, i+2)
+				}
+			}
+		}
+		res = mergeDocuments(res, doc)
+	}
+	return res
+}
+
+// checkEmptyCard refuses a cluster_interface or a cluster_network that is written and empty: the node would take
 // another address without a word. A decoded plan does not show that, so the readers of YAML and
 // HCL ask here, with the value that a variable gave. at is the place of the key.
 func checkEmptyCard(key string, value any, at string) error {
@@ -112,8 +202,9 @@ func checkEmptyCard(key string, value any, at string) error {
 		}
 		value = n.Value
 	}
-	if key != clusterInterfaceKey || value != "" {
+	what := map[string]string{clusterInterfaceKey: "name a network card", clusterNetworkKey: "write the range of the cluster network"}[key]
+	if what == "" || value != "" {
 		return nil
 	}
-	return fmt.Errorf("%s: is empty: name a network card, or leave the key out", at)
+	return fmt.Errorf("%s: is empty: %s, or leave the key out", at, what)
 }

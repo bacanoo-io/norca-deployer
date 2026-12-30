@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/bacanoo-io/norca-deployer/internal/state"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 // withoutVMs takes the migration of VMs out of a plan, which has addresses of its own.
@@ -206,7 +207,7 @@ func TestApplyLimit_ServerMovedWarning(t *testing.T) {
 // is known only when it was read, so nothing says that before a run.
 func TestApply_CardOutsideTheRanges(t *testing.T) {
 	const says = "firewall: with tuning.firewall.default_deny the servers refuse nodes whose address is in none of the cluster_cidrs: "
-	const how = ". Add the network of the addresses, or name another network card"
+	const how = ". Add the network of the addresses, or take another network for the nodes"
 	for _, tt := range []struct{ name, firewall, want string }{
 		{"two nodes", "cluster_cidrs: [10.8.0.0/30, 10.8.0.9], default_deny: true", "c1 (10.8.0.4), c2 (10.8.0.5)"},
 		{"one by its address", "cluster_cidrs: [10.8.0.0/30, 10.8.0.4], default_deny: true", "c2 (10.8.0.5)"},
@@ -250,4 +251,65 @@ func TestApply_CardLeavesThePlan(t *testing.T) {
 	if got := c.agentAddresses(t); !maps.Equal(got, want) {
 		t.Errorf("the list has the agents with %v, want %v", got, want)
 	}
+}
+
+// The plan names the range of the network in place of the card. The agents get another template, so they
+// restart once. No node has another address, so no list changes, and no server stands still. A card with
+// another name and the same address changes nothing. The template finds it.
+func TestApply_CardToNetwork(t *testing.T) {
+	c, f := appliedRaftServers(t, serversPlan(3))
+	f.keeps = forEver // an address from before would answer
+	for _, nodes := range [][]config.NodeConfig{c.plan.Inventory.Masters, c.plan.Inventory.Clients} {
+		for i := range nodes {
+			nodes[i].ClusterInterface, nodes[i].ClusterNetwork = "", "10.8.0.0/16"
+		}
+	}
+	before := c.agentAddresses(t)
+	lists := map[string]string{}
+	for host, h := range c.hosts {
+		lists[host] = retryJoinOf(t, h)
+	}
+	c.noLongerNew()
+	for _, n := range c.preview(t) {
+		if !n.Restart || n.AddressBefore != "" || !slices.Equal(counted(n), []string{"update /etc/norca.d/norca.hcl"}) {
+			t.Errorf("%s: %q, restart %t, the address before %q", n.Key, counted(n), n.Restart, n.AddressBefore)
+		}
+	}
+	run := c.limitedApply(t, nil)
+	f.restartsOnly(t, run, "10.0.0.1", "10.0.0.2", "10.0.0.3")
+	has(t, "the apply", run.out, nil, []string{"stands still", "its address changed", "had the address"})
+	if got := c.agentAddresses(t); !maps.Equal(got, before) {
+		t.Errorf("the agents have %v, before %v", got, before)
+	}
+	for host, h := range c.hosts {
+		if got := retryJoinOf(t, h); got != lists[host] {
+			t.Errorf("%s has the servers\n%s\nbefore\n%s", host, got, lists[host])
+		}
+		has(t, host, fileOf(t, h, "norca.hcl"), []string{`include \"address\" \"^10\\\\.8\\\\.\"`}, []string{"wg0"})
+	}
+
+	for host := range c.hosts {
+		hasCards(c.hosts[host], host+" eth0", strings.Replace(host, "10.0.0.", "10.8.0.", 1)+" enp7s0")
+	}
+	c.noLongerNew()
+	for _, n := range c.preview(t) {
+		if n.Restart || len(n.Changes) != 0 || n.AddressFrom != "enp7s0" {
+			t.Errorf("another name: %s: %q, restart %t, the address is from %q", n.Key, counted(n), n.Restart, n.AddressFrom)
+		}
+	}
+	f.events = nil
+	if run = c.limitedApply(t, nil); run.err != nil || len(run.restarted()) != 0 {
+		t.Errorf("another name: err = %v, restarts of %v", run.err, run.restarted())
+	}
+}
+
+// retryJoinOf is the list of the servers in the file of an agent.
+func retryJoinOf(t *testing.T, h *previewHost) string {
+	t.Helper()
+	_, list, _ := strings.Cut(fileOf(t, h, "norca.hcl"), "retry_join = [")
+	list, _, ok := strings.Cut(list, "]")
+	if !ok {
+		t.Fatal("the agent has no list of the servers")
+	}
+	return list
 }

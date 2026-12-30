@@ -1352,6 +1352,10 @@ type NodeConfig struct {
 	// ClusterInterface is the exact name of the network card with that address, such as wg0. The
 	// deployer reads the address there. ClusterAddress wins over it (AddressCard).
 	ClusterInterface string `yaml:"cluster_interface,omitempty" json:"cluster_interface,omitempty"`
+	// ClusterNetwork is the IPv4 range of the network with that address, such as 10.8.0.0/16, for
+	// machines whose provider gives the card its name. A node has only one of this and
+	// ClusterInterface.
+	ClusterNetwork string `yaml:"cluster_network,omitempty" json:"cluster_network,omitempty"`
 	// Datacenter overrides metadata.datacenter for this node.
 	Datacenter     string           `yaml:"datacenter,omitempty" json:"datacenter,omitempty"`
 	Connection     ConnectionConfig `yaml:"connection" json:"connection"`

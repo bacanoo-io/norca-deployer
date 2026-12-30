@@ -4,6 +4,10 @@
 package discovery
 
 import (
+	"encoding/binary"
+	"net/netip"
+	"regexp"
+	"strings"
 	"testing"
 
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -16,7 +20,14 @@ func template(re string) string {
 		`exclude "network" "169.254.0.0/16" | limit 1 | attr "address" }}`
 }
 
-// Each pair of the four sources of an address: the first one counts.
+// rangeTemplate is that of the range 10.8.0.0/16. Without an address it gives a text that no agent takes
+// for one.
+func rangeTemplate(port string) string {
+	pipe := strings.TrimSuffix(strings.Replace(template(`^10\\.8\\.`), `"name"`, `"address"`, 1), " }}")
+	return strings.Replace(pipe, "{{ ", "{{ with ", 1) + " }}{{ . }}" + port + "{{ else }}this machine has no address in the network 10.8.0.0/16{{ end }}"
+}
+
+// Each pair of the sources of an address: the first one counts.
 func TestResolveNodeAddress_Order(t *testing.T) {
 	sources := []struct {
 		name string
@@ -25,11 +36,15 @@ func TestResolveNodeAddress_Order(t *testing.T) {
 	}{
 		{"cluster_address", func(_ *config.DeploymentPlan, n *config.NodeConfig) { n.ClusterAddress = "10.9.0.1" }, "10.9.0.1"},
 		{"cluster_interface", func(_ *config.DeploymentPlan, n *config.NodeConfig) { n.ClusterInterface = "wg0" }, template("^wg0$")},
+		{"cluster_network", func(_ *config.DeploymentPlan, n *config.NodeConfig) { n.ClusterNetwork = "10.8.0.0/16" }, rangeTemplate("")},
 		{"network", func(p *config.DeploymentPlan, _ *config.NodeConfig) { p.Network.InterfacePrefix = "tun" }, template("^tun")},
 		{"host", func(*config.DeploymentPlan, *config.NodeConfig) {}, "10.0.0.1"},
 	}
 	for i, first := range sources {
 		for _, second := range sources[i:] {
+			if first.name == "cluster_interface" && second.name == "cluster_network" {
+				continue // refused in a plan
+			}
 			plan, node := &config.DeploymentPlan{}, &config.NodeConfig{Host: "10.0.0.1"}
 			first.set(plan, node)
 			second.set(plan, node)
@@ -42,8 +57,48 @@ func TestResolveNodeAddress_Order(t *testing.T) {
 				if got := ResolveNodeAddress(plan, node); got != want {
 					t.Errorf("%s and %s:\n got  %s\n want %s", first.name, second.name, got, want)
 				}
-				if got := ResolveAdvertiseAddress(plan, node, 4647); got != want+":4647" {
+				if want += ":4647"; first.name == "cluster_network" {
+					want = rangeTemplate(":4647")
+				}
+				if got := ResolveAdvertiseAddress(plan, node, 4647); got != want {
 					t.Errorf("%s and %s, with the port:\n got  %s\n want %s", first.name, second.name, got, want)
+				}
+			}
+		}
+	}
+}
+
+// The template for a range compares the address of a card, whatever the network of the card is. An include
+// "network" of go-sockaddr would not find 10.8.0.11/8 in 10.8.0.0/16.
+func TestNetworkPattern(t *testing.T) {
+	for network, want := range map[string]string{
+		"10.0.0.0/8":    `^10\.`,
+		"10.8.0.0/16":   `^10\.8\.`,
+		"10.8.0.0/24":   `^10\.8\.0\.`,
+		"10.8.0.11/32":  `^10\.8\.0\.11\b`,
+		"10.8.4.0/22":   `^10\.8\.(4|5|6|7)\.`,
+		"10.8.0.248/30": `^10\.8\.0\.(248|249|250|251)\b`,
+		"172.16.0.0/12": `^172\.(16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31)\.`,
+		"10.8.0.10/31":  `^10\.8\.0\.(10|11)\b`,
+	} {
+		if got := networkPattern(netip.MustParsePrefix(network)); got != want {
+			t.Errorf("%s: got %s, want %s", network, got, want)
+		}
+	}
+	// It fits the same addresses as the range, as go-sockaddr writes them: with the bits of the network of
+	// the card, or without them for a card with one address.
+	for bits := 1; bits <= 32; bits++ {
+		for _, text := range []string{"10.8.0.11", "192.168.129.2", "1.1.1.1", "110.108.100.250"} {
+			network := netip.PrefixFrom(netip.MustParseAddr(text), bits).Masked()
+			re := regexp.MustCompile(networkPattern(network))
+			first := binary.BigEndian.Uint32(network.Addr().AsSlice())
+			last := first | uint32(1<<(32-bits)-1)
+			for _, at := range []uint32{first - 1, first, first + 1, last - 1, last, last + 1, first ^ 1<<31, last / 10, last * 10, first ^ 1<<8, last ^ 1<<16} {
+				addr := netip.AddrFrom4([4]byte(binary.BigEndian.AppendUint32(nil, at)))
+				for _, shown := range []string{addr.String(), addr.String() + "/8", addr.String() + "/24"} {
+					if got, want := re.MatchString(shown), network.Contains(addr); got != want {
+						t.Errorf("%s: %s fits %s: %t, want %t", network, re, shown, got, want)
+					}
 				}
 			}
 		}

@@ -85,6 +85,25 @@ func TestPlan_Addresses(t *testing.T) {
 	}
 }
 
+// With a range, plan shows the card that has the address.
+func TestPlan_AddressByNetwork(t *testing.T) {
+	const key = "      cluster_network: 10.8.0.0/16\n"
+	c := newFakeCluster(t, readHead, 1, map[string]string{"s1": key, "c1": key})
+	c.nodes["s1"].onCard("10.8.0.1")
+	c.nodes["c1"].onCard("10.8.0.11")
+	c.apply()
+	code, stdout, stderr := c.readPlan("--detailed-exitcode")
+	if want := "\nAddresses in the cluster:\n  s1   10.8.0.1 (wg0)\n  c1   10.8.0.11 (wg0)\n\n"; code != exitOK || !strings.Contains(stdout, want) {
+		t.Errorf("exit code %d, stderr %q, want %q in\n%s", code, stderr, want, stdout)
+	}
+	c.nodes["c1"].onCard("10.9.0.11")
+	code, stdout, _ = c.readPlan("--detailed-exitcode")
+	if code != exitBlocked || !strings.Contains(stdout, "  c1   not known (10.8.0.0/16, but no single card has an address there)\n") ||
+		!strings.Contains(stdout, "     - c1: it has no address in 10.8.0.0/16. It has wg0 (10.9.0.11)") {
+		t.Errorf("no address in the range: exit code %d\n%s", code, stdout)
+	}
+}
+
 // A region can have ten thousand clients. The addresses that changed are always there.
 func TestPlanText_ManyAddresses(t *testing.T) {
 	r := &planReading{}
@@ -118,6 +137,7 @@ inventory:
   masters:
     - {host: 10.0.0.1, hostname: s1, cluster_interface: wg0}
     - {host: 10.0.0.2, hostname: s2, cluster_address: 10.8.0.2}
+    - {host: 10.0.0.3, hostname: s3, cluster_network: 10.8.0.0/16}
   clients:
     - {host: 10.0.0.4, hostname: c1, client_settings: {node_pool: gpu}}
 `
@@ -130,6 +150,7 @@ func TestOffline_Addresses(t *testing.T) {
 	}
 	code, stdout, stderr := execute(t, "plan", "--offline", "-c", path)
 	for _, want := range []string{"\n  - s1 (10.0.0.1, linux, mode: ssh), address: wg0, read at apply\n", "\n  - s2 (10.0.0.2, linux, mode: ssh)\n",
+		"\n  - s3 (10.0.0.3, linux, mode: ssh), address: 10.8.0.0/16, read at apply\n",
 		"\n  - c1 (10.0.0.4, linux, mode: ssh), address: *vpn, read at apply [dc=dc1 pool=gpu]\n"} {
 		if code != exitOK || !strings.Contains(stdout, want) {
 			t.Errorf("exit code %d, stderr %q, no %q in\n%s", code, stderr, want, stdout)
@@ -152,11 +173,11 @@ func TestOffline_Addresses(t *testing.T) {
 			t.Errorf("no JSON:\n%s", stdout)
 		}
 	}
-	s1, c1 := node{"s1", nil, "wg0, read at apply"}, node{"c1", nil, "*vpn, read at apply"}
-	if read("plan", "--offline"); !slices.Equal(res.Nodes, []node{s1, {Key: "s2"}, c1}) {
+	s1, s3, c1 := node{"s1", nil, "wg0, read at apply"}, node{"s3", nil, "10.8.0.0/16, read at apply"}, node{"c1", nil, "*vpn, read at apply"}
+	if read("plan", "--offline"); !slices.Equal(res.Nodes, []node{s1, {Key: "s2"}, s3, c1}) {
 		t.Errorf("plan --offline: %+v", res.Nodes)
 	}
-	if read("validate"); !slices.Equal(res.Addresses, []node{s1, c1}) {
+	if read("validate"); !slices.Equal(res.Addresses, []node{s1, s3, c1}) {
 		t.Errorf("validate: %+v", res.Addresses)
 	}
 }

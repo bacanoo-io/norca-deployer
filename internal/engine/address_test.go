@@ -112,6 +112,7 @@ func TestReadCards_Fails(t *testing.T) {
 // The deployer takes the address that the template of the agent takes (discovery.cardTemplate).
 func TestCardAddress(t *testing.T) {
 	wg0 := config.Card{Name: "wg0"}
+	inRange := func(network string) config.Card { return config.Card{Network: netip.MustParsePrefix(network)} }
 	for _, tt := range []struct {
 		name string
 		card config.Card
@@ -133,6 +134,14 @@ func TestCardAddress(t *testing.T) {
 		{"the address of a group", wg0, "wg0 224.0.0.1, wg0 10.8.0.2", "10.8.0.2"},
 		{"IPv6 first", wg0, "wg0 2001:db8::2, wg0 10.8.0.2", "10.8.0.2"},
 		{"only IPv6", wg0, "wg0 2001:db8::2", ""},
+		{"a range, and the name does not count", inRange("10.8.0.0/16"), "lo 127.0.0.1, eth0 10.0.0.2, enp7s0 10.8.0.2", "10.8.0.2"},
+		{"a range, and the first address of the card", inRange("10.8.0.0/16"), "ens5 10.9.0.1, ens5 10.8.3.5, ens5 10.8.0.2", "10.8.3.5"},
+		{"a range, and one card is outside", inRange("10.8.0.0/24"), "eth1 10.8.1.2, eth2 10.8.0.2", "10.8.0.2"},
+		{"a range, and two cards", inRange("10.8.0.0/16"), "eth1 10.8.1.2, eth2 10.8.0.2", ""},
+		{"a range, and two cards with the same address", inRange("10.8.0.0/16"), "eth1 10.8.0.2, br0 10.8.0.2", ""},
+		{"a range, and nothing there", inRange("10.8.0.0/16"), "eth0 10.0.0.2", ""},
+		{"a range with addresses that do not count", inRange("0.0.0.0/1"), "lo 127.0.0.1, eth0 10.0.0.2", "10.0.0.2"},
+		{"a range with link-local addresses", inRange("160.0.0.0/3"), "eth0 169.254.3.4, eth1 172.16.0.2", "172.16.0.2"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := addressOf(tt.card, cardsOf(t, tt.have)); got != tt.want {
@@ -529,6 +538,7 @@ func TestApply_ServerMoved(t *testing.T) {
 // one error.
 func TestApply_CardRefused(t *testing.T) {
 	const head = "the addresses of these nodes in the cluster cannot be used (nothing was changed):\n - "
+	byRange := strings.ReplaceAll(cardPlanYAML, "cluster_interface: wg0", "cluster_network: 10.8.0.0/16")
 	withKeys := strings.NewReplacer(", cluster_interface: wg0", "", "hosts: {servers: true}", "network: {interface_prefix: wg}").Replace(cardPlanYAML)
 	for _, tt := range []struct {
 		name  string
@@ -538,20 +548,28 @@ func TestApply_CardRefused(t *testing.T) {
 	}{
 		{name: "cards that are not there", plan: cardPlanYAML, cards: map[string][]string{
 			"10.0.0.1": {"127.0.0.1 lo", "10.0.0.1 eth0", "10.0.0.8 eth0", "10.8.0.1 wg01"}, "10.0.0.5": {}},
-			want: "s1: it has no network card wg0 with an IPv4 address. It has eth0 (10.0.0.1, 10.0.0.8), wg01 (10.8.0.1). Set cluster_interface to the right card, or cluster_address\n" +
-				" - c2: it has no network card wg0 with an IPv4 address. It has no other one either. Set cluster_interface to the right card, or cluster_address"},
+			want: "s1: it has no network card wg0 with an IPv4 address. It has eth0 (10.0.0.1, 10.0.0.8), wg01 (10.8.0.1). Set cluster_interface to the right card, cluster_network to the range of the cluster network, or cluster_address\n" +
+				" - c2: it has no network card wg0 with an IPv4 address. It has no other one either. Set cluster_interface to the right card, cluster_network to the range of the cluster network, or cluster_address"},
 		{name: "an address that does not count", plan: cardPlanYAML, cards: map[string][]string{"10.0.0.4": {"10.0.0.4 eth0", "169.254.7.7 wg0"}},
 			want: "c1: its network card wg0 has only 169.254.7.7, which other machines cannot use. Set cluster_address"},
 		{name: "the same address", plan: strings.ReplaceAll(cardPlanYAML, "wg0", "docker0"),
-			want: "s1 (docker0), s2 (docker0), c1 (docker0) and c2 (docker0) have the same address 172.17.0.1. Set cluster_interface to the card of the cluster, or cluster_address"},
+			want: "s1 (docker0), s2 (docker0), c1 (docker0) and c2 (docker0) have the same address 172.17.0.1. Set cluster_interface to the card of the cluster, cluster_network to its range, or cluster_address"},
 		{name: "the address of a node whose plan tells it", plan: strings.Replace(cardPlanYAML, "hostname: s1, cluster_interface: wg0", "hostname: s1, cluster_address: 10.8.0.4", 1),
-			want: "s1 (cluster_address) and c1 (wg0) have the same address 10.8.0.4. Set cluster_interface to the card of the cluster, or cluster_address"},
+			want: "s1 (cluster_address) and c1 (wg0) have the same address 10.8.0.4. Set cluster_interface to the card of the cluster, cluster_network to its range, or cluster_address"},
 		{name: "the same address on a card of network", plan: withKeys, cards: map[string][]string{"10.0.0.5": {"10.8.0.4 wg1"}},
-			want: "c1 (wg*) and c2 (wg*) have the same address 10.8.0.4. Set cluster_interface to the card of the cluster, or cluster_address"},
+			want: "c1 (wg*) and c2 (wg*) have the same address 10.8.0.4. Set cluster_interface to the card of the cluster, cluster_network to its range, or cluster_address"},
+		{name: "nothing in the range", plan: byRange, cards: map[string][]string{"10.0.0.1": {"127.0.0.1 lo", "10.0.0.1 eth0", "10.9.0.1 enp7s0"}, "10.0.0.5": {}},
+			want: "s1: it has no address in 10.8.0.0/16. It has eth0 (10.0.0.1), enp7s0 (10.9.0.1). Set cluster_network to the range of the cluster network, or cluster_address\n" +
+				" - c2: it has no address in 10.8.0.0/16. It has no other one either. Set cluster_network to the range of the cluster network, or cluster_address"},
+		{name: "two cards in the range", plan: byRange, cards: map[string][]string{"10.0.0.4": {"10.0.0.4 eth0", "10.8.0.4 eth1", "10.8.0.14 eth1", "10.8.9.1 docker0"}},
+			want: "c1: it has addresses in 10.8.0.0/16 on more than one network card: eth1 (10.8.0.4, 10.8.0.14), docker0 (10.8.9.1). " +
+				"Set cluster_network to a smaller range, cluster_interface to the right card, or cluster_address"},
+		{name: "the same address in the range", plan: byRange, cards: map[string][]string{"10.0.0.5": {"10.8.0.4 enp7s0"}},
+			want: "c1 (wg0) and c2 (enp7s0) have the same address 10.8.0.4. Set cluster_interface to the card of the cluster, cluster_network to its range, or cluster_address"},
 		// The names of the servers need an IP address, and host is a name.
 		{name: "a card of network that has to be there", cards: map[string][]string{"10.0.0.1": {"10.0.0.1 eth0"}},
 			plan: strings.NewReplacer("network: {interface_prefix: wg}", "network: {interface_prefix: wg}\nhosts: {servers: true}", "host: 10.0.0.1", "host: server-1").Replace(withKeys),
-			want: "s1: it has no network card wg* with an IPv4 address. It has eth0 (10.0.0.1). Set cluster_interface to the right card, or cluster_address"},
+			want: "s1: it has no network card wg* with an IPv4 address. It has eth0 (10.0.0.1). Set cluster_interface to the right card, cluster_network to the range of the cluster network, or cluster_address"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := cardCluster(t, "yaml", strings.Replace(tt.plan, "libvirt: {migration: {enabled: true}}\n", "", 1))
@@ -885,7 +903,7 @@ func TestApplyLimit_SilentServerOnCard(t *testing.T) {
 	c.changeList(t, func(nodes map[string]*state.InstalledNode) { nodes["s3"].ClusterAddress = "" })
 	run = c.limitedApply(t, nil, "c1")
 	const want = "the addresses of these nodes in the cluster cannot be used (nothing was changed):\n" +
-		" - s3: it does not answer, and no apply kept the address of its network card wg0. The files of the selected nodes have the addresses of all servers. Set cluster_address"
+		" - s3: it does not answer, and no apply kept its address on its network card wg0. The files of the selected nodes have the addresses of all servers. Set cluster_address"
 	if run.err == nil || run.err.Error() != want {
 		t.Errorf("error %v\nwant %s", run.err, want)
 	}
@@ -932,7 +950,7 @@ func TestApplyLimit_LeftOutCard(t *testing.T) {
 		{name: "it has the address of a node of the run", plan: cardPlanYAML, list: olderList, cards: []string{"10.8.0.4 wg0"}, asked: true,
 			err: "c1 (wg0) and c2 (wg0) have the same address 10.8.0.4"},
 		{name: "it does not have the card", plan: cardPlanYAML, list: olderList, cards: []string{"10.0.0.5 eth0"}, asked: true,
-			out: "firewall: the address of c2 is not known, as it was not read (it has no network card wg0 with an IPv4 address. It has eth0 (10.0.0.5). Set cluster_interface to the right card, or cluster_address): " +
+			out: "firewall: the address of c2 is not known, as it was not read (it has no network card wg0 with an IPv4 address. It has eth0 (10.0.0.5). Set cluster_interface to the right card, cluster_network to the range of the cluster network, or cluster_address): " +
 				"the nodes of this run get no rule for the migration of allocation data from it"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1137,6 +1155,12 @@ func TestLoadAddresses(t *testing.T) {
 	if _, err := fresh(nil); err == nil || err.Error() != want {
 		t.Errorf("error %v, want %s", err, want)
 	}
+	const inRange = "hosts.servers: the address of the server s2 is in the network 10.8.0.0/16, and no apply has read it on this machine: run apply first, or set cluster_address"
+	if _, err := fresh(func(p *config.DeploymentPlan) {
+		p.Inventory.Masters[1].ClusterInterface, p.Inventory.Masters[1].ClusterNetwork = "", "10.8.0.0/16"
+	}); err == nil || err.Error() != inRange {
+		t.Errorf("error %v, want %s", err, inRange)
+	}
 	// Nobody needs the address, or the plan has another one for it.
 	for name, change := range map[string]func(*config.DeploymentPlan){
 		"without the names": func(p *config.DeploymentPlan) { p.Hosts = nil },
@@ -1164,6 +1188,7 @@ func TestPreview_Addresses(t *testing.T) {
 		return strings.Replace(text, "libvirt: {migration: {enabled: true}}\n", "", 1)
 	}
 	byPrefix := strings.NewReplacer(", cluster_interface: wg0", "", "hosts: {servers: true}", "hosts: {servers: true}\nnetwork: {interface_prefix: wg}").Replace(cardPlanYAML)
+	byRange := strings.ReplaceAll(cardPlanYAML, "cluster_interface: wg0", "cluster_network: 10.8.0.0/16")
 	type seen struct{ address, from, before string }
 	for _, tt := range []struct {
 		name, plan string
@@ -1190,6 +1215,19 @@ func TestPreview_Addresses(t *testing.T) {
 			want: map[string]seen{"s1": {"10.8.0.1", "wg0", ""}, "s2": {"10.8.0.2", "wg0", ""}, "c1": {"", "wg0, but it has no address there", ""}, "c2": {"10.8.0.5", "wg0", ""}}},
 		{name: "a card of network that is not there", plan: byPrefix, change: func(c *readCluster) { hasCards(c.hosts["10.0.0.4"], "10.0.0.4 eth0") },
 			want: map[string]seen{"s1": {"10.8.0.1", "wg*", ""}, "s2": {"10.8.0.2", "wg*", ""}, "c1": {"10.0.0.4", "host, as it has no address on wg*", "10.8.0.4"}, "c2": {"10.8.0.5", "wg*", ""}}},
+		{name: "a range", plan: byRange, change: func(c *readCluster) {
+			hasCards(c.hosts["10.0.0.1"], "10.0.0.1 eth0", "10.8.0.1 enp7s0")
+			hasCards(c.hosts["10.0.0.2"], "10.8.0.22 x\x1b[2J")
+			delete(c.hosts, "10.0.0.4")
+			delete(c.hosts, "10.0.0.5")
+			c.changeList(t, func(nodes map[string]*state.InstalledNode) { nodes["c2"].ClusterAddress = "" })
+		}, want: map[string]seen{"s1": {"10.8.0.1", "enp7s0", ""}, "s2": {"10.8.0.22", `x\x1b[2J`, "10.8.0.2"},
+			"c1": {"10.8.0.4", "10.8.0.0/16 at its last apply, as it was not read now", ""}, "c2": {"", "10.8.0.0/16, but it was not read", ""}}},
+		{name: "nothing in the range, and two cards there", plan: byRange, change: func(c *readCluster) {
+			hasCards(c.hosts["10.0.0.4"], "10.0.0.4 eth0")
+			hasCards(c.hosts["10.0.0.5"], "10.8.0.5 eth0", "10.8.0.6 eth1")
+		}, want: map[string]seen{"s1": {"10.8.0.1", "wg0", ""}, "s2": {"10.8.0.2", "wg0", ""},
+			"c1": {"", "10.8.0.0/16, but no single card has an address there", ""}, "c2": {"", "10.8.0.0/16, but no single card has an address there", ""}}},
 		{name: "a node that leaves", plan: byPrefix, change: func(c *readCluster) {
 			inv := &c.plan.Inventory
 			inv.Decommission = []config.DecommissionNode{{NodeConfig: inv.Clients[1], Role: config.RoleClient}}
@@ -1268,6 +1306,27 @@ func TestStatus_Cards(t *testing.T) {
 		"warn work1.example.com: the addresses of its network cards cannot be read: exit status 1; " + agent + errNoName.Error() + "; running, v0.2.0"})
 }
 
+// Status finds an address by its range too, and says why a node has none.
+func TestStatus_Network(t *testing.T) {
+	c := appliedCardCluster(t, withoutVMs(strings.ReplaceAll(cardPlanYAML, "cluster_interface: wg0", "cluster_network: 10.8.0.0/16")))
+	hasCards(c.hosts["10.0.0.1"], "10.0.0.1 eth0")
+	hasCards(c.hosts["10.0.0.2"], "10.8.0.2 eth1", "10.8.0.3 eth2")
+	hasCards(c.hosts["10.0.0.4"], "10.8.0.5 ens4")
+	var res *StatusReport
+	captureStdout(t, func() {
+		var err error
+		if res, err = c.runner().Status(t.Context(), ""); err != nil {
+			t.Fatal(err)
+		}
+	})
+	got := strings.Join(linesOf(res.Nodes), "\n")
+	has(t, "status", got, []string{
+		"it has no address in 10.8.0.0/16. It has eth0 (10.0.0.1)",
+		"it has addresses in 10.8.0.0/16 on more than one network card: eth1 (10.8.0.2), eth2 (10.8.0.3)",
+		"warn addresses: an apply stops: c1 (ens4) and c2 (wg0) have the same address 10.8.0.5.",
+	}, nil)
+}
+
 // A node that was lost during the questions did not say its cards to the end, so the address of its
 // last apply counts, as for one that does not answer.
 func TestStatus_LostDuringQuestions(t *testing.T) {
@@ -1303,7 +1362,7 @@ func TestStatus_SameAddress(t *testing.T) {
 		}
 	})
 	const want = "warn addresses: an apply stops: s1 (docker0) and s2 (docker0) have the same address 172.17.0.1. " +
-		"Set cluster_interface to the card of the cluster, or cluster_address"
+		"Set cluster_interface to the card of the cluster, cluster_network to its range, or cluster_address"
 	if got := linesOf(res.Nodes); !slices.Contains(got, want) {
 		t.Errorf("got %q, want %q", got, want)
 	}

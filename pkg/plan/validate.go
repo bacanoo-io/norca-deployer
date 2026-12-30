@@ -110,7 +110,7 @@ func (p *DeploymentPlan) validateCluster() error {
 		if err := validateHostFacts(n); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}
-		if err := validateClusterInterface(n); err != nil {
+		if err := cmp.Or(validateClusterInterface(n), validateClusterNetwork(n)); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}
 		if err := reachedAt.add(p, what, n, role == "decommission"); err != nil {

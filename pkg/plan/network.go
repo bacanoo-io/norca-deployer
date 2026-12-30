@@ -213,7 +213,7 @@ func (p *DeploymentPlan) validateNetwork() error {
 			}
 			if addr := n.Address(); net.ParseIP(addr) == nil {
 				return fmt.Errorf("%s: the agent listens on its cluster address, which must be an IP address (%q); "+
-					"set cluster_address, cluster_interface, network.interface_prefix, or network.bind_address", placeOf(n, "node "+NodeKey(n)), addr)
+					"set cluster_address, cluster_interface, cluster_network, network.interface_prefix, or network.bind_address", placeOf(n, "node "+NodeKey(n)), addr)
 			}
 		}
 	}

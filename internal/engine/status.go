@@ -338,14 +338,11 @@ func (s *statusRun) askNodes(nodes []*nodeState) {
 // findAddresses gives the nodes the addresses that were read on their network cards. The others
 // get those of their last apply, by which the servers know them.
 func (s *statusRun) findAddresses(asked []*nodeState) {
-	s.addrs = foundAddresses{found: map[string]string{}}
+	s.addrs = newFoundAddresses()
 	for _, n := range asked {
 		card, ok := s.plan.AddressCard(n.node)
-		if !ok || !n.asked || n.cardsErr != nil {
-			continue
-		}
-		if addr := addressOf(card, n.cards); addr != "" {
-			s.addrs.found[config.NodeKey(n.node)] = addr
+		if ok && n.asked && n.cardsErr == nil {
+			s.addrs.take(config.NodeKey(n.node), card, n.cards)
 		}
 	}
 	for _, problem := range s.fillAddresses() {

@@ -72,7 +72,7 @@ func (p *DeploymentPlan) validateHostsSection() error {
 			}
 			if _, ok := p.AddressCard(&m); !ok { // the address on a card is an IP address
 				if _, err := netip.ParseAddr(m.Address()); err != nil {
-					return fmt.Errorf("hosts.servers: %s is reached by a name, not an IP address: give it cluster_address or cluster_interface",
+					return fmt.Errorf("hosts.servers: %s is reached by a name, not an IP address: give it cluster_address, cluster_interface or cluster_network",
 						placeOf(&m, "master "+m.Address()))
 				}
 			}
