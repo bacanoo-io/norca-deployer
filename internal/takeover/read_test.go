@@ -245,7 +245,11 @@ func TestRead_ClientOfAnotherCluster(t *testing.T) {
 		}
 		h.files[tt.path] = was
 	}
-	// The directory of the client can be another one.
+	// The directories of the two can be others.
+	s := c.nodes[0]
+	delete(s.files, "/opt/norca/server/node-id")
+	s.files["/data/node-id"] = "s-1"
+	s.files["/etc/norca.d/norca.hcl"] = "name = \"server-1\"\n" + strings.Replace(serverConfig, "server {", "server {\n  data_dir = \"/data\"", 1)
 	h.files["/etc/norca.d/norca.hcl"] = "name = \"client-1\"\n" + strings.Replace(clientConfig, "client {", "client {\n  state_dir = \"state\"", 1)
 	h.files["/state/client-id"], h.files["/opt/norca/client/client-id"] = "N-0001", "n-7777"
 	if n := nodeNamed(t, readCluster(t, c, c.options()), "client-1"); n.Error != "" {

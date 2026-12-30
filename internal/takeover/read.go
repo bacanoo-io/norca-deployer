@@ -487,8 +487,12 @@ func (r *run) fill(m *machine, address, platform string) error {
 // for one that it does not run.
 func (m *machine) idPaths() (server, client string) {
 	data := child(m.tree, "data_dir")
-	if data != nil && isTrue(child(child(m.tree, "server"), "enabled")) {
-		server = joinDir(joinDir(m.inDir(data.Value), "server"), "node-id")
+	if s := child(m.tree, "server"); isTrue(child(s, "enabled")) {
+		if own := child(s, "data_dir"); own != nil && own.Value != "" {
+			server = joinDir(m.inDir(own.Value), "node-id")
+		} else if data != nil {
+			server = joinDir(joinDir(m.inDir(data.Value), "server"), "node-id")
+		}
 	}
 	if c := child(m.tree, "client"); isTrue(child(c, "enabled")) {
 		if state := child(c, "state_dir"); state != nil && state.Value != "" {
