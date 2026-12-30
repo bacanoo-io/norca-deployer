@@ -376,10 +376,12 @@ func uninstallScript(at roots, body string) string {
 }
 
 const leaveFunctions = `
+# shellcheck disable=SC2016 # the variables are those of awk
 # mounts_at DIR prints the mounts at a directory and above it, and mounts_below
 # DIR those below it: MAJOR:MINOR=TYPE=PLACE, the place as mountinfo writes it.
 # They fail if the mounts cannot be read.
 mounts_at() { mounts_near "$1" '$5 == "/" || index(d "/", $5 "/") == 1'; }
+# shellcheck disable=SC2016
 mounts_below() { mounts_near "$1" 'index($5, d "/") == 1'; }
 mounts_near() {
   n_dir=${1%/}

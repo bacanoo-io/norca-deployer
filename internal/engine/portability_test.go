@@ -67,6 +67,15 @@ func portableScripts(t *testing.T) map[string]string {
 	leaves := []disks.Entry{{Name: "vms", UUID: "1", Mount: "/srv/vms", Filesystem: "xfs", Formatted: true}}
 	res["uninstall"] = linuxUninstallScript(paths, true, "", leaves)
 	res["uninstall-preview"] = linuxUninstallPreview(paths, true, true, leaves)
+	res["storage-probe"] = disks.ProbeCommand([]disks.Request{{Name: "vms", Device: "/dev/disk/by-id/x", Mount: "/srv/vms", Empty: true, UUID: "1"}})
+	res["storage-places"] = disks.PlacesCommand([]string{"1"})
+	res["storage-record"] = disks.RecordCommand("", &disks.Record{Entries: leaves})
+	res["storage-format-xfs"] = disks.FormatCommand(&leaves[0])
+	res["storage-format-ext4"] = disks.FormatCommand(&disks.Entry{Name: "vms", UUID: "1", Mount: "/srv/vms", Filesystem: "ext4"})
+	res["storage-lock"] = disks.LockCommand("/srv/vms")
+	res["storage-lock-below"] = disks.LockBelowCommand("/srv/vms")
+	res["storage-mount"] = disks.MountCommand(&leaves[0], "/srv/old", true)
+	res["storage-reload"] = disks.ReloadCommand
 	steps, err := dns.Steps(loadPlan(t, consulDNSMachinePlan()).Consul.DNSForwarding, config.InitSystemd)
 	if err != nil {
 		t.Fatal(err)

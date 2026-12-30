@@ -28,7 +28,8 @@ var nodeRoots = roots{sys: "/sys", proc: "/proc", mnt: "/mnt"}
 // the system programs on its PATH must not look like a node without tools.
 func (r roots) vars() string {
 	return "PATH=$PATH:/usr/sbin:/sbin\n" +
-		"norca_sys='" + r.sys + "'\nnorca_proc='" + r.proc + "'\nnorca_mnt='" + r.mnt + "'\nLC_ALL=C\nexport LC_ALL\n"
+		"# shellcheck disable=SC2034 # not each script needs all of them\n" +
+		"norca_sys='" + r.sys + "' norca_proc='" + r.proc + "' norca_mnt='" + r.mnt + "'\nLC_ALL=C\nexport LC_ALL\n"
 }
 
 // functions are the POSIX sh functions of the probe and of the scripts that
