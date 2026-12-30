@@ -69,7 +69,7 @@ opened_by() {
     case "$?" in 0 | 123) ;; *) return 1 ;; esac
     if [ -z "$o_list" ]; then return 1; fi
     o_found=$(printf '%s\n' "$o_list" | grep -F "block special file|$o_dev|" |
-      while IFS='|' read -r o_kind o_num o_file; do
+      while read -r o_file; do
         o_pid=${o_file%/fd/*}
         o_pid=${o_pid##*/}
         if [ "$o_pid" != "$$" ]; then
@@ -307,6 +307,7 @@ twins() {
 below_mount() {
   h_own=$(readlink "$norca_proc/self/ns/mnt") || return 1
   if [ -z "$h_own" ] || [ ! -d "$norca_mnt" ]; then return 1; fi
+  # shellcheck disable=SC2016 # the other shell expands them
   unshare -m sh -c '
     # A mount must never reach the node: these are not the mounts of the node, and none is shared with it.
     own=$(readlink "$3/self/ns/mnt") && [ -n "$own" ] && [ "$own" != "$2" ] || exit 1
