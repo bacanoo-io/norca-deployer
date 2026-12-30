@@ -520,6 +520,122 @@ func TestApply_AllServersMoved(t *testing.T) {
 	}
 }
 
+// The plan gives most servers another cluster_address, and their machines no longer have the old ones. No
+// restart brings the leader back, so the run stops before its first change. If the machines still have the old
+// addresses, there is a leader, and one server moves after the other.
+func TestApply_MostPlannedAddressesMoved(t *testing.T) {
+	names := func(addrs ...string) string {
+		for i := range addrs {
+			addrs[i] = fmt.Sprintf("s%d (10.8.0.%d, and %s now)", i+1, i+1, addrs[i])
+		}
+		return strings.Join(addrs, ", ")
+	}
+	for _, tt := range []struct {
+		name           string
+		servers, moved int
+		names          string // "" if the run does not stop
+		card           bool   // s1 has its address on a card
+		here           bool   // the machines still have the old addresses
+	}{
+		{name: "all", servers: 3, moved: 3, names: names("10.8.0.71", "10.8.0.72", "10.8.0.73")},
+		{name: "most", servers: 3, moved: 2, names: names("10.8.0.71", "10.8.0.72")},
+		{name: "one of two", servers: 2, moved: 1, names: names("10.8.0.71")},
+		{name: "one on its card, and one in the plan", servers: 3, moved: 2, names: names("10.8.0.71", "10.8.0.72"), card: true},
+		{name: "the old addresses still work", servers: 3, moved: 3, here: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			plan := addressPlan(tt.servers)
+			if tt.card {
+				plan = strings.Replace(plan, "cluster_address: 10.8.0.1}", "cluster_interface: wg0}", 1)
+			}
+			c, f := appliedRaftServers(t, strings.Replace(plan, "network: {bind_address: 0.0.0.0}\n", "", 1))
+			address := func(i int, addr string) {
+				m := &c.plan.Inventory.Masters[i]
+				if m.ClusterInterface == "" {
+					m.ClusterAddress = addr
+				}
+				if f.next[m.Host] = addr; !tt.here {
+					f.move(m.Host, addr)
+				}
+			}
+			hosts := []string{"10.0.0.1", "10.0.0.2", "10.0.0.3"}[:tt.servers]
+			for i := range hosts[:tt.moved] {
+				address(i, fmt.Sprintf("10.8.0.7%d", i+1))
+			}
+			if tt.here {
+				f.restartsOnly(t, c.limitedApply(t, nil), hosts...)
+				return
+			}
+			patience := noPatience(t, c)
+			want := "most servers have another address in the plan or on their network card than their agents, and no server sees a leader (nothing was changed).\n" +
+				"  The agents of these servers still have the addresses from before, so the others do not reach them: " + tt.names + ".\n" +
+				"  An apply does not repair that: put the old addresses into the plan and onto the machines, and apply again. " +
+				"Then change the address of one server at a time, with an apply after each"
+			run := c.limitedApply(t, nil)
+			if run.err == nil || run.err.Error() != want || len(f.events) != 0 {
+				t.Errorf("err = %v\nwant  %s\nevents %q", run.err, want, f.events)
+			}
+			for host := range c.hosts {
+				if changes := run.logs[host].changesBesideCalls(); len(changes) > 0 {
+					t.Errorf("%s was changed: %q", host, changes)
+				}
+			}
+			c.noLongerNew()
+			r := c.runner()
+			if _, err := c.previewWith(t, r); err != nil {
+				t.Fatal(err)
+			}
+			if got := r.Notes().Refusals; !slices.Equal(got, []Refusal{{want}}) {
+				t.Errorf("the plan refuses with\n%v\nwant\n%s", got, want)
+			}
+
+			patience()
+			for i := range hosts[:tt.moved] {
+				address(i, fmt.Sprintf("10.8.0.%d", i+1))
+			}
+			f.restartsOnly(t, c.limitedApply(t, nil)) // the agents have these addresses
+		})
+	}
+}
+
+// Which address the agent of a server still has when its plan gives it another one.
+func TestAddressLeft(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		change func(n *config.NodeConfig, e *state.InstalledNode)
+		want   string
+	}{
+		{"cluster_address", func(n *config.NodeConfig, _ *state.InstalledNode) { n.ClusterAddress = "10.8.0.71" }, "10.8.0.1"},
+		{"the same address", func(*config.NodeConfig, *state.InstalledNode) {}, ""},
+		{"the same address in another form", func(n *config.NodeConfig, _ *state.InstalledNode) { n.ClusterAddress = "::ffff:10.8.0.1" }, ""},
+		{"host", func(n *config.NodeConfig, e *state.InstalledNode) {
+			n.ClusterAddress, e.Node.ClusterAddress, n.Host = "", "", "10.0.0.71"
+		}, "10.0.0.1"},
+		{"a name", func(n *config.NodeConfig, _ *state.InstalledNode) { n.ClusterAddress = "server-1.example.com" }, "10.8.0.1"},
+		{"another host only", func(n *config.NodeConfig, _ *state.InstalledNode) { n.Host = "10.0.0.71" }, ""},
+		{"it was on a card", func(n *config.NodeConfig, e *state.InstalledNode) {
+			n.ClusterAddress, e.Node.ClusterAddress, e.Node.ClusterInterface = "10.8.0.71", "", "wg0"
+			e.ClusterAddress, e.AgentAddress = "10.8.0.71", "10.8.0.1" // an apply found the new one there
+		}, "10.8.0.1"},
+		{"no apply saw it healthy", func(n *config.NodeConfig, e *state.InstalledNode) {
+			n.ClusterAddress, e.State = "10.8.0.71", state.StateInstalling
+		}, ""},
+		{"the first card", func(n *config.NodeConfig, _ *state.InstalledNode) {
+			n.ClusterAddress, n.ClusterInterface = "", "wg0"
+		}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := appliedRaftServers(t, addressPlan(1))
+			r := c.read(t)
+			n := &c.plan.Inventory.Masters[0]
+			tt.change(n, r.installed.Nodes["s1"])
+			if got, left := r.addressLeft(n); left != (tt.want != "") || left && got != tt.want {
+				t.Errorf("%q, %t, want %q", got, left, tt.want)
+			}
+		})
+	}
+}
+
 // Most cards have another address first, but the old ones still work, so there is a leader. An election
 // is on at the first look. The run waits for its end, and one server restarts after the other. A run
 // about a client does not ask.
@@ -583,7 +699,7 @@ func TestApply_MostServersMovedOneSilent(t *testing.T) {
 	answerFirst(c.hosts["10.0.0.3"], func(cmd string) (string, error, bool) {
 		return "connection refused", errors.New("exit status 1"), silent && strings.Contains(cmd, "'operator' 'api'")
 	})
-	if run := c.limitedApply(t, nil); run.err == nil || !strings.HasPrefix(run.err.Error(), mostMovedText) || len(f.events) != 0 {
+	if run := c.limitedApply(t, nil); run.err == nil || !strings.HasPrefix(run.err.Error(), "most servers have another address") || len(f.events) != 0 {
 		t.Errorf("its agent: err = %v, events %q", run.err, f.events)
 	}
 	delete(c.hosts, "10.0.0.3")
@@ -592,7 +708,7 @@ func TestApply_MostServersMovedOneSilent(t *testing.T) {
 	if _, err := c.previewWith(t, r); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.Notes().Refusals; len(got) != 1 || strings.Contains(got[0].Reason, mostMovedText) {
+	if got := r.Notes().Refusals; len(got) != 1 || strings.Contains(got[0].Reason, "most servers have another address") {
 		t.Errorf("the plan refuses with %v", got)
 	}
 }

@@ -352,7 +352,7 @@ func (r *Runner) waitVoters(ctx context.Context, t *target, masters []*target, l
 			}
 			return r.waitVoters(ctx, t, masters, lost, unsure)
 		case mostMoved(masters, lost):
-			return fmt.Errorf("server [%s]: %w", t.node.Host, mostMovedError(masters, lost, nobody, ""))
+			return fmt.Errorf("server [%s]: %w", t.node.Host, r.mostMovedError(masters, lost, nobody, ""))
 		case nobody == noServerSeesLeader:
 			r.printf("    [%s] %s after %.0fs, so its restart costs none\n", t.node.Host, nobody, after)
 		default:

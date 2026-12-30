@@ -242,13 +242,42 @@ func mostMoved(masters []*target, moved map[*target]string) bool {
 	return voters > 1 && stay*2 <= voters
 }
 
-const mostMovedText = "most servers have another address on their network card than their agents"
+// mostMovedText is what happened to moved, and the way back.
+func (r *Runner) mostMovedText(moved map[*target]string) (what, back string) {
+	for t := range moved {
+		if _, card := r.plan.AddressCard(t.node); !card {
+			return "most servers have another address in the plan or on their network card than their agents",
+				"put the old addresses into the plan and onto the machines, and apply again. " + oneByOne
+		}
+	}
+	return "most servers have another address on their network card than their agents", addressesBack
+}
+
+// addressLeft says whether the agent of a server has another address than the one that it gets now, on its
+// card or in the plan, and which one that is. A plan that names a card for the first time does not count:
+// what the plan had before leads to the machine as ever.
+func (r *Runner) addressLeft(n *config.NodeConfig) (before string, left bool) {
+	if _, card := r.plan.AddressCard(n); card {
+		return r.agentMoved(n)
+	}
+	before, _ = r.moved(n)
+	before = cmp.Or(r.agentAddress(n), before)
+	return before, before != "" && !sameAddress(before, n.Address())
+}
+
+// sameAddress says whether two texts are the same name, or the same address in any form.
+func sameAddress(a, b string) bool {
+	x, isAddr := plainAddr(a)
+	y, too := plainAddr(b)
+	return a == b || isAddr && too && x == y
+}
 
 // mostMovedError stops a run when most servers moved and there is no leader. seen is what the servers
 // say about that, and until is what the run did not do until now.
-func mostMovedError(masters []*target, moved map[*target]string, seen, until string) error {
+func (r *Runner) mostMovedError(masters []*target, moved map[*target]string, seen, until string) error {
+	what, back := r.mostMovedText(moved)
 	return fmt.Errorf("%s, and %s%s.\n  %s.\n"+
-		"  An apply does not repair that: %s", mostMovedText, seen, until, movedServers(masters, moved), addressesBack)
+		"  An apply does not repair that: %s", what, seen, until, movedServers(masters, moved), back)
 }
 
 // checkMovedServers stops a run about servers before its first change when the addresses of most of
@@ -260,7 +289,7 @@ func (r *Runner) checkMovedServers(ctx context.Context, all []*target) error {
 	}
 	moved := map[*target]string{}
 	for _, t := range servers {
-		if before, is := r.agentMoved(t.node); is {
+		if before, is := r.addressLeft(t.node); is {
 			moved[t] = before
 		}
 	}
@@ -289,10 +318,11 @@ func (r *Runner) checkMovedServers(ctx context.Context, all []*target) error {
 		case !answered:
 			return nil // nobody knows it yet. waitVoters asks again
 		case r.reading != nil || time.Now().After(deadline):
-			return mostMovedError(servers, moved, noServerSeesLeader, " (nothing was changed)")
+			return r.mostMovedError(servers, moved, noServerSeesLeader, " (nothing was changed)")
 		case !said:
 			said = true
-			r.printf("    Not going on yet: %s, and %s\n", mostMovedText, noServerSeesLeader)
+			what, _ := r.mostMovedText(moved)
+			r.printf("    Not going on yet: %s, and %s\n", what, noServerSeesLeader)
 		}
 		if err := sleep(ctx, healthPollInterval); err != nil {
 			return interrupted(ctx, "the first change")
@@ -368,9 +398,11 @@ func lostHint(o *target, masters []*target, lost map[*target]string) string {
 		"  If the others are not more than half, the cluster has no leader, and an apply does not repair that: %s", text, addressesBack)
 }
 
-// addressesBack is the way out when most servers moved.
-const addressesBack = "give their network cards the old addresses back and apply again. " +
-	"Then change the address of one server at a time, with an apply after each"
+// addressesBack is the way out when the cards of most servers moved, and oneByOne the end of each way.
+const (
+	addressesBack = "give their network cards the old addresses back and apply again. " + oneByOne
+	oneByOne      = "Then change the address of one server at a time, with an apply after each"
+)
 
 // movedServers names the servers whose agents have an address from before, "" for none.
 func movedServers(masters []*target, moved map[*target]string) string {
@@ -419,11 +451,8 @@ func (r *Runner) addressChange(t *target) addressChange {
 	} else if before == "" {
 		before, _ = r.moved(t.node) // the address in the plan of its last apply
 	}
-	a, known := plainAddr(before)
-	b, isAddr := plainAddr(now)
-	same := before == now || known && isAddr && a == b
 	switch {
-	case before != "" && !same:
+	case before != "" && !sameAddress(before, now):
 		return addressChange{changed: true, before: before}
 	case t.openRestart && r.addressPending(t.node): // it restarted already, and nobody saw its vote
 		return addressChange{changed: true}

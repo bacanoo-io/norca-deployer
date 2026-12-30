@@ -94,7 +94,7 @@ With `cluster_network` it shows the card that has the address: `10.8.0.11 (enp7s
 
 If you have to change the addresses of servers, change them **one server at a time, with an `apply` after each**. That `apply` restarts the server with the new address first and waits until it votes again (see [Server restarts](how-apply-works.md#3-server-restarts)). If the addresses of most servers changed together, the cluster has no leader, and `apply` stops before its first change. It names the servers and their old addresses. Then:
 
-1. Give the network cards the old addresses back.
+1. Give the network cards the old addresses back. If the plan tells the addresses itself, with `cluster_address` or `host`, put the old ones into the plan too.
 2. Run `apply`. The agents still have these addresses, so the servers find each other again.
 3. Change the address of one server, run `apply`, and go on with the next one.
 
