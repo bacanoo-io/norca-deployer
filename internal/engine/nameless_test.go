@@ -49,45 +49,45 @@ func TestDecommission_NodeWithoutHostname(t *testing.T) {
 		events string
 		err    string
 	}{
-		"a client": {entry: config.DecommissionNode{NodeConfig: config.NodeConfig{Host: "10.9.0.2", Hostname: "w2"}}, role: "client",
+		"a client": {entry: config.DecommissionNode{Host: "10.9.0.2", Hostname: "w2"}, role: "client",
 			api: &fakeAPI{self: map[string]string{"w2": clientSelf}}, events: leaves},
-		"with a login": {entry: config.DecommissionNode{NodeConfig: config.NodeConfig{Host: "10.9.0.2", Hostname: "w2", Connection: login}}, role: "client",
+		"with a login": {entry: config.DecommissionNode{Host: "10.9.0.2", Hostname: "w2", Connection: login}, role: "client",
 			api: &fakeAPI{self: map[string]string{"w2": clientSelf}}, events: leaves},
-		"two nodes of the name": {entry: config.DecommissionNode{NodeConfig: config.NodeConfig{Host: "10.9.0.2", Hostname: "w2"}}, role: "client",
+		"two nodes of the name": {entry: config.DecommissionNode{Host: "10.9.0.2", Hostname: "w2"}, role: "client",
 			api: &fakeAPI{twin: true, self: map[string]string{"w2": clientSelf}}, events: leaves},
-		"a server": {entry: config.DecommissionNode{NodeConfig: config.NodeConfig{Host: "10.9.0.2", Hostname: "s4"}}, role: "master",
+		"a server": {entry: config.DecommissionNode{Host: "10.9.0.2", Hostname: "s4"}, role: "master",
 			api:    &fakeAPI{servers: []string{"s1", "s3", "s4"}, self: map[string]string{"s4": serverSelf}},
 			events: "connect s4, ask s4, restart s4, stop s4, left s4, uninstall s4, force-leave"},
-		"a server with a client": {entry: config.DecommissionNode{NodeConfig: config.NodeConfig{Host: "10.9.0.2", Hostname: "s4"}}, role: "master",
+		"a server with a client": {entry: config.DecommissionNode{Host: "10.9.0.2", Hostname: "s4"}, role: "master",
 			api: &fakeAPI{servers: []string{"s1", "s3", "s4"}, twin: true, clientNode: "s4",
 				self: map[string]string{"s4": `{"member":{"Name":"s4.global"},"stats":{"client":{"node_id":"n2"}}}`}},
 			events: "connect s4, ask s4, drain, drain-status, gc, restart s4, stop s4, left s4, uninstall s4, purge, force-leave"},
-		"a server without its client": {entry: config.DecommissionNode{NodeConfig: config.NodeConfig{Host: "10.9.0.2", Hostname: "s4"}}, role: "master",
+		"a server without its client": {entry: config.DecommissionNode{Host: "10.9.0.2", Hostname: "s4"}, role: "master",
 			api:    &fakeAPI{servers: []string{"s1", "s3", "s4"}, twin: true, clientNode: "s4", self: map[string]string{"s4": serverSelf}},
 			events: "connect s4, ask s4, restart s4, stop s4, left s4, uninstall s4, force-leave"},
-		"another name": {entry: config.DecommissionNode{NodeConfig: config.NodeConfig{Host: "10.9.0.2", Hostname: "w3"}}, role: "client",
+		"another name": {entry: config.DecommissionNode{Host: "10.9.0.2", Hostname: "w3"}, role: "client",
 			api: &fakeAPI{self: map[string]string{"w3": clientSelf}}, events: "connect w3, ask w3, drain-status",
 			err: "decommission w3 (10.9.0.2): the agent on the machine 10.9.0.2 is the node w2 of the cluster, and the entry has the hostname w3 (nothing was changed for it)\n" +
 				"  If this machine leaves, set hostname: w2 on its inventory.decommission entry. If another one leaves, correct the host"},
-		"another server": {entry: config.DecommissionNode{NodeConfig: config.NodeConfig{Host: "10.9.0.2", Hostname: "s5"}}, role: "master",
+		"another server": {entry: config.DecommissionNode{Host: "10.9.0.2", Hostname: "s5"}, role: "master",
 			api: &fakeAPI{servers: []string{"s1", "s4", "s5"}, self: map[string]string{"s5": serverSelf}}, events: "connect s5, ask s5",
 			err: "the agent on the machine 10.9.0.2 is the node s4 of the cluster, and the entry has the hostname s5 (nothing was changed for it)"},
-		"the address as the name": {entry: config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: "10.9.0.2"}}, role: "client",
+		"the address as the name": {entry: config.DecommissionNode{Hostname: "10.9.0.2"}, role: "client",
 			api: &fakeAPI{self: map[string]string{"10.9.0.2": clientSelf}}, events: "connect 10.9.0.2, ask 10.9.0.2, drain-status",
 			err: "is the node w2 of the cluster, and the entry has the hostname 10.9.0.2"},
-		"no agent": {entry: config.DecommissionNode{NodeConfig: config.NodeConfig{Host: "10.9.0.2", Hostname: "w2"}}, role: "client",
+		"no agent": {entry: config.DecommissionNode{Host: "10.9.0.2", Hostname: "w2"}, role: "client",
 			api: &fakeAPI{}, events: "connect w2, ask w2",
 			err: "the agent on the machine 10.9.0.2 has to say whether it is the node w2 of the cluster, as the node was installed without a hostname: " +
 				"/v1/agent/self: exit status 1: connect: connection refused (nothing was changed for it)\n" +
 				"  Start the agent on the machine and apply again. If the node is gone for good, " + namelessBy},
-		"an agent without a client": {entry: config.DecommissionNode{NodeConfig: config.NodeConfig{Host: "10.9.0.2", Hostname: "w2"}}, role: "client",
+		"an agent without a client": {entry: config.DecommissionNode{Host: "10.9.0.2", Hostname: "w2"}, role: "client",
 			api: &fakeAPI{self: map[string]string{"w2": serverSelf}}, events: "connect w2, ask w2", err: "it does not run a client (nothing was changed for it)"},
-		"a machine without Norca": {entry: config.DecommissionNode{NodeConfig: config.NodeConfig{Host: "10.9.0.2", Hostname: "w2"}}, role: "client",
+		"a machine without Norca": {entry: config.DecommissionNode{Host: "10.9.0.2", Hostname: "w2"}, role: "client",
 			api: &fakeAPI{noNorca: map[string]bool{"w2": true}}, events: "connect w2", err: "there is no Norca on the machine (nothing was changed for it)"},
-		"no machine": {entry: config.DecommissionNode{NodeConfig: config.NodeConfig{Host: "10.9.0.2", Hostname: "w2"}}, role: "client",
+		"no machine": {entry: config.DecommissionNode{Host: "10.9.0.2", Hostname: "w2"}, role: "client",
 			api: &fakeAPI{unreachable: map[string]bool{"w2": true}}, events: "connect w2",
 			err: "i/o timeout\n  If the node is gone for good, " + namelessBy},
-		"the machine of another cluster": {entry: config.DecommissionNode{NodeConfig: config.NodeConfig{Host: "10.9.0.2", Hostname: "w2"}}, role: "client",
+		"the machine of another cluster": {entry: config.DecommissionNode{Host: "10.9.0.2", Hostname: "w2"}, role: "client",
 			api: &fakeAPI{hcl: map[string]string{"w2": agentHCL("west", "")}}, events: "connect w2",
 			err: "(nothing was changed for it)\n  If the node is gone for good, " + namelessBy},
 	} {
@@ -130,7 +130,7 @@ func TestDecommission_NodeWithoutHostname(t *testing.T) {
 // An apply that broke off after it stopped the agent cannot ask it again. The list has the name by
 // then, unless another node of the cluster has it too.
 func TestDecommission_NodeWithoutHostnameAgain(t *testing.T) {
-	entry := config.DecommissionNode{NodeConfig: config.NodeConfig{Host: "10.9.0.2", Hostname: "w2"}}
+	entry := config.DecommissionNode{Host: "10.9.0.2", Hostname: "w2"}
 	for _, twin := range []bool{false, true} {
 		inst := namelessNode("client")
 		plan := planWith([]string{"s1"}, nil, entry)
@@ -166,18 +166,18 @@ func TestResolveDecommission_NodeWithoutHostname(t *testing.T) {
 		err   string
 		key   string // the installed node that leaves
 	}{
-		"unreachable": {entry: config.DecommissionNode{NodeConfig: config.NodeConfig{Host: "10.9.0.2", Hostname: "w2"}, Unreachable: true},
+		"unreachable": {entry: config.DecommissionNode{Host: "10.9.0.2", Hostname: "w2", Unreachable: true},
 			err: "decommission w2: the node 10.9.0.2 was installed without a hostname, so only the agent on its machine knows its name in the cluster, " +
 				"and unreachable: true does not work for it. If the machine is gone for good, " + namelessBy},
-		"unreachable, without a hostname": {entry: config.DecommissionNode{NodeConfig: config.NodeConfig{Host: "10.9.0.2"}, Unreachable: true},
+		"unreachable, without a hostname": {entry: config.DecommissionNode{Host: "10.9.0.2", Unreachable: true},
 			err: "unreachable: true does not work for it"},
-		"only the host": {entry: config.DecommissionNode{NodeConfig: config.NodeConfig{Host: "10.9.0.2"}}, err: "hostname is required"},
-		"both":          {entry: config.DecommissionNode{NodeConfig: config.NodeConfig{Host: "10.9.0.2", Hostname: "w2"}}, key: "10.9.0.2"},
-		"a node of the name elsewhere": {entry: config.DecommissionNode{NodeConfig: config.NodeConfig{Host: "10.9.0.2", Hostname: "w3"}}, key: "w3",
+		"only the host": {entry: config.DecommissionNode{Host: "10.9.0.2"}, err: "hostname is required"},
+		"both":          {entry: config.DecommissionNode{Host: "10.9.0.2", Hostname: "w2"}, key: "10.9.0.2"},
+		"a node of the name elsewhere": {entry: config.DecommissionNode{Host: "10.9.0.2", Hostname: "w3"}, key: "w3",
 			more: func(inst *state.Installed) {
 				inst.Nodes["w3"] = installedWith(map[string]string{"w3": "client"}).Nodes["w3"]
 			}},
-		"the address of a node with another hostname": {entry: config.DecommissionNode{NodeConfig: config.NodeConfig{Host: "10.9.0.4", Hostname: "w2"}},
+		"the address of a node with another hostname": {entry: config.DecommissionNode{Host: "10.9.0.4", Hostname: "w2"},
 			more: func(inst *state.Installed) {
 				inst.Nodes["w4"] = installedWith(map[string]string{"w4": "client"}).Nodes["w4"]
 			}},

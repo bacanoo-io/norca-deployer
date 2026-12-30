@@ -430,6 +430,7 @@ func TestPreview_NodeWithoutHostnameLeaves(t *testing.T) {
 		{"no management token", self, cluster, "", "c3", "no token", "unknown node c3: not compared: decommission needs the ACL management token"},
 		{"no machine", self, cluster, "", "c2", "no machine", "refused node c2: an apply stops here: 10.0.0.5 cannot be reached, so Norca cannot be uninstalled from it (nothing was changed for it): " +
 			"connection error: no route. If the node is gone for good, take it out by hand: "},
+		{"a connection that breaks", self, cluster, "", "c2", "breaks", "delete node c2: the apply decommissions it; what goes from the machine is not compared: "},
 		{"no answer from the servers", self, cluster, "", "c2", "no servers", "unknown node c2: not compared: the servers do not answer"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -454,6 +455,11 @@ func TestPreview_NodeWithoutHostnameLeaves(t *testing.T) {
 				h.remove(callFile(cmd, "env"))
 				out, err, _ := f.reply(tt.self)
 				return out, err, true
+			})
+			broken := false
+			answerFirst(h, func(cmd string) (string, error, bool) {
+				broken = broken || tt.more == "breaks" && strings.HasPrefix(cmd, "# preview: norca files removed")
+				return "", errors.New("the connection is closed"), broken
 			})
 			res, err := r.Preview(t.Context(), tt.token)
 			if err != nil {
