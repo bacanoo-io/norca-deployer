@@ -10,6 +10,8 @@ GitHub release.
 - `doc/commands.md`: every command of `norca-deployer` with its parameters and flags, the global flags and the exit
   codes. The page comes from the help texts of the program, and a test fails when they differ. The README names the
   commands and links to it.
+- `AGENTS.md` and `CLAUDE.md` with the facts that a coding agent needs in this repository, and `.claude/settings.json`,
+  which names the plugins with the skills for the work here.
 - `apply` remembers the nodes that it decommissioned, in the list of installed nodes (`removed` in
   `.norca-deployer/nodes-<region>.json`). So each entry of `inventory.decommission` can stay in the plan: a later
   `apply` says that the node was decommissioned earlier, and does not connect to its machine. With a login of its own

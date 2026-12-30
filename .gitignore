@@ -18,3 +18,7 @@ bin/
 # Editor settings
 .idea/
 /.vscode
+
+# Settings of one person for coding agents
+/.claude/settings.local.json
+/CLAUDE.local.md
