@@ -554,7 +554,7 @@ func (c cutConn) ExecuteCommand(cmd string) (string, error) {
 			switch script := strings.Contains(cmd, "rm -f '/usr"); {
 			case c.cut.where == "after":
 				_, _ = c.Connector.ExecuteCommand(cmd)
-			case c.cut.where == "half" && script && strings.Contains(cmd, "rm -rf '/var/lib/norca'"):
+			case c.cut.where == "half" && script && strings.Contains(cmd, "delete_dir '' '/var/lib/norca' ''"):
 				c.cut.api.machine = nil // the data goes before the configuration
 			}
 			c.cut.broken = true

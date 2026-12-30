@@ -72,7 +72,7 @@ func TestLinuxUninstallPreview(t *testing.T) {
 			"removed ROOT/etc/norca/tls/admission-x.pem\n", "removed ROOT/deployer\n", config}
 		want(false, agent...)
 		want(true, append(slices.Clone(agent[:4]), "removed ROOT/data\n", "removed ROOT/log\n", config)...)
-		if script := linuxUninstallScript(p, true, "", nil); min(strings.Index(script, "/ca.pem"), strings.Index(script, "norca.hcl")) < strings.LastIndex(script, "rm -rf") {
+		if script := linuxUninstallScript(p, true, "", nil); min(strings.Index(script, "/ca.pem"), strings.Index(script, "norca.hcl")) < strings.LastIndex(script, "\ndelete_dir ") {
 			t.Errorf("the CA and the configuration do not go last:\n%s", script)
 		}
 		tasks("1")
@@ -181,7 +181,11 @@ func TestLinuxUninstall_WhatStays(t *testing.T) {
 					}
 				}
 				bin := shelltest.Commands(t, map[string]string{"docker": "exit 0", "awk": "exit 0",
-					"rm": `for f in "$@"; do case $f in -*) ;; ` + tt.keeps + `) echo "rm: cannot remove $f" >&2 ;; *) /bin/rm -rf "$f" ;; esac; done`})
+					"rm": `for f in "$@"; do case $f in -*) ;; ` + tt.keeps + `) echo "rm: cannot remove $f" >&2 ;; *) /bin/rm -rf "$f" ;; esac; done`,
+					"find": `keep=; all=no
+for f in "$@"; do case $f in */firewalld) keep=$f ;; -mindepth) all=yes ;; esac; done
+if [ "$all" = yes ]; then set -- "$1"/*; else set -- "$1"; fi
+for f in "$@"; do case $f in "$keep") ;; ` + tt.keeps + `) echo "find: cannot delete $f" >&2 ;; *) /bin/rm -rf "$f" ;; esac; done`})
 				out, err := shelltest.Run(t, shell, bin, strings.NewReplacer("/var/lib/norca-deployer", posix+"/deployer", "/sys/fs/cgroup", posix+"/cgroup").Replace(linuxUninstallScript(p, tt.purge, "", nil)))
 				_, after, there := strings.Cut(out, "still there: ")
 				if want := strings.ReplaceAll(tt.want, "ROOT", posix); (err != nil) != (want != "") || there != (want != "") || strings.TrimSpace(after) != want {

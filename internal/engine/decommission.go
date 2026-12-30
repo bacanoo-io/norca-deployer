@@ -846,10 +846,9 @@ const taskCgroupsCleanup = "if [ -d " + taskCgroups + " ]; then\n" +
 // comments: without the record, a deployer that gets the node again takes them for those
 // of somebody else and never closes them. The rules of ufw, iptables and nftables name
 // the deployer themselves.
-const deployerDirCleanup = "if [ -d /var/lib/norca-deployer ]; then\n" +
-	"  find /var/lib/norca-deployer/ -mindepth 1 -maxdepth 1 ! -path " + firewall.FirewalldRecord + " -exec rm -rf {} +\n" +
-	"  rmdir /var/lib/norca-deployer 2>/dev/null\n" +
-	"fi\n"
+func deployerDirCleanup(mounted []disks.Entry) string {
+	return disks.DeleteLine(mounted, config.DeployerDir, firewall.FirewalldRecord)
+}
 
 // dataDirs are the directories that purge_data deletes.
 func dataDirs(p *storage.ResolvedPaths) []string { return []string{p.DataDir, p.LogDir, p.AppsDir} }
@@ -866,8 +865,8 @@ func dataDirs(p *storage.ResolvedPaths) []string { return []string{p.DataDir, p.
 // last: they tell the next apply that there is still something to remove, and
 // that the machine is the one of the node (checkMachine). The file systems of the
 // storage block are unmounted once no task uses them, and before anything is
-// deleted: so purge does not reach the data on them. One that is in use ends the
-// script.
+// deleted: so purge does not reach the data on them. One that is in use, or that is
+// mounted elsewhere in the way, ends the script.
 func linuxUninstallScript(p *storage.ResolvedPaths, purge bool, libvirt string, mounted []disks.Entry) string {
 	q := connector.ShellQuote
 	var sb strings.Builder
@@ -879,16 +878,20 @@ func linuxUninstallScript(p *storage.ResolvedPaths, purge bool, libvirt string, 
 	// So would the tasks and executors in the cgroups the agent made for
 	// its tasks: they are killed, and the empty cgroups go.
 	sb.WriteString(taskCgroupsCleanup)
-	sb.WriteString(disks.RemoveFragment(mounted, p.DataDir))
+	deletes := []string{config.DeployerDir}
+	if purge {
+		deletes = append(deletes, dataDirs(p)...)
+	}
+	sb.WriteString(disks.RemoveFragment(mounted, p.DataDir, deletes))
 	sb.WriteString("rm -f " + linuxAgentFiles(p) + "\n")
 	sb.WriteString(libvirt)
-	sb.WriteString(deployerDirCleanup)
+	sb.WriteString(deployerDirCleanup(mounted))
 	gone := linuxAgentFiles(p) + " /var/lib/norca-deployer/* /var/lib/norca-deployer/.[!.]*"
 	if purge {
-		gone += " " + q(p.DataDir) + " " + q(p.LogDir) + " " + q(p.AppsDir)
-		// Allocation directories can hold mounts (secrets, volumes).
-		sb.WriteString("awk -v d=" + q(p.DataDir+"/") + " 'index($2, d) == 1 {print $2}' /proc/mounts | sort -r | xargs -r -n1 umount -l 2>/dev/null\n")
-		sb.WriteString("rm -rf " + q(p.DataDir) + " " + q(p.LogDir) + " " + q(p.AppsDir) + "\n")
+		for _, dir := range dataDirs(p) {
+			gone += " " + q(dir)
+			sb.WriteString(disks.DeleteLine(mounted, dir, ""))
+		}
 	}
 	sb.WriteString(failIfLeft(gone))
 	last := q(p.TLSDir+"/"+caFileName) + " " + q(p.ConfigDir+"/norca.hcl")
@@ -896,7 +899,7 @@ func linuxUninstallScript(p *storage.ResolvedPaths, purge bool, libvirt string, 
 	sb.WriteString(failIfLeft(last))
 	sb.WriteString("rmdir " + q(p.TLSDir) + " " + q(p.ConfigDir) + " 2>/dev/null\n")
 	sb.WriteString("true")
-	return sb.String()
+	return disks.UninstallScript(sb.String())
 }
 
 // failIfLeft names what is still there of paths, words of the shell, and ends the script. The

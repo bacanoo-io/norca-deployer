@@ -14,6 +14,7 @@ import (
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/disks"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
 	"github.com/bacanoo-io/norca-deployer/internal/state"
@@ -566,7 +567,7 @@ func TestDecommission_Storage(t *testing.T) {
 	script := linuxUninstallScript(&storage.ResolvedPaths{Platform: "linux", BinDir: "/b", ConfigDir: "/c", TLSDir: "/c/tls", DataDir: mount + "/data", LogDir: "/l", AppsDir: "/a"},
 		true, "", []disks.Entry{{UUID: "u-1", Mount: mount}})
 	umount := strings.Index(script, "\nstorage_leaves '"+mount+"' 'u-1'\n")
-	for _, first := range []string{"\nrm -f '/b/norca'", "\nrm -rf '" + mount + "/data'", "-exec rm -rf {}"} {
+	for _, first := range []string{"\nrm -f '/b/norca'", "\ndelete_dir 'u-1' '" + mount + "/data' ''\n", "\ndelete_dir 'u-1' '/var/lib/norca-deployer' '" + firewall.FirewalldRecord + "'\n", "\nstorage_clear 'u-1' '" + mount + "/data'\n"} {
 		if i := strings.Index(script, first); umount < 0 || i < umount {
 			t.Errorf("%q is at %d, and the unmount at %d", first, i, umount)
 		}

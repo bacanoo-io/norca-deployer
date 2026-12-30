@@ -4,6 +4,7 @@
 package disks
 
 import (
+	"cmp"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -30,6 +31,8 @@ type fakeNode struct {
 var stubs = map[string]string{
 	"blkid": `case "$1" in --version) echo "blkid from util-linux 2.40"; exit 0 ;; esac
 echo "blkid $*" >>$dir/calls
+for last in "$@"; do :; done
+if [ -e "$dir/fs.${last##*/}" ]; then cat "$dir/fs.${last##*/}"; exit 0; fi
 if [ "$3" = value ]; then cat $dir/fs 2>/dev/null; exit 0; fi
 if [ -e $dir/blkid.out ]; then cat $dir/blkid.out; exit "$(cat $dir/blkid.rc)"; fi
 if [ -e $dir/fs ]; then printf 'DEVNAME=x\nUUID=%s\nTYPE=xfs\n' "$(cat $dir/fs)"; exit 0; fi
@@ -56,7 +59,9 @@ echo "31 1 $(cat $dir/mount.number 2>/dev/null || echo 8:16) / $1 rw - xfs /dev/
 if [ -e $dir/mount.twice ]; then echo "mount: already mounted"; exit 32; fi`,
 	"umount": `echo "umount $*" >>$dir/calls
 if [ -e $dir/umount.rc ]; then echo "umount: target is busy"; exit 32; fi
-grep -v " / $1 " $dir/proc/self/mountinfo >$dir/mounts.new
+if [ "$1" = -l ]; then shift; fi
+if [ "$1" = "$(cat $dir/umount.fails 2>/dev/null)" ]; then exit 32; fi
+awk -v d="$1" '{ line[NR] = $0 } $5 == d { last = NR } END { for (i = 1; i <= NR; i++) if (i != last) print line[i] }' $dir/proc/self/mountinfo >$dir/mounts.new
 cat $dir/mounts.new >$dir/proc/self/mountinfo`,
 	"chattr":     `echo "chattr $*" >>$dir/calls; if [ -e $dir/chattr.rc ]; then exit 1; fi`,
 	"chmod":      `echo "chmod $*" >>$dir/calls`,
@@ -68,6 +73,8 @@ cat $dir/mounts.new >$dir/proc/self/mountinfo`,
 if [ -e $dir/timeout.rc ] && [ "$1" = "$(cat $dir/timeout.rc)" ]; then exit 124; fi
 exec "$@"`,
 }
+
+const rootMount = "20 1 8:1 / / rw - ext4 /dev/sda1 rw\n"
 
 func newFakeNode(t *testing.T, shell []string) *fakeNode {
 	t.Helper()
@@ -91,7 +98,9 @@ func newFakeNode(t *testing.T, shell []string) *fakeNode {
 		n.write(top+"sdb/device/wwid", "naa.5000c500a1b2c3d4\n")
 		n.mkdir(top + "sdb/holders")
 	}
-	n.write("proc/self/mountinfo", "20 1 8:1 / / rw - ext4 /dev/sda1 rw\n")
+	n.write("sys/class/block/sda1/dev", "8:1\n")
+	n.write("fs.sda1", uuidB)
+	n.write("proc/self/mountinfo", rootMount)
 	n.write("proc/1/mountinfo", "20 1 8:1 / / rw - ext4 /dev/sda1 rw\n")
 	n.write("proc/swaps", "Filename\tType\tSize\tUsed\tPriority\n")
 	n.mkdir("srv")
@@ -106,6 +115,22 @@ func (n *fakeNode) write(name, text string) {
 	if err := os.WriteFile(filepath.Join(n.dir, name), []byte(text), 0o600); err != nil {
 		n.t.Fatal(err)
 	}
+}
+
+func (n *fakeNode) has(name string) bool {
+	_, err := os.Lstat(filepath.Join(n.dir, name))
+	return err == nil
+}
+
+// stub replaces a tool.
+func (n *fakeNode) stub(name, body string) {
+	n.t.Helper()
+	bodies := map[string]string{}
+	for tool, text := range stubs {
+		bodies[tool] = "dir='" + n.posix + "'\n" + text
+	}
+	bodies[name] = body
+	n.bin = shelltest.Commands(n.t, bodies)
 }
 
 func (n *fakeNode) mkdir(name string) {
@@ -468,6 +493,23 @@ func TestMountCommand_Refuses(t *testing.T) {
 	})
 }
 
+// Nobody can say that nothing is mounted, if the mounts cannot be read.
+func TestMountPoint_Unreadable(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		n := newFakeNode(t, shell)
+		n.mkdir("srv/vms")
+		n.write("proc/self/mountinfo", "")
+		if e := n.probe().Entries["vms"]; !e.MountsUnknown {
+			t.Errorf("the probe says %+v", e)
+		}
+		n.write("calls", "")
+		out, err := n.run(n.roots().vars() + functions + lockDir + "leave_dir '" + n.posix + "/srv/vms' && echo left")
+		if err == nil || strings.Contains(out, "left") || n.read("calls") != "" || !n.has("srv/vms") {
+			t.Errorf("%v %s\n%s", err, out, n.read("calls"))
+		}
+	})
+}
+
 func TestDirState(t *testing.T) {
 	shelltest.Each(t, func(t *testing.T, shell []string) {
 		n := newFakeNode(t, shell)
@@ -489,8 +531,8 @@ func TestDirState(t *testing.T) {
 }
 
 func TestRemoveFragment(t *testing.T) {
-	if RemoveFragment(nil, "/data") != "" {
-		t.Error("a node without file systems gets a script")
+	if got := RemoveFragment(nil, "/data", []string{"/other"}); got != "" {
+		t.Errorf("a node without file systems gets a script: %s", got)
 	}
 	const own = "UUID=1 / ext4 defaults 0 1\n"
 	section := fstabBegin + "\nUUID=" + uuidA + " /srv/vms xfs defaults,nofail 0 0\n" + fstabEnd + "\n"
@@ -501,9 +543,12 @@ func TestRemoveFragment(t *testing.T) {
 	}{
 		"no end line in fstab": {func(n *fakeNode) { n.write("fstab", own+fstabBegin+"\nUUID=1 /home xfs defaults 0 0\n") }, "the lines of the deployer cannot be removed", true},
 		"mounted":              {func(*fakeNode) {}, "", true},
-		"not mounted":          {func(n *fakeNode) { n.write("proc/self/mountinfo", "20 1 8:1 / / rw - ext4 /dev/sda1 rw\n") }, "", true},
-		"in use":               {func(n *fakeNode) { n.write("umount.rc", "1") }, "umount: target is busy", false},
-		"something else":       {func(n *fakeNode) { n.link("dev/sda", "by-uuid/"+uuidA) }, "is another file system than", false},
+		"not mounted": {func(n *fakeNode) {
+			n.write("proc/self/mountinfo", rootMount+"32 1 0:30 / "+n.entry().Mount+"/data/alloc/a/secrets rw - tmpfs tmpfs rw\n")
+		}, "", true},
+		"in use":         {func(n *fakeNode) { n.write("umount.rc", "1") }, "umount: target is busy", false},
+		"something else": {func(n *fakeNode) { n.write("fs", uuidB) }, "is another file system than", false},
+		"no UUID":        {func(n *fakeNode) { n.write("timeout.rc", "blkid") }, "is another file system than", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -511,15 +556,14 @@ func TestRemoveFragment(t *testing.T) {
 				t.Parallel()
 				n := newFakeNode(t, shell)
 				n.mkdir("srv/vms")
-				n.mkdir("by-uuid")
-				n.link("dev/sdb", "by-uuid/"+uuidA)
-				n.write("proc/self/mountinfo", "20 1 8:1 / / rw - ext4 /dev/sda1 rw\n31 1 8:16 / "+n.entry().Mount+" rw - xfs /dev/sdb rw\n")
-				n.write("proc/mounts", "tmpfs "+n.entry().Mount+"/data/alloc/a/secrets tmpfs rw 0 0\ntmpfs /run tmpfs rw 0 0\n")
+				n.write("fs", uuidA)
+				n.write("proc/self/mountinfo", rootMount+"31 1 8:16 / "+n.entry().Mount+" rw - xfs /dev/sdb rw\n"+
+					"32 1 0:30 / "+n.entry().Mount+"/data/alloc/a/secrets rw - tmpfs tmpfs rw\n33 1 0:31 / /run rw - tmpfs tmpfs rw\n")
 				n.write("fstab", own+section+"# more\n")
 				tc.change(n)
 				before := n.read("fstab")
-				script := strings.ReplaceAll(removeFragment(n.roots(), n.posix+"/fstab", []Entry{*n.entry()}, n.entry().Mount+"/data"), "/dev/disk/by-uuid", n.posix+"/by-uuid")
-				out, err := n.run(script + "echo goes on\n")
+				script := removeFragment(n.posix+"/fstab", []Entry{*n.entry()}, n.entry().Mount+"/data", []string{n.posix + "/log"}) + "echo goes on\n"
+				out, err := n.run(uninstallScript(n.roots(), script))
 				if (err != nil) != (tc.err != "") || !strings.Contains(out, tc.err) || strings.Contains(out, "goes on") != (tc.err == "") {
 					t.Errorf("%v\n%s", err, out)
 				}
@@ -540,6 +584,178 @@ func TestRemoveFragment(t *testing.T) {
 			})
 		})
 	}
+}
+
+// The uninstall deletes nothing that can be on a disk of the storage block, wherever
+// somebody mounted it, and nothing at all if nobody can say what is mounted.
+func TestUninstall_KeepsTheData(t *testing.T) {
+	const own = "UUID=1 / ext4 defaults 0 1\n"
+	mounted := func(n *fakeNode, lines ...string) {
+		text := rootMount
+		for _, l := range lines {
+			number, rest, _ := strings.Cut(l, " ")
+			root, rest, _ := strings.Cut(rest, " ")
+			dir, kind, _ := strings.Cut(rest, " ")
+			text += "31 20 " + number + " " + root + " " + n.posix + dir + " rw shared:1 - " + kind + " /dev/x rw\n"
+		}
+		n.write("proc/self/mountinfo", text)
+	}
+	for name, tc := range map[string]struct {
+		data   string // the directory of the agent, "" for that on the disk
+		real   string // without links
+		change func(n *fakeNode)
+		err    string
+		stays  bool // the data; else it is deleted
+	}{
+		"nothing is mounted": {},
+		// A test has no real mount: what is deleted here is the directory below it.
+		"on the disk":               {change: func(n *fakeNode) { mounted(n, "8:16 / /srv/vms xfs") }},
+		"a second mount at data":    {change: func(n *fakeNode) { mounted(n, "8:16 / /srv/vms xfs", "8:16 /data /lib xfs") }, data: "/lib", err: "is still mounted at DIR/lib", stays: true},
+		"a second mount above data": {change: func(n *fakeNode) { mounted(n, "8:16 / /srv/new xfs") }, data: "/srv/new/data", err: "is still mounted at DIR/srv/new", stays: true},
+		"a second mount below data": {change: func(n *fakeNode) {
+			mounted(n, "8:16 / /srv/vms xfs", "8:16 /x /lib/x xfs")
+			n.write("umount.fails", n.posix+"/lib/x")
+		}, data: "/lib", err: "is still mounted at DIR/lib/x", stays: true},
+		"mounted by a link above": {change: func(n *fakeNode) {
+			mounted(n, "8:16 / /srv/new xfs")
+			n.mkdir("srv/new")
+			n.link("srv/new", "way")
+		}, data: "/way/data", real: "srv/new/data", err: "is still mounted at DIR/srv/new", stays: true},
+		"a name with a space": {change: func(n *fakeNode) { mounted(n, `8:16 / /srv/a\040b xfs`) }, data: "/srv/a b/data", err: "is still mounted at", stays: true},
+		"twice at one place":  {change: func(n *fakeNode) { mounted(n, "8:16 / /srv/vms xfs", "8:16 / /srv/vms xfs") }},
+		"over one of the user": {change: func(n *fakeNode) {
+			mounted(n, "8:32 / /srv/vms xfs", "8:16 / /srv/vms xfs")
+			n.write("sys/class/block/sdc/dev", "8:32\n")
+			n.write("fs.sdc", "other")
+		}},
+		"mounts that cannot be read": {change: func(n *fakeNode) {
+			n.sh("rm '" + n.posix + "/proc/self/mountinfo'")
+		}, err: "the mounts of the node cannot be read", stays: true},
+		"no mount at /": {change: func(n *fakeNode) { n.write("proc/self/mountinfo", "31 1 8:16 / /x rw - xfs /dev/sdb rw\n") },
+			err: "the mounts of the node cannot be read", stays: true},
+		"awk fails": {change: func(n *fakeNode) {
+			mounted(n, "8:16 / /srv/vms xfs")
+			n.stub("awk", "exit 137")
+		}, err: "the mounts of the node cannot be read", stays: true},
+		"a disk that is gone": {change: func(n *fakeNode) { mounted(n, "8:48 / /lib xfs") }, data: "/lib", err: "the UUID of the file system at DIR/lib (device 8:48) cannot be read", stays: true},
+		"ext4 at data":        {change: func(n *fakeNode) { mounted(n, "8:16 / /lib ext4") }, data: "/lib", err: "is still mounted at DIR/lib", stays: true},
+		"another file system": {change: func(n *fakeNode) {
+			mounted(n, "8:32 / /lib xfs", "0:44 / /lib/a tmpfs")
+			n.write("sys/class/block/sdc/dev", "8:32\n")
+			n.write("fs.sdc", "other")
+		}, data: "/lib"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			shelltest.Each(t, func(t *testing.T, shell []string) {
+				t.Parallel()
+				n := newFakeNode(t, shell)
+				n.write("fs", uuidA)
+				n.write("fstab", own)
+				data := tc.data
+				if data == "" {
+					data = "/srv/vms/data"
+				}
+				if tc.change != nil {
+					tc.change(n)
+				}
+				n.sh("mkdir -p '" + n.posix + data + "'")
+				n.write(cmp.Or(tc.real, data)+"/alloc/file", "")
+				n.write("log/file", "")
+				entries := []Entry{*n.entry()}
+				deletes := []string{n.posix + data, n.posix + "/log"}
+				script := removeFragment(n.posix+"/fstab", entries, deletes[0], deletes) + "echo goes on\n"
+				for _, d := range deletes {
+					script += DeleteLine(entries, d, "")
+				}
+				out, err := n.run(uninstallScript(n.roots(), script))
+				if (err != nil) != (tc.err != "") || !strings.Contains(out, strings.ReplaceAll(tc.err, "DIR", n.posix)) || strings.Contains(out, "goes on") != (tc.err == "") {
+					t.Errorf("%v\n%s", err, out)
+				}
+				for _, d := range []string{cmp.Or(tc.real, data) + "/alloc/file", "log/file"} {
+					if there := n.has(d); there != tc.stays {
+						t.Errorf("%s is there: %t\n%s", d, there, out)
+					}
+				}
+				// Nothing is touched below a mount that nobody can see.
+				if calls := n.read("calls"); strings.HasPrefix(tc.err, "the mounts") && strings.Contains(calls, "ch") {
+					t.Errorf("the calls:\n%s", calls)
+				}
+				if left := n.read("proc/self/mountinfo"); tc.err == "" && strings.Contains(left, " 8:16 ") {
+					t.Errorf("mounted are\n%s", left)
+				}
+			})
+		})
+	}
+}
+
+// The last guard: a mount that came after the check, or that could not be
+// unmounted, is not emptied, whatever file system it is.
+func TestDeleteDir(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(n *fakeNode)
+		uuids  bool
+		err    string
+	}{
+		"nothing is mounted":  {},
+		"with a storage disk": {uuids: true},
+		"the storage disk came back": {uuids: true, err: "is still mounted at DIR/lib", change: func(n *fakeNode) {
+			n.write("proc/self/mountinfo", rootMount+"31 20 8:16 / "+n.posix+"/lib rw - xfs /dev/sdb rw\n")
+		}},
+		"something of the user is in it": {err: "something is mounted in it: DIR/lib/home", change: func(n *fakeNode) {
+			n.write("proc/self/mountinfo", rootMount+"31 20 8:1 /home "+n.posix+"/lib/home rw - ext4 /dev/sda1 rw\n")
+		}},
+		"the mounts cannot be read": {err: "the mounts of the node cannot be read", change: func(n *fakeNode) { n.write("proc/self/mountinfo", "") }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			shelltest.Each(t, func(t *testing.T, shell []string) {
+				t.Parallel()
+				n := newFakeNode(t, shell)
+				n.write("fs", uuidA)
+				n.write("lib/home/file", "")
+				n.write("lib/.keep", "")
+				if tc.change != nil {
+					tc.change(n)
+				}
+				var entries []Entry
+				if tc.uuids {
+					entries = []Entry{*n.entry()}
+				}
+				del := func(keep string) (string, bool) {
+					out, _ := n.run(uninstallScript(n.roots(), DeleteLine(entries, n.posix+"/lib", keep)))
+					return out, strings.Contains(out, strings.ReplaceAll(tc.err, "DIR", n.posix)) && (tc.err != "" || out == "")
+				}
+				if out, ok := del(n.posix + "/lib/.keep"); !ok || !n.has("lib/.keep") || n.has("lib/home/file") != (tc.err != "") {
+					t.Errorf("with a file that stays: %s", out)
+				}
+				if out, ok := del(""); !ok || n.has("lib") != (tc.err != "") {
+					t.Errorf("%s", out)
+				}
+			})
+		})
+	}
+	if s := uninstallScript(nodeRoots, DeleteLine(nil, "/x", "")); strings.Contains(s, "rm -r") || strings.Count(s, "find \"") != strings.Count(s, "find \"$2\" -xdev ") {
+		t.Errorf("a deletion can leave the file system:\n%s", s)
+	}
+}
+
+// The upper one of two file systems is busy as long as the other one is mounted.
+func TestRemoveFragment_DeepestFirst(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		n := newFakeNode(t, shell)
+		upper, lower := *n.entry(), *n.entry()
+		lower.Mount += "/data/more"
+		n.write("fs", uuidA)
+		n.write("proc/self/mountinfo", rootMount+"31 1 8:16 / "+upper.Mount+" rw - xfs /dev/sdb rw\n32 1 8:16 / "+lower.Mount+" rw - xfs /dev/sdb rw\n")
+		script := removeFragment(n.posix+"/fstab", []Entry{upper, lower}, upper.Mount+"/data", nil)
+		out, err := n.run(uninstallScript(n.roots(), script))
+		calls := strings.Split(n.read("calls"), "\n")
+		calls = slices.DeleteFunc(calls, func(c string) bool { return !strings.HasPrefix(c, "umount ") })
+		if want := []string{"umount " + lower.Mount, "umount " + upper.Mount}; err != nil || !slices.Equal(calls, want) {
+			t.Errorf("%v\n%s\n%s", err, out, strings.Join(calls, "\n"))
+		}
+	})
 }
 
 // An answer that is cut is no answer.

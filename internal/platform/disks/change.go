@@ -4,9 +4,11 @@
 package disks
 
 import (
+	"cmp"
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
@@ -73,9 +75,11 @@ const lockDir = `
 unlock_dir() { chattr -i "$1" 2>/dev/null; chmod 0755 "$1"; }
 
 # leave_dir DIR takes the lock from a directory where nothing is mounted any
-# more, and removes it if it is empty.
+# more, and removes it if it is empty. It fails if nobody can say what is mounted.
 leave_dir() {
-  if [ -d "$1" ] && [ ! -L "$1" ] && [ -z "$(mount_point "$1")" ]; then
+  if [ ! -d "$1" ] || [ -L "$1" ]; then return 0; fi
+  v_point=$(mount_point "$1") || return 1
+  if [ -z "$v_point" ]; then
     unlock_dir "$1"
     rmdir "$1" 2>/dev/null
   fi
@@ -103,7 +107,7 @@ fi
 	}
 	old := ""
 	if leaves != "" {
-		old = "leave_dir " + q(leaves) + "\n"
+		old = "leave_dir " + q(leaves) + " || warn " + q("the mounts of the node cannot be read, so the old directory "+leaves+" stays as it is") + "\n"
 	}
 	body := "link=" + q(e.Device) + "\nuuid=" + q(e.UUID) + "\ndir=" + q(e.Mount) + "\n" + disk + `
 now=$(limited blkid -p -o value -s UUID "$disk")
@@ -224,53 +228,188 @@ func InstallCommand(manager string, packages []string) (string, error) {
 	return "", fmt.Errorf("the node has no package manager that the deployer knows: install the packages %s by hand", names)
 }
 
+// The uninstall of a node deletes directories, and with purge_data also those of
+// the data. The data on a disk of the storage block must stay whatever happens: so
+// the script unmounts its file systems, then looks at all mounts of the node, and
+// deletes nothing as long as one of these file systems can be in the way. It
+// knows them by the disk that is mounted and not by the directory of the
+// record, because the user can have mounted the disk elsewhere, or a second time.
+
 // RemoveFragment unmounts the file systems of a node that leaves and removes
-// their lines from /etc/fstab, as a part of the script that uninstalls Norca:
-// after the end of its tasks, and before anything is deleted. It never deletes
-// what is on a file system, and it ends the script when one is in use. dataDir is
-// the directory of the agent, in which mounts of its tasks can be left.
-func RemoveFragment(entries []Entry, dataDir string) string {
-	return removeFragment(nodeRoots, FstabPath, entries, dataDir)
+// their lines from /etc/fstab, as a part of the script that uninstalls Norca
+// (UninstallScript): after the end of its tasks, and before anything is deleted. It
+// never deletes what is on a file system. It ends the script when one is in use,
+// and when one could still be mounted at, above or below a directory of deletes, the
+// ones that the script deletes. dataDir is the directory of the agent, in which
+// mounts of its tasks can be left.
+func RemoveFragment(entries []Entry, dataDir string, deletes []string) string {
+	return removeFragment(FstabPath, entries, dataDir, deletes)
 }
 
-func removeFragment(at roots, fstab string, entries []Entry, dataDir string) string {
-	if len(entries) == 0 {
-		return ""
-	}
+func removeFragment(fstab string, entries []Entry, dataDir string, deletes []string) string {
 	q := connector.ShellQuote
+	// What is mounted deeper has to go first.
+	entries = slices.SortedStableFunc(slices.Values(entries), func(a, b Entry) int { return cmp.Compare(b.Mount, a.Mount) })
 	var b strings.Builder
-	for i := range entries {
-		if e := &entries[i]; dataDir == e.Mount || strings.HasPrefix(dataDir, e.Mount+"/") {
-			b.WriteString("awk -v d=" + q(dataDir+"/") + ` 'index($2, d) == 1 {print $2}' "$norca_proc/mounts" | sort -r | while read -r m; do umount -l "$m"; done 2>/dev/null` + "\n")
-			break
+	if slices.Contains(deletes, dataDir) || slices.ContainsFunc(entries, func(e Entry) bool { return dataDir == e.Mount || strings.HasPrefix(dataDir, e.Mount+"/") }) {
+		b.WriteString("unmount_below " + q(dataDir))
+		for i := range entries {
+			b.WriteString(" " + q(entries[i].Mount))
 		}
+		b.WriteString("\n")
+	}
+	if len(entries) == 0 {
+		return b.String()
 	}
 	for i := range entries {
 		b.WriteString("storage_leaves " + q(entries[i].Mount) + " " + q(entries[i].UUID) + "\n")
 	}
+	for _, dir := range deletes {
+		b.WriteString("storage_clear " + q(uuids(entries)) + " " + q(dir) + "\n")
+	}
 	b.WriteString("storage_fstab " + q(fstab) + "\n")
-	body := b.String()
+	return b.String()
+}
+
+// DeleteLine deletes a directory with what is in it, but nothing on another file
+// system, and nothing on one of the entries. keep is a file that stays, "" for none.
+func DeleteLine(entries []Entry, dir, keep string) string {
+	q := connector.ShellQuote
+	return "delete_dir " + q(uuids(entries)) + " " + q(dir) + " " + q(keep) + "\n"
+}
+
+func uuids(entries []Entry) string {
+	var res []string
+	for i := range entries {
+		res = append(res, entries[i].UUID)
+	}
+	return strings.Join(res, " ")
+}
+
+// UninstallScript completes a script with the functions that RemoveFragment and
+// DeleteLine call.
+func UninstallScript(body string) string { return uninstallScript(nodeRoots, body) }
+
+func uninstallScript(at roots, body string) string {
 	return at.vars() + step.UsedFunctions(functions+lockDir+leaveFunctions, body) + body
 }
 
 const leaveFunctions = `
+# mounts_at DIR prints the mounts at a directory and above it, and mounts_below
+# DIR those below it: MAJOR:MINOR=TYPE=PLACE, the place as mountinfo writes it.
+# They fail if the mounts cannot be read.
+mounts_at() { mounts_near "$1" '$5 == "/" || index(d "/", $5 "/") == 1'; }
+mounts_below() { mounts_near "$1" 'index($5, d "/") == 1'; }
+mounts_near() {
+  n_dir=${1%/}
+  # A link above the directory leads to another place, and one at its end is deleted itself.
+  n_up=$(cd -P "$(dirname "$n_dir")" 2>/dev/null && pwd -P) || return 1
+  n_dir=$(printf '%s\n' "${n_up%/}/${n_dir##*/}" | sed 's/\\/\\134/g; s/ /\\040/g; s/	/\\011/g')
+  n_dir=$n_dir awk 'BEGIN { d = ENVIRON["n_dir"] } $5 == "/" { root = 1 }
+    '"$2"' { for (i = 7; i < NF && $i != "-"; i++); print $3 "=" $(i + 1) "=" $5 } END { exit !root }' "$norca_proc/self/mountinfo" 2>/dev/null
+}
+
+# fs_uuid NUMBER prints the UUID of the file system on a device (MAJOR:MINOR),
+# and nothing if it cannot be read.
+fs_uuid() {
+  for u_file in "$norca_sys"/class/block/*/dev; do
+    if [ "$(cat "$u_file" 2>/dev/null)" = "$1" ]; then
+      u_name=${u_file%/dev}
+      limited blkid -p -o value -s UUID "/dev/$(printf '%s' "${u_name##*/}" | tr '!' /)" 2>/dev/null
+      return
+    fi
+  done
+}
+
+# unmount_below DIR PLACE... unmounts what tasks left below a directory, but not
+# what is mounted at one of the places.
+unmount_below() {
+  b_dir=$1
+  shift
+  mounts_below "$b_dir" 2>/dev/null | cut -d = -f 3- | sort -r | while read -r b_at; do
+    b_at=$(printf '%b' "$(printf '%s' "$b_at" | sed 's/\\\([0-7][0-7][0-7]\)/\\0\1/g')")
+    for b_place in "$@"; do
+      if [ "$b_place" = "$b_at" ]; then continue 2; fi
+    done
+    umount -l "$b_at" 2>/dev/null
+  done
+}
+
 # storage_leaves DIR UUID unmounts the file system, if it is this one.
 storage_leaves() {
-  l_point=$(mount_point "$1")
-  if [ -n "$l_point" ]; then
-    l_dev=$(readlink -f "/dev/disk/by-uuid/$2") || l_dev=
-    l_num=$(cat "$norca_sys/class/block/${l_dev##*/}/dev" 2>/dev/null)
-    if [ -z "$l_num" ] || [ "${l_point%% *}" != "$l_num" ]; then
+  l_tries=0
+  while :; do
+    if ! l_point=$(mount_point "$1"); then
+      echo "error the mounts of the node cannot be read, so nothing was deleted: find out why, and apply again"
+      exit 1
+    fi
+    if [ -z "$l_point" ]; then break; fi
+    if [ "$(fs_uuid "${l_point%% *}")" != "$2" ]; then
+      # Something of the user can have been mounted there before.
+      if [ "$l_tries" != 0 ]; then break; fi
       echo "error at $1 is another file system than $2 ($l_point): nothing was deleted. Unmount it by hand, and apply again"
       exit 1
     fi
-    if ! l_out=$(umount "$1" 2>&1); then
+    l_tries=$((l_tries + 1))
+    if ! l_out=$(umount "$1" 2>&1) || [ "$l_tries" -gt 9 ]; then
       echo "error $1 cannot be unmounted, so nothing was deleted: $(printf '%s' "$l_out" | text). Stop the programs that use it, and apply again"
       exit 1
     fi
-    echo "log $1 is unmounted: the file system $2 stays on its disk with all its data"
-  fi
+  done
+  if [ "$l_tries" != 0 ]; then echo "log $1 is unmounted: the file system $2 stays on its disk with all its data"; fi
   leave_dir "$1"
+}
+
+# storage_clear UUIDS DIR ends the script if one of the file systems is mounted at,
+# above or below a directory that will be deleted, or if nobody can say so.
+storage_clear() {
+  if [ ! -e "$2" ] && [ ! -L "$2" ]; then return; fi
+  if ! k_near=$(mounts_at "$2" && mounts_below "$2"); then
+    echo "error the mounts of the node cannot be read, so $2 is not deleted: find out why, and apply again"
+    exit 1
+  fi
+  for k_one in $k_near; do
+    k_num=${k_one%%=*}
+    k_at=${k_one#*=}
+    # The storage block has no other types.
+    case "${k_at%%=*}" in xfs | ext[234]) ;; *) continue ;; esac
+    k_at=${k_at#*=}
+    k_uuid=$(fs_uuid "$k_num")
+    case "$k_uuid" in
+    '')
+      echo "error the UUID of the file system at $k_at (device $k_num) cannot be read, and it could be one of the storage block: so $2 is not deleted. Unmount it by hand if it is, and apply again"
+      exit 1
+      ;;
+    esac
+    case " $1 " in
+    *" $k_uuid "*)
+      echo "error the file system $k_uuid of the storage block is still mounted at $k_at, so $2 is not deleted. Unmount it by hand (umount $k_at), and apply again"
+      exit 1
+      ;;
+    esac
+  done
+}
+
+# delete_dir UUIDS DIR KEEP deletes a directory. It asks for the mounts right
+# before: one that came in the meantime, or that could not be unmounted, stops
+# it. find then stays on the file system of the directory in any case.
+delete_dir() {
+  if [ ! -e "$2" ] && [ ! -L "$2" ]; then return; fi
+  if [ -n "$1" ]; then storage_clear "$1" "$2"; fi
+  if ! d_below=$(mounts_below "$2"); then
+    echo "error the mounts of the node cannot be read, so $2 is not deleted"
+    return
+  fi
+  if [ -n "$d_below" ]; then
+    echo "error $2 is not deleted, because something is mounted in it: $(printf '%s\n' "$d_below" | cut -d = -f 3- | text)"
+    return
+  fi
+  if [ -z "$3" ]; then
+    find "$2" -xdev -depth -delete
+  else
+    find "$2" -xdev -mindepth 1 -depth ! -path "$3" -delete
+    rmdir "$2" 2>/dev/null
+  fi
 }
 
 # storage_fstab FILE removes the lines of the deployer. They stay if their end

@@ -618,7 +618,7 @@ func (a *fakeAPI) node(name string) *connector.FakeConnector {
 			}
 			if a.ends {
 				a.noNorca[name] = true
-				if strings.Contains(cmd, "rm -rf '/var/lib/norca'") {
+				if strings.Contains(cmd, "delete_dir '' '/var/lib/norca' ''") {
 					a.machine = nil
 				}
 			}
@@ -802,7 +802,7 @@ func TestDecommissionClientDrainsBeforeUninstallAndPurge(t *testing.T) {
 		t.Fatalf("events: %s", got)
 	}
 	script := strings.Join(nodes["w2"].Commands, "\n")
-	for _, want := range []string{"systemctl disable --now norca", "xargs docker rm -f", "rm -f '/usr/local/bin/norca'", "rm -rf '/var/lib/norca'"} {
+	for _, want := range []string{"systemctl disable --now norca", "xargs docker rm -f", "rm -f '/usr/local/bin/norca'", "delete_dir '' '/var/lib/norca' ''"} {
 		if !strings.Contains(script, want) {
 			t.Errorf("uninstall script lacks %q:\n%s", want, script)
 		}
@@ -885,7 +885,7 @@ func TestDecommissionServerLeavesRaftBeforeTheUninstall(t *testing.T) {
 	if !strings.Contains(string(nodes["s3"].Files[fakeHCL]), "\nleave_on_interrupt = true\n") {
 		t.Fatalf("norca.hcl of the leaving server:\n%s", nodes["s3"].Files[fakeHCL])
 	}
-	if strings.Contains(strings.Join(nodes["s3"].Commands, "\n"), "rm -rf '/var/lib/norca'") {
+	if strings.Contains(strings.Join(nodes["s3"].Commands, "\n"), "delete_dir '' '/var/lib/norca' ''") {
 		t.Fatal("data removed without purge_data")
 	}
 }

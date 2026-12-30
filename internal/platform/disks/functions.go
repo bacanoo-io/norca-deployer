@@ -181,10 +181,11 @@ disk_checks() {
 }
 
 # mount_point DIR prints what is mounted at a directory: MAJOR:MINOR, the root
-# in the file system, its type and the source. Of several it is the last one.
+# in the file system, its type and the source. Of several it is the last one. It
+# fails if the mounts cannot be read: nothing at all is not "not mounted".
 mount_point() {
-  awk -v d="$1" '$5 == d { for (i = 7; i < NF && $i != "-"; i++); found = $3 " " $4 " " $(i + 1) " " $(i + 2) } END { if (found != "") print found }' \
-    "$norca_proc/self/mountinfo"
+  awk -v d="$1" '$5 == "/" { root = 1 } $5 == d { for (i = 7; i < NF && $i != "-"; i++); found = $3 " " $4 " " $(i + 1) " " $(i + 2) } END { if (found != "") print found; exit !root }' \
+    "$norca_proc/self/mountinfo" 2>/dev/null
 }
 
 # dir_state DIR says what a directory is: absent, empty, full NAME, file, link
