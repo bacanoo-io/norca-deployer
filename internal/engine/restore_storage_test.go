@@ -102,6 +102,17 @@ func TestRestore_Storage(t *testing.T) {
 	if e := c.installed(t).Nodes["s1"]; e == nil || len(e.Storage) != 1 || !e.Storage[0].Formatted {
 		t.Errorf("the list does not know the file system: %+v", e)
 	}
+	for _, f := range nodes {
+		f.log = nil
+	}
+	if err := c.applyNow(); err != nil {
+		t.Errorf("the next apply: %v", err)
+	}
+	for host, f := range nodes {
+		if len(f.log) > 0 {
+			t.Errorf("%s: the next apply did %v", host, f.log)
+		}
+	}
 }
 
 // A server whose file system is not mounted is no empty server.

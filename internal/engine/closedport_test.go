@@ -259,7 +259,7 @@ func TestUninstall_OpensClosedPort(t *testing.T) {
 			t.Errorf("%s: %v", platformName, err)
 		}
 		all := strings.Join(conn.Commands, "\n")
-		open, files := strings.Index(all, "delete table inet norca_restore"), strings.Index(all, "rmdir /var/lib/norca-deployer")
+		open, files := strings.Index(all, "delete table inet norca_restore"), strings.Index(all, "# apply: norca files removed")
 		if windows {
 			open, files = strings.Index(all, "Remove-NetFirewallRule"), strings.Index(all, "Remove-All")
 		}
