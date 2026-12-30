@@ -28,6 +28,7 @@ On the machine of the operator, the deployer does the following:
 - It checks the plan against the nodes: the block of `host_packages` for the package manager of each node, the package of `release.source: host-package`, and the interpreter of the scripts. If the plan does not fit a node, the run stops before anything changes.
 - It compares the CA of the nodes with its own (see "Lost state" under [Local state](#local-state)).
 - It looks whether the servers of an installed cluster all stopped. If so, the run stops here (see [A cluster whose servers all stopped](#a-cluster-whose-servers-all-stopped)).
+- It asks the stores of the backups from each server, with a request that only reads (see [The check of a destination](configuration.md#the-check-of-a-destination)). If a store of a new destination is not reached or refuses the login, the run stops before anything changes.
 - It gets the artifacts for the platforms of the nodes, that is, for their operating system, architecture and C library. It downloads the Norca binary and the CNI archive once, compares them with their SHA-256 and keeps them in `.norca-deployer/cache/`. It does the same with the files of [`programs`](host-packages-and-scripts.md#programs). If `release.version` is wrong, if a checksum does not match or if a file that is not in the cache cannot be downloaded, the run stops before anything changes on a node.
 - It loads the gossip key, or generates it.
 
@@ -48,7 +49,7 @@ The deployer prepares all servers in parallel. On every server, it does these st
 11. It copies the Norca binary, but only if its SHA-256 differs.
 12. It installs the CNI plugins on a Linux node that runs a client.
 13. It writes the TLS certificates. It keeps a certificate that is still valid for the node.
-14. On a server, it writes the files of the admission webhooks and the key that signs the backups. On a node that runs a client, it writes the credentials of the docker driver.
+14. On a server, it writes the files of the admission webhooks, the key that signs the backups, and the logins and the CAs of the backup stores. On a node that runs a client, it writes the credentials of the docker driver.
 15. It writes `norca.hcl`.
 16. On Linux, it sets the firewall rules (`tuning.apply_firewall_rules`).
 17. It installs the service unit for systemd or OpenRC, or the Windows service.
@@ -161,7 +162,7 @@ With `ca: AUTO_GENERATE`, `apply` also does the steps of a rotation of the link 
 | The address of a node on its network card, if the plan names the card or a range ([The address of a node](networking-and-tuning.md#the-address-of-a-node)) | Yes |
 | A step of a [rotation of the cluster CA](ca-rotation.md) | Every agent, rolling, once in each step |
 | systemd unit or Windows service definition | Yes |
-| The files of the admission webhooks, the key that signs the backups, or the files of `security.pki.distrusted_ca_files` | Yes (servers) |
+| The files of the admission webhooks, the key that signs the backups, the logins and the CAs of the backup stores, or the files of `security.pki.distrusted_ca_files` | Yes (servers) |
 | Host packages, scripts, CNI plugins, firewall, sysctl | No |
 | The Rigger stack, its values and `vars` | No (Rigger upgrades the releases that changed) |
 | `apply --force-restart` | Every agent, rolling. With `--limit` only those of the selected nodes |

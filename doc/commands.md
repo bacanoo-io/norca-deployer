@@ -96,7 +96,7 @@ Errors go to stderr as `[ERROR] ...`. A command with `-o json` prints a JSON doc
 
 ## apply
 
-apply brings the nodes and the cluster to the state of the plan. It changes only what differs. An agent restarts when one of these changes: its program, its certificate, its configuration, its service, the files of the admission webhooks or the key that signs the backups. It restarts too for a restart that an earlier apply left open and with `--force-restart`, and an agent that does not run starts.
+apply brings the nodes and the cluster to the state of the plan. It changes only what differs. An agent restarts when one of these changes: its program, its certificate, its configuration, its service, the files of the admission webhooks, the key that signs the backups or the login of a backup store. It restarts too for a restart that an earlier apply left open and with `--force-restart`, and an agent that does not run starts.
 
 The command plan shows before what an apply would change. What each apply does without a comparison, such as a script with always, runs again. A workbook binding of the plan is left to `gitops daemon` and `gitops run`, and apply says so. It also leaves out a GitOps binding that is paused or outside its change window, or whose version an operator rejected, and says what ends that.
 

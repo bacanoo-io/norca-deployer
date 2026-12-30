@@ -57,6 +57,18 @@ GitHub release.
   what waits for it ends with an error. A bastion that is gone from the inventory stops the decommission of its nodes
   before anything is changed, and so do two leaving nodes that are reached in the same way. See
   [bastions](doc/configuration.md#bastions).
+- `backup.destination.auth` is the login of the store of the backups: keys in the plan, a profile of an AWS credentials
+  file beside it, or, as before, what the servers find by themselves. Keys and file can be encrypted with the master
+  key. The servers get the login in a file that only root can read, and `norca.hcl` never has it. A new login restarts
+  the servers one by one. `apply` and `plan` ask each store from each server, with a request that only reads: a wrong
+  login, a bucket that does not exist or a certificate that is not trusted stops an `apply` before its first change.
+  `import` takes the login and the CA of a store into the new plan. See
+  [The login of a destination](doc/configuration.md#the-login-of-a-destination).
+- The `backup` block has the other settings of Norca: several destinations (`destinations`, in HCL a repeated
+  `destination`), `region`, `ca_file`, `sse`, `kms_key`, `prune` and recipients of its own for a destination,
+  `interval`, `jitter`, `timeout`, `retry_interval`, `part_size`, `upload_concurrency`, `include_keyring`,
+  `verify_checksum`, `browse_cache_ttl`, `approval_ttl`, `retention.min_keep` and `retention.keep_failed`. `validate`
+  checks them as Norca does. See [backup](doc/configuration.md#backup).
 - `variables`: values that a plan needs in many places, such as the network of the nodes, are written once and used as
   `"${var.name}"`, in HCL, YAML and JSON. A variable is a text, a number, `true`, `false`, or a list of these. The
   files of `inventory.dir` use the variables of the plan, so a file that all regions share can have a value of each
