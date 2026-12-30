@@ -156,7 +156,7 @@ func (h *copyHost) setMark(v map[string]string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if v["mark"] != "" {
-		h.files[v["mark_dir"]+"/"+v["mark"]] = nil
+		h.files[v["mark_dir"]+"/"+v["mark"]] = []byte(v["seen"])
 	}
 }
 

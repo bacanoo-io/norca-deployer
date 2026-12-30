@@ -339,6 +339,77 @@ func TestSendCA_ClientDoesNotComeBack(t *testing.T) {
 	c.mustSend("has has has")
 }
 
+// The agent restarts and finds the servers later than the command waits. The client showed the leader
+// of this cluster before its change, so the next run goes on, also when its configuration does not
+// name a server of the plan.
+func TestSendCA_ClientIsSlow(t *testing.T) {
+	old := healthPollInterval
+	healthPollInterval = time.Millisecond
+	t.Cleanup(func() { healthPollInterval = old })
+	const conf = "/etc/norca.d/norca.hcl"
+	for name, servers := range map[string]string{"found by Consul": "", "behind a load balancer": `servers = ["norca.internal"]`} {
+		t.Run(name, func(t *testing.T) {
+			c := newCACluster(t)
+			h := c.joins("edge-7", "10.0.0.77", edge7)
+			h.files[conf] = []byte(strings.Replace(string(h.files[conf]), `servers = ["10.0.0.1:4647", "10.0.0.9"]`, servers, 1))
+			c.plan.Upgrade.HealthTimeout = 0
+			h.before = func(cmd string) {
+				if strings.Contains(cmd, "systemctl restart norca") {
+					h.alone = true
+				}
+			}
+			for range 3 {
+				c.restarted("10.0.0.77")
+				res, _, err := c.send()
+				if err == nil || !strings.Contains(res.Machines[0].Detail, "did not come back") || len(res.Machines[0].Back) == 0 {
+					t.Fatalf("got %+v, %v", res, err)
+				}
+				if n := c.restarted("10.0.0.77"); n != 1 {
+					t.Errorf("the agent restarted %d times", n)
+				}
+			}
+			// Somebody puts the old certificate back, so there is another change. The proof stays.
+			h.files[joinedCert], h.files[joinedKey] = h.files[joinedCert+keptSuffix], h.files[joinedKey+keptSuffix]
+			if res, _, err := c.send(); err == nil || !strings.Contains(res.Machines[0].Detail, "did not come back") {
+				t.Errorf("got %+v, %v", res, err)
+			}
+			mark := h.files[nodeCAFile+openSuffix]
+			if len(mark) == 0 {
+				t.Error("the mark does not name the leader any more")
+			}
+			h.files[nodeCAFile+openSuffix] = []byte("10.9.9.9:4647")
+			res, _, err := c.send()
+			if err == nil || !strings.Contains(res.Machines[0].Detail, "a client of another cluster") || !strings.Contains(res.Machines[0].Detail, "nothing was changed there") {
+				t.Errorf("the mark of another cluster: got %+v, %v", res, err)
+			}
+			h.files[nodeCAFile+openSuffix] = mark
+			h.before, h.alone = nil, false
+			c.mustSend("new")
+			c.mustSend("has")
+		})
+	}
+}
+
+// The new key gets the rights of the old one. So the file has to be the one that the command read, and
+// not one that somebody puts there meanwhile.
+func TestSendCA_ClientKeyIsExchanged(t *testing.T) {
+	c := newCACluster(t)
+	h := c.joins("edge-7", "10.0.0.77", edge7)
+	h.before = func(cmd string) {
+		if strings.Contains(cmd, "\nnorca_kept ") {
+			h.files[joinedKey] = []byte("a file that everybody can read")
+		}
+	}
+	c.restarted("10.0.0.77")
+	res, _, err := c.send()
+	if err == nil || !strings.Contains(res.Machines[0].Detail, "somebody changed the file since it was read") || len(res.Machines[0].Back) == 0 {
+		t.Errorf("got %+v, %v", res, err)
+	}
+	if string(h.files[joinedKey]) != "a file that everybody can read" || c.restarted("10.0.0.77") != 0 {
+		t.Error("the client was changed")
+	}
+}
+
 // The first restart after a change of the CA file alone fails too. A later change does not take the
 // place of the files that the agent ran with last.
 func TestSendCA_ClientKeepsTheLastGoodFiles(t *testing.T) {

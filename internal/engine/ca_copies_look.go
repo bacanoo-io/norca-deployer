@@ -5,6 +5,7 @@ package engine
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -36,8 +37,9 @@ type remoteFile struct {
 func (f remoteFile) mark() string { return f.path + openSuffix }
 
 // lookPosix goes along the path name by name and says of each link who could change it: the owners
-// of the directories on the way, and others who can write to one of them. In a directory such as
-// /tmp only the owner of a name can change it.
+// of the directories on the way, and others who can write to one of them. The group of root counts as
+// root, but not with an access list, which is the "+" after the mode: ls shows no more of it. In a
+// directory such as /tmp only the owner of a name can change it.
 const lookPosix = `norca_who() (
   set -f
   norca_entry=$1/$2
@@ -46,6 +48,7 @@ const lookPosix = `norca_who() (
   echo "$3"
   case $1 in
     ????????w*) ;;
+    ?????w*+) ;;
     ?????w*) if [ "$4" = 0 ]; then exit 0; fi ;;
     *) exit 0 ;;
   esac
@@ -90,14 +93,12 @@ norca_left "$norca_at"
 
 // lookWindows is lookPosix for Windows. A link there can have the owner of what it leads to, so
 // those count who can make or remove a name in its directory.
-var lookWindows = `$sid = [Security.Principal.SecurityIdentifier]
-function Owner($p) { (Get-Item -Force -LiteralPath $p).GetAccessControl('Owner').GetOwner($sid).Value }
-$path = [IO.Path]::GetFullPath($file)
+var lookWindows = unindent(leftWindows + `$path = [IO.Path]::GetFullPath($file)
 for ($n = 0; $n -lt 40; $n++) {
   $names = @(); for ($p = $path; $p; $p = [IO.Path]::GetDirectoryName($p)) { $names = @($p) + $names }
   $to = $null; $by = @()
   foreach ($p in $names) {
-    $item = Get-Item -Force -LiteralPath $p -ErrorAction SilentlyContinue
+    $item = Get-Item -Force -LiteralPath $p -ea 0
     if (-not $item) { break }
     $dir = [IO.Path]::GetDirectoryName($p)
     if ($dir) { $by += Owner $dir }
@@ -115,7 +116,7 @@ for ($n = 0; $n -lt 40; $n++) {
   $path = $to
 }
 'norca-at ' + $path
-$item = Get-Item -Force -LiteralPath $path -ErrorAction SilentlyContinue
+$item = Get-Item -Force -LiteralPath $path -ea 0
 $dir = [IO.Path]::GetDirectoryName($path)
 if ($to) { 'norca-is nowhere' }
 elseif ($item -and $item.PSIsContainer) { 'norca-is directory' }
@@ -124,11 +125,14 @@ elseif ($dir -and (Test-Path -PathType Container -LiteralPath $dir)) { 'norca-is
 else { 'norca-is nowhere' }
 if ($item -and -not $to) { foreach ($rule in $item.GetAccessControl('Access').GetAccessRules($true, $true, $sid)) {
   if ("$($rule.AccessControlType)" -eq 'Allow' -and [int]$rule.FileSystemRights -band 0x90000001) { 'norca-reader ' + $rule.IdentityReference.Value } } }
-` + leftWindowsLook + `
+$left = @(Uploads)
+if ($dir) { $left += @(Left $dir ([IO.Path]::GetFileName($path))) }
+$left | ForEach-Object { 'norca-left ' + $_.FullName }
 if (Test-Path -LiteralPath ($path + '` + openSuffix + `')) { 'norca-is open' }
-'norca-me ' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value`
+'norca-me ' + $me`)
 
-var leftWindowsLook = "if ($dir) { " + leftWindows("$dir", "[IO.Path]::GetFileName($path)") + " | ForEach-Object { 'norca-left ' + $_.FullName } }"
+// unindent makes a script shorter, as a command line has little room. None of its texts has a line end.
+func unindent(script string) string { return regexp.MustCompile(`\n +`).ReplaceAllString(script, "\n") }
 
 // trustedOwners are those who can do everything on a machine anyway.
 var trustedOwners = []string{"0", "S-1-5-32-544", "S-1-5-18", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"}

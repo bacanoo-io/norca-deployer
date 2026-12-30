@@ -190,34 +190,6 @@ func (cs *caCopies) sendPair(c *caCopy, mark string) error {
 	return nil
 }
 
-// strictWindows makes an empty file that only the owner of the CA file, the administrators and the
-// system can open. It has these rights from its first moment, as a file that is open already does
-// not see a later list.
-const strictWindows = `$owner = (Get-Item -Force -LiteralPath $ca).GetAccessControl('Owner').GetOwner([Security.Principal.SecurityIdentifier]).Value
-$acl = New-Object Security.AccessControl.FileSecurity
-$acl.SetAccessRuleProtection($true, $false)
-foreach ($sid in @($owner, 'S-1-5-32-544', 'S-1-5-18') | Select-Object -Unique) {
-  $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier($sid)), 'FullControl', 'Allow')))
-}
-(New-Object IO.FileStream($key, [IO.FileMode]::CreateNew, [Security.AccessControl.FileSystemRights]::Write, [IO.FileShare]::None, 4096, [IO.FileOptions]::None, $acl)).Close()
-New-Item -ItemType File -Path $cert | Out-Null
-foreach ($file in @($key, $cert)) {
-  if ((Get-Item -Force -LiteralPath $file).GetAccessControl('Owner').GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $owner) {
-    icacls $file /setowner ('*' + $owner) /q | Out-Null
-    if ($LASTEXITCODE) { throw 'the CA file there belongs to somebody else, and the pair cannot get its owner' }
-  }
-}`
-
-// pairPlaces makes the places of the upload on Windows.
-func (m remoteFiles) pairPlaces(ca, cert, key string) error {
-	cmd := holdWindows + m.hold(key) + "$ca = " + m.quote(ca) + "; $cert = " + m.quote(cert) + "; $key = " + m.quote(key) + "\n" + strictWindows +
-		"\n" + sameRights("$ca", "$cert")
-	if out, err := connector.Change(m.conn, "files beside "+ca+" are made", cmd); err != nil {
-		return fmt.Errorf("%w (output: %s)", err, strings.TrimSpace(out))
-	}
-	return nil
-}
-
 // swapPosix puts the pair in its place. The key goes first when there is an old one, so nobody finds
 // the new certificate with the old key. What fails brings the old pair back. The pair gets the owner
 // of the CA file, which has to be a file for that: a link could name the file of somebody else.
@@ -269,35 +241,41 @@ fi
 norca_moved=done
 rm -f "../$norca_key$norca_kept" "../$norca_cert$norca_kept"`
 
-//nolint:gosec // G101: a script about the file of a key, not a credential
-const swapWindows = `$pair = @($key, $cert)
-if ($whole) { foreach ($file in $pair) { if (Test-Path -LiteralPath ($file + $kept)) { Remove-Item -Force -LiteralPath ($file + $kept) } } }
-if ($mark) { New-Item -Force -ItemType File -Path $mark | Out-Null }
-try {
-  foreach ($file in $pair) {
-    if ((Test-Path -LiteralPath $file) -and -not (Test-Path -LiteralPath ($file + $kept))) { Move-Item -LiteralPath $file -Destination ($file + $kept) }
+// swapWindows is swapPosix for Windows. The key gets rights for the owner of the CA file, the
+// administrators and the system only, and the certificate those of the CA file.
+const swapWindows = `
+  $owner = Owner $ca
+  Put "$up\key" $upKey $null $owner
+  Put "$up\cert" $upCert $ca $owner
+  $pair = @($key, $cert)
+  if ($whole) { foreach ($file in $pair) { Drop ($file + $kept) } }
+  ` + markWindows + `  try {
+    foreach ($file in $pair) {
+      if (Test-Path -LiteralPath ($file + $kept)) { Drop $file } elseif (Test-Path -LiteralPath $file) { [IO.File]::Move($file, $file + $kept) }
+    }
+    [IO.File]::Move($upKey, $key)
+    [IO.File]::Move($upCert, $cert)
+  } catch {
+    $why = $_
+    foreach ($file in $pair) { if (Test-Path -LiteralPath ($file + $kept)) { Place ($file + $kept) $file } }
+    throw $why
   }
-  Move-Item -Force -LiteralPath $upKey -Destination $key
-  Move-Item -Force -LiteralPath $upCert -Destination $cert
-} catch {
-  $why = $_
-  foreach ($file in $pair) { if (Test-Path -LiteralPath ($file + $kept)) { Move-Item -Force -LiteralPath ($file + $kept) -Destination $file } }
-  throw $why
-}
-foreach ($file in $pair) { if (Test-Path -LiteralPath ($file + $kept)) { Remove-Item -Force -LiteralPath ($file + $kept) } }`
+  foreach ($file in $pair) { Drop ($file + $kept) }
+} finally { Drop $upKey; Drop $upCert }`
 
 // writePair puts the pair in its place. The old one is there under other names only until the new one
 // is in its place.
 func (m remoteFiles) writePair(p *pairCopy, ca string, certPEM, keyPEM []byte, mark string) error {
+	parts := []uploadPart{{"key", keyPEM}, {"cert", certPEM}}
 	if m.windows {
-		return m.writePairWindows(p, ca, certPEM, keyPEM, mark)
+		return m.writePairWindows(p, ca, parts, mark)
 	}
 	dir, key := place(p.key.path)
 	certDir, cert := place(p.cert.path)
 	if certDir != dir {
 		return errors.New("the certificate and the key are not in one directory. Run the command again")
 	}
-	up, err := m.upload(uploadPart{"key", keyPEM}, uploadPart{"cert", certPEM})
+	up, err := m.upload(parts...)
 	if err != nil {
 		return err
 	}
@@ -308,7 +286,7 @@ func (m remoteFiles) writePair(p *pairCopy, ca string, certPEM, keyPEM []byte, m
 		whole = "yes"
 	}
 	cmd := safePosix + m.vars([2]string{"ca_dir", caDir}, [2]string{"ca", caName}, [2]string{"dir", dir}, [2]string{"cert", cert}, [2]string{"key", key},
-		[2]string{"up", up}, [2]string{"mark_dir", markDir}, [2]string{"mark", markName}, [2]string{"kept", keptSuffix}, [2]string{"whole", whole},
+		[2]string{"up", up}, [2]string{"mark_dir", markDir}, [2]string{"mark", markName}, [2]string{"seen", m.seen}, [2]string{"kept", keptSuffix}, [2]string{"whole", whole},
 		[2]string{"stage", key + uploadSuffix + callName()}) + swapPosix
 	if out, err := connector.Change(m.conn, p.cert.path+" and its key are written", cmd); err != nil {
 		return errors.Join(fmt.Errorf("%w (output: %s)", err, strings.TrimSpace(out)), m.removeUpload(up))
@@ -316,34 +294,17 @@ func (m remoteFiles) writePair(p *pairCopy, ca string, certPEM, keyPEM []byte, m
 	return nil
 }
 
-func (m remoteFiles) writePairWindows(p *pairCopy, ca string, certPEM, keyPEM []byte, mark string) error {
-	id := uploadSuffix + callName()
-	upCert, upKey := p.cert.path+id, p.key.path+id
-	err := m.pairPlaces(ca, upCert, upKey)
-	if err == nil {
-		err = m.conn.CopyFile(bytes.NewReader(keyPEM), upKey, 0o600)
+func (m remoteFiles) writePairWindows(p *pairCopy, ca string, parts []uploadPart, mark string) error {
+	id, whole := uploadSuffix+callName(), ""
+	if p.whole {
+		whole = "yes"
 	}
-	if err == nil {
-		err = m.conn.CopyFile(bytes.NewReader(certPEM), upCert, 0o600)
-	}
-	if err == nil {
-		err = m.swapPair(p, upCert, upKey, mark)
-	}
+	script := holdWindows + putWindows + m.vars([2]string{"ca", ca}, [2]string{"cert", p.cert.path}, [2]string{"key", p.key.path}, [2]string{"upCert", p.cert.path + id},
+		[2]string{"upKey", p.key.path + id}, [2]string{"mark", mark}, [2]string{"seen", m.seen}, [2]string{"kept", keptSuffix}, [2]string{"whole", whole}) +
+		"try {\n" + m.hold(p.key.path) + swapWindows
+	up, err := m.upload(append(parts, uploadPart{uploadScript, []byte(script)})...)
 	if err != nil {
-		return errors.Join(err, m.remove(upKey), m.remove(upCert))
+		return err
 	}
-	return nil
-}
-
-func (m remoteFiles) swapPair(p *pairCopy, upCert, upKey, mark string) error {
-	var cmd strings.Builder
-	cmd.WriteString(holdWindows + m.hold(p.key.path))
-	for _, v := range [][2]string{{"cert", p.cert.path}, {"key", p.key.path}, {"upCert", upCert}, {"upKey", upKey}, {"mark", mark}, {"kept", keptSuffix}} {
-		fmt.Fprintf(&cmd, "$%s = %s; ", v[0], m.quote(v[1]))
-	}
-	fmt.Fprintf(&cmd, "$whole = $%t\n%s", p.whole, swapWindows)
-	if out, err := connector.Change(m.conn, p.cert.path+" and its key are written", cmd.String()); err != nil {
-		return fmt.Errorf("%w (output: %s)", err, strings.TrimSpace(out))
-	}
-	return nil
+	return m.runUpload(p.cert.path+" and its key are written", up)
 }

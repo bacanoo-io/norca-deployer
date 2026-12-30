@@ -6,6 +6,7 @@ package engine
 import (
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -112,6 +113,24 @@ func (c *shellConn) mkdir(names ...string) {
 	}
 }
 
+// with are the files below the directory that have a text.
+func (c *shellConn) with(text string) (res []string) {
+	c.t.Helper()
+	if err := filepath.WalkDir(c.dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if strings.Contains(string(data), text) {
+			res = append(res, path)
+		}
+		return err
+	}); err != nil {
+		c.t.Fatal(err)
+	}
+	return res
+}
+
 // noUpload says that no upload is left.
 func (c *shellConn) noUpload() {
 	c.t.Helper()
@@ -154,6 +173,7 @@ func TestRemoteFiles_Replace(t *testing.T) {
 	shelltest.Each(t, func(t *testing.T, shell []string) {
 		c := newShellConn(t, shell)
 		m := c.files()
+		m.seen = "10.0.0.1:4647"
 		name := strings.ReplaceAll(oddName, `"`, "")
 		c.write(name, "old", 0o640)
 		f, err := m.look(c.path(name))
@@ -174,6 +194,7 @@ func TestRemoteFiles_Replace(t *testing.T) {
 		if f, err = m.look(f.path); err != nil || !f.open {
 			t.Fatalf("the restart is not open: %+v, %v", f, err)
 		}
+		c.want(name+openSuffix, m.seen)
 		if err := m.restarted(f); err != nil {
 			t.Fatal(err)
 		}
@@ -264,6 +285,96 @@ func TestRemoteFiles_AccessList(t *testing.T) {
 			if got, err := list(name); err != nil || got != want {
 				t.Errorf("%s has %q, %v, want %q", name, got, err, want)
 			}
+		}
+	})
+}
+
+// In a directory with the setgid bit a new directory gets the bit too, also with the mode 0700. Many
+// directories that a group shares have it.
+func TestSendCAFiles_Setgid(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		c := newShellConn(t, shell)
+		dir := filepath.Join(c.dir, "d")
+		left := "d/ca.pem" + uploadSuffix + "0123456789abcdef"
+		c.mkdir("d")
+		if runtime.GOOS == "windows" {
+			c.first = strings.Replace(windowsModes, "drwx------", "drwx--S---", 1)
+		} else {
+			if os.Geteuid() == 0 {
+				if err := os.Chown(dir, 1234, 1235); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Chmod(dir, 0o775|os.ModeSetgid); err != nil {
+				t.Fatal(err)
+			}
+		}
+		c.mkdir(left, left+"/norca-old", left+"/norca-new")
+		if info, err := os.Stat(filepath.Join(c.dir, left)); err != nil || runtime.GOOS != "windows" && info.Mode()&os.ModeSetgid == 0 {
+			t.Skipf("no directory gets the bit here: %v, %v", info, err)
+		}
+		then := time.Now().Add(-3 * time.Hour)
+		if err := os.Chtimes(filepath.Join(c.dir, left), then, then); err != nil {
+			t.Fatal(err)
+		}
+		c.write("d/ca.pem", "old", 0o644)
+		owner := c.ownerOf("d/ca.pem")
+		m := c.files()
+		f, err := m.look(c.path("d/ca.pem"))
+		if err != nil || !slices.Equal(f.left, []string{c.path(left)}) {
+			t.Fatalf("got %+v, %v", f, err)
+		}
+		if left, err := m.clean(f.path); err != nil || len(left) > 0 {
+			t.Errorf("there is still %q, %v", left, err)
+		}
+		f.data = []byte("old")
+		p := &pairCopy{cert: remoteFile{path: c.path("d/cli.pem")}, key: remoteFile{path: c.path("d/cli-key.pem")}}
+		if err := errors.Join(m.keep(f.path), m.replace(f, []byte("new"), f.mark()), m.replace(remoteFile{path: c.path("d/new.pem")}, []byte("first"), ""),
+			m.writePair(p, f.path, []byte("cert"), []byte("key"), f.mark())); err != nil {
+			t.Error(err)
+		}
+		for name, text := range map[string]string{"ca.pem": "new", "ca.pem" + keptSuffix: "old", "ca.pem" + openSuffix: "", "new.pem": "first", "cli.pem": "cert", "cli-key.pem": "key"} {
+			c.want("d/"+name, text)
+		}
+		for _, name := range []string{"ca.pem", "ca.pem" + keptSuffix, "cli.pem"} {
+			if got := c.ownerOf("d/" + name); got != owner {
+				t.Errorf("%s has %q, want %q", name, got, owner)
+			}
+		}
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 6 {
+			t.Errorf("the directory has %v, %v", entries, err)
+		}
+		c.noUpload()
+	})
+}
+
+// The scripts work only in a directory that nobody else can open.
+func TestSendCAFiles_OwnDirectory(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		c := newShellConn(t, shell)
+		const list = `drwx------ me
+drwx--S--- me
+drwx------. me
+drwx--S---+ me
+drwx------ 4294967294
+drwx--S--- 4294967294
+drwx--s--- me
+drwx--x--- me
+drwxr-S--- me
+drwx-wS--- me
+drwx--S--x me
+drwx---r-- me
+drwx-----t me
+-rwx------ me
+`
+		out, err := c.ExecuteCommand(safePosix + `ls() { echo "$norca_mode 2 $norca_user 0 0"; }
+while read -r norca_mode norca_user; do
+  if [ "$norca_user" = me ]; then norca_user=$(id -u); fi
+  if norca_own; then echo yes; else echo no; fi
+done <<'END'
+` + list + "END")
+		if want := strings.Repeat("yes\n", 4) + strings.Repeat("no\n", 10); err != nil || out != want {
+			t.Errorf("got %q, %v, want %q", out, err, want)
 		}
 	})
 }
@@ -386,6 +497,24 @@ func TestRemoteFiles_LinkOfOthers(t *testing.T) {
 			c.write("open/plain.pem", "", 0o600)
 			if f, err := c.files().look(c.path("open/plain.pem")); err != nil {
 				t.Errorf("no link: got %+v, %v", f, err)
+			}
+		}
+	})
+}
+
+// A directory of root can have an access list that lets others write there. The mode says so with a
+// "+" and shows the group as a writer.
+func TestRemoteFiles_LinkInAccessList(t *testing.T) {
+	linkShells(t, func(t *testing.T, shell []string) {
+		c := newShellConn(t, shell)
+		c.mkdir("open", "real")
+		c.write("real/ca.pem", "", 0o600)
+		c.link("../real/ca.pem", "open/ca.pem")
+		first := c.first
+		for mode, ok := range map[string]bool{"drwxr-xr-x+": true, "drwxrwxr-x": true, "drwxrwxr-x.": true, "drwxrwxr-x+": false, "drwxrwx---+": false, "drwxrwxr-t+": true} {
+			c.first = first + "ls() { case $2 in */open) echo " + mode + " 2 0 0 0 Jan 1 00:00 open ;; *) command ls \"$@\" ;; esac; }\n"
+			if f, err := c.files().look(c.path("open/ca.pem")); (err == nil) != ok {
+				t.Errorf("a directory with the mode %s: got %+v, %v", mode, f, err)
 			}
 		}
 	})
@@ -566,6 +695,9 @@ type commandLengths struct {
 
 func (c *commandLengths) ExecuteCommand(cmd string) (string, error) {
 	c.longest = max(c.longest, len(connector.PowerShellCommand(cmd)))
+	if strings.Contains(cmd, "'norca-up '") {
+		return `norca-up C:\Windows\Temp\` + uploadPlace + "0123456789abcdef", nil
+	}
 	return "", nil
 }
 

@@ -32,8 +32,11 @@ func SendCASuffixes() []string { return []string{keptSuffix, openSuffix} }
 type remoteFiles struct {
 	conn    connector.Connector
 	windows bool
-	// temp is the directory for uploads, "" for the usual one.
+	// temp is the directory for uploads, "" for the usual one. Windows has always that of the login.
 	temp string
+	// seen is the server that an agent saw as the leader before its files change. The mark for the
+	// restart has it, so a later run knows of which cluster the client is.
+	seen string
 }
 
 func (m remoteFiles) quote(s string) string {
@@ -47,18 +50,56 @@ func (m remoteFiles) quote(s string) string {
 const windowsStops = "$ErrorActionPreference='Stop'; "
 
 // holdWindows makes a directory the current one of the script, and nobody can rename or remove it or
-// one above it for so long. So it stays without a link on the way, as the look found it.
+// one above it for so long. So it stays without a link on the way, as the look found it. Place moves
+// a file within it. Move-Item would go into a directory that somebody puts there under that name.
 const holdWindows = windowsStops + `function Hold($dir) {
   [IO.Directory]::SetCurrentDirectory($dir)
   for ($d = Get-Item -Force -LiteralPath $dir; $d; $d = $d.Parent) {
     if (@('SymbolicLink', 'Junction') -contains $d.LinkType -and @($d.Target)[0] -notlike '*Volume{*') { throw ('somebody made a link of ' + $d.FullName) }
   }
 }
+function Drop($p) { if (Test-Path -LiteralPath $p) { Remove-Item -Force -LiteralPath $p } }
+function Place($from, $to) { Drop $to; [IO.File]::Move($from, $to) }
 `
 
 func (m remoteFiles) hold(p string) string {
 	return "Hold " + m.quote(p[:strings.LastIndexAny(p, `\/`)+1]) + "; "
 }
+
+// ownerWindows has the login, $me, and a function for the owner of a file or a directory.
+const ownerWindows = `$sid = [Security.Principal.SecurityIdentifier]
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+function Owner($p) { (Get-Item -Force -LiteralPath $p).GetAccessControl('Owner').GetOwner($sid).Value }
+`
+
+// putWindows makes a file with the text of another one. Its directory can belong to somebody else,
+// who can exchange each name in it. So the file is closed for others from its first moment, and
+// nobody can open, rename or remove it before it has its text and its rights. The file $like gives
+// its rights, and only the owner, the administrators and the system can open one without it.
+const putWindows = ownerWindows + `function Put($from, $to, $like, $owner) {
+  $acl = New-Object Security.AccessControl.FileSecurity
+  $who = if ($owner) { $owner } else { $me }
+  $acl.SetSecurityDescriptorSddlForm("D:P(A;;FA;;;BA)(A;;FA;;;SY)(A;;FA;;;$who)", 'Access')
+  $file = New-Object IO.FileStream($to, [IO.FileMode]::CreateNew, [Security.AccessControl.FileSystemRights]::Write, [IO.FileShare]::None, 4096, [IO.FileOptions]::None, $acl)
+  try {
+    $text = [IO.File]::ReadAllBytes($from)
+    $file.Write($text, 0, $text.Length)
+    $file.Flush()
+    if ($owner -and (Owner $to) -ne $owner) {
+      icacls $to /setowner "*$owner" /q | Out-Null
+      if ($LASTEXITCODE) { throw 'the CA file there belongs to somebody else, and the pair cannot get its owner' }
+    }
+    if ($like) {
+      $acl = New-Object Security.AccessControl.FileSecurity
+      $acl.SetSecurityDescriptorSddlForm((Get-Item -Force -LiteralPath $like).GetAccessControl('Access').GetSecurityDescriptorSddlForm('Access'), 'Access')
+      (Get-Item -Force -LiteralPath $to).SetAccessControl($acl)
+    }
+  } finally { $file.Close() }
+}
+`
+
+// markWindows makes the mark for the restart, as norca_set_mark does it.
+const markWindows = "if ($mark) { Drop $mark; New-Item -ItemType File -Path $mark -Value $seen | Out-Null }\n"
 
 // uploadPlace is the start of the name of the directory of an upload. uploadSuffix is that of the
 // directory in which a change is prepared, beside its file, and the parts of it.
@@ -72,7 +113,8 @@ const (
 // that can belong to somebody else, who can exchange each name in it at any moment. So a script goes
 // into the directory and looks where it is: a shell stays in its directory, whoever renames it. It
 // prepares each file in a directory of its own there, which nobody else can open, and moves it to
-// "..". That is a rename, which never follows a link.
+// "..". That is a rename, which never follows a link. It works with a second name of an old file, as
+// a copy is no atomic look: cp of busybox can take the rights of one file and the text of another.
 const safePosix = `set -e
 umask 077
 norca_fail() { echo "$1" >&2; exit 1; }
@@ -83,7 +125,7 @@ norca_in() {
 norca_own() (
   set -f
   set -- $(ls -ldn .)
-  case $1 in drwx------*) [ "$3" = "$(id -u)" ] ;; *) false ;; esac
+  case $1 in drwx------*|drwx--S---*) [ "$3" = "$(id -u)" ] ;; *) false ;; esac
 )
 norca_back() {
   norca_in "$1/$2"
@@ -99,9 +141,15 @@ norca_unstage() (
   norca_in "$1/$2" && norca_own && rm -rf ./norca-old ./norca-new && cd / && rmdir "$1/$2"
 ) 2>/dev/null
 norca_there() { [ -e "../$1" ] || [ -L "../$1" ]; }
+norca_links() ( # root can link each file, unless the file system has no such links
+  [ "$(id -u)" = 0 ] && : >norca-old/.norca && ln norca-old/.norca norca-old/.norca-link && rm -f norca-old/.norca norca-old/.norca-link
+) 2>/dev/null
 norca_pin() {
   if [ -L "../$1" ] || [ ! -f "../$1" ]; then norca_fail "$1 is a link now, or no file"; fi
-  ln "../$1" "$2" 2>/dev/null || cp -pP "../$1" "$2"
+  if ! ln "../$1" "$2" 2>/dev/null; then
+    if norca_links; then norca_fail "somebody changes $1 now"; fi
+    cp -pP "../$1" "$2"
+  fi
   if [ -L "$2" ] || [ ! -f "$2" ]; then norca_fail "$1 is a link now, or no file"; fi
 }
 norca_put() { # mv refuses two names of one file
@@ -111,7 +159,7 @@ norca_ids() ( set -f; set -- $(ls -ldn "$1"); echo "$3:$4" )
 norca_give() {
   if [ "$(norca_ids "$2")" != "$1" ]; then chown -h "$1" "$2" || norca_fail "$3"; fi
 }
-norca_set_mark() ( norca_in "$1"; rm -f "./$2"; set -C; : >"./$2" )
+norca_set_mark() ( norca_in "$1"; rm -f "./$2"; set -C; printf %s "$norca_seen" >"./$2" )
 trap 'exit 1' HUP INT TERM
 `
 
@@ -123,11 +171,31 @@ func place(p string) (dir, name string) {
 
 // vars gives a script its values.
 func (m remoteFiles) vars(values ...[2]string) string {
+	line := "norca_%s=%s\n"
+	if m.windows {
+		line = "$%s = %s\n"
+	}
 	var res strings.Builder
 	for _, v := range values {
-		fmt.Fprintf(&res, "norca_%s=%s\n", v[0], m.quote(v[1]))
+		fmt.Fprintf(&res, line, v[0], m.quote(v[1]))
 	}
 	return res.String()
+}
+
+// uploadScript is the name of a script in an upload. cmd.exe, the usual shell of SSH on Windows,
+// takes 8191 characters, and the scripts there are longer.
+const uploadScript = "run.ps1"
+
+// runUpload runs the script of an upload, which finds the other parts in $up, and removes them all. A
+// scanner can have one of them open for a moment, so it tries that twice.
+func (m remoteFiles) runUpload(what, up string) error {
+	cmd := windowsStops + "$up = " + m.quote(up) + "; try { & ([scriptblock]::Create([IO.File]::ReadAllText(\"$up\\" + uploadScript + "\"))) } " +
+		"finally { Remove-Item -Force -Recurse -ErrorAction SilentlyContinue -LiteralPath $up; " +
+		"if (Test-Path -LiteralPath $up) { Start-Sleep 1; Remove-Item -Force -Recurse -LiteralPath $up } }"
+	if out, err := connector.Change(m.conn, what, cmd); err != nil {
+		return errors.Join(fmt.Errorf("%w (output: %s)", err, strings.TrimSpace(out)), m.removeUpload(up))
+	}
+	return nil
 }
 
 // uploadPart is a file of an upload.
@@ -136,20 +204,29 @@ type uploadPart struct {
 	content []byte
 }
 
-// upload puts files into a new directory that only the login can open, away from the directories of
-// others. The scripts take them from there.
+// upload puts files into a new directory that only the login can open, and the administrators, away
+// from the directories of others. The scripts take them from there.
 func (m remoteFiles) upload(parts ...uploadPart) (string, error) {
-	out, err := connector.ChangeStdout(m.conn, "a directory for an upload is made", "umask 077\nnorca_dir=$(mktemp -d "+
-		m.quote(m.tempDir()+"/"+uploadPlace+"XXXXXX")+") && cd -P \"$norca_dir\" && printf 'norca-up %s\\n' \"$(pwd -P)\"")
+	cmd := "umask 077\nnorca_dir=$(mktemp -d " + m.quote(m.tempDir()+"/"+uploadPlace+"XXXXXX") + ") && cd -P \"$norca_dir\" && printf 'norca-up %s\\n' \"$(pwd -P)\""
+	sep := "/"
+	if m.windows {
+		sep = `\`
+		cmd = windowsStops + "$dir = " + windowsTemp + " + '" + uploadPlace + callName() + `'
+$acl = New-Object Security.AccessControl.DirectorySecurity
+$acl.SetSecurityDescriptorSddlForm("D:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;FA;;;$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value))", 'Access')
+[IO.Directory]::CreateDirectory($dir, $acl) | Out-Null
+'norca-up ' + $dir`
+	}
+	out, err := connector.ChangeStdout(m.conn, "a directory for an upload is made", cmd)
 	if err != nil {
 		return "", fmt.Errorf("the machine has no place for an upload: %w (output: %s)", err, strings.TrimSpace(out))
 	}
 	_, up, ok := strings.Cut(strings.TrimRight(out, "\r\n"), "norca-up ")
-	if !ok || !strings.HasPrefix(up, "/") {
+	if !ok || !strings.HasPrefix(up, "/") && !m.windows {
 		return "", errors.New("the machine has no place for an upload: it gave no answer")
 	}
 	for _, p := range parts {
-		if err := m.conn.CopyFile(bytes.NewReader(p.content), up+"/"+p.name, 0o600); err != nil {
+		if err := m.conn.CopyFile(bytes.NewReader(p.content), up+sep+p.name, 0o600); err != nil {
 			return "", errors.Join(err, m.removeUpload(up))
 		}
 	}
@@ -157,7 +234,11 @@ func (m remoteFiles) upload(parts ...uploadPart) (string, error) {
 }
 
 func (m remoteFiles) removeUpload(up string) error {
-	if out, err := connector.Change(m.conn, up+" is removed", "rm -rf "+m.quote(up)); err != nil {
+	cmd := "rm -rf " + m.quote(up)
+	if m.windows {
+		cmd = windowsStops + "if (Test-Path -LiteralPath " + m.quote(up) + ") { Remove-Item -Force -Recurse -LiteralPath " + m.quote(up) + " }"
+	}
+	if out, err := connector.Change(m.conn, up+" is removed", cmd); err != nil {
 		return fmt.Errorf("%s cannot be removed: %w (output: %s)", up, err, strings.TrimSpace(out))
 	}
 	return nil
@@ -170,6 +251,10 @@ func (m remoteFiles) tempDir() string {
 	return connector.CopyTempDir
 }
 
+// windowsTemp is the temporary directory of the login, with a "\" at the end. Each login can make a
+// directory in that of the system, but only an administrator can see and remove it there.
+const windowsTemp = "[IO.Path]::GetTempPath()"
+
 // keep puts a copy of each file beside it, in the place of an older copy. The old copies go together
 // at the end, so all of them are of one moment, and a client can go back to them.
 func (m remoteFiles) keep(paths ...string) error {
@@ -180,11 +265,10 @@ func (m remoteFiles) keep(paths ...string) error {
 	for _, p := range paths {
 		from, tmp, to := m.quote(p), m.quote(p+keptSuffix+"-"+callName()), m.quote(p+keptSuffix)
 		tmps = append(tmps, tmp)
-		copies = append(copies, m.hold(p)+"New-Item -ItemType File -Path "+tmp+" | Out-Null; "+sameRights(from, tmp)+
-			"\n[IO.File]::WriteAllBytes("+tmp+", [IO.File]::ReadAllBytes("+from+"))")
-		moves = append(moves, m.hold(p)+"Move-Item -Force -LiteralPath "+tmp+" -Destination "+to)
+		copies = append(copies, putWindows+m.hold(p)+"Put "+from+" "+tmp+" "+from)
+		moves = append(moves, m.hold(p)+"Place "+tmp+" "+to)
 	}
-	// cmd.exe, the usual shell of SSH on Windows, takes 8191 characters. So each copy is a command.
+	// The shell takes no longer command, so each copy is one.
 	for _, cmd := range append(copies, strings.Join(moves, "; ")) {
 		if out, err := connector.Change(m.conn, "a copy of "+strings.Join(paths, ", ")+" is kept", holdWindows+cmd); err != nil {
 			_, _ = connector.Change(m.conn, "the copies that are not whole are removed",
@@ -247,12 +331,27 @@ for norca_old in "$norca_temp/` + connector.CopyTempPrefix + `"` + hex16 + `; do
 done
 `
 
-// leftWindows is a command that finds the files of runs that were cut off. name is an expression of
-// a script, and dir too.
-func leftWindows(dir, name string) string {
-	return "Get-ChildItem -Force -File -ErrorAction SilentlyContinue -LiteralPath " + dir + " | Where-Object { $_.Name -match ('^' + [regex]::Escape(" + name +
-		`) + '\.(norca|before-send-ca)-[0-9a-f]{16}$') }`
+// leftWindows are functions that find what runs that were cut off left there: Left the files beside a
+// file, and Uploads the directories of uploads. If the login may not see what is there, that is an
+// error, as one of them can be a private key. The place can be one where everybody can make a directory
+// or a link with such a name, so it has to be a directory of the administrators or of the login. A
+// command line has little room: ? is Where-Object.
+const leftWindows = ownerWindows + `function List($dir, $name) {
+  if (Test-Path -LiteralPath $dir) { Get-ChildItem -Force -LiteralPath $dir | ? { $_.Name -match $name } }
 }
+function Left($dir, $name) { List $dir ('^' + [regex]::Escape($name) + '\.(norca|before-send-ca)-[0-9a-f]{16}$') | ? { -not $_.PSIsContainer } }
+function Uploads {
+  List (` + windowsTemp + `) '^norca-send-ca\.[0-9a-f]{16}$' | ? { $_.PSIsContainer -and -not $_.LinkType -and 'S-1-5-32-544', $me -contains $(try { Owner $_.FullName } catch { }) }
+}
+`
+
+// cleanWindows removes the old ones. A name that became a link meanwhile is not followed: only the
+// directories of uploads, which are closed for others, go with what is in them.
+const cleanWindows = `foreach ($item in $left) {
+  if ($item.LastWriteTime -lt (Get-Date).AddHours(-1)) { Remove-Item -Force -Recurse:$item.PSIsContainer -ea 0 -LiteralPath $item.FullName }
+  if (Test-Path -LiteralPath $item.FullName) { 'norca-left ' + $item.FullName }
+}
+`
 
 // clean removes the files of its own that earlier runs left beside these when their connection
 // broke: one of them can be a private key. Those of a run that works now are younger. It returns
@@ -260,12 +359,12 @@ func leftWindows(dir, name string) string {
 func (m remoteFiles) clean(paths ...string) ([]string, error) {
 	var cmd strings.Builder
 	if m.windows {
+		cmd.WriteString(windowsStops + leftWindows + "$left = @(Uploads)\n")
 		for _, p := range paths {
 			i := strings.LastIndexAny(p, `\/`) + 1
-			found := leftWindows(m.quote(p[:i]), m.quote(p[i:]))
-			cmd.WriteString(found + " | Where-Object { $_.LastWriteTime -lt (Get-Date).AddHours(-1) } | Remove-Item -Force -ErrorAction SilentlyContinue\n" +
-				found + " | ForEach-Object { 'norca-left ' + $_.FullName }\n")
+			fmt.Fprintf(&cmd, "$left += @(Left %s %s)\n", m.quote(p[:i]), m.quote(p[i:]))
 		}
+		cmd.WriteString(cleanWindows)
 	} else {
 		cmd.WriteString("norca_temp=" + m.quote(m.tempDir()) + "\n" + safePosix + leftPosix + cleanPosix)
 		for _, p := range paths {
@@ -288,13 +387,6 @@ func (m remoteFiles) clean(paths ...string) ([]string, error) {
 		return nil, errors.New("the files of an earlier run cannot be removed: the machine gave no answer")
 	}
 	return left, nil
-}
-
-// sameRights gives a file of Windows the access list of another one. SetAccessControl writes only
-// what was set in its argument, so that has to be a new list and not the one that was read.
-func sameRights(from, to string) string {
-	return "$acl = New-Object Security.AccessControl.FileSecurity; $acl.SetSecurityDescriptorSddlForm((Get-Item -Force -LiteralPath " + from +
-		").GetAccessControl('Access').GetSecurityDescriptorSddlForm('Access'), 'Access'); (Get-Item -Force -LiteralPath " + to + ").SetAccessControl($acl)"
 }
 
 // replacePosix puts the upload in the place of the file. The new file begins as a copy of the old
@@ -328,72 +420,58 @@ fi
 if [ -n "$norca_mark" ]; then norca_set_mark "$norca_mark_dir" "$norca_mark"; fi
 norca_put "$norca_new"`
 
+// replaceWindows is replacePosix for Windows. IO.File.Replace gives the new file the access list of
+// the old one. The upload goes at the end, also after an error.
+const replaceWindows = `
+  if ($there) {
+    if (Test-Path -LiteralPath "$up\was") {
+      $texts = @($path, "$up\was") | ForEach-Object { [Convert]::ToBase64String([IO.File]::ReadAllBytes($_)) }
+      if ($texts[0] -cne $texts[1]) { throw 'somebody changed the file since it was read. Run the command again' }
+    }
+    Put "$up\new" $new $path
+  } else { [IO.File]::WriteAllBytes($new, [IO.File]::ReadAllBytes("$up\new")) }
+  ` + markWindows + `
+  if ($there) { [IO.File]::Replace($new, $path, [NullString]::Value) } else { [IO.File]::Move($new, $path) }
+} finally { Drop $new }`
+
 // replace writes a file, whole or not at all. If a service has to restart then, mark is the file
 // that says so. It is there before the new file is.
 func (m remoteFiles) replace(f remoteFile, content []byte, mark string) error {
-	var err error
-	if m.windows {
-		err = m.replaceWindows(f, content, mark)
-	} else {
-		err = m.replacePosix(f, content, mark)
-	}
-	if err != nil {
+	if err := m.replaceNow(f, content, mark); err != nil {
 		return fmt.Errorf("%s cannot be written: %w", f.path, err)
 	}
 	return nil
 }
 
-func (m remoteFiles) replacePosix(f remoteFile, content []byte, mark string) error {
-	parts := []uploadPart{{"new", content}}
+func (m remoteFiles) replaceNow(f remoteFile, content []byte, mark string) error {
+	parts, there := []uploadPart{{"new", content}}, ""
 	if f.data != nil {
 		parts = append(parts, uploadPart{"was", f.data})
+	}
+	if f.there {
+		there = "yes"
+	}
+	if m.windows {
+		script := holdWindows + putWindows + m.vars([2]string{"path", f.path}, [2]string{"new", f.path + uploadSuffix + callName()},
+			[2]string{"there", there}, [2]string{"mark", mark}, [2]string{"seen", m.seen}) + "try {\n" + m.hold(f.path) + replaceWindows
+		up, err := m.upload(append(parts, uploadPart{uploadScript, []byte(script)})...)
+		if err != nil {
+			return err
+		}
+		return m.runUpload(f.path+" is written", up)
 	}
 	up, err := m.upload(parts...)
 	if err != nil {
 		return err
 	}
 	dir, name := place(f.path)
-	there := "no"
-	if f.there {
-		there = "yes"
-	}
 	markDir, markName := place(mark)
 	cmd := safePosix + m.vars([2]string{"dir", dir}, [2]string{"name", name}, [2]string{"there", there}, [2]string{"up", up},
-		[2]string{"mark_dir", markDir}, [2]string{"mark", markName}, [2]string{"stage", name + uploadSuffix + callName()}) + replacePosix
+		[2]string{"mark_dir", markDir}, [2]string{"mark", markName}, [2]string{"seen", m.seen}, [2]string{"stage", name + uploadSuffix + callName()}) + replacePosix
 	if out, err := connector.Change(m.conn, f.path+" is written", cmd); err != nil {
 		return errors.Join(fmt.Errorf("%w (output: %s)", err, strings.TrimSpace(out)), m.removeUpload(up))
 	}
 	return nil
-}
-
-func (m remoteFiles) replaceWindows(f remoteFile, content []byte, mark string) error {
-	up := f.path + uploadSuffix + callName()
-	if f.there {
-		// The upload of a key must not have the rights of the directory. The copy writes into the
-		// file that is there.
-		cmd := holdWindows + m.hold(up) + "New-Item -ItemType File -Path " + m.quote(up) + " | Out-Null; " + sameRights(m.quote(f.path), m.quote(up))
-		if out, err := connector.Change(m.conn, "a file beside "+f.path+" is made", cmd); err != nil {
-			return fmt.Errorf("%w (output: %s)", err, strings.TrimSpace(out))
-		}
-	}
-	cmd := holdWindows + m.hold(f.path)
-	if mark != "" {
-		cmd += "New-Item -Force -ItemType File -Path " + m.quote(mark) + " | Out-Null; "
-	}
-	if f.there { // it keeps the access list of the old file
-		cmd += "[IO.File]::Replace(" + m.quote(up) + ", " + m.quote(f.path) + ", [NullString]::Value)"
-	} else {
-		cmd += "Move-Item -LiteralPath " + m.quote(up) + " -Destination " + m.quote(f.path)
-	}
-	err := m.conn.CopyFile(bytes.NewReader(content), up, 0o600)
-	if err == nil {
-		var out string
-		if out, err = connector.Change(m.conn, f.path+" is written", cmd); err == nil {
-			return nil
-		}
-		err = fmt.Errorf("%w (output: %s)", err, strings.TrimSpace(out))
-	}
-	return errors.Join(err, m.remove(up))
 }
 
 // remove removes a file of send-ca, if it is there.
