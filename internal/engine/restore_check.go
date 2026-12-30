@@ -33,14 +33,15 @@ const copyLimit = 12 * time.Hour
 
 // backupFacts is what the norca program says about a backup that it copied and checked.
 type backupFacts struct {
-	ID                string
-	Region            string
-	StartedAt         time.Time
-	NorcaVersion      string
-	RaftIndex         uint64
-	Size              int64
-	SignedBy          string
-	HasKeyring        bool
+	ID           string
+	Region       string
+	StartedAt    time.Time
+	NorcaVersion string
+	RaftIndex    uint64
+	Size         int64
+	SignedBy     string
+	HasKeyring   bool
+	// MissingKeys are the root keys that the state needs and that the keyring of the backup lacks.
 	MissingKeys       []struct{ KeyID, NeededFor string }
 	EphemeralDiskJobs []struct{ Namespace, JobID, TaskGroup string }
 }

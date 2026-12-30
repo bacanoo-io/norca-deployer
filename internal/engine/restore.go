@@ -291,10 +291,13 @@ func (s *restoreRun) askUser(context.Context) error {
 		line("Signed with the trusted key %s", printable(b.SignedBy, ""))
 	}
 	if !b.HasKeyring {
-		line("[WARN] The backup has no keyring. Its Variables cannot be read after the restore, and its secret store needs the unseal shares of the old servers")
+		line("[WARN] The backup has no keyring. Nobody can read these after the restore: %s. If the old servers had unseal shares, their holders must open the secret store", underRootKeys)
 	}
 	for _, k := range b.MissingKeys {
 		line("[WARN] The backup lacks the key %s: nobody can read %s", printable(k.KeyID, ""), printable(k.NeededFor, ""))
+	}
+	if b.lacksKeys() {
+		line("If the active root key is lost, step %d makes a new one, so that the servers can write again", stepPause)
 	}
 	line("The first server is %s. The servers after it: %s", config.NodeKey(s.first.node), cmp.Or(nodeNames(slices.DeleteFunc(slices.Clone(s.masters),
 		func(t *target) bool { return t == s.first })), "none"))

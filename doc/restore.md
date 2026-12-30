@@ -68,7 +68,7 @@ SSH must allow a forwarded port on the servers, because the backup goes into the
 | 6 | Waits until the keyring is open, with `keyring.seal = "shares"` |
 | 7 | Restores the backup into the first server |
 | 8 | Makes sure that the server knows the token, that its secret store is open, and that a secret can be read |
-| 9 | Pauses the GitOps bindings |
+| 9 | Makes a new root key if the backup lacks the active one, and pauses the GitOps bindings and the Rigger stack |
 | 10 | Opens the RPC port, starts the other servers, and restarts the first one with its normal configuration |
 | 11 | Prepares the clients, and waits until they are back |
 | 12 | Shows the report |
@@ -158,7 +158,13 @@ Until the restore is over, no `apply` changes a server of the region:
 
 If a webhook refuses the pause of a Binding object, the command stops in step 9 and names the object. This happens when the webhook is a job, because no client runs a job yet. Take the webhook out of the kind `gitops.norca.io/Binding` with `norca object-kind apply`, and run the restore again. Put the webhook back after the restore.
 
-If the backup has no keyring, the secret store stays closed after step 7. The command stops and shows the command with which the holders of the old shares open it. Run the restore again after that. The Variables of such a backup cannot be read, so the bindings get a new status.
+If the backup has no keyring, the secret store stays closed after step 7. The command stops and shows the command with which the holders of the old shares open it. Run the restore again after that. For the rest, see [A backup without its root keys](#a-backup-without-its-root-keys).
+
+### A backup without its root keys
+
+The servers encrypt some data with root keys, and a backup has these keys in its keyring. A backup can have no keyring, or lack single keys. Step 2 shows both cases as a warning. Nobody can read what a lost key encrypted: the Variables, the values of the Consul KV, and the private keys of the CAs that the servers keep. The secret store has a key of its own, so its secrets can be read when step 8 succeeds.
+
+If the active root key is lost, the restored servers refuse to write a Variable. So step 9 makes one new root key. The bindings whose status cannot be read get a new status, which is paused. After the restore, write the lost Variables and the lost values again. The report names what is lost.
 
 ### Give a restore up
 

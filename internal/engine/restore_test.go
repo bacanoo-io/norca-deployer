@@ -95,6 +95,11 @@ type lostCluster struct {
 	// statuses are the binding statuses of the backup, by the namespace and the path of the
 	// Variable, and objects its Binding objects, by namespace/name; nil without the kind.
 	statuses, objects map[string]string
+	// rootKeys are the root keys of the restored state, the active one last. The key material of
+	// those in lostKeys is gone, so the servers write no Variable while the last one is of them.
+	rootKeys, lostKeys []string
+	// keyChange is the number of the change that made the last one.
+	keyChange int
 	// mark is the Variable that holds the Rigger stack back, as the restore wrote it.
 	mark string
 	// webhook refuses each change of a Binding object.
@@ -283,6 +288,29 @@ func (c *lostCluster) answer(host string, h *previewHost, cmd string) (string, e
 			return refused("< HTTP/1.1 403 Forbidden\nACL token not found")
 		}
 		return done(answer200 + `{"AccessorID": "` + c.accessor + `", "Type": "` + cmp.Or(c.tokenType, "management") + `"}`)
+	case strings.Contains(cmd, rootKeysPath):
+		var keys []string
+		for i, id := range c.rootKeys {
+			state, index := "inactive", 7
+			if i == len(c.rootKeys)-1 {
+				state = "active"
+			}
+			if strings.HasPrefix(id, "new") {
+				index = 1834601
+			}
+			keys = append(keys, fmt.Sprintf(`{"KeyID":%q,"State":%q,"CreateIndex":%d,"ModifyIndex":1834601}`, id, state, index))
+		}
+		return done(answer200 + "[" + strings.Join(keys, ",") + "]")
+	case strings.Contains(cmd, rotateKeyPath):
+		if !strings.Contains(cmd, "'-X' 'PUT'") || !c.restored {
+			c.bad("another request for a new root key")
+		}
+		if !c.change("new root key") {
+			return "", broken, true
+		}
+		c.keyChange = c.changes
+		c.rootKeys = append(c.rootKeys, fmt.Sprintf("new-%d", len(c.rootKeys)))
+		return done(answer200 + `{"Key":{}}`)
 	case strings.Contains(cmd, "/v1/var"), strings.Contains(cmd, "/v1/object"):
 		m := apiCallRe.FindStringSubmatch(cmd)
 		body, _ := h.file(callFile(cmd, "body"))
@@ -340,6 +368,9 @@ func (c *lostCluster) stored(method, target, body string) (int, string) {
 	}
 	if !c.restored {
 		c.bad("the empty server is asked for " + u.Path)
+	}
+	if n := len(c.rootKeys); method == http.MethodPut && strings.HasPrefix(u.Path, "/v1/var/") && n > 0 && slices.Contains(c.lostKeys, c.rootKeys[n-1]) {
+		return http.StatusInternalServerError, `variable error: encrypt: no such key "` + c.rootKeys[n-1] + `" in keyring`
 	}
 	namespace, cas := u.Query().Get("namespace"), u.Query().Get("cas")
 	const kind = "gitops.norca.io/Binding"
@@ -1643,10 +1674,104 @@ func TestRestore_NoKeyring(t *testing.T) {
 	}
 	// The key of the Variables is lost, so nobody reads the old status again.
 	c.statuses["ops/gitops/web/status"] = ""
-	if res := c.restore(nil); res.err != nil {
+	c.rootKeys, c.lostKeys = []string{"37f2"}, []string{"37f2"}
+	res = c.restore(nil)
+	if res.err != nil {
 		t.Fatal(res.err)
 	}
 	c.complete()
+	if want := "nobody can read these: the Variables, the values of the Consul KV"; !strings.Contains(res.out, want) {
+		t.Errorf("the report does not say %q:\n%s", want, res.out)
+	}
+}
+
+// lostKeyCluster is a cluster whose backup lacks root keys, all of them or one.
+func lostKeyCluster(t *testing.T, keyring bool) *lostCluster {
+	t.Helper()
+	c := newLostCluster(t, restorePlan)
+	c.statuses["ops/gitops/web/status"] = ""
+	c.rootKeys, c.lostKeys = []string{"1a1a", "37f2"}, []string{"1a1a", "37f2"}
+	if keyring {
+		c.lostKeys = c.lostKeys[1:]
+		c.facts = strings.Replace(c.facts, `"MissingKeys": []`, `"MissingKeys": [{"KeyID":"37f2","NeededFor":"3 variables"}]`, 1)
+	} else {
+		c.facts = strings.Replace(c.facts, `"HasKeyring": true`, `"HasKeyring": false`, 1)
+	}
+	return c
+}
+
+// Without the active root key the servers refuse each write of a Variable, and with it the pauses.
+// The restore makes one new key, also when a run stops at that change or beside it.
+func TestRestore_NewRootKey(t *testing.T) {
+	run := func(keyring bool, at int, after bool) *lostCluster {
+		t.Helper()
+		c := lostKeyCluster(t, keyring)
+		c.breakAt, c.breakAfter = at, after
+		res := c.restore(nil)
+		if at > 0 {
+			if res.err == nil {
+				t.Fatalf("stop at %d: the first run did not stop", at)
+			}
+			c.breakAt = 0
+			res = c.restore(nil)
+		}
+		if res.err != nil {
+			t.Fatalf("keyring %t, stop at %d: %v\n%s", keyring, at, res.err, res.out)
+		}
+		c.complete()
+		if len(c.rootKeys) != 3 {
+			t.Errorf("keyring %t, stop at %d: the root keys %q, want one new one", keyring, at, c.rootKeys)
+		}
+		if i := slices.Index(c.events, "new root key"); i < slices.Index(c.events, "restore") || i > slices.Index(c.events, "pause ops/gitops/web/status") {
+			t.Errorf("keyring %t, stop at %d: events %q", keyring, at, c.events)
+		}
+		says := []string{"[WARN] The backup had no keyring, so nobody can read these: the Variables", "The secrets of the secret store can be read"}
+		if keyring {
+			says = []string{"[WARN] The backup lacked the key 37f2, so nobody can read 3 variables"}
+		}
+		for _, want := range says {
+			if !strings.Contains(res.out, want) {
+				t.Errorf("the report does not say %q:\n%s", want, res.out)
+			}
+		}
+		return c
+	}
+	run(true, 0, false)
+	at := run(false, 0, false).keyChange
+	for _, after := range []bool{false, true} {
+		for i := at - 1; i <= at+1; i++ {
+			run(false, i, after)
+		}
+	}
+}
+
+// A key that the servers still have stays the active one, and a server that makes no new key stops
+// the restore before the port opens.
+func TestRestore_RootKeyStays(t *testing.T) {
+	c := lostKeyCluster(t, true)
+	c.rootKeys, c.lostKeys = []string{"37f2", "1a1a"}, []string{"37f2"}
+	if res := c.restore(nil); res.err != nil || len(c.rootKeys) != 2 {
+		t.Errorf("%v, the root keys %q", res.err, c.rootKeys)
+	}
+	c.complete()
+
+	c = newLostCluster(t, restorePlan)
+	c.rootKeys = []string{"37f2"}
+	c.more = func(_, cmd string) (string, error, bool) {
+		return "", errors.New("nothing to ask"), strings.Contains(cmd, "/v1/operator/keyring")
+	}
+	if res := c.restore(nil); res.err != nil || len(c.rootKeys) != 1 {
+		t.Errorf("a whole keyring: %v, the root keys %q", res.err, c.rootKeys)
+	}
+
+	c = lostKeyCluster(t, false)
+	c.more = func(_, cmd string) (string, error, bool) {
+		return "< HTTP/1.1 500 Internal Server Error\nno leader", errors.New("exit status 1"), strings.Contains(cmd, rotateKeyPath)
+	}
+	if res := c.restore(nil); res.err == nil || !strings.Contains(res.err.Error(), "the first server made no new key") || !strings.Contains(res.err.Error(), "no leader") ||
+		slices.Contains(c.events, "open 10.0.0.1") {
+		t.Errorf("no new key: %v, events %q", res.err, c.events)
+	}
 }
 
 // A status that cannot be read is replaced only when the backup says that its key is lost.

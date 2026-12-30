@@ -26,6 +26,7 @@ func (s *restoreRun) report() {
 			s.r.printf("    %s:\n      %s\n", what, strings.Join(list, "\n      "))
 		}
 	}
+	s.reportLostKeys()
 	line("These GitOps bindings are paused", s.st.Paused)
 	if sec := s.r.plan.Secrets; sec != nil {
 		var again []string

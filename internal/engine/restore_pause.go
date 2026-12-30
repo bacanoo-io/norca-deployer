@@ -27,6 +27,9 @@ func (s *restoreRun) pause(context.Context) error {
 	r, reason := s.r, "restored from backup "+s.st.Backup
 	// An interrupt does not cut a request, and the next step asks for it.
 	ctx := r.abortCtx()
+	if err := s.newRootKey(); err != nil {
+		return err
+	}
 	store := &gitops.VariableStore{Client: remoteAPI{cli: s.first.cli(r, s.token)}}
 	bindings, err := store.List(ctx)
 	if err != nil {
@@ -45,7 +48,7 @@ func (s *restoreRun) pause(context.Context) error {
 			bindings = append(bindings, b)
 		}
 	}
-	if err := gitops.PauseAll(ctx, store, bindings, reason, !s.backup.HasKeyring); err != nil {
+	if err := gitops.PauseAll(ctx, store, bindings, reason, s.backup.lacksKeys()); err != nil {
 		return err
 	}
 	var paused []string
