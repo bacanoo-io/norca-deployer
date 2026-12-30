@@ -63,7 +63,7 @@ func (r *Runner) readStorage(t *target) error {
 		s.want = r.plan.StorageOf(t.node, t.isMaster)
 	}
 	if len(s.want)+len(s.known.Entries) > 0 {
-		if s.fstab, err = readFstab(t.conn); err != nil {
+		if s.fstab, err = disks.ReadFstab(t.conn); err != nil {
 			return err
 		}
 		s.forget(r.plan, t, func(uuids []string) (map[string][]string, error) { return disks.Places(t.conn, uuids) })
@@ -81,21 +81,6 @@ func (r *Runner) readStorage(t *target) error {
 	}
 	s.facts, err = disks.Probe(t.conn, reqs)
 	return err
-}
-
-func readFstab(conn connector.Connector) (string, error) {
-	there, err := conn.FileExists(disks.FstabPath)
-	if err == nil && !there {
-		return "", nil
-	}
-	var text []byte
-	if err == nil {
-		text, err = conn.ReadFile(disks.FstabPath)
-	}
-	if err != nil {
-		return "", fmt.Errorf("%s cannot be read: %w", disks.FstabPath, err)
-	}
-	return string(text), nil
 }
 
 // forget drops the entries that the plan does not have any more, whose line somebody
@@ -709,7 +694,7 @@ func (r *Runner) writeFstab(t *target, reload bool) error {
 		// A client waits for the servers, and somebody can have changed the file
 		// since the checks.
 		var err error
-		if s.fstab, err = readFstab(t.conn); err != nil {
+		if s.fstab, err = disks.ReadFstab(t.conn); err != nil {
 			return err
 		}
 	}
@@ -791,7 +776,7 @@ func (r *Runner) leavingStorage(conn connector.Connector, d *config.Decommission
 	for _, name := range slices.Sorted(maps.Keys(conflicts)) {
 		res = append(res, conflicts[name][1])
 	}
-	text, err := readFstab(conn)
+	text, err := disks.ReadFstab(conn)
 	if err != nil {
 		return nil, fmt.Errorf("%w (nothing was deleted)", err)
 	}

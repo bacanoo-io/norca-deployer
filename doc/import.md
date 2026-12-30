@@ -138,6 +138,14 @@ An `apply` moves and deletes no files. Copy what the nodes still need to the new
 
 The data cannot go to another directory in this way, because the agent would start there without its state. So if `data_dir` itself has other files, the node is not taken over, and the message names a few of them. Move them to another place and run the import again. If `data_dir` is the home of the user of the service, it can have files such as `.bashrc` and `.profile`, which count too. If it has the backups of the cluster, give the backups another directory first. Or stop the agent, move its data into a directory of its own, set `data_dir` and start the agent. Then run the import again.
 
+### File systems of the deployer
+
+If an earlier plan had the [`storage`](storage.md) block, its file systems are still on the nodes. `import` reads three things on each node: the record of the deployer, its lines in `/etc/fstab`, and what is mounted. If all of them say the same, the plan gets the entry, with the names of its nodes in `hosts`. If the disks of these nodes have different names, each node has its own in `storage_devices`. So the first `apply` finds the file systems as its own and changes nothing on the disks.
+
+If they do not say the same, for example because a file system is not mounted, `import` does not guess. The node is not taken over, and the message says what does not fit and what you can do. If the node is a server, the import ends. The same is true for a node that has another directory or type for an entry than the other nodes, because the plan has only one of each.
+
+If a file system of the record is not mounted and has no line in `/etc/fstab`, somebody ended the care of the deployer for it. It is not in the plan, and a note in the report names it.
+
 ### Names in the certificates
 
 `import` reads the certificate of each agent. The names and addresses of the servers that the deployer does not add by itself go into [`security.pki`](security.md#node-certificates) as `server_additional_dns_sans` and `server_additional_ip_sans`. SPIFFE IDs turn on `spiffe` with their trust domain. The report names what the plan cannot have, for example another name in the certificate of a client. Such a name goes when the deployer issues the next certificate.

@@ -162,6 +162,13 @@ func checkStorageMount(mount string) error {
 	return nil
 }
 
+// CheckStorage says whether a plan can have these entries together on a node, each with the
+// device of that node.
+func CheckStorage(entries []StorageConfig) error {
+	p := &DeploymentPlan{Storage: slices.Clone(entries), Inventory: InventoryConfig{Clients: []NodeConfig{{Source: "the node", Platform: "linux"}}}}
+	return p.validateStorage()
+}
+
 // validateStorage checks the storage block without a connection.
 func (p *DeploymentPlan) validateStorage() error {
 	names := map[string]bool{}

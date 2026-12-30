@@ -512,6 +512,8 @@ func (w *writer) writeInstalled(store *state.Store, whole *config.DeploymentPlan
 		for i := range list {
 			n := nodes[list[i].Hostname]
 			inst.RecordImported(&list[i], role, whole.Release.Version, n.Facts, n.ServerID, n.ClientID)
+			e := inst.Nodes[config.NodeKey(&list[i])]
+			e.Storage, e.Disks = n.Storage, n.Disks
 		}
 	}
 	add(whole.Inventory.Masters, config.RoleMaster)

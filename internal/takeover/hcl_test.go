@@ -78,6 +78,7 @@ func TestPlanWriter_EveryKey(t *testing.T) {
 	for _, n := range []config.NodeConfig{p.Inventory.Masters[0], p.Inventory.Clients[0]} {
 		n.ClientSettings.Drivers = []string{"docker"} // one in each list
 	}
+	p.Storage = p.Storage[1:]
 	w := &planWriter{}
 	w.body(reflect.ValueOf(p).Elem(), "")
 	var raw map[string]any

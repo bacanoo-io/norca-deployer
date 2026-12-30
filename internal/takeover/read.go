@@ -30,6 +30,7 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/engine"
 	"github.com/bacanoo-io/norca-deployer/internal/host"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/disks"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -128,6 +129,10 @@ type Node struct {
 	GossipKey string
 	// CNI is the version of the CNI plugins, "" for none.
 	CNI string
+	// Storage are the file systems that the deployer made or adopted on the machine, and Disks what
+	// disks it has, when it has one of these.
+	Storage []disks.Entry
+	Disks   []disks.Disk
 	// Scaled: node scaling made the machine, and nobody connects to it.
 	Scaled bool
 	// Error is why the machine was not read, "" when it was.
@@ -272,6 +277,7 @@ func (n *Node) take(m *machine, region string) {
 	default:
 		n.Address, n.Platform, n.Facts, n.Service, n.Config, n.CA, n.CNI = m.Address, m.Platform, m.Facts, m.Service, m.Config, m.CA, m.CNI
 		n.GossipKey, n.Cert, n.notes, n.dirs = m.GossipKey, m.Cert, m.notes, m.dirs
+		n.Storage, n.Disks = m.Storage, m.Disks
 		n.ownClientID = m.ClientID
 	}
 }
@@ -404,6 +410,8 @@ type machine struct {
 	login   connector.Connector
 	windows bool
 	tree    *yaml.Node
+	// forgotten are the entries of the record of the file systems that nothing uses.
+	forgotten []string
 }
 
 // close ends the connection. It waits for the removal of the token, which goes on in the
@@ -511,6 +519,9 @@ func (r *run) fill(m *machine, address, platform string) error {
 	if m.tree, err = ParseAgentConfig(m.Config); err != nil {
 		return err
 	}
+	if err := m.readStorage(); err != nil {
+		return err
+	}
 	if err := m.askDirs(); err != nil {
 		return err
 	}
@@ -520,6 +531,7 @@ func (r *run) fill(m *machine, address, platform string) error {
 	}
 	m.ServerID, m.ClientID = m.ids()
 	m.gossipKey()
+	m.storageNotes()
 	// The files of an agent without TLS can be old ones.
 	tls := child(m.tree, "tls")
 	if !isTrue(child(tls, "http")) && !isTrue(child(tls, "rpc")) {

@@ -25,7 +25,8 @@ GitHub release.
   that have no place in the plan. The secrets are written encrypted, so it needs a master key. Without the key of the CA
   the nodes can be changed, and no node can be added before `pki rotate-ca --lost-key`. `--ssh-port` names another port
   than 22 for all machines, and the plan gets it. A directory of a node goes into the plan only when the node says that
-  everything in it is of Norca. For the others the plan has the default of the deployer. A cluster to which an apply would do harm is refused, with the reason:
+  everything in it is of Norca. For the others the plan has the default of the deployer. The file systems that the
+  deployer made (`storage`) come back into the plan from their records on the nodes. A cluster to which an apply would do harm is refused, with the reason:
   for example one with TLS on a part of the nodes, or in the middle of a rotation of its CA. See
   [Taking over a running cluster](doc/import.md).
 - `doc/commands.md`: every command of `norca-deployer` with its parameters and flags, the global flags and the exit

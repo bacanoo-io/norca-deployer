@@ -718,6 +718,7 @@ func (m *mapper) plan() *config.DeploymentPlan {
 
 	p.Metadata.Datacenter = most(m.nodes, func(n *nodePlan) string { return n.entry.Datacenter })
 	m.commonPaths(p, defaults)
+	m.storage(p)
 	for _, n := range m.nodes {
 		if n.entry.Datacenter == p.Metadata.Datacenter {
 			n.entry.Datacenter = ""

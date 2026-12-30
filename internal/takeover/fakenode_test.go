@@ -30,6 +30,7 @@ import (
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/host"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/disks"
 	"github.com/bacanoo-io/norca-deployer/internal/sshtest"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -63,6 +64,11 @@ type fakeNode struct {
 	service string
 	// dropIns are the lines about the files beside its unit.
 	dropIns string
+	// disks are those that the storage of a plan can have, and missing the commands that are not
+	// there. With noDisks nobody can read them.
+	disks   []fakeFS
+	missing []string
+	noDisks bool
 	// writes are all files that were written, and commands all that ran.
 	writes, commands []string
 	// asRoot are the programs that made a command one of root.
@@ -176,6 +182,12 @@ func (h *fakeNode) run(cmd string) (out string, status uint32, ok bool) {
 	switch {
 	case cmd == host.ProbeCommand:
 		return h.probe, 0, true
+	case strings.HasPrefix(cmd, "if [ -e '") && strings.HasSuffix(cmd, "]; then echo present; else echo absent; fi"):
+		p, _, _ := strings.Cut(strings.TrimPrefix(cmd, "if [ -e '"), "'")
+		if _, ok := h.files[p]; ok {
+			return "present\n", 0, true
+		}
+		return "absent\n", 0, true
 	case strings.HasPrefix(cmd, "if [ -e '") && strings.Contains(cmd, "; then cat -- "):
 		p, _, _ := strings.Cut(strings.TrimPrefix(cmd, "if [ -e '"), "'")
 		return h.files[p], 0, true
@@ -214,6 +226,13 @@ func (h *fakeNode) run(cmd string) (out string, status uint32, ok bool) {
 			out = strings.TrimSuffix(out, "norca-end\n")
 		}
 		return out, 0, true
+	case strings.HasPrefix(cmd, "# storage: ") && h.noDisks:
+		return "", 1, true
+	case strings.HasPrefix(cmd, "# storage: read the disks\n"):
+		out, ok := h.readDisks(cmd)
+		return out, 0, ok
+	case strings.HasPrefix(cmd, "# storage: where is it mounted\n"):
+		return h.places(cmd), 0, true
 	case strings.HasPrefix(cmd, "norca_cni='"):
 		if strings.Contains(cmd, "'/opt/cni/bin'") {
 			return "CNI bridge plugin v1.6.2\nCNI protocol versions supported: 1.0.0\n", 0, true
@@ -309,9 +328,18 @@ func (h *fakeNode) Filecmd(r *sftp.Request) error {
 
 func (h *fakeNode) PosixRename(r *sftp.Request) error { return h.Filecmd(r) }
 
-func (h *fakeNode) Filelist(r *sftp.Request) (sftp.ListerAt, error) { return dirList{r.Filepath}, nil }
+// Filelist knows the files, and says of each other path outside of the directories of the deployer and the
+// system that it is a directory.
+func (h *fakeNode) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, ok := h.files[r.Filepath]; !ok && (r.Filepath == disks.RecordPath || r.Filepath == disks.FstabPath) {
+		return nil, os.ErrNotExist
+	}
+	return dirList{r.Filepath}, nil
+}
 
-// dirList says of each path that it is a directory.
+// dirList says of a path that it is a directory.
 type dirList struct{ path string }
 
 func (d dirList) ListAt(to []os.FileInfo, _ int64) (int, error) { to[0] = d; return 1, io.EOF }

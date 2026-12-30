@@ -161,6 +161,8 @@ Use `adopt` in these cases:
 - The disk comes from another node, or from a node that was decommissioned.
 - Both records of the deployer are lost.
 
+If only the plan is lost, you do not need `adopt`. [`norca-deployer import`](import.md#file-systems-of-the-deployer) reads the records on the nodes and writes the entries into the new plan.
+
 If the file system is mounted at the directory of `mount` already, the deployer keeps it mounted and writes its own line in `/etc/fstab`. If `/etc/fstab` has another line for the same file system or directory, the `apply` stops. Remove that line first.
 
 ## Change and remove an entry

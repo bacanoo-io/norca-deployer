@@ -1071,7 +1071,7 @@ func (unsureConn) FileExists(string) (bool, error) { return false, errors.New("c
 // A table that was not read must not look like an empty one: the deployer would
 // write one without the lines of the user.
 func TestReadFstab_ConnectionLost(t *testing.T) {
-	if text, err := readFstab(unsureConn{}); err == nil {
+	if text, err := disks.ReadFstab(unsureConn{}); err == nil {
 		t.Errorf("no error, and the text %q", text)
 	}
 }

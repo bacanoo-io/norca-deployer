@@ -19,6 +19,7 @@ import (
 
 	"github.com/bacanoo-io/norca-deployer/internal/engine"
 	"github.com/bacanoo-io/norca-deployer/internal/host"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/disks"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -42,7 +43,7 @@ var notRead = map[string]string{
 	"metadata.name":        "no node has the name of the plan. It becomes the region",
 	"inventory.dir":        "how the files of a plan are cut, and nothing of the cluster",
 	"inventory.bastions[]": "from the options, see TestMap_Login",
-	"storage":              "nothing reads the file systems of a machine",
+	"storage[].adopt":      "the file system has its record, and is one of the deployer",
 
 	"release.source":            "a node has the program, and not where it is from",
 	"release.checksum_sha256":   "a node has the program, and not its archive",
@@ -109,7 +110,6 @@ var notRead = map[string]string{
 	"inventory.*[].host_facts":                                    "what the deployer finds by itself",
 	"inventory.*[].libvirt":                                       "nothing reads what libvirt has on a machine",
 	"inventory.*[].path_overrides.programs_dir":                   "no setting of the agent has it",
-	"inventory.*[].storage_devices":                               "nothing reads the file systems of a machine",
 	"inventory.*[].client_settings.cni_subnet":                    "the deployer refuses it",
 	"inventory.*[].client_settings.cni_plugins":                   "the deployer refuses it",
 	"inventory.clients[].server_settings.role":                    "a client has no server",
@@ -128,6 +128,7 @@ var roundTrips = map[string]func(p *config.DeploymentPlan){
 	"linux": func(*config.DeploymentPlan) {},
 	"windows": func(p *config.DeploymentPlan) {
 		p.Inventory.Masters[0].Platform, p.Inventory.Clients[0].Platform = "windows", "windows"
+		p.Storage, p.Inventory.Masters[0].StorageDevices, p.Inventory.Clients[0].StorageDevices = nil, nil, nil
 		o := p.Inventory.Clients[0].PathOverrides
 		o.BinDir, o.ConfigDir, o.DataDir, o.LogDir = `D:\own\norca\bin`, `D:\own\norca\config`, `D:\own\norca\data`, `D:\own\norca\log`
 		o.TLSDir, o.CNIBinDir, o.CNIConfigDir, o.AppsDir = `D:\own\norca\tls`, `D:\own\norca\cni`, `D:\own\norca\cniconf`, `D:\own\norca\apps`
@@ -240,6 +241,11 @@ func fullPlan(t *testing.T) *config.DeploymentPlan {
 	p.Backup.Destination.Type = "s3"
 	p.Release.Version = "v1.2.3"
 	p.CNI.Version = "v1.6.2"
+	both := &p.Storage[0]
+	both.Hosts, both.Device, both.Filesystem, both.Mount = []string{p.Inventory.Masters[0].Hostname, p.Inventory.Clients[0].Hostname}, "", "xfs", "/srv/both"
+	one := *both
+	one.Name, one.Hosts, one.Device, one.Filesystem, one.Mount = "one", both.Hosts[:1], config.ByIDDir+"disk-one", "ext4", "/srv/one"
+	p.Storage = append(p.Storage, one)
 	linux, windows := p.Paths.Linux, p.Paths.Windows
 	linux.BinDir, linux.ConfigDir, linux.DataDir, linux.LogDir, linux.TLSDir = "/a/norca/bin", "/a/norca/config", "/a/norca/data", "/a/norca/log", "/a/norca/tls"
 	linux.CNIBinDir, linux.CNIConfigDir, linux.AppsDir = "/a/norca/cni", "/a/norca/cniconf", "/a/norca/apps"
@@ -257,6 +263,8 @@ func fullPlan(t *testing.T) *config.DeploymentPlan {
 		cs.Drivers = []string{"docker", "exec", "java", "qemu", "exec2"}
 		cs.GCDiskUsageThreshold = 70 + i
 		node.PathOverrides = nil
+		// Each node has its own disk for the first file system, and the server one more.
+		node.StorageDevices = map[string]string{p.Storage[0].Name: fmt.Sprintf(config.ByIDDir+"disk-%d", i)}
 	}
 	p.Inventory.Masters[0].ClientSettings.DrainOnShutdown = nil // a master may not have it
 	p.Inventory.Clients[0].PathOverrides = &config.PathConfig{BinDir: "/own/norca/bin", ConfigDir: "/own/norca/config", DataDir: "/own/norca/data", LogDir: "/own/norca/log",
@@ -360,12 +368,22 @@ func clusterOf(t *testing.T, p *config.DeploymentPlan) *Cluster {
 				Facts: &host.Facts{Platform: n.Platform, Arch: n.Arch}, Version: strings.TrimPrefix(p.Release.Version, "v"), CNI: p.CNI.Version,
 				Service: Service{Name: "norca", User: "root", Program: joinDir(paths.BinDir, "norca"), FileLimit: p.Tuning.FileDescriptorLimit, dir: "/"},
 				Config:  []ConfigFile{{Path: joinDir(paths.ConfigDir, "norca.hcl"), Data: []byte(text)}},
+				Storage: storageOn(n, p, role),
 			})
 		}
 	}
 	add(RoleServer, p.Inventory.Masters)
 	add(RoleClient, p.Inventory.Clients)
 	return asked(t, c)
+}
+
+// storageOn are the file systems of a node as its record has them.
+func storageOn(n *config.NodeConfig, p *config.DeploymentPlan, role string) []disks.Entry {
+	var res []disks.Entry
+	for _, c := range p.StorageOf(n, role == RoleServer) {
+		res = append(res, disks.Entry{Name: c.Name, Device: c.Device, UUID: "of " + c.Device, Filesystem: c.Filesystem, Mount: c.Mount, Formatted: true, Adopted: c.Adopt})
+	}
+	return res
 }
 
 const planOfTheTest = `

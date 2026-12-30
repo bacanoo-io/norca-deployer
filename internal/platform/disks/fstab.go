@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -29,6 +30,22 @@ func fstabLine(e *Entry, systemd bool) string {
 		pass = "2" // XFS repairs itself at the mount
 	}
 	return fmt.Sprintf("UUID=%s %s %s %s 0 %s", e.UUID, e.Mount, e.Filesystem, options, pass)
+}
+
+// ReadFstab reads /etc/fstab, "" for a node without one.
+func ReadFstab(conn connector.Connector) (string, error) {
+	there, err := conn.FileExists(FstabPath)
+	if err == nil && !there {
+		return "", nil
+	}
+	var text []byte
+	if err == nil {
+		text, err = conn.ReadFile(FstabPath)
+	}
+	if err != nil {
+		return "", fmt.Errorf("%s cannot be read: %w", FstabPath, err)
+	}
+	return string(text), nil
 }
 
 // Fstab returns the text of /etc/fstab with the part of the deployer for the

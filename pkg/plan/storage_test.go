@@ -133,6 +133,25 @@ func TestStorage_Refused(t *testing.T) {
 	}
 }
 
+func TestCheckStorage(t *testing.T) {
+	a := StorageConfig{Name: "a", Device: testDisk + "1", Filesystem: "xfs", Mount: "/srv/a"}
+	b := StorageConfig{Name: "b", Device: testDisk + "2", Filesystem: "ext4", Mount: "/srv/b"}
+	if err := CheckStorage([]StorageConfig{a, b}); err != nil {
+		t.Error(err)
+	}
+	inside, twice, none := b, a, b
+	inside.Mount, none.Device = "/srv/a/b", ""
+	for want, list := range map[string][]StorageConfig{
+		"the node: the mounts of storage[a] (/srv/a) and storage[b] (/srv/a/b) are in each other": {a, inside},
+		`the name "a" is given twice`:        {a, twice},
+		"the node: storage[b] has no device": {none},
+	} {
+		if err := CheckStorage(list); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("no %q in %v", want, err)
+		}
+	}
+}
+
 func TestStorage_Mounts(t *testing.T) {
 	for _, mount := range []string{"/srv", "/srv/norca/data", "/data", "/opt/norca", "/var/lib/norca", "/var/lib/docker", "/mnt/a-b_c.d@1+2"} {
 		p := storagePlan()
