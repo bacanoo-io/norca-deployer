@@ -139,8 +139,9 @@ type BindingStatus struct {
 
 	// SyncRequestPending is the sync a person asked of the binding
 	// (RunRequest: the sync_request of a Binding object) and no run has ended
-	// yet: every run of the binding carries it, the retries of a failed run
-	// and the run of another instance too. SyncRequestServed is the last one
+	// yet. A run that applies the branch or ref of the plan carries it
+	// (servesRequest), its retries and the run of another instance too.
+	// SyncRequestServed is the last one
 	// a run ended: it succeeded, it failed and is not retried, or the binding
 	// was paused. A request is never both.
 	SyncRequestPending string `json:"syncRequestPending,omitempty"`
