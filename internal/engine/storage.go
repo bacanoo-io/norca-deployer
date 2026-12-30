@@ -410,6 +410,11 @@ func (r *Runner) prepareStorage(t *target) error {
 		case !ok:
 			return fmt.Errorf("storage[%s]: nothing was decided about the disk", c.Name)
 		}
+		for _, w := range d.Warnings {
+			if r.firstWarning("storage\x00" + config.NodeKey(t.node) + "\x00" + w) {
+				r.printf("    [WARN] [%s] storage[%s]: %s\n", t.node.Host, c.Name, w)
+			}
+		}
 		if err := r.applyStorage(t, c, d); err != nil {
 			return fmt.Errorf("storage[%s]: %w", c.Name, err)
 		}

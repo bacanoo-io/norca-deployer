@@ -61,7 +61,10 @@ type Facts struct {
 	FstabMode uint32
 	Disks     []Disk
 	Entries   map[string]*EntryFacts
-	complete  bool
+	// UUIDs are those that blkid finds on the disks, the partitions and the
+	// volumes of the node, by their names.
+	UUIDs    map[string]string
+	complete bool
 }
 
 // EntryFacts are what the probe read for one entry.
@@ -128,18 +131,7 @@ limited lsblk -d -n -b -P -o NAME,SIZE,MODEL,SERIAL,WWN 2>/dev/null | sed 's/^/l
 
 // entriesText is the part of the probe for the entries.
 const entriesText = `
-# below NAME prints the disks that a volume is on.
-below() {
-  for b_slave in "$norca_sys/class/block/$1/slaves"/*; do
-    [ -e "$b_slave" ] || continue
-    b_name=${b_slave##*/}
-    if [ -e "$norca_sys/class/block/$b_name/partition" ]; then
-      b_name=$(readlink -f "$norca_sys/class/block/$b_name/..")
-      b_name=${b_name##*/}
-    fi
-    echo "$b_name"
-  done
-}
+fs_uuids | sed 's/^/uuid /'
 
 # probe NAME LINK DIR EMPTY reads what an entry needs.
 probe() {
@@ -156,14 +148,7 @@ probe() {
     p_num=$(cat "$norca_sys/class/block/$p_name/dev" 2>/dev/null)
     echo "device $p_dev"
     echo "number $p_num"
-    p_below=$(below "$p_name")
-    p_more=$p_below
-    while [ -n "$p_more" ]; do # a volume on a volume
-      p_next=
-      for p_one in $p_more; do p_next=$p_next$(below "$p_one" | sed 's/^/ /'); done
-      p_more=$p_next
-      p_below="$p_below $p_more"
-    done
+    p_below=$(all_below "$p_name")
     for p_one in ${p_below:-$p_name}; do echo "below $p_one"; done
     limited lsblk -d -n -b -P -o SIZE,MODEL,SERIAL "$p_dev" 2>/dev/null | sed 's/^/shown /'
     if p_mounts=$(mounted_at "$p_num"); then
@@ -219,7 +204,7 @@ func Probe(conn connector.Connector, reqs []Request) (*Facts, error) {
 // Parse reads the output of ProbeCommand. One that is cut is an error: a line
 // that is missing must not look like a disk without something.
 func Parse(out string, reqs []Request) (*Facts, error) {
-	f := &Facts{Entries: map[string]*EntryFacts{}}
+	f := &Facts{Entries: map[string]*EntryFacts{}, UUIDs: map[string]string{}}
 	var e *EntryFacts
 	for line := range strings.SplitSeq(out, "\n") {
 		line = strings.TrimRight(line, "\r")
@@ -269,6 +254,9 @@ func (f *Facts) line(key, rest string) {
 		}
 	case "disk":
 		f.Disks = append(f.Disks, Disk{Name: rest})
+	case "uuid":
+		name, uuid, _ := strings.Cut(rest, " ")
+		f.UUIDs[name] = uuid
 	case "wwn", "serial":
 		name, id, _ := strings.Cut(rest, " ")
 		if d := f.disk(name); d != nil {

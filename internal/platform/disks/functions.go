@@ -204,6 +204,67 @@ dir_state() {
   if [ -z "$s_list" ]; then echo empty; else echo "full $(printf '%s' "$s_list" | text)"; fi
 }
 
+# dev_uuid NAME prints the UUID of what is on a disk, a partition or a volume, by
+# its name in /sys, and nothing if it cannot be read.
+dev_uuid() { limited blkid -p -o value -s UUID "/dev/$(printf '%s' "$1" | tr '!' /)" 2>/dev/null; }
+
+# fs_uuid NUMBER is dev_uuid for a device (MAJOR:MINOR).
+fs_uuid() {
+  for u_file in "$norca_sys"/class/block/*/dev; do
+    if [ "$(cat "$u_file" 2>/dev/null)" = "$1" ]; then
+      u_name=${u_file%/dev}
+      dev_uuid "${u_name##*/}"
+      return
+    fi
+  done
+}
+
+# fs_uuids prints the name and the UUID of each disk, partition and volume of the
+# node that has one.
+fs_uuids() {
+  for i_dir in "$norca_sys"/class/block/*; do
+    i_name=${i_dir##*/}
+    case "$i_name" in ram* | zram* | sr* | '*') continue ;; esac
+    if [ "$(cat "$i_dir/size" 2>/dev/null)" = 0 ] || [ "$(cat "$i_dir/hidden" 2>/dev/null)" = 1 ]; then continue; fi
+    i_uuid=$(dev_uuid "$i_name")
+    if [ -n "$i_uuid" ]; then echo "$i_name $i_uuid"; fi
+  done
+}
+
+# below NAME prints the disks and volumes that a volume is directly on, the disk
+# for a partition, and all_below NAME also those that these are on.
+below() {
+  for b_slave in "$norca_sys/class/block/$1/slaves"/*; do
+    [ -e "$b_slave" ] || continue
+    b_name=${b_slave##*/}
+    if [ -e "$norca_sys/class/block/$b_name/partition" ]; then
+      b_name=$(readlink -f "$norca_sys/class/block/$b_name/..")
+      b_name=${b_name##*/}
+    fi
+    echo "$b_name"
+  done
+}
+all_below() {
+  a_more=$(below "$1")
+  while [ -n "$a_more" ]; do
+    printf '%s\n' "$a_more"
+    a_next=
+    for a_one in $a_more; do a_next="$a_next $(below "$a_one")"; done
+    # shellcheck disable=SC2086 # the words are names
+    a_more=$(printf '%s\n' $a_next)
+  done
+}
+
+# twins NAME UUID prints the other disks of the node with this UUID. The single
+# paths of a disk and the disks of a volume are no other ones.
+twins() {
+  t_own=" $(all_below "$1" | tr '\n' ' ') $1 "
+  fs_uuids | while read -r t_name t_uuid; do
+    case "$t_own" in *" $t_name "*) continue ;; esac
+    if [ "$t_uuid" = "$2" ]; then echo "$t_name"; fi
+  done
+}
+
 # util_linux COMMAND says whether a command is the one of util-linux: that of
 # busybox has the same name and does not know all options.
 util_linux() { command -v "$1" >/dev/null 2>&1 && "$1" --version 2>&1 | grep -q util-linux; }

@@ -49,6 +49,9 @@ func (s *statusRun) sayStorage(d *lineDraft, n *nodeState) {
 			d.say(LevelError, "storage[%s]: an apply refuses it: %v", c.Name, agentDir(n.target, dec.Err))
 		case dec.Action == disks.Keep:
 			d.say(LevelOK, "storage[%s] mounted at %s", c.Name, c.Mount)
+			for _, w := range dec.Warnings {
+				d.say(LevelWarn, "storage[%s]: %s", c.Name, w)
+			}
 		case dec.Action == disks.Format:
 			d.say(LevelWarn, "storage[%s]: the next apply FORMATS %s as %s", c.Name, describeDisk(st.facts.Entries[c.Name], c.Device), c.Filesystem)
 		case dec.Action == disks.NeedsTools:

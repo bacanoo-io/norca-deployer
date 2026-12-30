@@ -5,6 +5,7 @@ package disks
 
 import (
 	"cmp"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -33,6 +34,7 @@ var stubs = map[string]string{
 echo "blkid $*" >>$dir/calls
 for last in "$@"; do :; done
 if [ -e "$dir/fs.${last##*/}" ]; then cat "$dir/fs.${last##*/}"; exit 0; fi
+case "$last" in */sdb) ;; *) exit 2 ;; esac
 if [ "$3" = value ]; then cat $dir/fs 2>/dev/null; exit 0; fi
 if [ -e $dir/blkid.out ]; then cat $dir/blkid.out; exit "$(cat $dir/blkid.rc)"; fi
 if [ -e $dir/fs ]; then printf 'DEVNAME=x\nUUID=%s\nTYPE=xfs\n' "$(cat $dir/fs)"; exit 0; fi
@@ -99,7 +101,7 @@ func newFakeNode(t *testing.T, shell []string) *fakeNode {
 		n.mkdir(top + "sdb/holders")
 	}
 	n.write("sys/class/block/sda1/dev", "8:1\n")
-	n.write("fs.sda1", uuidB)
+	n.write("fs.sda1", "of-the-system")
 	n.write("proc/self/mountinfo", rootMount)
 	n.write("proc/1/mountinfo", "20 1 8:1 / / rw - ext4 /dev/sda1 rw\n")
 	n.write("proc/swaps", "Filename\tType\tSize\tUsed\tPriority\n")
@@ -506,6 +508,42 @@ func TestMountPoint_Unreadable(t *testing.T) {
 		out, err := n.run(n.roots().vars() + functions + lockDir + "leave_dir '" + n.posix + "/srv/vms' && echo left")
 		if err == nil || strings.Contains(out, "left") || n.read("calls") != "" || !n.has("srv/vms") {
 			t.Errorf("%v %s\n%s", err, out, n.read("calls"))
+		}
+	})
+}
+
+// The probe and the mount see each file system with the UUID, but not the
+// single paths of the disk itself.
+func TestTwins(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		n := newFakeNode(t, shell)
+		n.write("fs", uuidA)
+		disk := func(name, uuid string) {
+			n.write("sys/class/block/"+name+"/dev", "9:9\n")
+			n.write("fs."+name, uuid)
+		}
+		disk("sdc", uuidB)
+		disk("sdd", uuidA) // a path of sdb over dm-7
+		disk("dm-7", uuidA)
+		n.mkdir("sys/class/block/sdb/slaves/dm-7")
+		n.mkdir("sys/class/block/dm-7/slaves/sdd")
+		mount := func() (string, error) { return n.run(mountCommand(n.roots(), n.entry(), "", false)) }
+		if out, err := mount(); err != nil || !strings.Contains(out, " mounted at ") {
+			t.Fatalf("one disk: %v\n%s", err, out)
+		}
+		n.write("proc/self/mountinfo", rootMount)
+		disk("sde1", uuidA)
+		disk("sdf", uuidA)
+		n.write("sys/class/block/sdf/size", "0\n")
+		disk("sdg", uuidA)
+		n.write("sys/class/block/sdg/hidden", "1\n")
+		n.write("calls", "")
+		if out, err := mount(); err == nil || !strings.Contains(out, "and also on sde1: nothing was mounted") || strings.Contains(n.read("calls"), "mount ") {
+			t.Errorf("two disks: %v\n%s", err, out)
+		}
+		want := map[string]string{"sda1": "of-the-system", "sdb": uuidA, "sdc": uuidB, "sdd": uuidA, "dm-7": uuidA, "sde1": uuidA}
+		if got := n.probe().UUIDs; !maps.Equal(got, want) {
+			t.Errorf("the probe says %v", got)
 		}
 	})
 }

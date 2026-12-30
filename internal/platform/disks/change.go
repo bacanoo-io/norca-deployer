@@ -112,6 +112,9 @@ fi
 	body := "link=" + q(e.Device) + "\nuuid=" + q(e.UUID) + "\ndir=" + q(e.Mount) + "\n" + disk + `
 now=$(limited blkid -p -o value -s UUID "$disk")
 if [ "$now" != "$uuid" ]; then refuse "$link ($disk) has the UUID $now, not $uuid"; fi
+# /etc/fstab names the file system by its UUID: with two of them nobody can say which one is mounted.
+others=$(twins "${disk##*/}" "$uuid" | text)
+if [ -n "$others" ]; then refuse "the node has the file system $uuid on $disk and also on $others: nothing was mounted"; fi
 umask 022
 mkdir -p "$dir" || refuse "$dir cannot be made"
 state=$(dir_state "$dir")
@@ -307,18 +310,6 @@ mounts_near() {
   n_dir=$(printf '%s\n' "${n_up%/}/${n_dir##*/}" | sed 's/\\/\\134/g; s/ /\\040/g; s/	/\\011/g')
   n_dir=$n_dir awk 'BEGIN { d = ENVIRON["n_dir"] } $5 == "/" { root = 1 }
     '"$2"' { for (i = 7; i < NF && $i != "-"; i++); print $3 "=" $(i + 1) "=" $5 } END { exit !root }' "$norca_proc/self/mountinfo" 2>/dev/null
-}
-
-# fs_uuid NUMBER prints the UUID of the file system on a device (MAJOR:MINOR),
-# and nothing if it cannot be read.
-fs_uuid() {
-  for u_file in "$norca_sys"/class/block/*/dev; do
-    if [ "$(cat "$u_file" 2>/dev/null)" = "$1" ]; then
-      u_name=${u_file%/dev}
-      limited blkid -p -o value -s UUID "/dev/$(printf '%s' "${u_name##*/}" | tr '!' /)" 2>/dev/null
-      return
-    fi
-  done
 }
 
 # unmount_below DIR PLACE... unmounts what tasks left below a directory, but not

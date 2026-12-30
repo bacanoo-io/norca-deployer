@@ -195,52 +195,96 @@ func TestApply_StorageRefusesBeforeAChange(t *testing.T) {
 	}
 }
 
+// brokenApply is an apply whose connection to the client breaks.
+func (c *readCluster) brokenApply(t *testing.T, b *breaker) error {
+	t.Helper()
+	r := c.runner()
+	connect := r.connect
+	r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
+		if n.Host == storageClient {
+			return breakingConn{c.hosts[storageClient], b}, nil
+		}
+		return connect(n)
+	}
+	var err error
+	captureStdout(t, func() { err = r.Apply(t.Context()) })
+	return err
+}
+
 // A run that stops at any point is finished by the next one: there is one
-// format, and the disk of the node is never formatted again.
+// format, and the disk of the node is never formatted again. It is the same if a
+// command ran and only its answer was lost.
 func TestApply_StorageStopsAtEveryPoint(t *testing.T) {
-	apply := func(c *readCluster, b *breaker) error {
-		r := c.runner()
-		connect := r.connect
-		r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
-			if n.Host == storageClient {
-				return breakingConn{c.hosts[storageClient], b}, nil
+	for name, lost := range map[string]bool{"before the command": false, "after the command": true} {
+		t.Run(name, func(t *testing.T) {
+			stops, continued := 0, 0
+			for at := 1; ; at++ {
+				c, nodes := newStorageCluster(t)
+				c.plan.Upgrade.HealthTimeout = 0
+				f := nodes[storageClient]
+				b := &breaker{at: at, lost: lost}
+				if err := c.brokenApply(t, b); err == nil {
+					t.Fatalf("stop %d: no error", at)
+				}
+				stops++
+				formatted := len(f.formats) > 0
+				if formatted {
+					continued++
+				}
+				uuid, last := f.disks[1].uuid, f.mounts["/srv/vms"] != nil
+				if err := c.brokenApply(t, &breaker{at: 1 << 30}); err != nil {
+					t.Fatalf("stop %d (%s), and again: %v", at, b.last, err)
+				}
+				if d := f.mounts["/srv/vms"]; d == nil || len(f.formats) != 1 || formatted && d.uuid != uuid {
+					t.Fatalf("stop %d: formatted %v, mounted %+v", at, f.formats, f.mounts)
+				}
+				if rec := c.storageRecord(t, storageClient, "c1"); len(rec) != 1 || !rec[0].Formatted || rec[0].UUID != f.disks[1].uuid {
+					t.Errorf("stop %d: the record is %+v", at, rec)
+				}
+				if last {
+					break // everything about the disk was done
+				}
 			}
-			return connect(n)
-		}
-		var err error
-		captureStdout(t, func() { err = r.Apply(t.Context()) })
-		return err
+			if stops < 8 || continued < 2 {
+				t.Errorf("only %d stops, %d of them after the format", stops, continued)
+			}
+		})
 	}
-	stops, continued := 0, 0
-	for at := 1; ; at++ {
-		c, nodes := newStorageCluster(t)
-		c.plan.Upgrade.HealthTimeout = 0
-		f := nodes[storageClient]
-		err := apply(c, &breaker{at: at})
-		if err == nil {
-			t.Fatalf("stop %d: no error", at)
-		}
-		stops++
-		formatted := len(f.formats) > 0
-		if formatted {
-			continued++
-		}
-		uuid, last := f.disks[1].uuid, f.mounts["/srv/vms"] != nil
-		if err := apply(c, &breaker{at: 1 << 30}); err != nil {
-			t.Fatalf("stop %d, and again: %v", at, err)
-		}
-		if d := f.mounts["/srv/vms"]; d == nil || len(f.formats) != 1 || formatted && d.uuid != uuid {
-			t.Fatalf("stop %d: formatted %v, mounted %+v", at, f.formats, f.mounts)
-		}
-		if rec := c.storageRecord(t, storageClient, "c1"); len(rec) != 1 || !rec[0].Formatted || rec[0].UUID != f.disks[1].uuid {
-			t.Errorf("stop %d: the record is %+v", at, rec)
-		}
-		if last {
-			break // everything about the disk was done
+}
+
+// The user stops the apply because the plan names the wrong disk, and writes the
+// right one. The two disks never get the same UUID, wherever the apply stopped.
+func TestApply_StorageStopsAndTakesAnotherDisk(t *testing.T) {
+	took, refused := 0, 0
+	for _, lost := range []bool{false, true} {
+		for at := 1; ; at++ {
+			c, nodes := newStorageCluster(t)
+			c.plan.Upgrade.HealthTimeout = 0
+			f := nodes[storageClient]
+			if err := c.brokenApply(t, &breaker{at: at, lost: lost}); err == nil {
+				t.Fatalf("stop %d: no error", at)
+			}
+			first := f.disks[1].uuid
+			last := f.mounts["/srv/vms"] != nil
+			c.plan.Inventory.Clients[0].StorageDevices = map[string]string{"vms": f.disks[0].link}
+			err := c.brokenApply(t, &breaker{at: 1 << 30})
+			switch {
+			case first != "" && (err == nil || f.disks[0].uuid != ""):
+				t.Fatalf("lost %t, stop %d: %v, the disks have %q and %q", lost, at, err, first, f.disks[0].uuid)
+			case first != "":
+				refused++
+			case err != nil || f.disks[0].uuid == "" || f.disks[1].uuid != "" || f.mounts["/srv/vms"] != f.disks[0]:
+				t.Fatalf("lost %t, stop %d: %v, the disks have %q and %q", lost, at, err, f.disks[0].uuid, f.disks[1].uuid)
+			default:
+				took++
+			}
+			if last {
+				break
+			}
 		}
 	}
-	if stops < 8 || continued < 2 {
-		t.Errorf("only %d stops, %d of them after the format", stops, continued)
+	if took < 6 || refused < 4 {
+		t.Errorf("%d times it took the other disk, and %d times it refused", took, refused)
 	}
 }
 

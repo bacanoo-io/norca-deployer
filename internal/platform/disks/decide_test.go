@@ -311,6 +311,63 @@ func TestDecide(t *testing.T) {
 	}
 }
 
+// A UUID belongs to one entry and to one disk.
+func TestDecide_OneUUIDOneDisk(t *testing.T) {
+	const other = "/dev/disk/by-id/scsi-1"
+	adopt := func(c *config.StorageConfig) { c.Adopt = true }
+	mounted := func(f *Facts) {
+		f.Entries["vms"].At = &MountPoint{Number: "8:16", Root: "/", Type: "xfs", Source: "/dev/sdb"}
+	}
+	elsewhere := record(uuidA, false)
+	elsewhere.Device = other
+	for name, tc := range map[string]struct {
+		facts  *Facts
+		uuids  map[string]string // of the disks of the node
+		known  []Entry
+		plan   func(c *config.StorageConfig)
+		change func(f *Facts)
+
+		action Action
+		uuid   string
+		warns  bool
+		err    string
+	}{
+		"another disk after a format was tried": {facts: emptyFacts(), known: []Entry{elsewhere}, action: Format},
+		"the first disk got the UUID": {facts: emptyFacts(), known: []Entry{elsewhere}, uuids: map[string]string{"sdc": uuidA},
+			err: "the disk /dev/sdc has it now"},
+		"the first disk got it, and the link leads to another one": {facts: emptyFacts(), known: []Entry{record(uuidA, false)}, uuids: map[string]string{"sdc": uuidA},
+			err: "the disk /dev/sdc has it now"},
+		"the same disk by another link":  {facts: xfsFacts(uuidA), known: []Entry{elsewhere}, uuids: map[string]string{"sdb": uuidA}, action: Mount, uuid: uuidA},
+		"a copy of the disk":             {facts: xfsFacts(uuidA), known: []Entry{record(uuidA, true)}, uuids: map[string]string{"sdb": uuidA, "sdc1": uuidA}, err: "/dev/sdb and /dev/sdc1 have the same file system"},
+		"a copy of one to take over":     {facts: xfsFacts(uuidA), plan: adopt, uuids: map[string]string{"sdb": uuidA, "sdc": uuidA}, err: "have the same file system"},
+		"a copy of one that is mounted":  {facts: xfsFacts(uuidA), plan: adopt, change: mounted, uuids: map[string]string{"sdc": uuidA}, err: "have the same file system"},
+		"a copy, and all is mounted":     {facts: xfsFacts(uuidA), known: []Entry{record(uuidA, true)}, change: mounted, uuids: map[string]string{"sdc": uuidA}, action: Keep, uuid: uuidA, warns: true},
+		"the single paths of the disk":   {facts: xfsFacts(uuidA), known: []Entry{record(uuidA, true)}, uuids: map[string]string{"sdb": uuidA, "sdx": uuidA}, change: func(f *Facts) { f.Entries["vms"].Below = []string{"sdb", "sdx"} }, action: Mount, uuid: uuidA},
+		"other file systems of the node": {facts: xfsFacts(uuidA), known: []Entry{record(uuidA, true)}, uuids: map[string]string{"sdb": uuidA, "sda1": uuidB}, action: Mount, uuid: uuidA},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tc.facts.UUIDs = tc.uuids
+			if tc.change != nil {
+				tc.change(tc.facts)
+			}
+			c := vmsEntry()
+			if tc.plan != nil {
+				tc.plan(c)
+			}
+			d := Decide(c, Known{Entries: tc.known}, tc.facts)
+			if tc.err != "" {
+				if d.Err == nil || !strings.Contains(d.Err.Error(), tc.err) || d.Action != "" {
+					t.Fatalf("want an error with %q, got %+v", tc.err, d)
+				}
+				return
+			}
+			if d.Err != nil || d.Action != tc.action || d.Entry.UUID != tc.uuid || len(d.Warnings) > 0 != tc.warns {
+				t.Fatalf("got %+v", d)
+			}
+		})
+	}
+}
+
 // Whatever is combined: a disk is formatted only if all checks said ok, it has
 // no tags, and no record says that it was formatted.
 func TestDecide_FormatNeedsAllProofs(t *testing.T) {

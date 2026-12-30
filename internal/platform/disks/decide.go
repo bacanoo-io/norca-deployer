@@ -6,6 +6,8 @@ package disks
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"path"
 	"slices"
 	"strings"
 
@@ -37,6 +39,8 @@ type Decision struct {
 	// Leaves is the directory of the entry that a change of mount leaves, "" for
 	// none.
 	Leaves string
+	// Warnings are what a user has to know although the run goes on.
+	Warnings []string
 }
 
 // Known is what the records say about the entries of a node, see Merge.
@@ -101,7 +105,7 @@ func decide(c *config.StorageConfig, rec *Entry, known Known, f *Facts, e *Entry
 		if tools := missing(f, "timeout", "blkid"); uuid == "" && len(tools) > 0 {
 			return Decision{Action: NeedsTools, Missing: tools, Entry: entryOf(c, rec, "")}
 		}
-		return mounted(c, rec, e, ours)
+		return mounted(c, rec, f, e, ours)
 	}
 	if len(e.MountedAt) > 0 {
 		if ours && rec.Mount != c.Mount && slices.Contains(e.MountedAt, rec.Mount) {
@@ -126,7 +130,17 @@ func decide(c *config.StorageConfig, rec *Entry, known Known, f *Facts, e *Entry
 		return stop("the disk %s (%s) cannot be read, so it counts as a disk with data: blkid: %s", c.Device, e.Device, e.BlkidError)
 	}
 
+	if rec != nil && !ours && !rec.Formatted {
+		if others := f.others(e, rec.UUID); len(others) > 0 {
+			return stop("an earlier apply chose the UUID %s for this entry, and the disk %s has it now: a format finished after the apply had stopped, "+
+				"and the plan has the disk %s (%s). Nothing was changed. If %[2]s is the right disk, write its device into the plan. "+
+				"If not, clean it by hand, or give the entry another name", rec.UUID, strings.Join(others, ", "), c.Device, e.Device)
+		}
+	}
 	if ours {
+		if err := f.onlyOne(e, uuid); err != nil {
+			return Decision{Err: err}
+		}
 		if kind != c.Filesystem {
 			return stop("the disk %s has the UUID %s of the record, but a file system of the type %q: nothing was changed", c.Device, uuid, kind)
 		}
@@ -147,7 +161,7 @@ func decide(c *config.StorageConfig, rec *Entry, known Known, f *Facts, e *Entry
 		}
 	}
 	if c.Adopt {
-		return adopted(c, e)
+		return adopted(c, f, e)
 	}
 	if hasData {
 		return Decision{Err: notEmpty}
@@ -159,8 +173,10 @@ func decide(c *config.StorageConfig, rec *Entry, known Known, f *Facts, e *Entry
 		return Decision{Err: notEmpty}
 	}
 	res := Decision{Action: Format, Entry: entryOf(c, rec, "")}
-	if rec != nil {
-		res.Entry.UUID = rec.UUID // the run before stopped before the format
+	if rec != nil && rec.Device == c.Device {
+		// The run before stopped before the format. Another disk gets another UUID: nobody
+		// knows whether a format of the first one still ends.
+		res.Entry.UUID = rec.UUID
 	}
 	return res
 }
@@ -174,6 +190,29 @@ func entryOf(c *config.StorageConfig, rec *Entry, uuid string) Entry {
 		res.Adopted = rec.Adopted
 	}
 	return res
+}
+
+// others are the other disks of the node with a UUID. The disks that the device
+// is on are no other ones: the single paths of a disk show what the disk has.
+func (f *Facts) others(e *EntryFacts, uuid string) []string {
+	var res []string
+	for _, name := range slices.Sorted(maps.Keys(f.UUIDs)) {
+		if f.UUIDs[name] == uuid && name != path.Base(e.Device) && !slices.Contains(e.Below, name) {
+			res = append(res, "/dev/"+name)
+		}
+	}
+	return res
+}
+
+// onlyOne refuses a UUID that the node has twice. /etc/fstab names a file system
+// by its UUID, so the next start of the node could mount the wrong one.
+func (f *Facts) onlyOne(e *EntryFacts, uuid string) error {
+	others := f.others(e, uuid)
+	if len(others) == 0 {
+		return nil
+	}
+	return fmt.Errorf("the disks %s and %s have the same file system %s, and nobody can say which one the node mounts at its next start. "+
+		"Nothing was changed. Take the copy out of the node, or give it a new UUID", e.Device, strings.Join(others, ", "), uuid)
 }
 
 func byUUID(entries []Entry, uuid string) *Entry {
@@ -196,7 +235,7 @@ func missing(f *Facts, tools ...string) []string {
 }
 
 // mounted decides about an entry whose directory is a mount already.
-func mounted(c *config.StorageConfig, rec *Entry, e *EntryFacts, ours bool) Decision {
+func mounted(c *config.StorageConfig, rec *Entry, f *Facts, e *EntryFacts, ours bool) Decision {
 	if e.At.Number != e.Number || e.At.Root != "/" {
 		return stop("something else is mounted at %s: %s (%s)", c.Mount, e.At.Source, e.At.Type)
 	}
@@ -206,8 +245,13 @@ func mounted(c *config.StorageConfig, rec *Entry, e *EntryFacts, ours bool) Deci
 	}
 	d := Decision{Action: Keep, Entry: entryOf(c, rec, uuid)}
 	d.Entry.Formatted = true
+	twice := f.onlyOne(e, uuid)
 	switch {
 	case ours:
+		// It is mounted, and to stop the whole apply would help nobody.
+		if twice != nil {
+			d.Warnings = append(d.Warnings, twice.Error())
+		}
 		return d
 	case rec != nil && rec.Formatted:
 		return stop("the record names the file system %s, and at %s is %s: the disk was changed. Nothing was changed. %s", rec.UUID, c.Mount, uuid, replaced)
@@ -216,13 +260,15 @@ func mounted(c *config.StorageConfig, rec *Entry, e *EntryFacts, ours bool) Deci
 			c.Device, c.Mount)
 	case e.Tags["TYPE"] != c.Filesystem:
 		return wrongType(c, e)
+	case twice != nil:
+		return Decision{Err: twice}
 	}
 	d.Action, d.Entry.Adopted = Adopt, true
 	return d
 }
 
 // adopted decides about an entry with adopt: true that no record has.
-func adopted(c *config.StorageConfig, e *EntryFacts) Decision {
+func adopted(c *config.StorageConfig, f *Facts, e *EntryFacts) Decision {
 	uuid, kind := e.Tags["UUID"], e.Tags["TYPE"]
 	if uuid == "" || kind == "" {
 		return stop("adopt is true, but the disk %s (%s) has no file system to take over (%s). Nothing was changed. "+
@@ -230,6 +276,9 @@ func adopted(c *config.StorageConfig, e *EntryFacts) Decision {
 	}
 	if kind != c.Filesystem {
 		return wrongType(c, e)
+	}
+	if err := f.onlyOne(e, uuid); err != nil {
+		return Decision{Err: err}
 	}
 	d := Decision{Action: Adopt, Entry: entryOf(c, nil, uuid)}
 	d.Entry.Formatted, d.Entry.Adopted = true, true
