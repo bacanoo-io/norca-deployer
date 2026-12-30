@@ -22,6 +22,10 @@ type fakePools struct {
 	mounts map[string]bool
 	// fstab are the directories of /etc/fstab.
 	fstab []string
+	// links are directories that are links, and where they lead to.
+	links map[string]string
+	// late is a directory that does not answer.
+	late string
 	// made are the directories of the scripts that make one.
 	made []string
 	// fail makes the next of them fail.
@@ -29,7 +33,7 @@ type fakePools struct {
 }
 
 var (
-	lookRe = regexp.MustCompile(`(?m)^look '\\''([^']+)'\\'' \|\|`)
+	lookRe = regexp.MustCompile(`(?m)^(look|beside) '\\''([^']+)'\\'' \|\|`)
 	makeRe = regexp.MustCompile(`(?m)^dir='([^']+)'$`)
 	wantRe = regexp.MustCompile(`(?m)^if \[ "\$now" != '([^']+)' \]`)
 )
@@ -41,7 +45,15 @@ func withPools(h *previewHost) *fakePools {
 		case strings.HasPrefix(cmd, "# vm: look at the pools\n"):
 			var b strings.Builder
 			for _, m := range lookRe.FindAllStringSubmatch(cmd, -1) {
-				b.WriteString(f.look(m[1]))
+				if m[1] == "beside" {
+					b.WriteString("beside " + m[2] + "\nis " + f.real(m[2]) + "\n")
+					continue
+				}
+				b.WriteString("dir " + m[2] + "\n")
+				if m[2] == f.late {
+					return b.String() + "norca-late\n", nil, true
+				}
+				b.WriteString(f.look(m[2]))
 			}
 			return b.String() + "norca-end\n", nil, true
 		case strings.HasPrefix(cmd, "# vm: make the directory of a pool\n"):
@@ -78,8 +90,17 @@ func (f *fakePools) mountOf(dir string) string {
 	return best
 }
 
+func (f *fakePools) real(dir string) string {
+	for link, to := range f.links {
+		if vmpool.Under(dir, link) {
+			return to + strings.TrimPrefix(dir, link)
+		}
+	}
+	return dir
+}
+
 func (f *fakePools) look(dir string) string {
-	res := fmt.Sprintf("dir %s\nmount %s\n", dir, f.mountOf(dir))
+	res := fmt.Sprintf("real %s\nmount %s\n", f.real(dir), f.mountOf(dir))
 	for _, m := range f.fstab {
 		if vmpool.Under(dir, m) && !f.mounts[m] {
 			res += "lost " + m + "\n"
@@ -96,10 +117,35 @@ func (f *fakePools) look(dir string) string {
 	if d.Pool {
 		res += "pool\n"
 	}
+	if d.Empty {
+		res += "empty\n"
+	}
+	if d.Newer {
+		res += "newer\n"
+	}
 	if d.Has != "" {
 		res += "has " + d.Has + "\n"
 	}
 	return res + fmt.Sprintf("vms %d\n", d.VMs)
+}
+
+// taken is what the VM driver does with the directory of a pool.
+func (f *fakePools) taken(dir string, vms int) {
+	d := f.dirs[dir]
+	d.Pool, d.Empty, d.VMs = true, false, vms
+}
+
+// nothingLeft says that the plan has no change and no word on a pool.
+func (c *readCluster) nothingLeft(t *testing.T) {
+	t.Helper()
+	for host, n := range planOf(t, c) {
+		if got := counted(n); len(got) > 0 || n.Restart {
+			t.Errorf("a plan after the apply: %s %v, restart %t", host, got, n.Restart)
+		}
+	}
+	if says := c.says(t); strings.Contains(says, "vm.pools") {
+		t.Errorf("a plan after the apply says %q", says)
+	}
 }
 
 // newVMCluster has the VM host vm1 with the pool local, and a client that is no VM host.

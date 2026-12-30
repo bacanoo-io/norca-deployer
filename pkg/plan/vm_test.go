@@ -98,6 +98,9 @@ func TestVM_Refused(t *testing.T) {
 			second("other", "/srv/a")(p)
 		}, []string{"other", "local", "contains"}},
 
+		"a space before a size": {func(p *DeploymentPlan) { p.VM.Pools[0].Reserved = " 20GiB" }, []string{"vm.pools[local]", `reserved " 20GiB"`}},
+		"a space after a size":  {func(p *DeploymentPlan) { p.VM.ImageCache = &VMImageCache{MaxSize: "20GiB "} }, []string{"vm.image_cache", `max_size "20GiB "`}},
+
 		"no path":                 {path(""), []string{"vm.pools[local]", "path"}},
 		"a relative path":         {path("norca-vms"), []string{"vm.pools[local]", "norca-vms", "absolute"}},
 		"a way out":               {path("/srv/vms/../../etc"), []string{"vm.pools[local]", "has a .."}},

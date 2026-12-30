@@ -21,6 +21,10 @@ type nodeVM struct {
 	rec  *vmpool.Record
 	// dirs are the directories of want and of the record, by their path.
 	dirs map[string]*vmpool.Dir
+	// beside are the directories that a pool of want must stay away from, each with its
+	// name, and real has their paths without links.
+	beside [][2]string
+	real   map[string]string
 }
 
 // readVM reads the record of the pools of a node, and their directories. It changes
@@ -36,12 +40,27 @@ func (r *Runner) readVM(t *target) error {
 	}
 	v := &nodeVM{rec: rec}
 	if r.plan.VMSelects(t.node, t.isMaster) {
-		v.want = r.plan.VM.Pools
+		v.want, v.beside = r.plan.VM.Pools, r.plan.DirsBesideVMs(t.node)
 	}
-	if v.dirs, err = vmpool.Probe(t.conn, v.paths()); err != nil {
+	if err := v.look(t.conn); err != nil {
 		return err
 	}
 	t.vm = v
+	return nil
+}
+
+func (v *nodeVM) look(conn connector.Connector) error {
+	var others []string
+	for _, b := range v.beside {
+		if !slices.Contains(others, b[1]) {
+			others = append(others, b[1])
+		}
+	}
+	res, err := vmpool.Probe(conn, v.paths(), others)
+	if err != nil {
+		return err
+	}
+	v.dirs, v.real = res.Dirs, res.Real
 	return nil
 }
 
@@ -107,19 +126,61 @@ func (v *nodeVM) check(p *config.VMPool) error {
 	switch {
 	case d == nil:
 		return fail("nobody looked at %s", p.Path)
-	case d.Lost != "":
-		return fail("%s is in /etc/fstab, but it is not mounted. %s. Mount it, and apply again", d.Lost, fills)
-	case before != nil && d.Mount != before.Mount && vmpool.Under(before.Mount, d.Mount):
-		return fail("the pool was on the file system that was mounted at %s, and it is not mounted now. %s. Mount it, and apply again. "+
-			"If the pool does not have this file system any more, delete %s on the node", before.Mount, fills, vmpool.RecordPath)
 	case d.Other:
 		return fail("%s is no directory", p.Path)
+	}
+	if err := v.apart(p); err != nil {
+		return fail("%w", err)
+	}
+	if d.Empty {
+		return nil // the operator says that the pool has to be here
+	}
+	// An agent that runs writes into the empty file. If the pool was the mount itself, no
+	// agent takes the directory below without such a file. In a directory of a mount it
+	// asks nobody, so its file there says nothing.
+	if d.Newer && before != nil && before.Mount == d.Real && d.Mount != before.Mount {
+		return nil
+	}
+	// The VM driver asks for the same file, with the same words.
+	here := fmt.Sprintf("If the pool has to be in the directory itself from now on, stop the agent, make an empty file %s/%s, in place of one that is there, "+
+		"and apply again, which starts the agent",
+		strings.TrimSuffix(p.Path, "/"), vmpool.Marker)
+	switch {
+	case d.Lost != "" && (before == nil || d.Mount != before.Mount):
+		return fail("%s is in /etc/fstab, but it is not mounted. %s. Mount it, and apply again. %s", d.Lost, fills, here)
+	case before != nil && d.Mount != before.Mount && vmpool.Under(before.Mount, d.Mount):
+		return fail("the pool was on the file system that was mounted at %s, and it is not mounted now. %s. Mount it, and apply again. %s", before.Mount, fills, here)
+	case before != nil && d.Mount != before.Mount:
+		return fail("another file system is there now, the one of %s, and the pool was on that of %s. It hides what is in the pool, also the disks of VMs. "+
+			"Stop the agent, unmount it, and apply again. %s", d.Mount, before.Mount, here)
 	case d.Exists && d.Mode == 0:
 		return fail("the directory %s has the mode 0000, as the storage block leaves it below a mount. %s. "+
-			"Mount the file system, or unlock the directory (chattr -i, chmod 0755)", p.Path, fills)
-	case d.Has != "" && !d.Pool && before == nil:
+			"Mount the file system, and apply again. %s. Unlock the directory for that (chattr -i)", p.Path, fills, here)
+	case d.Has != "" && !d.Pool:
 		return fail("the directory %s is no pool of Norca, and it has other files (%s). Take a directory of its own, for example %s/norca-vms",
 			p.Path, d.Has, strings.TrimSuffix(p.Path, "/"))
+	}
+	return nil
+}
+
+// apart compares the places without links. validate compares the paths as they are written.
+func (v *nodeVM) apart(p *config.VMPool) error {
+	real := v.dirs[p.Path].Real
+	for _, b := range v.beside {
+		if rel := config.DirRelation(real, v.real[b[1]]); rel != "" {
+			return fmt.Errorf("without links, %s is %s, and this %s %s, the %s of the node", p.Path, real, rel, v.real[b[1]], b[0])
+		}
+	}
+	for i := range v.want {
+		o := &v.want[i]
+		if o.Path == p.Path {
+			break
+		}
+		if d := v.dirs[o.Path]; d != nil {
+			if rel := config.DirRelation(real, d.Real); rel != "" {
+				return fmt.Errorf("without links, %s is %s, and this %s %s, the pool %s", p.Path, real, rel, d.Real, o.Name)
+			}
+		}
 	}
 	return nil
 }
@@ -143,12 +204,18 @@ func (r *Runner) leavingPools(t *target) []error {
 			}
 			continue
 		}
-		if r.waitsForMount(t, e.Path) != "" {
-			continue // prepareVMPools comes back when it is mounted
+		if m := r.waitsForMount(t, e.Path); m != "" {
+			// prepareVMPools comes back when it is mounted.
+			if t.preview() != nil {
+				warn(e, "the pool is not in the plan any more. Only when %s is mounted, the apply can see whether VMs have disks in it. If they do, it stops at this node", m)
+			}
+			continue
 		}
 		switch {
-		case d.Lost != "" || d.Mount != e.Mount:
+		case d.Mount != e.Mount && vmpool.Under(e.Mount, d.Mount):
 			warn(e, "the pool is not in the plan any more, and its file system (%s) is not mounted. So nobody can say whether VMs have disks in it", e.Mount)
+		case d.Mount != e.Mount:
+			warn(e, "the pool is not in the plan any more, and another file system (%s) hides it. So nobody can say whether VMs have disks in it", d.Mount)
 		case d.VMs > 0:
 			errs = append(errs, fmt.Errorf("vm.pools[%s]: the pool is not in the plan any more, but %s in it (%s/vms). The VM driver would lose them. "+
 				"Put the pool back into the plan. Then drain the node, take the pool out when the VMs are gone, and apply again. "+
@@ -187,9 +254,15 @@ func (r *Runner) prepareVMPools(t *target) error {
 			waits[p] = m
 		}
 	}
+	// A pool that no driver ever used can go to the new file system without a question. What
+	// is below the mount cannot be seen later.
+	rec := &vmpool.Record{Pools: slices.DeleteFunc(slices.Clone(v.rec.Pools), func(e vmpool.Entry) bool {
+		m, d := waits[e.Path], v.dirs[e.Path]
+		return m != "" && m != e.Mount && d.Mount == e.Mount && !d.Pool && d.VMs == 0
+	})}
+	known := &nodeVM{want: v.want, rec: rec, beside: v.beside}
 	if len(waits) > 0 && preview == nil {
-		var err error
-		if v.dirs, err = vmpool.Probe(t.conn, v.paths()); err != nil {
+		if err := v.look(t.conn); err != nil {
 			return fmt.Errorf("vm: %w", err)
 		}
 		clear(waits)
@@ -202,19 +275,24 @@ func (r *Runner) prepareVMPools(t *target) error {
 		return err
 	}
 
-	rec := &vmpool.Record{}
+	known.dirs, known.real = v.dirs, v.real
+	rec = &vmpool.Record{}
 	for i := range v.want {
 		p := &v.want[i]
 		d := v.dirs[p.Path]
 		mount := waits[p.Path]
 		if mount == "" {
-			if err := v.check(p); err != nil {
+			if err := known.check(p); err != nil {
 				if preview != nil {
 					return nil // checkVM told why
 				}
 				return err
 			}
 			mount = d.Mount
+			if e := known.rec.At(p.Path); e != nil && e.Mount != mount && r.firstWarning("vm\x00"+config.NodeKey(t.node)+"\x00at "+p.Path) {
+				r.printf("    [WARN] [%s] vm.pools[%s]: the file %s says that the pool is on the file system of %s from now on. It was on that of %s. What is there stays, and this pool does not have it\n",
+					t.node.Host, p.Name, vmpool.Marker, mount, e.Mount)
+			}
 			if d.Closed != "" && r.firstWarning("vm\x00"+config.NodeKey(t.node)+"\x00"+p.Path) {
 				r.printf("    [WARN] [%s] vm.pools[%s]: only the owner or the group of %s can pass it, so QEMU cannot reach %s. A directory above a pool needs the mode 0711 or 0755\n",
 					t.node.Host, p.Name, d.Closed, p.Path)

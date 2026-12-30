@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 )
@@ -19,9 +20,22 @@ import (
 // DirMode lets the user of QEMU pass the directory, and nobody but root list it.
 const DirMode = 0o711
 
+// Marker is the file that makes a directory a pool of the VM driver. Only an operator
+// makes an empty one: it says that the pool has to be in this directory from now on.
+const Marker = "norca-pool"
+
+// limit is how long the look at the directories of a node can take. The disk or the server
+// of a file system can be gone, and then whoever looks at it waits. An apply goes on after
+// patience without the answer, because a process that waits for a disk cannot always be ended.
+const limit = 60 * time.Second
+
+var patience = limit + 5*time.Second
+
 // Dir is what a node has at the path of a pool.
 type Dir struct {
 	Path string
+	// Real is the path without links.
+	Real string
 	// Exists: there is a directory. Other: there is something else.
 	Exists, Other bool
 	// Mode and Owner ("0:0") are those of the directory.
@@ -34,6 +48,10 @@ type Dir struct {
 	Lost string
 	// Pool: the driver of Norca uses the directory as a pool.
 	Pool bool
+	// Empty: it does, and its marker is empty.
+	Empty bool
+	// Newer: its marker was written after the record of the last apply.
+	Newer bool
 	// Has names something in a directory that is no pool.
 	Has string
 	// VMs is the number of VMs that have disks in it.
@@ -45,15 +63,22 @@ type Dir struct {
 // Ready reports whether the directory has nothing to be done.
 func (d *Dir) Ready() bool { return d.Exists && d.Mode == DirMode && d.Owner == "0:0" }
 
+// Look is what a node has at the paths of its pools, and beside them.
+type Look struct {
+	Dirs map[string]*Dir
+	// Real has the paths without links of the other directories that Probe was asked for.
+	Real map[string]string
+}
+
 // Under reports whether a path is dir or in it.
 func Under(path, dir string) bool {
 	return path == dir || strings.HasPrefix(path, strings.TrimSuffix(dir, "/")+"/")
 }
 
 // roots are the files that the scripts read. Tests have their own.
-type roots struct{ mountinfo, fstab string }
+type roots struct{ mountinfo, fstab, record string }
 
-var nodeRoots = roots{mountinfo: "/proc/self/mountinfo", fstab: "/etc/fstab"}
+var nodeRoots = roots{mountinfo: "/proc/self/mountinfo", fstab: "/etc/fstab", record: RecordPath}
 
 func (r roots) vars() string {
 	return "PATH=$PATH:/usr/sbin:/sbin\nmountinfo='" + r.mountinfo + "' fstab='" + r.fstab + "'\n"
@@ -103,9 +128,10 @@ lost_of() {
 const look = `# look PATH
 look() {
   dir=$1
+  printf 'dir %s\n' "$dir"
   real=$(real_of "$dir") || return 1
   mount=$(mount_of "$real") || return 1
-  printf 'dir %s\nmount %s\n' "$dir" "$mount"
+  printf 'real %s\nmount %s\n' "$real" "$mount"
   lost=$(lost_of "$dir" "$real") || return 1
   if [ -n "$lost" ]; then printf 'lost %s\n' "$lost"; fi
 
@@ -131,8 +157,10 @@ look() {
   about=$(stat -L -c '%a %u:%g' "$dir") || return 1
   printf 'exists %s\n' "$about"
   names=$(ls -A "$dir") || return 1
-  if [ -e "$dir/norca-pool" ]; then
+  if [ -L "$dir/norca-pool" ] || [ -e "$dir/norca-pool" ]; then
     echo pool
+    if [ ! -L "$dir/norca-pool" ] && [ ! -s "$dir/norca-pool" ]; then echo empty; fi
+    if [ -n "$(find "$dir/norca-pool" -prune -newer "$record" 2>/dev/null)" ]; then echo newer; fi
   else
     has=$(printf '%s\n' "$names" | grep -v -x 'lost+found' | head -n 1 | tr -d '[:cntrl:]' | cut -c 1-100)
     if [ -n "$has" ]; then printf 'has %s\n' "$has"; fi
@@ -145,65 +173,122 @@ look() {
 }
 `
 
-const probeEnd = "norca-end"
+// beside prints a path, and the same without links.
+const beside = `beside() {
+  printf 'beside %s\n' "$1"
+  other=$(real_of "$1") || return 1
+  printf 'is %s\n' "$other"
+}
+`
 
-// ProbeCommand looks at directories and changes nothing.
-func ProbeCommand(paths []string) string { return probeCommand(nodeRoots, paths) }
+const (
+	probeEnd  = "norca-end"
+	probeLate = "norca-late"
+)
 
-func probeCommand(at roots, paths []string) string {
-	// A file system whose disk or server is gone can keep a command for ever.
+// ProbeCommand looks at the directories of pools and at others, and changes nothing.
+func ProbeCommand(pools, others []string) string {
+	return probeCommand(nodeRoots, limit, pools, others)
+}
+
+func probeCommand(at roots, limit time.Duration, pools, others []string) string {
 	return "# vm: look at the pools\n# shellcheck disable=SC2016 # the other shell expands them\n" +
-		"timeout 60 sh -c " + connector.ShellQuote(probeScript(at, paths))
+		fmt.Sprintf("timeout -s KILL %d sh -c ", int(limit.Seconds())) + connector.ShellQuote(probeScript(at, pools, others)) +
+		" || { code=$?; case $code in 124 | 137 | 143) echo " + probeLate + ` ;; *) exit "$code" ;; esac; }`
 }
 
 // ProbeScript is what the other shell of ProbeCommand runs. A test that reads scripts sees
 // only a text in quotes there.
-func ProbeScript(paths []string) string { return probeScript(nodeRoots, paths) }
+func ProbeScript(pools, others []string) string { return probeScript(nodeRoots, pools, others) }
 
-func probeScript(at roots, paths []string) string {
+func probeScript(at roots, pools, others []string) string {
 	var sb strings.Builder
-	sb.WriteString("set -u\n" + at.vars() + functions + look)
-	for _, p := range paths {
+	sb.WriteString("set -u\n" + at.vars() + "record='" + at.record + "'\n" + functions + look + beside)
+	for _, p := range pools {
 		sb.WriteString("look " + connector.ShellQuote(p) + " || exit 1\n")
+	}
+	for _, p := range others {
+		sb.WriteString("beside " + connector.ShellQuote(p) + " || exit 1\n")
 	}
 	sb.WriteString("echo " + probeEnd)
 	return sb.String()
 }
 
-// Probe looks at directories of a node, by their path.
-func Probe(conn connector.Connector, paths []string) (map[string]*Dir, error) {
-	if len(paths) == 0 {
-		return nil, nil
+// lateError says which directory does not answer, as far as the node said it.
+type lateError struct{ paths []string }
+
+func (e *lateError) Error() string {
+	what := "the directory " + e.paths[0] + " does"
+	if len(e.paths) > 1 {
+		what = "one of the directories " + strings.Join(e.paths, ", ") + " does"
 	}
-	out, err := connector.QueryStdout(conn, ProbeCommand(paths))
-	if err != nil {
-		return nil, fmt.Errorf("the directories of the pools (%s) cannot be read: %w (output: %s)", strings.Join(paths, ", "), err, strings.TrimSpace(out))
-	}
-	res, err := parse(out, paths)
-	if err != nil {
-		return nil, fmt.Errorf("the directories of the pools (%s): %w", strings.Join(paths, ", "), err)
-	}
-	return res, nil
+	return fmt.Sprintf("%s not answer within %s. The disk or the file server of its file system can be gone. "+
+		"Repair it, or unmount the file system (umount -l), and apply again", what, limit)
 }
 
-func parse(out string, paths []string) (map[string]*Dir, error) {
-	res := map[string]*Dir{}
+// Probe looks at the directories of the pools of a node. Of the others it only finds out
+// where they are without links.
+func Probe(conn connector.Connector, pools, others []string) (*Look, error) {
+	if len(pools) == 0 {
+		return &Look{}, nil
+	}
+	type answer struct {
+		out string
+		err error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		out, err := connector.QueryStdout(conn, ProbeCommand(pools, others))
+		answered <- answer{out, err}
+	}()
+	fail := func(err error) (*Look, error) {
+		return nil, fmt.Errorf("the directories of the VM pools (%s) cannot be read: %w", strings.Join(pools, ", "), err)
+	}
+	select {
+	case a := <-answered:
+		if a.err != nil {
+			return fail(fmt.Errorf("%w (output: %s)", a.err, strings.TrimSpace(a.out)))
+		}
+		res, err := parse(a.out, pools, others)
+		if err != nil {
+			return fail(err)
+		}
+		return res, nil
+	case <-time.After(patience):
+		return fail(&lateError{pools})
+	}
+}
+
+func parse(out string, pools, others []string) (*Look, error) {
+	res := &Look{Dirs: map[string]*Dir{}, Real: map[string]string{}}
 	var d *Dir
+	var last string // the path that the node looks at
 	ended := false
 	for line := range strings.Lines(out) {
 		key, rest, _ := strings.Cut(strings.TrimRight(line, "\r\n"), " ")
-		if key == "dir" {
-			d = &Dir{Path: rest}
-			res[rest] = d
+		switch key {
+		case "dir":
+			d, last = &Dir{Path: rest}, rest
+			res.Dirs[rest] = d
 			continue
-		}
-		if key == probeEnd {
+		case "beside":
+			d, last = nil, rest
+		case "is":
+			res.Real[last] = rest
+		case probeEnd:
 			ended = true
+		case probeLate:
+			if last == "" {
+				return nil, &lateError{pools}
+			}
+			return nil, &lateError{[]string{last}}
 		}
 		if d == nil {
 			continue
 		}
 		switch key {
+		case "real":
+			d.Real = rest
 		case "mount":
 			d.Mount = rest
 		case "lost":
@@ -221,6 +306,10 @@ func parse(out string, paths []string) (map[string]*Dir, error) {
 			d.Exists, d.Mode, d.Owner = true, uint32(m), owner
 		case "pool":
 			d.Pool = true
+		case "newer":
+			d.Newer = true
+		case "empty":
+			d.Empty = true
 		case "has":
 			d.Has = rest
 		case "vms":
@@ -231,10 +320,16 @@ func parse(out string, paths []string) (map[string]*Dir, error) {
 			d.VMs = n
 		}
 	}
-	for _, p := range paths {
-		if d := res[p]; !ended || d == nil || d.Mount == "" {
-			return nil, errors.New("the answer of the node is not complete")
-		}
+	complete := ended
+	for _, p := range pools {
+		d := res.Dirs[p]
+		complete = complete && d != nil && d.Mount != "" && d.Real != ""
+	}
+	for _, p := range others {
+		complete = complete && res.Real[p] != ""
+	}
+	if !complete {
+		return nil, errors.New("the answer of the node is not complete")
 	}
 	return res, nil
 }

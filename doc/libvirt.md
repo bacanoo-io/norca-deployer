@@ -467,7 +467,7 @@ The deployer makes the directory for root with the mode `0711`, so the user of Q
 These rules are for the path:
 
 - It is not a directory of the system, such as `/usr` or `/var/lib`. A directory of your own below `/var/lib` is right.
-- It is not in a directory of the agent (`data_dir` and the other [`paths`](configuration.md#paths)), in a host volume or in another pool, and none of them is in it.
+- It is not in a directory of the agent (`data_dir` and the other [`paths`](configuration.md#paths)), in a host volume or in another pool, and none of them is in it. The deployer looks at this on the node too, because a link can lead from one to the other.
 - The user of QEMU can pass every directory above it. A directory with the mode `0755` or `0711` is enough. If one is closed, `apply` and `plan` warn.
 
 Inside the pool, the driver makes the directories `images`, `vms` and `tmp`. An image belongs to the user of the agent and to the group of QEMU, with the mode `0640`. So QEMU can read an image and cannot change it. The group is the one with which libvirt starts QEMU on this system. The disk of a VM belongs to the user of QEMU while the VM runs.
@@ -476,13 +476,27 @@ Inside the pool, the driver makes the directories `images`, `vms` and `tmp`. An 
 
 A pool can be on a file system of the [`storage` block](storage.md) or on one that you mounted yourself. The same `apply` mounts the first kind before it makes the directory.
 
-While such a file system is not mounted, the path is a directory on the disk of the system, and VMs can fill this disk. So the deployer does not make a pool there. `apply` stops before any change on any node, and `plan` says the same, in these cases:
+Use the place of the mount itself as `path`, for example `/srv/vms` for a file system that is mounted at `/srv/vms`. Then the agent also sees when the mount is missing. If you mount the file system yourself, mount it, or at least write its line in `/etc/fstab`, before the first `apply`.
+
+While such a file system is not mounted, the path is a directory on the disk of the system, and VMs can fill this disk. So the deployer does not make a pool there. It also does not take another file system for the pool, because that hides the disks of the VMs. `apply` stops before any change on any node, and `plan` says the same, in these cases:
 
 - A line in `/etc/fstab` names the path or a directory above it, and nothing is mounted there.
-- The pool was on a mounted file system at the last `apply`, and this file system is not mounted now. The deployer has a record of it on the node: `/var/lib/norca-deployer/vm-pools`.
+- The pool was on another file system at the last `apply`. The deployer has a record of it on the node: `/var/lib/norca-deployer/vm-pools`.
 - The directory has the mode `0000`, which the `storage` block gives to a directory below a mount.
 
-Mount the file system, and run `apply` again. If you moved the pool to the disk of the system on purpose, delete the line in `/etc/fstab` and the record.
+Mount the right file system, and run `apply` again.
+
+If the wrong one is mounted over the pool, stop the agent on this node before you unmount it, because the agent holds a lock in the pool.
+
+If the pool has to be in the directory itself from now on, on the disk of the system or on another file system, say so with an empty file `norca-pool` in the directory:
+
+1. Stop the agent on this node, for example with `systemctl stop norca`. An agent that runs writes into the file at once, and then it is not empty any more. The VMs go on, but with `drain_on_shutdown` the stop drains the node.
+2. Make the empty file, in place of one that is there: `rm -f /srv/vms/norca-pool && : > /srv/vms/norca-pool`. If the directory is missing, make it first.
+3. Run `apply`. It starts the agent.
+
+The VM driver looks at the same file, so you do this only once.
+
+The disks of the VMs do not move with the pool. What was in the former place stays there.
 
 ### Change and remove a pool
 
@@ -491,6 +505,7 @@ The deployer never deletes a pool, an image or a disk of a VM. This is also true
 - If a pool gets smaller settings (more `reserved`, less `overcommit`) while VMs have disks in it, `apply` and `plan` warn. The disks stay. New VMs get no disk there until the pool has space again.
 - If a pool leaves the plan while VMs have disks in it, `apply` stops before any change. The driver would not find these disks any more. The same is true for another `path`, for a node that the block does not select any more, and for a plan without the block.
 - If a pool without disks leaves the plan, its directory stays with the images in it, and `apply` says so once. Delete it by hand if you do not need it.
+- If the disk or the file server of a pool does not answer, `apply` waits about a minute and then stops at this node. Repair it, or unmount the file system with `umount -l`.
 
 To remove a pool that has disks:
 

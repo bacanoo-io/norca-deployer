@@ -125,7 +125,7 @@ func (c *VMPool) Shrinks(before *VMPool) bool {
 func parseReserved(text string) (value float64, isPart bool, err error) {
 	number, isPart := strings.CutSuffix(text, "%")
 	if !isPart {
-		size, err := ParseByteSize(text)
+		size, err := parseVMSize(text)
 		return float64(size), false, err
 	}
 	value, err = strconv.ParseFloat(number, 64)
@@ -133,6 +133,14 @@ func parseReserved(text string) (value float64, isPart bool, err error) {
 		return 0, true, errors.New("not a part below 100%")
 	}
 	return value, true, nil
+}
+
+// parseVMSize reads a size as the VM driver does, which takes no space around it.
+func parseVMSize(text string) (int64, error) {
+	if strings.TrimSpace(text) != text {
+		return 0, errors.New("a space before or after the size")
+	}
+	return ParseByteSize(text)
 }
 
 // validateVM checks the vm block without a connection.
@@ -207,7 +215,7 @@ func (p *DeploymentPlan) validateVMPool(pool *VMPool, before []VMPool) []error {
 		return append(errs, fail("path: %w", err))
 	}
 	for i := range before {
-		if rel := dirRelation(pool.Path, before[i].Path); rel != "" {
+		if rel := DirRelation(pool.Path, before[i].Path); rel != "" {
 			errs = append(errs, fail("path: %s %s %s, the pool %s", pool.Path, rel, before[i].Path, before[i].Name))
 		}
 	}
@@ -215,8 +223,8 @@ func (p *DeploymentPlan) validateVMPool(pool *VMPool, before []VMPool) []error {
 		if !p.VMSelects(n.Node, n.IsMaster) {
 			continue
 		}
-		for _, d := range p.dirsBesideVMs(n.Node) {
-			if rel := dirRelation(pool.Path, d[1]); rel != "" {
+		for _, d := range p.DirsBesideVMs(n.Node) {
+			if rel := DirRelation(pool.Path, d[1]); rel != "" {
 				errs = append(errs, fail("path: %s %s %s, the %s of %s", pool.Path, rel, d[1], d[0], placeOf(n.Node, NodeKey(n.Node))))
 			}
 		}
@@ -224,9 +232,9 @@ func (p *DeploymentPlan) validateVMPool(pool *VMPool, before []VMPool) []error {
 	return errs
 }
 
-// dirRelation is relation for two directories of a Linux node, "" also for one that
+// DirRelation is relation for two directories of a Linux node, "" also for one that
 // leads nowhere.
-func dirRelation(dir, other string) string {
+func DirRelation(dir, other string) string {
 	a, errA := pathParts(dir, false)
 	b, errB := pathParts(other, false)
 	if errA != nil || errB != nil {
@@ -235,10 +243,10 @@ func dirRelation(dir, other string) string {
 	return relation(a, b)
 }
 
-// dirsBesideVMs are the directories of a node, each with its name, that a pool must
+// DirsBesideVMs are the directories of a node, each with its name, that a pool must
 // stay away from. purge_data deletes some of them, others are closed for the user of
 // QEMU, and a job can write or read the disks of all VMs in a host volume.
-func (p *DeploymentPlan) dirsBesideVMs(n *NodeConfig) [][2]string {
+func (p *DeploymentPlan) DirsBesideVMs(n *NodeConfig) [][2]string {
 	c := p.PathsOf(n)
 	dirs := [][2]string{
 		{"data_dir", c.DataDir}, {"log_dir", c.LogDir}, {"apps_dir", c.AppsDir}, {"config_dir", c.ConfigDir}, {"tls_dir", c.TLSDir},
@@ -264,7 +272,7 @@ func (c *VMConfig) validateImageCache(pools map[string]bool) error {
 		return fmt.Errorf("vm.image_cache: vm.pools has no pool %q", cache.Pool)
 	}
 	if cache.MaxSize != "" {
-		if size, err := ParseByteSize(cache.MaxSize); err != nil || size == 0 {
+		if size, err := parseVMSize(cache.MaxSize); err != nil || size == 0 {
 			return fmt.Errorf(`vm.image_cache: max_size %q must be a size above 0, as "50GiB"`, cache.MaxSize)
 		}
 	}

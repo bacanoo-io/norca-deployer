@@ -19,6 +19,9 @@ const (
 	vmDir   = "/srv/vms"
 
 	vmConfig = "/etc/norca.d/norca.hcl"
+
+	// emptyMarker is the one way to say that a pool has to be where it is now.
+	emptyMarker = "stop the agent, make an empty file /srv/vms/norca-pool, in place of one that is there"
 )
 
 const vmPlan = `
@@ -36,9 +39,17 @@ inventory:
     - {host: 10.0.0.5, hostname: c1}
 `
 
+// noWrites forgets the changes so far.
+func (c *readCluster) noWrites() {
+	for _, h := range c.hosts {
+		h.writes = 0
+	}
+}
+
 // planOf is the plan of a run that only reads, by host.
 func planOf(t *testing.T, c *readCluster) map[string]NodePlan {
 	t.Helper()
+	c.noWrites()
 	res := map[string]NodePlan{}
 	for _, n := range c.preview(t) {
 		if n.Error != "" {
@@ -53,9 +64,7 @@ func planOf(t *testing.T, c *readCluster) map[string]NodePlan {
 // changed on any node.
 func (c *readCluster) refuses(t *testing.T, want ...string) {
 	t.Helper()
-	for _, h := range c.hosts {
-		h.writes = 0
-	}
+	c.noWrites()
 	text := c.applyFails(t, want[0])
 	for _, w := range want {
 		if !strings.Contains(text, w) {
@@ -75,6 +84,7 @@ func (c *readCluster) refuses(t *testing.T, want ...string) {
 // says are the refusals and the warnings of a plan.
 func (c *readCluster) says(t *testing.T) string {
 	t.Helper()
+	c.noWrites()
 	r := c.runner()
 	if _, err := c.previewWith(t, r); err != nil {
 		t.Fatal(err)
@@ -167,9 +177,75 @@ func TestApply_VMDirectoryIsThere(t *testing.T) {
 	if d := f.dirs[vmDir]; !slices.Equal(f.made, []string{vmDir}) || d.Mode != 0o711 || d.Owner != "0:0" {
 		t.Errorf("made %v, %+v", f.made, d)
 	}
-	// What the driver has there before it marks the directory is no reason to stop.
-	f.dirs[vmDir].Has = "images"
-	c.applyKeep(t)
+	// Another disk is at the same place now, with the files of somebody else.
+	f.dirs[vmDir] = &vmpool.Dir{Mode: 0o755, Owner: "1000:1000", Has: "home"}
+	c.refuses(t, "it has other files (home)")
+}
+
+// Another file system over a pool hides the disks of its VMs, and it can be of somebody else.
+func TestApply_VMMountedOver(t *testing.T) {
+	for name, dir := range map[string]vmpool.Dir{
+		"other files":  {Mode: 0o755, Owner: "1000:1000", Has: "home"},
+		"empty":        {Mode: 0o755, Owner: "0:0"},
+		"another pool": {Mode: vmpool.DirMode, Owner: "0:0", Pool: true, VMs: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, f := newVMCluster(t, "")
+			c.apply(t)
+			f.taken(vmDir, 3)
+			before := f.dirs[vmDir]
+			f.mounts[vmDir], f.dirs[vmDir] = true, &dir
+			c.refuses(t, "another file system is there now, the one of /srv/vms, and the pool was on that of /", "hides", "Stop the agent, unmount it", emptyMarker)
+
+			f.mounts[vmDir], f.dirs[vmDir] = false, before
+			c.applyKeep(t)
+			c.nothingLeft(t)
+
+			dir.Pool, dir.Empty, dir.Has = true, true, ""
+			f.mounts[vmDir], f.dirs[vmDir] = true, &dir
+			const from = "the pool is on the file system of /srv/vms from now on. It was on that of /."
+			if says := c.says(t); !strings.Contains(says, from) {
+				t.Errorf("the plan: %s", says)
+			}
+			if out := c.applyKeep(t); strings.Count(out, from) != 1 {
+				t.Errorf("the apply:\n%s", out)
+			}
+			f.taken(vmDir, 0)
+			c.nothingLeft(t)
+		})
+	}
+}
+
+// A link leads the pool into a directory that validate cannot see.
+func TestApply_VMLinks(t *testing.T) {
+	c, f := newVMCluster(t, "")
+	f.links = map[string]string{"/srv": "/var/lib/norca/srv"}
+	c.refuses(t, "without links, /srv/vms is /var/lib/norca/srv/vms", "/var/lib/norca, the data_dir of the node")
+	f.links = map[string]string{"/srv": "/data", "/fast": "/data/vms"}
+	c.plan.VM.Pools = append(c.plan.VM.Pools, config.VMPool{Name: "fast", Path: "/fast/x"})
+	c.plan.VM.ImageCache = &config.VMImageCache{Pool: "local"}
+	c.refuses(t, "vm.pools[fast]", "/data/vms, the pool local")
+	// The data directory is behind the same link, beside the pool.
+	c.plan.VM.Pools = c.plan.VM.Pools[:1]
+	f.links = map[string]string{"/srv": "/data", "/var/lib/norca": "/data/norca"}
+	c.apply(t)
+}
+
+// The file system of a pool hangs. Its node fails with a text that helps, also if the pool
+// has to go.
+func TestApply_VMPoolHangs(t *testing.T) {
+	c, f := newVMCluster(t, "")
+	c.apply(t)
+	f.late = vmDir
+	const text = "the directory /srv/vms does not answer within 1m0s"
+	for _, change := range []func(){func() {}, func() { c.plan.VM = nil }} {
+		change()
+		var err error
+		out := captureStdout(t, func() { err = c.runner().Apply(t.Context()) })
+		if err == nil || !strings.Contains(out+err.Error(), text) || !strings.Contains(out+err.Error(), "umount -l") {
+			t.Errorf("%v\n%s", err, out)
+		}
+	}
 }
 
 // While a file system is not mounted, the directory below it must not become a pool: VMs
@@ -179,9 +255,18 @@ func TestApply_VMMountIsMissing(t *testing.T) {
 	t.Run("fstab", func(t *testing.T) {
 		c, f := newVMCluster(t, "")
 		f.fstab = []string{"/srv"}
-		c.refuses(t, "/srv is in /etc/fstab, but it is not mounted", below)
+		c.refuses(t, "/srv is in /etc/fstab, but it is not mounted", below, emptyMarker)
 		f.mounts["/srv"] = true
 		c.apply(t)
+	})
+	// The line stays, and the operator wants the pool on the disk of the system all the same.
+	t.Run("fstab, not wanted", func(t *testing.T) {
+		c, f := newVMCluster(t, "")
+		f.fstab = []string{"/srv"}
+		f.dirs[vmDir] = &vmpool.Dir{Mode: 0o755, Owner: "0:0", Pool: true, Empty: true}
+		c.apply(t)
+		f.taken(vmDir, 1)
+		c.nothingLeft(t)
 	})
 	t.Run("the record", func(t *testing.T) {
 		c, f := newVMCluster(t, "")
@@ -190,21 +275,51 @@ func TestApply_VMMountIsMissing(t *testing.T) {
 		c.apply(t)
 		delete(f.mounts, vmDir)
 		f.dirs[vmDir].Mode = 0o755
-		c.refuses(t, "the file system that was mounted at /srv/vms, and it is not mounted now", below, vmpool.RecordPath)
+		c.refuses(t, "the file system that was mounted at /srv/vms, and it is not mounted now", below, emptyMarker)
 		// Nor when the directory is gone with it.
 		delete(f.dirs, vmDir)
 		c.refuses(t, "it is not mounted now")
+		// The marker of a pool is no proof: it can be an older one below the mount.
+		f.dirs[vmDir] = &vmpool.Dir{Mode: vmpool.DirMode, Owner: "0:0", Pool: true}
+		c.refuses(t, "it is not mounted now", emptyMarker)
 		// The way that the error names.
-		c.hosts[vmHost].remove(vmpool.RecordPath)
-		c.apply(t)
+		f.dirs[vmDir] = &vmpool.Dir{Mode: 0o755, Owner: "0:0", Pool: true, Empty: true}
+		if out := c.applyKeep(t); strings.Count(out, "the pool is on the file system of / from now on. It was on that of /srv/vms") != 1 {
+			t.Errorf("the apply:\n%s", out)
+		}
+		f.taken(vmDir, 1)
+		c.nothingLeft(t)
 		if !slices.Equal(f.made, []string{vmDir, vmDir}) {
 			t.Errorf("made %v", f.made)
 		}
 	})
+	// The agent ran, saw the empty file before the apply, and wrote into it. It does that
+	// for a pool that was a mount only if an operator made the file.
+	t.Run("the agent was faster", func(t *testing.T) {
+		c, f := newVMCluster(t, "")
+		f.mounts[vmDir] = true
+		f.dirs[vmDir] = &vmpool.Dir{Mode: 0o755, Owner: "0:0"}
+		c.apply(t)
+		delete(f.mounts, vmDir)
+		f.dirs[vmDir] = &vmpool.Dir{Mode: 0o755, Owner: "0:0", Pool: true, Newer: true, VMs: 1}
+		c.applyKeep(t)
+		c.nothingLeft(t)
+	})
+	// In a directory of a mount, the agent begins a pool without a question.
+	t.Run("the agent asked nobody", func(t *testing.T) {
+		c, f := newVMCluster(t, "")
+		f.mounts["/srv"] = true
+		c.apply(t)
+		delete(f.mounts, "/srv")
+		f.dirs[vmDir] = &vmpool.Dir{Mode: 0o711, Owner: "0:0", Pool: true, Newer: true}
+		c.refuses(t, "it is not mounted now", emptyMarker)
+	})
 	t.Run("locked", func(t *testing.T) {
 		c, f := newVMCluster(t, "")
 		f.dirs[vmDir] = &vmpool.Dir{Owner: "0:0"}
-		c.refuses(t, "has the mode 0000", "chattr -i")
+		c.refuses(t, "has the mode 0000", "chattr -i", emptyMarker)
+		f.dirs[vmDir].Pool, f.dirs[vmDir].Empty = true, true
+		c.apply(t)
 	})
 	t.Run("in the meantime", func(t *testing.T) {
 		c, f := newVMCluster(t, "")
@@ -249,11 +364,38 @@ func TestApply_VMOnStorage(t *testing.T) {
 	}
 	// The pool leaves while it is not mounted: only then the apply sees its disks.
 	delete(d.mounts, "/srv")
-	f.dirs[vmDir].Pool, f.dirs[vmDir].VMs = true, 1
+	f.taken(vmDir, 1)
 	c.plan.VM = nil
+	f.mounts["/srv"] = false
+	if says := c.says(t); !strings.Contains(says, "Only when /srv is mounted, the apply can see whether VMs have disks in it") {
+		t.Errorf("the plan: %s", says)
+	}
 	c.applyFails(t, "1 VM has disks in it")
 	if c.hosts[vmHost].files[vmpool.RecordPath] == nil {
 		t.Error("the record is gone")
+	}
+}
+
+// A pool that no driver ever used goes to a new file system of the storage block at once.
+func TestApply_VMStorageComes(t *testing.T) {
+	c, _ := newVMCluster(t, "")
+	d := diskHosts(t, c)[vmHost]
+	f := withPools(c.hosts[vmHost])
+	withPools(c.hosts[vmOther])
+	c.hosts[vmHost].before = func(string) { f.mounts[vmDir] = d.mounts[vmDir] != nil }
+	c.apply(t)
+	c.plan.Storage = []config.StorageConfig{{Name: "vms", Hosts: []string{"vm1"}, Mount: vmDir, Device: byID + "data-" + vmHost, Filesystem: "xfs"}}
+	f.dirs[vmDir].Pool = true
+	c.applyFails(t, "another file system is there now")
+	delete(d.mounts, vmDir)
+	delete(f.mounts, vmDir)
+	f.dirs[vmDir].Pool = false
+	if says := c.says(t); strings.Contains(says, "vm.pools") {
+		t.Errorf("the plan: %s", says)
+	}
+	c.applyKeep(t)
+	if !strings.Contains(string(c.hosts[vmHost].files[vmpool.RecordPath]), `"mount": "/srv/vms"`) {
+		t.Errorf("the record %s", c.hosts[vmHost].files[vmpool.RecordPath])
 	}
 }
 
@@ -361,10 +503,8 @@ func TestReadVM_Fails(t *testing.T) {
 func TestDecommission_VMPool(t *testing.T) {
 	c, f := leavingCluster(t, leavingC2, "{hostname: c2, purge_data: true}")
 	h := c.hosts["10.0.0.5"]
-	rec := vmpool.Record{Pools: []vmpool.Entry{{Name: "local", Path: vmDir, Mount: "/"}}}
-	h.mu.Lock()
-	h.files[vmpool.RecordPath] = []byte(rec.Text())
-	h.mu.Unlock()
+	withPools(h)
+	hasPool(h, vmDir)
 	const stays = "the directory /srv/vms stays, with the images and the disks of VMs in it"
 
 	var scripts []string
@@ -391,6 +531,14 @@ func TestDecommission_VMPool(t *testing.T) {
 	}
 }
 
+// hasPool writes the record of a pool.
+func hasPool(h *previewHost, dir string) {
+	rec := vmpool.Record{Pools: []vmpool.Entry{{Name: "local", Path: dir, Mount: "/"}}}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.files[vmpool.RecordPath] = []byte(rec.Text())
+}
+
 // A restore finds at its first step that a pool with disks left the plan, and not when the
 // servers have their state again and the clients are next.
 func TestRestore_VMPoolLeaves(t *testing.T) {
@@ -398,10 +546,7 @@ func TestRestore_VMPoolLeaves(t *testing.T) {
 	h := c.hosts["10.0.0.4"]
 	f := withPools(h)
 	f.dirs[vmDir] = &vmpool.Dir{Mode: vmpool.DirMode, Owner: "0:0", Pool: true, VMs: 1}
-	rec := vmpool.Record{Pools: []vmpool.Entry{{Name: "local", Path: vmDir, Mount: "/"}}}
-	h.mu.Lock()
-	h.files[vmpool.RecordPath] = []byte(rec.Text())
-	h.mu.Unlock()
+	hasPool(h, vmDir)
 
 	res := c.restore(nil)
 	if res.err == nil || !strings.Contains(res.err.Error(), "1 VM has disks in it") || !strings.Contains(res.err.Error(), "nothing was changed") {
