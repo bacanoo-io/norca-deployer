@@ -68,7 +68,22 @@ type HostKeys struct {
 	// OnNew is called for each key that tofu records; nil writes a line to the
 	// standard error.
 	OnNew func(host, fingerprint string)
+	// AcceptChanged: the machine was built again, so another key than the recorded one replaces it
+	// in Record. A key that only one of the Files has stays refused, as nobody writes to those.
+	AcceptChanged bool
 }
+
+// ChangedHostKeyError says that a machine shows another host key than the recorded one.
+type ChangedHostKeyError struct {
+	Host, Fingerprint string // of the key that it shows
+	err               error
+}
+
+func (e *ChangedHostKeyError) Error() string {
+	return fmt.Sprintf("host key of %s changed (%s): %v", e.Host, e.Fingerprint, e.err)
+}
+
+func (e *ChangedHostKeyError) Unwrap() error { return e.err }
 
 // Callback builds the check.
 func (o HostKeys) Callback() (ssh.HostKeyCallback, error) {
@@ -110,6 +125,9 @@ func (o HostKeys) Callback() (ssh.HostKeyCallback, error) {
 			}
 			if isProbe {
 				known := knownKeys(cb(hostname, remote, probe.PublicKey))
+				if known != nil && o.AcceptChanged {
+					return nil // the new key can be of another type
+				}
 				if known == nil && forwarded {
 					return keysOfOthers(existing)
 				}
@@ -140,7 +158,14 @@ func (o HostKeys) Callback() (ssh.HostKeyCallback, error) {
 			}
 			if len(keyErr.Want) > 0 {
 				// A different key is recorded for this host.
-				return fmt.Errorf("host key of %s changed (%s): %w", hostname, ssh.FingerprintSHA256(key), err)
+				changed := &ChangedHostKeyError{hostname, ssh.FingerprintSHA256(key), err}
+				if !o.AcceptChanged {
+					return changed
+				}
+				if err := o.forget(keyErr.Want); err != nil {
+					return fmt.Errorf("%w. It is not replaced: %w", changed, err)
+				}
+				return o.record(hostname, key)
 			}
 			if !forwarded {
 				if err := keyOfForwarded(existing, hostname, key); err != nil {
@@ -158,31 +183,66 @@ func (o HostKeys) Callback() (ssh.HostKeyCallback, error) {
 				hostname, ssh.FingerprintSHA256(key))
 		}
 
-		if !o.Temporary {
-			if err := os.MkdirAll(filepath.Dir(tofuFile), 0700); err != nil {
-				return err
-			}
-		}
-		f, err := os.OpenFile(tofuFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		line := knownhosts.Line([]string{knownhosts.Normalize(hostname)}, key)
-		if forwarded {
-			line += " " + forwardedMark
-		}
-		if _, err := fmt.Fprintln(f, line); err != nil {
-			return err
-		}
-		if o.OnNew != nil {
-			o.OnNew(hostname, ssh.FingerprintSHA256(key))
-			return nil
-		}
-		// On standard error: standard output may be the JSON of --format json.
-		fmt.Fprintf(os.Stderr, "    [TOFU] Trusting host key of %s: %s\n", hostname, ssh.FingerprintSHA256(key))
-		return nil
+		return o.record(hostname, key)
 	}, nil
+}
+
+// record writes the key of a host to the file of tofu and says so.
+func (o HostKeys) record(hostname string, key ssh.PublicKey) error {
+	if o.Record == "" {
+		return errors.New("there is no file for the key")
+	}
+	if !o.Temporary {
+		if err := os.MkdirAll(filepath.Dir(o.Record), 0700); err != nil {
+			return err
+		}
+	}
+	f, err := os.OpenFile(o.Record, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	line := knownhosts.Line([]string{knownhosts.Normalize(hostname)}, key)
+	if o.Forwarded {
+		line += " " + forwardedMark
+	}
+	if _, err := fmt.Fprintln(f, line); err != nil {
+		return err
+	}
+	if o.OnNew != nil {
+		o.OnNew(hostname, ssh.FingerprintSHA256(key))
+		return nil
+	}
+	// On standard error: standard output may be the JSON of --format json.
+	fmt.Fprintf(os.Stderr, "    [TOFU] Trusting host key of %s: %s\n", hostname, ssh.FingerprintSHA256(key))
+	return nil
+}
+
+// forget takes the lines of the known keys out of the file of tofu.
+func (o HostKeys) forget(known []knownhosts.KnownKey) error {
+	drop := map[int]bool{}
+	for _, k := range known {
+		if k.Filename != o.Record {
+			return fmt.Errorf("line %d of %s has it, which only you change", k.Line, k.Filename)
+		}
+		drop[k.Line] = true
+	}
+	data, err := os.ReadFile(o.Record)
+	if err != nil {
+		return err
+	}
+	var kept []byte
+	n := 0
+	for line := range bytes.Lines(data) {
+		if n++; !drop[n] {
+			kept = append(kept, line...)
+		}
+	}
+	next := o.Record + ".new"
+	if err := os.WriteFile(next, kept, 0600); err != nil {
+		return err
+	}
+	return os.Rename(next, o.Record)
 }
 
 // forwardedMark is the comment of a key that tofu recorded for a node behind

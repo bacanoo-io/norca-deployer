@@ -13,6 +13,8 @@ import (
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -69,6 +71,78 @@ func (r *Runner) configureFirewall(t *target) error {
 		return fmt.Errorf("firewall: %w", err)
 	}
 	return nil
+}
+
+// askClosedPort asks a server whether a restore closed its RPC port. ours is false when this
+// directory does not know that the restore is over, so the restore may still run.
+func (r *Runner) askClosedPort(conn connector.Connector, windows bool) (c *firewall.Closed, ours bool, err error) {
+	if c, err = firewall.ReadClosed(conn, windows); c == nil {
+		return nil, true, err
+	}
+	ended, err := r.store.EndedRestore(r.plan.Metadata.Region)
+	return c, c.ID == ended, err
+}
+
+// restoreRuns is the error of a run that would change a server of a restore.
+func restoreRuns(c *firewall.Closed, conn connector.Connector, services service.Manager, paths *storage.ResolvedPaths) error {
+	dataDir := paths.DataDir
+	// The directory of the restore can have another plan. When nobody can read the file, the plan
+	// here is the best guess.
+	if of, err := configuredData(conn, services, paths); err == nil && len(of) > 0 && of[0].dataDir != "" {
+		dataDir = of[0].dataDir
+	}
+	return fmt.Errorf("%s, closed the RPC port of this server, and nothing here says that it is over (nothing was changed).\n"+
+		"  It goes on from its own directory: run `norca-deployer restore` there again.\n"+
+		"  To end it without that directory, run these commands on the server as an administrator, each one only when the one before succeeded:\n    %s\n"+
+		"  %s.\n  %s.\n"+
+		"  If you moved the data directory away, begin a new restore then. An apply would make an empty cluster",
+		c.Restore, strings.Join(c.ByHand(services.StopCommand(), dataDir), "\n    "), firewall.OwnDisk, firewall.SafeOrder)
+}
+
+// checkRestores stops a run before its first change when a restore of another directory runs. The
+// servers and clients that such a run starts would reach a server whose state is not there yet.
+func (r *Runner) checkRestores(masters []*target) error {
+	own, err := r.store.LoadRestore(r.plan.Metadata.Region)
+	if err != nil {
+		return err
+	}
+	// A check before this one spoke of the others.
+	read := slices.DeleteFunc(slices.Clone(masters), func(t *target) bool { return t.err != nil })
+	r.eachNode(read, func(t *target) {
+		c, ours, err := r.askClosedPort(t.conn, t.isWindows())
+		switch t.closed = c; {
+		case err != nil:
+			t.err = fmt.Errorf("%w (nothing was changed)", err)
+		case !ours && (own == nil || own.ID != c.ID): // refuseInRestore is about the own one
+			t.err = restoreRuns(c, t.conn, t.serviceManager(), t.paths)
+		}
+	})
+	return collect(read)
+}
+
+// openPort takes away the rule with which a restore closed the RPC port of a server. It is no
+// part of the firewall rules of the plan: a server needs the port in any case.
+func (r *Runner) openPort(t *target) error {
+	if t.closed == nil {
+		return nil
+	}
+	removed, err := firewall.OpenPort(t.conn, t.isWindows())
+	if err != nil {
+		return fmt.Errorf("firewall: %w", err)
+	}
+	if removed {
+		r.printf("    [%s] a restore left the RPC port closed: it is open again\n", t.node.Host)
+	}
+	return nil
+}
+
+// openPorts is openPort for the servers that are prepared.
+func (r *Runner) openPorts(servers []*target) {
+	r.eachNode(servers, func(t *target) {
+		if t.err == nil {
+			t.err = r.openPort(t)
+		}
+	})
 }
 
 // firewallSpec is what the node t needs from the firewall: the ports of its

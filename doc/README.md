@@ -13,6 +13,7 @@ The Norca deployer installs and maintains [Norca](https://github.com/bacanoo-io/
 | [Configuration reference](configuration.md) | Every key of the plan with its default, in YAML and HCL |
 | [Command reference](commands.md) | Every command with its parameters and flags, the global flags and the exit codes |
 | [Security](security.md) | CA and certificates, gossip encryption, ACLs, secrets, SSH host keys |
+| [Restore a cluster from a backup](restore.md) | How to build a region again after the loss of all its servers: what you need, the steps, what waits for you after it, and a drill |
 | [Rotation of the cluster CA](ca-rotation.md) | How to replace the CA of a running cluster, also after its key was stolen or lost: the steps, the machines outside the plan, and the way back |
 | [Supported systems](supported-platforms.md) | The operating systems, init systems, architectures and package managers that the deployer supports, in one place |
 | [Host packages and scripts](host-packages-and-scripts.md) | One block per package manager (`apt`), APT repositories, local `.deb` files, pins, holds, programs that are one file, and scripts in `bash` or `sh` |

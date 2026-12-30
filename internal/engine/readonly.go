@@ -195,7 +195,7 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 	if err := r.loadLocal(); err != nil {
 		return nil, nil, err
 	}
-	if err := r.refuseLimited(); err != nil {
+	if err := errors.Join(r.refuseInRestore(), r.refuseLimited()); err != nil {
 		r.reading.refuse(err)
 	}
 	if err := r.newLogins(r.reading.ctx); err != nil {
@@ -292,6 +292,9 @@ func (r *Runner) askAhead(t *target) {
 // must not look like a node that lacks everything.
 func (r *Runner) readNode(t *target) error {
 	err := r.prepareNode(t)
+	if err == nil && t.isMaster {
+		err = r.openPort(t)
+	}
 	if err == nil {
 		err = scripts.Run(t.conn, r.plan, config.PhasePostInstall, t.scriptTarget(r.out()), r.resolveSecret)
 	}

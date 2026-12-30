@@ -760,6 +760,14 @@ func (r *Runner) openDecommissioned(d *config.DecommissionNode) (*decomNode, err
 		n.close()
 		return nil, err
 	}
+	switch c, ours, err := r.askClosedPort(conn, strings.EqualFold(d.Platform, "windows")); {
+	case err != nil:
+		n.close()
+		return nil, fmt.Errorf("%s: %w", d.Host, err)
+	case !ours:
+		n.close()
+		return nil, fmt.Errorf("%s: %w", d.Host, restoreRuns(c, conn, drivers.Service, n.paths))
+	}
 	return n, nil
 }
 
@@ -806,6 +814,10 @@ func (r *Runner) removeNorca(n *decomNode, d *config.DecommissionNode) error {
 		if there, err := n.drivers.Service.IsInstalled(conn); err != nil || there {
 			return cmp.Or(err, errors.New("the service norca is still there"))
 		}
+	}
+	// The next step removes the file that tells of the rule.
+	if _, err := firewall.OpenPort(conn, strings.EqualFold(d.Platform, "windows")); err != nil {
+		return err
 	}
 	var steps []step.Step
 	if strings.EqualFold(d.Platform, "windows") {

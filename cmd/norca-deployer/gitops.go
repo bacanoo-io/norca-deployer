@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -1210,18 +1211,27 @@ func writeApprovalRows(out io.Writer, st *gitops.BindingStatus) {
 // clears the failures, so a Degraded binding runs again.
 func newGitOpsPauseCmd(pause bool) *cobra.Command {
 	var (
-		cluster clusterFlags
-		why     string
-		object  objectFlag
+		cluster  clusterFlags
+		why      string
+		object   objectFlag
+		workbook bool
 	)
-	use, short := "resume <binding>", "Let a paused or Degraded binding run again"
+	use, short := "resume [<binding>]", "Let a paused or Degraded binding run again"
 	if pause {
-		use, short = "pause <binding>", "Stop the runs of a binding; it is still watched"
+		use, short = "pause [<binding>]", "Stop the runs of a binding; it is still watched"
+	}
+	long := short + "."
+	if pause {
+		long += ` An apply leaves a paused binding out too.`
 	}
 	cmd := &cobra.Command{
 		Use:   use,
 		Short: short,
-		Args:  argsOrObject(&object, cobra.ExactArgs(1)),
+		Long: long + `
+
+With --workbook, the command is for the workbook of the plan (its workbook block) and takes
+no name. The workbook is no binding, but an apply leaves it out while it is paused.`,
+		Args: argsOrFlag(&object, &workbook),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if object.set() {
 				return object.pause(cmd, cluster.client, pause, why)
@@ -1231,14 +1241,21 @@ func newGitOpsPauseCmd(pause bool) *cobra.Command {
 				return err
 			}
 			var binding *config.GitOpsBinding
-			for _, b := range plan.AllGitOpsBindings() {
-				if b.Name == args[0] {
-					binding = &b
-					break
+			if workbook {
+				if binding = plan.WorkbookBinding(); binding == nil {
+					return fmt.Errorf("%s has no workbook: --workbook is for a plan with a workbook block", configFile)
 				}
-			}
-			if binding == nil {
-				return fmt.Errorf("binding %q is not in %s", args[0], configFile)
+			} else {
+				all := plan.AllGitOpsBindings()
+				i := slices.IndexFunc(all, func(b config.GitOpsBinding) bool { return b.Name == args[0] })
+				switch {
+				case i >= 0:
+					binding = &all[i]
+				case args[0] == "workbook" && plan.Tree != nil:
+					return fmt.Errorf("binding %q is not in %s. For the workbook of the plan, use --workbook in place of the name", args[0], configFile)
+				default:
+					return fmt.Errorf("binding %q is not in %s", args[0], configFile)
+				}
 			}
 			client, err := cluster.client()
 			if err != nil {
@@ -1255,9 +1272,14 @@ func newGitOpsPauseCmd(pause bool) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if pause {
+			switch {
+			case pause && workbook:
+				fmt.Fprintf(cmd.OutOrStdout(), "the workbook of the plan is paused: an apply leaves it out until gitops resume --workbook\n")
+			case pause:
 				fmt.Fprintf(cmd.OutOrStdout(), "binding %s paused\n", binding.Name)
-			} else {
+			case workbook:
+				fmt.Fprintf(cmd.OutOrStdout(), "the workbook of the plan is resumed: the next apply runs it\n")
+			default:
 				fmt.Fprintf(cmd.OutOrStdout(), "binding %s resumed: %s (gitops sync runs its branch or ref now)\n", binding.Name, nextRun(binding, st, gitops.RunsAgain(binding, st)))
 			}
 			return nil
@@ -1265,6 +1287,7 @@ func newGitOpsPauseCmd(pause bool) *cobra.Command {
 	}
 	cluster.register(cmd)
 	object.register(cmd)
+	cmd.Flags().BoolVar(&workbook, "workbook", false, "The workbook of the plan, instead of a binding")
 	if pause {
 		cmd.Flags().StringVar(&why, "reason", "", "Why the binding is paused, for the status")
 	}

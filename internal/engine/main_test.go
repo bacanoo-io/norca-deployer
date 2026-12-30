@@ -13,6 +13,9 @@ import (
 // The tests have a temporary directory of their own, so that none of them can
 // leave the directory of a run that only reads behind, whichever way it ends.
 func TestMain(m *testing.M) {
+	if does := os.Getenv(fakeNorcaEnv); does != "" {
+		os.Exit(fakeNorca(does))
+	}
 	dir, err := os.MkdirTemp("", "engine")
 	if err != nil {
 		panic(err)

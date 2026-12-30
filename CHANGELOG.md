@@ -29,6 +29,14 @@ GitHub release.
   deployer made (`storage`) come back into the plan from their records on the nodes. A cluster to which an apply would do harm is refused, with the reason:
   for example one with TLS on a part of the nodes, or in the middle of a rotation of its CA. See
   [Taking over a running cluster](doc/import.md).
+- `norca-deployer restore`: leads from empty servers to the state of a backup, after the loss of all servers. It checks
+  the whole backup on your machine before it changes a server, starts one server alone with a closed RPC port, puts the
+  state of the backup into it, and then lets the other servers and the clients in. Before that it pauses the GitOps
+  bindings, the workbook of the plan and the Binding objects of the operator, so that nothing puts the newer state of
+  Git over the restored one. Its report names what waits for you. A run that fails goes on when you run the command
+  again. While a restore is not over, an `apply` for the same region stops before its first change, also one from
+  another directory. `status` and `plan` say so too. The first `apply` after the end of a restore opens the RPC port of
+  a server that is still closed, and says it. See [Restore a cluster from a backup](doc/restore.md).
 - `doc/commands.md`: every command of `norca-deployer` with its parameters and flags, the global flags and the exit
   codes. The page comes from the help texts of the program, and a test fails when they differ. The README names the
   commands and links to it.
@@ -421,6 +429,13 @@ GitHub release.
 
 ### Changed
 
+- `apply` reads the status of the workbook of the plan before it applies it, and leaves the workbook out while it is
+  paused. `gitops pause --workbook` and `gitops resume --workbook` pause it and end the pause. `plan` says it before. A
+  GitOps binding with the name `workbook` is another thing and has a pause of its own.
+- After a `restore`, every `apply` for the region leaves out the Rigger stack of its plan until one runs with the new
+  flag `--after-restore`, also in another directory. The stack of the plan can be newer than the releases of the backup.
+  `plan` and `status` say it, and `plan` shows what the stack changes. A token of your own for `plan` or `status` needs
+  the right to read the Variable `gitops/_rigger/after-restore` in the namespace `default` when the plan has a stack.
 - A GitOps version whose deployment was rejected is not submitted for approval again by an `apply` or by `gitops run`.
   Until now an `apply` that only added a node asked the operators again for what they had rejected. `apply` leaves the
   binding out, names the commit and what runs it, and goes on. `gitops run` ends with the exit code 3, also when
@@ -617,6 +632,9 @@ GitHub release.
   state: first stop the agent and move the data, for example to `/mnt/norca`, then set the path and apply. A
   decommission with `purge_data` stops before it changes something when it would delete a directory of the system, the
   home of a user or a directory with a host volume in it, on Linux and Windows.
+- An `apply` or a `restore` that makes a new cluster CA writes over no CA key. A `norca-ca-key.pem` that is there without
+  its certificate can be the only key of an old CA. It stays in `certs/` as `norca-ca-key.pem.before-<time>`, and the
+  output says so.
 - A push of a version that was rejected, and a changed `Binding` at one, no longer hold up a sync request that waits
   for its run. They run nothing, so the sync runs in their place, and not only at the next poll.
 - A sync request of a `Binding` that could run only later, for example because the Git host was away, no longer takes

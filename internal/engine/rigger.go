@@ -115,7 +115,7 @@ func (r *Runner) deployRigger(first *target, token string) error {
 	rc := r.plan.Rigger
 	// A section of GitOps bindings only has no stack of the plan.
 	if rc == nil || !rc.HasStack() {
-		return nil
+		return nil // another directory can have one, so a mark of a restore stays
 	}
 
 	if r.plan.Security.ACL != nil && r.plan.Security.ACL.Enabled && token == "" {
@@ -129,16 +129,25 @@ func (r *Runner) deployRigger(first *target, token string) error {
 		return errors.New("rigger: a stack can't be sent through a Windows server; run the first master on Linux")
 	}
 
-	ctx := r.abortCtx()
+	ctx, client := r.abortCtx(), remoteAPI{cli: cli}
 
-	stack, err := r.loadRiggerStack(ctx)
-	if err != nil {
+	if err := r.waitForServers(ctx, client); err != nil {
 		return err
 	}
 
-	client := remoteAPI{cli: cli}
+	mark, err := heldStack(ctx, client, r.plan)
+	if err != nil {
+		return fmt.Errorf("rigger: %w", err)
+	}
 
-	if err := r.waitForServers(ctx, client); err != nil {
+	if mark != nil && !r.AfterRestore {
+		r.printf("    The Rigger stack is left out: %s\n", mark.waits())
+
+		return nil
+	}
+
+	stack, err := r.loadRiggerStack(ctx)
+	if err != nil {
 		return err
 	}
 
@@ -165,7 +174,12 @@ func (r *Runner) deployRigger(first *target, token string) error {
 
 	r.printf("    [OK] Rigger stack %s: %s\n", stack.Name(), res)
 
-	return nil
+	if mark == nil {
+		return nil
+	}
+
+	// A run that ends here leaves the mark, and the next one with the flag changes nothing but it.
+	return releaseStack(ctx, client, r.plan, mark)
 }
 
 // ApplyAdoptFlag is the flag of norca-deployer apply that takes over for

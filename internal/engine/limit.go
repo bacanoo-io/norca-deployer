@@ -958,6 +958,12 @@ func (r *Runner) endLimited(all []*target, news othersNews) (told []string) {
 	if silent := silentServers(all); len(silent) > 0 {
 		r.printf("    Without an answer: %s. The cluster can lose fewer servers until that is repaired.\n", fewNames(silent))
 	}
+	for _, t := range r.leftOutTargets(all) {
+		if t.closed != nil {
+			r.printf("    [WARN] The server %s keeps its closed RPC port, as this run leaves it out: %s, closed it. An apply without --limit opens it.\n",
+				config.NodeKey(t.node), t.closed.Restore)
+		}
+	}
 	for _, line := range []struct {
 		text string
 		keys []string

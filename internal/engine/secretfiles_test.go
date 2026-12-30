@@ -79,6 +79,7 @@ func generatedSettings(t *testing.T) map[string]string {
 				opts := GenOptions{}
 				fillValue(reflect.ValueOf(&opts).Elem())
 				opts.GossipKey, opts.ConsulToken = testGossipKey, testConsulToken
+				opts.RestoreFirstServer = false // it only leaves settings out
 				text := GenerateNorcaConfig(node, &plan, storage.ResolveNodePaths(node, &plan), bind != "a client", opts)
 				file, err := hclparser.Parse([]byte(text))
 				if err != nil {

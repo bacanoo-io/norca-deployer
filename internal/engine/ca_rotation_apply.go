@@ -547,7 +547,7 @@ func apart(t, o *target, masters []*target) bool {
 
 // sealedByShares says whether a server that restarts is sealed until people enter their shares.
 func (r *Runner) sealedByShares() bool {
-	return r.caSet != nil && r.plan.Keyring != nil && r.plan.Keyring.Seal == config.KeyringSealShares
+	return (r.caSet != nil || r.restoring) && r.plan.Keyring != nil && r.plan.Keyring.Seal == config.KeyringSealShares
 }
 
 // sealToken is the token for the question about the seal, "" without ACLs.

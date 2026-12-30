@@ -5,6 +5,7 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -151,7 +152,7 @@ func (r *Runner) replaceMachines(ctx context.Context, all []*target) error {
 		r.printf("    [WARN] --replace-machines: %v\n", err)
 		return nil
 	}
-	owners, ownersErr := groupOwners(q)
+	owners, ownersErr := objectOwners(q, nodeGroupKind)
 	if ownersErr != nil {
 		r.printf("    [WARN] --replace-machines: nobody can tell which releases own the node groups: %v\n", ownersErr)
 	}
@@ -198,15 +199,16 @@ func (r *Runner) groupsOf(q *machineQuery, machines map[string]bool) ([]string, 
 	return res, nil
 }
 
-// groupOwners are the releases that own node groups, by the name of the group.
-func groupOwners(q *machineQuery) (map[string]string, error) {
+// objectOwners are the releases that own the objects of a kind, by the name of the object. When
+// the kind has namespaces, that of the object comes before its name: team-a/web.
+func objectOwners(q *machineQuery, kind string) (map[string]string, error) {
 	var releases []struct {
 		Namespace, Name string
 		Spec            struct {
 			Owner *struct{ Kind, Namespace, Name string }
 		}
 		Status struct {
-			Resources []struct{ Type, Name string }
+			Resources []struct{ Type, Namespace, Name string }
 		}
 	}
 	if _, err := q.get("the releases", "/v1/releases?"+url.Values{"namespace": {"*"}}.Encode(), &releases); err != nil {
@@ -219,7 +221,10 @@ func groupOwners(q *machineQuery) (map[string]string, error) {
 			owner += fmt.Sprintf(" of the %s %s/%s", o.Kind, o.Namespace, o.Name)
 		}
 		for _, ref := range rel.Status.Resources {
-			if name, ok := strings.CutPrefix(ref.Name, nodeGroupKind+"/"); ok && ref.Type == "object" {
+			if name, ok := strings.CutPrefix(ref.Name, kind+"/"); ok && ref.Type == "object" {
+				if kind == bindingKind {
+					name = cmp.Or(ref.Namespace, "default") + "/" + name
+				}
 				res[name] = owner
 			}
 		}

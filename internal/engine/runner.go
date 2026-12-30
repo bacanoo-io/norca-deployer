@@ -23,6 +23,7 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/crypto"
 	"github.com/bacanoo-io/norca-deployer/internal/host"
 	"github.com/bacanoo-io/norca-deployer/internal/platform"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/libvirt"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/packages"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/programs"
@@ -84,6 +85,8 @@ type Runner struct {
 	// ReplaceMachines has node scaling replace its machines from before the step of a rotation of
 	// the cluster CA.
 	ReplaceMachines bool
+	// AfterRestore has an apply after a restore run the Rigger stack of the plan again.
+	AfterRestore bool
 	// caUnlock gives back the lock of the CA that an apply shares until its end (holdCA).
 	caUnlock func()
 	// caDisk are the changes of a rotation on the disk, nil for the real ones (replaced in tests).
@@ -155,6 +158,12 @@ type Runner struct {
 
 	// connect opens the connection to a node (replaced in tests).
 	connect func(*config.NodeConfig) (connector.Connector, error)
+
+	// tools are for a restore only, and restoring says that this run is one. acceptHostKeys are the
+	// nodes that were built again.
+	tools          restoreTools
+	restoring      bool
+	acceptHostKeys []string
 
 	// Selection are the nodes that the run is limited to (--limit), nil for all of them.
 	Selection *Selection
@@ -242,6 +251,7 @@ func NewRunner(plan *config.DeploymentPlan, vault *crypto.Vault) *Runner {
 		vault: vault,
 	}
 	r.connect = r.createConnector
+	r.tools = restoreTools{r.norcaTool, r.toolVersion, r.runTool, connector.Forward}
 	return r
 }
 
@@ -267,6 +277,11 @@ type target struct {
 	markerWritten bool
 	// openRestart: the marker is from an earlier apply (loadRestartMarker, readOpenRestarts).
 	openRestart bool
+	// closed is the port of a server that a restore closed (checkRestores).
+	closed *firewall.Closed
+	// notAtBoot: the agent does not start with the machine. restoreFirst: the server gets the state
+	// of a backup, alone. Both are only for a restore, until the cluster is open.
+	notAtBoot, restoreFirst bool
 	// settled: the agent runs what this apply wrote and was healthy
 	// (restarted and checked, or running and unchanged).
 	settled bool
@@ -377,6 +392,9 @@ func (r *Runner) applyOnce(ctx context.Context) error {
 	}
 	r.store = store
 	store.Out = r.out()
+	if err := r.refuseInRestore(); err != nil {
+		return err
+	}
 	if err := r.holdCA(ctx); err != nil {
 		return err
 	}
@@ -443,6 +461,7 @@ func (r *Runner) applyOnce(ctx context.Context) error {
 	if servers := takingPart(masters); len(servers) > 0 {
 		r.printf("==> [2/5] Provisioning Master (Server) nodes (%d nodes)...\n", len(servers))
 		r.prepareAll(ctx, servers)
+		r.openPorts(servers)
 		if err := collect(masters); err != nil {
 			return fmt.Errorf("master node provisioning failed (no agent was restarted): %w", err)
 		}
@@ -606,6 +625,7 @@ func (r *Runner) checksBeforeChange(ctx context.Context, masters, all []*target)
 			}
 			return nil
 		},
+		func() error { return r.checkRestores(masters) },
 		func() error { return r.checkLimited(all) },
 		// The addresses on the network cards that the plan names: the checks after
 		// this one, and all files, need them.
@@ -1001,7 +1021,7 @@ func (r *Runner) prepareNode(t *target) error {
 
 	// 6. Generate and write configuration file (norca.hcl)
 	hclContent := GenerateNorcaConfig(node, r.plan, paths, t.isMaster, GenOptions{
-		GossipKey: r.gossipKey, ConsulToken: r.consulToken, BackupTrustedKeys: r.backupSigning.trustedKeys,
+		GossipKey: r.gossipKey, ConsulToken: r.consulToken, BackupTrustedKeys: r.backupSigning.trustedKeys, RestoreFirstServer: t.restoreFirst,
 	})
 	configPath := t.configFile()
 	changed, err := connector.SyncFile(conn, configPath, []byte(hclContent), 0640)
@@ -1028,8 +1048,9 @@ func (r *Runner) prepareNode(t *target) error {
 	}
 
 	// 8. Register the service (started by the rolling restart)
-	svc := t.serviceManager()
-	if err := r.runSteps(t, "service installation error", svc.InstallSteps(paths, agentUnit(r.plan, t.node, t.isMaster))); err != nil {
+	svc, unit := t.serviceManager(), agentUnit(r.plan, t.node, t.isMaster)
+	unit.NotAtBoot = t.notAtBoot
+	if err := r.runSteps(t, "service installation error", svc.InstallSteps(paths, unit)); err != nil {
 		return err
 	}
 	// 9. The SELinux labels of what was written (RHEL), before the
@@ -1559,7 +1580,9 @@ func (r *Runner) createConnector(node *config.NodeConfig) (connector.Connector, 
 
 	// A port that a bastion forwards may lead to another machine than the
 	// one that is meant.
-	hostKeyCallback, err := r.hostKeys(c.HostKeyChecking, c.KnownHostsFile, c.ForwardPort != 0).Callback()
+	keys := r.hostKeys(c.HostKeyChecking, c.KnownHostsFile, c.ForwardPort != 0)
+	keys.AcceptChanged = slices.Contains(r.acceptHostKeys, config.NodeKey(node))
+	hostKeyCallback, err := keys.Callback()
 	if err != nil {
 		return nil, err
 	}
@@ -1870,12 +1893,15 @@ func (r *Runner) forgetEarlierCluster() error {
 }
 
 // setAside renames path to <path>.before-<time> and returns the new name, or
-// "" when there is no such file or directory.
+// "" when there is no such file or directory. It writes over nothing.
 func setAside(path string) (string, error) {
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}
 	aside := path + ".before-" + time.Now().UTC().Format("20060102T150405Z")
+	for base, i := aside, 2; !noLocalFile(aside); i++ {
+		aside = fmt.Sprintf("%s-%d", base, i)
+	}
 	if err := os.Rename(path, aside); err != nil {
 		return "", fmt.Errorf("set aside %s: %w", path, err)
 	}

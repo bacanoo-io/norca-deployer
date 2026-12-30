@@ -130,6 +130,7 @@ This section has these lines:
 - `leader` names the server that leads the cluster.
 - `peers` compares the number of servers in the cluster with the plan.
 - `autopilot` gives the opinion of the servers about their own health.
+- `Rigger stack` is there only if the plan has a [Rigger stack](rigger.md) and an `apply` leaves it out since a [restore](restore.md#after-the-restore). It is a `warn`.
 - One line for each server says whether it is the leader, whether it votes, and whether it is sealed. A sealed server cannot decrypt its secrets until somebody unseals it (see [operator seal-status](https://bacanoo-io.github.io/norca-doc/docs/commands/operator/seal-status/)).
 
 These things are an `error`:
@@ -230,6 +231,15 @@ namespace "norca-system" {
     }
   }
 }
+
+# When the plan has a Rigger stack.
+namespace "default" {
+  variables {
+    path "gitops/_rigger/after-restore" {
+      capabilities = ["read"]
+    }
+  }
+}
 ```
 
 `norca-system` is the default of `node_scaling.namespace`. If the token may not read something, the line is `unknown` and names the missing right.
@@ -280,7 +290,7 @@ If `status` does not know a value, its key is missing. `kind` says what the line
 | Section | Values of `kind` |
 | --- | --- |
 | `nodes` | `node`, `addresses` for an address that two nodes have, and `installed_nodes` for a problem with the list of installed nodes |
-| `servers` | `acl_token`, `leader`, `peers`, `autopilot`, `server` |
+| `servers` | `acl_token`, `leader`, `peers`, `autopilot`, `rigger_stack` for a stack that waits since a restore, `server` |
 | `clients` | `client` |
 | `other_nodes` | `scaled_node`, `joined_node`, and `other_node` for a machine that can be either of them |
 | `certificates` | `cluster_ca`, `ca_rotation` for a rotation of the cluster CA that runs, `node_ca`, `libvirt_ca`, `link_root`, `node_certificate`, `local_certificate`, `scaled_certificate`, `join_record` |

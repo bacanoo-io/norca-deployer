@@ -4,6 +4,7 @@
 package plan
 
 import (
+	"cmp"
 	"path/filepath"
 	"strings"
 	"time"
@@ -1714,4 +1715,19 @@ type TreeStage struct {
 	Prune     bool `yaml:"prune,omitempty" json:"prune,omitempty"`
 	PruneJobs bool `yaml:"prune_jobs,omitempty" json:"prune_jobs,omitempty"`
 	PruneData bool `yaml:"prune_data,omitempty" json:"prune_data,omitempty"`
+}
+
+// WorkbookStatus is the name with which the workbook of a plan keeps a pause in the cluster, beside
+// the status of the bindings. No binding can have it, as their names begin with a letter or a digit.
+const WorkbookStatus = "_workbook"
+
+// WorkbookBinding is the workbook of the plan as a GitOps binding, nil without one. No commit
+// belongs to it, and only an apply runs it.
+func (p *DeploymentPlan) WorkbookBinding() *GitOpsBinding {
+	ts := p.Tree
+	if ts == nil {
+		return nil
+	}
+	return &GitOpsBinding{Name: WorkbookStatus, Region: cmp.Or(ts.Region, p.Metadata.Region), Tree: &GitOpsTree{},
+		Policy: &GitOpsPolicy{Mode: cmp.Or(ts.Mode, GitOpsModeApply), Prune: ts.Prune, PruneData: ts.PruneData}}
 }

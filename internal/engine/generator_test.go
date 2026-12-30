@@ -562,3 +562,32 @@ func TestGenerateAllocMigrate(t *testing.T) {
 		t.Fatalf("both:\n%s", hcl)
 	}
 }
+
+// The server that gets a backup is a cluster of its own: it looks for no other server, and takes
+// no backup, which would become the newest one.
+func TestGenerateRestoreFirstServer(t *testing.T) {
+	plan := &config.DeploymentPlan{
+		Inventory: config.InventoryConfig{Masters: []config.NodeConfig{
+			{Host: "10.0.0.1", Hostname: "s1", ClientSettings: &config.ClientSettings{}}, {Host: "10.0.0.2", Hostname: "s2"}, {Host: "10.0.0.3", Hostname: "s3"},
+		}},
+		Backup: &config.BackupConfig{Enabled: true, Schedule: "0 * * * *",
+			Destination: config.BackupDestinationConfig{Name: "local", Type: "directory", Path: "/srv/backups"}},
+	}
+	plan.SetDefaults()
+	node := &plan.Inventory.Masters[0]
+	blocks := []string{"bootstrap_expect = 3\n", "retry_join", "backup {", "client {"}
+	text := func(first bool) string {
+		return GenerateNorcaConfig(node, plan, storage.ResolveNodePaths(node, plan), true, GenOptions{GossipKey: "key", RestoreFirstServer: first})
+	}
+	for _, b := range blocks {
+		if !strings.Contains(text(false), b) {
+			t.Errorf("the normal file lacks %q", b)
+		}
+		if strings.Contains(text(true), b) {
+			t.Errorf("the first server has %q:\n%s", b, text(true))
+		}
+	}
+	if got := text(true); !strings.Contains(got, "bootstrap_expect = 1\n") || !strings.Contains(got, `encrypt          = "key"`) {
+		t.Errorf("the first server has\n%s", got)
+	}
+}

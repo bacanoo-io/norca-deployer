@@ -116,7 +116,7 @@ All of them are in `certs/` next to the plan:
 | `norca-ca-next.pem`, `norca-ca-next-key.pem` | The next CA and its key, until the step `drop` |
 | `ca-rotation.json`, `ca-rotation-<region>.json` | The step, and how far each region is. The deployer removes them at the end |
 | `ca-rotation.lock` | A lock that every `apply` with TLS takes, also without a rotation. It has no content that you need |
-| `retired/` | After the step `drop` the old CA with its key, and after a cancel the next CA with its key. The names have a part of the fingerprint of the CA |
+| `retired/` | After the step `drop` the old CA with its key, and after a cancel the next CA with its key. A [restore](restore.md#without-the-local-state) that makes a new CA puts the certificate of the old one here, without a key. The names have a part of the fingerprint of the CA |
 
 The deployer never deletes a file in `certs/retired/`. When nothing needs the old CA anymore, delete its key yourself.
 

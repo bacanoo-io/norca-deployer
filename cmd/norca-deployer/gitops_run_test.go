@@ -691,6 +691,72 @@ func TestGitOpsResume_SaysWhenTheNextRunComes(t *testing.T) {
 	}
 }
 
+// The workbook of the plan and a binding with the name workbook are paused and resumed each alone.
+func TestGitOpsPause_TheWorkbookOfThePlan(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, text string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("metadata: {name: x, region: eu}\ninventory: {masters: [{host: 10.0.0.1, hostname: s1}]}\n"+text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	const book = "workbook: {path: book, region: us}\n"
+	const binding = "gitops:\n  enabled: true\n  bindings:\n    - {name: workbook, forgejo: {url: \"https://git.example/a.git\"}, policy: {mode: plan-only}}\n"
+	both := write("both.yaml", book+binding)
+	const ofBook, ofBinding = "gitops/_workbook/status", "gitops/workbook/status"
+	c, server := newBindingCluster(t)
+	for _, tt := range []struct {
+		args, says    string
+		book, binding bool // whether it is paused after that
+	}{
+		{"pause|--workbook|--reason|incident", "the workbook of the plan is paused: an apply leaves it out until gitops resume --workbook\n", true, false},
+		{"pause|workbook", "binding workbook paused\n", true, true},
+		{"resume|--workbook", "the workbook of the plan is resumed: the next apply runs it\n", false, true},
+		{"pause|--workbook", "the workbook of the plan is paused: ", true, true},
+		{"resume|workbook", "binding workbook resumed: ", true, false},
+	} {
+		code, stdout, stderr := execute(t, append([]string{"gitops", "-c", both, "--server", server}, strings.Split(tt.args, "|")...)...)
+		if code != exitOK || !strings.HasPrefix(stdout, tt.says) {
+			t.Fatalf("%s: %d\n%s%s", tt.args, code, stdout, stderr)
+		}
+		for name, want := range map[string]bool{ofBook: tt.book, ofBinding: tt.binding} {
+			if raw := c.variables[name]; strings.Contains(raw, `\"paused\":true`) != want {
+				t.Errorf("%s: %s: %s", tt.args, name, raw)
+			}
+		}
+	}
+	if want := "/v1/var/" + ofBook + "?namespace=default&region=us"; !slices.Contains(c.reads, want) {
+		t.Errorf("read %q, want %s", c.reads, want)
+	}
+
+	reads := len(c.reads)
+	noBinding, noBook := write("book.yaml", book), write("binding.yaml", binding)
+	for _, tt := range []struct {
+		args string
+		code int
+		says string
+	}{
+		{"-c|" + both, exitUsage, "give the name of a binding, or --workbook"},
+		{"-c|" + both + "|workbook|--workbook", exitUsage, "give no binding and no --object with it"},
+		{"-c|" + both + "|--workbook|--object|ops/a", exitUsage, "give no binding and no --object with it"},
+		{"-c|" + both + "|a|b", exitUsage, "accepts 1 arg"},
+		{"-c|" + noBook + "|--workbook", exitError, "has no workbook: --workbook is for a plan with a workbook block"},
+		{"-c|" + noBinding + "|workbook", exitError, "For the workbook of the plan, use --workbook in place of the name"},
+		{"-c|" + noBinding + "|other", exitError, `binding "other" is not in ` + noBinding + "\n"},
+	} {
+		for _, command := range []string{"pause", "resume"} {
+			code, _, stderr := execute(t, append([]string{"gitops", command, "--server", server}, strings.Split(tt.args, "|")...)...)
+			if code != tt.code || !strings.Contains(stderr, tt.says) {
+				t.Errorf("%s %s: %d, %s", command, tt.args, code, stderr)
+			}
+		}
+	}
+	if len(c.reads) != reads {
+		t.Errorf("a wrong call asks the cluster: %q", c.reads[reads:])
+	}
+}
+
 // readyAnswer is a release whose Ready condition has the status and the reason.
 func readyAnswer(status, reason string) string {
 	return `{"Namespace":"production","Name":"cache","Status":{"phase":"deployed","conditions":[{"type":"Ready","status":"` + status + `","reason":"` + reason + `"}]}}`
