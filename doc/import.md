@@ -15,7 +15,7 @@ If you have a backup of the plan with `certs/` and `.norca-deployer/`, restore i
 
 You need:
 
-- A login to all machines with the same user and the same key, over SSH on port 22. A user other than `root` needs `sudo` or `doas` without a password.
+- A login to all machines with the same user and the same key, over SSH on the same port. A user other than `root` needs `sudo` or `doas` without a password.
 - A management token, if the cluster has ACLs.
 - The private key of the cluster CA, if you still have it. It is on no node. The deployer can use only an ECDSA key.
 - A [master key](security.md#the-master-key). `import` writes the gossip key, the token and the key of the CA encrypted, and does not run without a master key.
@@ -86,6 +86,8 @@ All flags are in the [command reference](commands.md#import).
 norca-deployer import --server 10.0.0.11 --bastion ops@gate.example.com \
   --node client-7=192.0.2.27 --ssh-key ~/.ssh/ops --out ./prod
 ```
+
+If SSH is on another port than 22, give it with `--ssh-port`. It is the port of all machines, also behind a bastion, and the plan gets it as `ssh_port` in `defaults.hcl`. The bastion itself can have another one, which is a part of its address: `--bastion ops@gate.example.com:2222`. If some machines have a port of their own, `import` cannot read them. A client among them is left out of the plan, and a missing server ends the import.
 
 A client that `import` cannot read is not in the plan. The file `clients.hcl` has it as a comment, with the reason. The cluster keeps this client, and no `apply` changes it. To take it over, repair what is wrong and run the import again with another directory. You can also remove the comment signs, but then the client gets only the settings that you write into its entry.
 

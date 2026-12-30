@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -40,7 +41,8 @@ type lostCluster struct {
 	*fakeCluster
 
 	bastion  *sshtest.Server
-	key      string // the file of the login
+	reached  map[string]string // where an address of the cluster is, for the bastion
+	key      string            // the file of the login
 	out      string
 	releases string // the answer of the servers
 	gone     string // a server that they name and that is not there
@@ -62,6 +64,7 @@ func newLostCluster(t *testing.T, head string, servers, clients int, extra map[s
 		t.Fatal(err)
 	}
 	at := map[string]string{}
+	c.reached = at
 	for i, name := range c.names() {
 		h := c.nodes[name]
 		h.AddKey(public)
@@ -333,6 +336,30 @@ func TestImport_DirectoriesOfTheSystem(t *testing.T) {
 	}
 }
 
+// The machines can have SSH on another port. The bastion has a port of its own, and the plan knows
+// both.
+func TestImport_Port(t *testing.T) {
+	c := newLostCluster(t, importHead, 1, 1, nil)
+	for _, h := range c.nodes {
+		delete(c.reached, h.Host+":22")
+		c.reached[h.Host+":2222"] = h.Addr()
+	}
+	code, stdout, stderr := c.run("--ssh-port", "2222", "--ca-key", c.caFile("norca-ca-key.pem"))
+	if code != exitOK || stderr != "" || !strings.Contains(stdout, "\nPlan: nothing to change.\n") {
+		t.Fatalf("exit code %d, stderr %q\n%s", code, stderr, stdout)
+	}
+	defaults, err := os.ReadFile(filepath.Join(c.out, "inventory", "eu", "defaults.hcl"))
+	if err != nil || strings.Count(string(defaults), "ssh_port") != 2 || !regexp.MustCompile(`(?s)node \{.*ssh_port += 2222\n`).Match(defaults) {
+		t.Errorf("%v\n%s", err, defaults)
+	}
+	file := filepath.Join(c.out, "cluster.hcl")
+	for _, command := range []string{"plan", "apply"} {
+		if code, stdout, stderr := execute(t, command, "-c", file); code != exitOK {
+			t.Errorf("%s: exit code %d, stderr %q\n%s", command, code, stderr, stdout)
+		}
+	}
+}
+
 // The names of the certificates come back too. The comparison alone does not miss them, and the
 // next certificate would be without them.
 func TestImport_CertificateNames(t *testing.T) {
@@ -418,7 +445,9 @@ func TestImport_RefusedFirst(t *testing.T) {
 		}
 	}
 	for want, args := range map[string][]string{
-		"--server is missing": {"--out", "x"}, "--out is missing": {"--server", "x"}, "port 22": {"--server", "x:2222", "--out", "x"}, "is no address": {"--server", "u@x", "--out", "x"},
+		"--server is missing": {"--out", "x"}, "--out is missing": {"--server", "x"}, "Give the address alone, and the port with --ssh-port": {"--server", "x:2222", "--out", "x"},
+		"--ssh-port 0 is no port": {"--server", "x", "--out", "x", "--ssh-port", "0"}, "--ssh-port 65536 is no port": {"--server", "x", "--out", "x", "--ssh-port", "65536"},
+		"of the bastion is a part of --bastion": {"--server", "x", "--out", "x", "--ssh-port", "-1"}, "is no address": {"--server", "u@x", "--out", "x"},
 		"names no user": {"--server", "x", "--out", "x", "--ssh-user", ""}, "--ssh-key names no file": {"--server", "x", "--out", "x", "--ssh-key", ""},
 		"is not <name>=<address>": {"--server", "x", "--out", "x", "--node", "c1"}, "two addresses": {"--server", "x", "--out", "x", "--node", "c1=a", "--node", "c1=b"},
 		"is no port": {"--server", "x", "--out", "x", "--bastion", "b:0"}, "[<user>@]<host>": {"--server", "x", "--out", "x", "--bastion", "@b"},
@@ -496,6 +525,9 @@ func TestImportFlags_Login(t *testing.T) {
 	}{
 		{nil, config.ConnectionConfig{SSHUser: "root", SSHAgent: true}, nil},
 		{[]string{"--ssh-user", "ops", "--ssh-key", "ops"}, config.ConnectionConfig{SSHUser: "ops", Become: true, SSHKeyPath: abs}, nil},
+		{[]string{"--ssh-port", "2222", "--bastion", "gate"}, config.ConnectionConfig{SSHUser: "root", SSHAgent: true, SSHPort: 2222, Bastion: &name},
+			[]config.BastionConfig{{Name: name, Host: "gate", SSHUser: "root", SSHAgent: true}}},
+		{[]string{"--ssh-port", "22"}, config.ConnectionConfig{SSHUser: "root", SSHAgent: true}, nil},
 		{[]string{"--ssh-key", "~/.ssh/ops", "--bastion", "jump@gate:2222"}, config.ConnectionConfig{SSHUser: "root", SSHKeyPath: "~/.ssh/ops", Bastion: &name},
 			[]config.BastionConfig{{Name: name, Host: "gate", SSHPort: 2222, SSHUser: "jump", SSHKeyPath: "~/.ssh/ops"}}},
 		{[]string{"--bastion", "fd00::1"}, config.ConnectionConfig{SSHUser: "root", SSHAgent: true, Bastion: &name},
@@ -503,6 +535,9 @@ func TestImportFlags_Login(t *testing.T) {
 	} {
 		cmd, f := newImportCmd(), importFlags{}
 		if err := cmd.ParseFlags(tt.args); err != nil {
+			t.Fatal(err)
+		}
+		if f.sshPort, err = cmd.Flags().GetInt("ssh-port"); err != nil {
 			t.Fatal(err)
 		}
 		f.sshUser, f.sshKey, f.bastion = cmd.Flag("ssh-user").Value.String(), cmd.Flag("ssh-key").Value.String(), cmd.Flag("bastion").Value.String()

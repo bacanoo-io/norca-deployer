@@ -23,10 +23,13 @@ import (
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
+const defaultSSHPort = 22
+
 // importFlags are the flags of import.
 type importFlags struct {
 	servers, nodes        []string
 	sshUser, sshKey       string
+	sshPort               int
 	bastion               string
 	caCert, caKey, out    string
 	connection            config.ConnectionConfig
@@ -61,8 +64,9 @@ Read IMPORT.md before the first apply.
 The secrets are written encrypted, so import needs a master key (see secret create-key).
 
 All machines have the same login: the user of --ssh-user with the key of --ssh-key, or with the
-SSH agent. A user other than root needs sudo or doas without a password. SSH has to be on
-port 22. A client that cannot be read is a comment in the inventory. If a server cannot be
+SSH agent. A user other than root needs sudo or doas without a password. SSH has to be on the
+port of --ssh-port on all of them, and the new plan has this port. Only the bastion can have
+another one. A client that cannot be read is a comment in the inventory. If a server cannot be
 read, import writes nothing.
 
 --server and --node can be given several times. --node gives the SSH address of a node that is
@@ -92,6 +96,7 @@ interrupt, not at all. Differences between the nodes and the plan are no error.`
 	fl.StringArrayVar(&flags.nodes, "node", nil, "SSH address of a node, as <name>=<address> (repeatable)")
 	fl.StringVar(&flags.sshUser, "ssh-user", "root", "User of the login to all machines")
 	fl.StringVar(&flags.sshKey, "ssh-key", "", "File with the private key of the login (default: the SSH agent)")
+	fl.IntVar(&flags.sshPort, "ssh-port", defaultSSHPort, "Port of SSH on all machines but the bastion")
 	fl.StringVar(&flags.bastion, "bastion", "", "Machine through which all others are reached, as [<user>@]<host>[:<port>]")
 	fl.String("token-file", "", "File with the management token of the cluster (default: NORCA_TOKEN)")
 	fl.StringVar(&flags.caCert, "ca-cert", "", "File with the certificate of the cluster CA (default: that of the servers)")
@@ -110,6 +115,8 @@ func (f *importFlags) check(cmd *cobra.Command) (err error) {
 		return usageError{errors.New("--out is missing: name the directory to write")}
 	case f.sshUser == "":
 		return usageError{errors.New("--ssh-user names no user")}
+	case f.sshPort < 1 || f.sshPort > 65535:
+		return usageError{fmt.Errorf("--ssh-port %d is no port: give a number from 1 to 65535. The port of the bastion is a part of --bastion", f.sshPort)}
 	}
 	for _, s := range f.servers {
 		if err := checkAddress("--server", s); err != nil {
@@ -170,7 +177,7 @@ func checkAddress(flag, address string) error {
 		return usageError{fmt.Errorf("%s: %q is no address", flag, address)}
 	}
 	if _, _, err := net.SplitHostPort(address); err == nil {
-		return usageError{fmt.Errorf("%s: %q has a port, and import reaches SSH only on port 22. Give the address alone", flag, address)}
+		return usageError{fmt.Errorf("%s: %q has a port. Give the address alone, and the port with --ssh-port, which is one for all machines", flag, address)}
 	}
 	return nil
 }
@@ -190,6 +197,9 @@ func (f *importFlags) login(cmd *cobra.Command) error {
 			return err
 		}
 		f.connection.SSHKeyPath = path
+	}
+	if f.sshPort != defaultSSHPort { // a plan has it without a word
+		f.connection.SSHPort = f.sshPort
 	}
 	if f.bastion == "" {
 		return nil

@@ -12,7 +12,9 @@ GitHub release.
   inventory, the CA, the gossip key, the token, the host keys and the list of installed nodes. It changes nothing on the
   nodes. At the end it compares the nodes with the new plan and writes the result into `IMPORT.md`, with the settings
   that have no place in the plan. The secrets are written encrypted, so it needs a master key. Without the key of the CA
-  the nodes can be changed, and no node can be added before `pki rotate-ca --lost-key`. See
+  the nodes can be changed, and no node can be added before `pki rotate-ca --lost-key`. `--ssh-port` names another port
+  than 22 for all machines, and the plan gets it. A cluster to which an apply would do harm is refused, with the reason:
+  for example one with TLS on a part of the nodes, or in the middle of a rotation of its CA. See
   [Taking over a running cluster](doc/import.md).
 - `doc/commands.md`: every command of `norca-deployer` with its parameters and flags, the global flags and the exit
   codes. The page comes from the help texts of the program, and a test fails when they differ. The README names the

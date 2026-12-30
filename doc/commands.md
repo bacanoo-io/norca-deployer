@@ -381,7 +381,7 @@ import changes nothing on a node or in the cluster. Private files with the token
 
 The secrets are written encrypted, so import needs a master key (see `secret create-key`).
 
-All machines have the same login: the user of `--ssh-user` with the key of `--ssh-key`, or with the SSH agent. A user other than root needs sudo or doas without a password. SSH has to be on port 22. A client that cannot be read is a comment in the inventory. If a server cannot be read, import writes nothing.
+All machines have the same login: the user of `--ssh-user` with the key of `--ssh-key`, or with the SSH agent. A user other than root needs sudo or doas without a password. SSH has to be on the port of `--ssh-port` on all of them, and the new plan has this port. Only the bastion can have another one. A client that cannot be read is a comment in the inventory. If a server cannot be read, import writes nothing.
 
 `--server` and `--node` can be given several times. `--node` gives the SSH address of a node that is not reached at the address that it has in the cluster. All servers of `--server` have to be of one region: import each region alone.
 
@@ -402,6 +402,7 @@ norca-deployer import --server <address> --out <directory> [flags]
 | `--out <string>` | Directory to write, new or empty |
 | `--server <string>` | SSH address of a server of the cluster (repeatable) |
 | `--ssh-key <string>` | File with the private key of the login (default: the SSH agent) |
+| `--ssh-port <int>` | Port of SSH on all machines but the bastion. Default: `22` |
 | `--ssh-user <string>` | User of the login to all machines. Default: `root` |
 | `--token-file <string>` | File with the management token of the cluster (default: `NORCA_TOKEN`) |
 
