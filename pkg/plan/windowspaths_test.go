@@ -155,6 +155,7 @@ func TestValidate_WindowsDirs(t *testing.T) {
 		{"tls_dir: /etc/ssl/private", "tls_dir: /etc/ssl/private is"},
 		{"tls_dir: /etc/pki/tls/certs", "tls_dir: /etc/pki/tls/certs is"},
 		{"data_dir: /opt", "data_dir: /opt is"},
+		{"data_dir: /mnt", "If the agent of the node has its data there already, first stop the agent and move the data to the new directory. Then set the path and apply"},
 		{"data_dir: /", "data_dir: / is the root"},
 		{"data_dir: /var/lib", "data_dir: /var/lib is"},
 		{"tls_dir: /etc/ssh", "tls_dir: /etc/ssh is"},

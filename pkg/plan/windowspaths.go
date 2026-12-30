@@ -102,6 +102,11 @@ func (p *DeploymentPlan) checkDirs(n *NodeConfig) error {
 	help := "Set another path in paths." + n.Platform + " or path_overrides"
 	for _, d := range [][2]string{{"config_dir", c.ConfigDir}, {"tls_dir", c.TLSDir}, {"log_dir", c.LogDir}, {"data_dir", c.DataDir}} {
 		if err := CheckOwnDir(d[1], windows); err != nil {
+			if d[0] == "data_dir" {
+				// A new path alone starts the agent without its state.
+				return fmt.Errorf("%s: %w. %s, for example to a directory below it. If the agent of the node has its data there already, first stop the agent and move the data to the new directory. "+
+					"Then set the path and apply", d[0], err, help)
+			}
 			return fmt.Errorf("%s: %w. %s", d[0], err, help)
 		}
 	}
