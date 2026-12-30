@@ -75,17 +75,20 @@ func dirsOf(n *Node, tree *yaml.Node) *ownDirs {
 		o.files = append(o.files, f.Path)
 	}
 	for i := 0; tree != nil && i+1 < len(tree.Content); i += 2 {
-		// Consul or Vault itself can read the files of its block, as another user.
 		block := tree.Content[i].Value
-		foreign := block == "consul" || block == "vault"
-		for _, s := range scalarsOf(tree.Content[i+1]) {
-			switch {
-			case !isFullPath(s):
-			case foreign:
-				o.others = append(o.others, otherPath{s, s + ", which the " + block + " block names for another program"})
-			default:
-				o.files = append(o.files, s)
+		paths := slices.DeleteFunc(scalarsOf(tree.Content[i+1]), func(s string) bool { return !isFullPath(s) })
+		if block != "consul" && block != "vault" {
+			o.files = append(o.files, paths...)
+			continue
+		}
+		// Consul or Vault itself can read the files of its block, as another user.
+		for _, key := range []string{"ca_file", "ca_path", "cert_file", "key_file"} {
+			if p := valueOf(tree, block, key); p != "" && !isFullPath(p) {
+				paths = append(paths, full(p))
 			}
+		}
+		for _, p := range paths {
+			o.others = append(o.others, otherPath{p, p + ", which the " + block + " block names for another program"})
 		}
 	}
 	for _, key := range []string{"ca_file", "cert_file", "key_file", "distrusted_ca_file"} {

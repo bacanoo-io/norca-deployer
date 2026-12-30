@@ -1744,6 +1744,8 @@ func TestNotOwn(t *testing.T) {
 		"a file of Vault in the data":   {text: "vault { ca_path = \"/var/lib/norca/v\" }\n", dir: "/var/lib/norca", want: "/var/lib/norca has /var/lib/norca/v, which the vault block names for another program"},
 		"a file of Consul by a link": {text: "consul { ca_file = \"/c/ca.pem\" }\ntls { ca_file = \"/srv/c/ca.pem\" }\n", dir: "/srv/c", want: "/srv/c has /c/ca.pem, which", files: []string{"/srv/c/ca.pem"},
 			links: map[string]string{"/c": "/srv/c"}},
+		"a relative file of Vault": {text: "vault { cert_file = \"pki/our.crt\" }\ntls { ca_file = \"pki/our.crt\" }\n", dir: "/srv/w/pki", change: func(n *Node) { n.Service.dir = "/srv/w" }, want: "/srv/w/pki has /srv/w/pki/our.crt, which the vault block",
+			files: []string{"/srv/w/pki/our.crt"}},
 		"a file of Consul beside it": {text: "consul { ca_file = \"/srv/c2/ca.pem\" }\ntls { ca_file = \"/srv/c/ca.pem\" }\n", dir: "/srv/c", files: []string{"/srv/c/ca.pem"}},
 		"the backups": {text: "server {\n backup {\n  destination \"near\" {\n   type = \"directory\"\n   path = \"/var/lib/norca/backups\"\n  }\n }\n}\n", dir: "/var/lib/norca", want: "/var/lib/norca has the backups of the cluster in /var/lib/norca/backups",
 			files: []string{"/var/lib/norca/backups/eu/x"}},
