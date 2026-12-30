@@ -114,7 +114,9 @@ fi
 if [ "$1" = -c ]; then cat $dir/mode; exit; fi
 for tool in /usr/bin/stat /bin/stat; do if [ -x $tool ]; then exec $tool "$@"; fi; done`,
 	// With the file subvolumes, each directory with @sub in its name is one of btrfs. It has a
-	// device number of its own, so find does not go into it.
+	// device number of its own, so find does not go into it. With the file stuck, what has
+	// immutable in its name stays, and with the file place, the directory itself. find.rc is
+	// how find ends then: the one of busybox can end with 0.
 	"find": `real=/usr/bin/find
 if [ ! -x $real ]; then real=/bin/find; fi
 start=$1
@@ -126,16 +128,22 @@ case "$from" in
 *) from= ;;
 esac
 if [ -z "$from" ]; then printf '%s\n' "find starts at $start" >>$dir/outside; exit 1; fi
-if [ ! -e $dir/subvolumes ]; then exec $real "$@"; fi
+if [ ! -e $dir/subvolumes ] && [ ! -e $dir/stuck ]; then exec $real "$@"; fi
 case " $* " in
 *" -inum 256 "*)
   exec $real "$start" -mindepth 1 -type d -name '*@sub*' -prune
   ;;
 esac
+last= keep=
+for a in "$@"; do
+  if [ "$last" = -path ]; then keep=$a; fi
+  last=$a
+done
 if [ -d "$start" ] && [ ! -L "$start" ]; then
-  (cd "$start" && $real . -mindepth 1 -depth ! -path '*@sub*' -delete)
+  (cd "$start" && $real . -mindepth 1 -depth ! -path '*@sub*' ! -path '*immutable*' ! -path "./${keep##*/}" -delete)
 fi
-exec $real "$start" -maxdepth 0 -delete`,
+if [ -z "$keep" ] && [ ! -e $dir/place ]; then $real "$start" -maxdepth 0 -delete; fi
+if [ -e "$start" ]; then echo "find: $start: Directory not empty" >&2; exit "$(cat $dir/find.rc)"; fi`,
 	"lsattr":     `if [ -e $dir/flags ]; then cat $dir/flags; else exit 1; fi`,
 	"systemctl":  `printf '%s\n' "systemctl $*" >>$dir/calls`,
 	"udevadm":    `exit 0`,
@@ -1117,27 +1125,68 @@ func TestDeleteDir(t *testing.T) {
 			t.Errorf("a link that goes: %s", out)
 		}
 
-		// What find leaves stays. For a subvolume of btrfs, the user learns why.
-		n.write("lib/a/@sub/x/file", "")
-		n.write("lib/a/file", "")
-		n.write("subvolumes", "")
-		if out := del(""); !n.has("lib/a/@sub/x/file") || n.has("lib/a/file") || strings.Contains(out, "btrfs") {
-			t.Errorf("a directory on another file system: %s", out)
-		}
-		n.write("fstype", "9123683e\n")
-		lib := n.posix + "/lib"
-		want := "error " + lib + " is not deleted completely, because a btrfs subvolume is in it, and the deployer does not delete subvolumes. Look for them (btrfs subvolume list -o " + lib + ")"
-		if out := del(""); !n.has("lib/a/@sub/x/file") || !strings.Contains(out, want) || n.has("outside") {
-			t.Errorf("a subvolume: %s", out)
-		}
-		// Something else was in the way, and there is no subvolume.
-		n.stub("find", `case " $* " in *" -delete "*) echo "find: cannot delete" >&2; exit 1 ;; esac`)
-		if out := del(""); strings.Contains(out, "btrfs") {
-			t.Errorf("no subvolume: %s", out)
-		}
 	})
 	if s := uninstallScript(nodeRoots, DeleteLine(nil, "/x", "")); strings.Contains(s, "rm -r") || len(regexp.MustCompile(`find "[^"]+" `).FindAllString(s, -1)) != strings.Count(s, " -xdev ") || strings.Count(s, " -delete") != 2 {
 		t.Errorf("a deletion can leave the file system:\n%s", s)
+	}
+}
+
+// What find leaves is an error with its reason, however find ends.
+func TestDeleteDir_Leaves(t *testing.T) {
+	const cause = "error DIR/lib is not deleted completely. "
+	for name, tc := range map[string]struct {
+		files, marks []string
+		keep, btrfs  bool
+		want         string // "" is no error
+	}{
+		"a subvolume":                {files: []string{"lib/a/@sub/x/file"}, marks: []string{"subvolumes"}, btrfs: true, want: cause + "A btrfs subvolume is in it, and the deployer does not delete subvolumes. Look for them (btrfs subvolume list -o DIR/lib)"},
+		"a subvolume, with a keep":   {files: []string{"lib/a/@sub/x/file"}, marks: []string{"subvolumes"}, btrfs: true, keep: true, want: cause + "A btrfs subvolume is in it"},
+		"another file system":        {files: []string{"lib/a/@sub/x/file"}, marks: []string{"subvolumes"}, want: cause + "Something in it cannot be deleted"},
+		"immutable":                  {files: []string{"lib/a/immutable"}, marks: []string{"stuck"}, want: cause + "Something in it cannot be deleted"},
+		"immutable on btrfs":         {files: []string{"lib/a/immutable"}, marks: []string{"stuck"}, btrfs: true, want: cause + "Something in it cannot be deleted"},
+		"immutable, with a keep":     {files: []string{"lib/immutable"}, marks: []string{"stuck"}, keep: true, want: cause + "Something in it cannot be deleted"},
+		"only the keep":              {marks: []string{"stuck"}, keep: true},
+		"all of it":                  {marks: []string{"stuck"}},
+		"only the place of a mount":  {marks: []string{"stuck", "place"}},
+		"nobody can look what is in": {marks: []string{"stuck", "place", "ls.rc"}, want: cause + "Something in it cannot be deleted"},
+	} {
+		for _, rc := range []string{"0", "1"} {
+			t.Run(name+", find ends with "+rc, func(t *testing.T) {
+				t.Parallel()
+				shelltest.Each(t, func(t *testing.T, shell []string) {
+					t.Parallel()
+					n := newFakeNode(t, shell)
+					n.write("find.rc", rc)
+					n.write("lib/a/file", "")
+					for _, f := range append(tc.files, tc.marks...) {
+						n.write(f, "")
+					}
+					if tc.btrfs {
+						n.write("fstype", "9123683e\n")
+					}
+					if slices.Contains(tc.marks, "ls.rc") {
+						n.stub("ls", "exit 1")
+					}
+					keep := ""
+					if tc.keep {
+						keep = n.posix + "/lib/.keep"
+						n.write("lib/.keep", "")
+					}
+					out, err := n.run(uninstallScript(n.roots(), DeleteLine(nil, n.posix+"/lib", keep)+"true\n"))
+					if err != nil || n.has("outside") || n.has("lib/a/file") || tc.keep && !n.has("lib/.keep") {
+						t.Errorf("%v\n%s", err, out)
+					}
+					for _, f := range tc.files {
+						if !n.has(f) {
+							t.Errorf("%s is gone", f)
+						}
+					}
+					if want := strings.ReplaceAll(tc.want, "DIR", n.posix); !strings.Contains(out, want) || strings.Count(out, "error ") != strings.Count(want, "error ") {
+						t.Errorf("%s\nwant %s", out, want)
+					}
+				})
+			})
+		}
 	}
 }
 
@@ -1216,12 +1265,13 @@ func TestDeleteDir_Names(t *testing.T) {
 		}
 		// Subvolumes stay, and no name of a task is in the message.
 		n.write("subvolumes", "")
+		n.write("find.rc", "0")
 		n.write("fstype", "9123683e\n")
 		fill("@sub")
 		out := del()
 		_, said, found := strings.Cut(out, "error ")
 		said, _, _ = strings.Cut(said, "\n")
-		if !found || !n.has("lib") || !strings.Contains(said, "a btrfs subvolume is in it") || strings.Contains(said, "@sub") {
+		if !found || !n.has("lib") || !strings.Contains(said, "A btrfs subvolume is in it") || strings.Contains(said, "@sub") {
 			t.Errorf("the directory is there: %t\n%s", n.has("lib"), out)
 		}
 	})

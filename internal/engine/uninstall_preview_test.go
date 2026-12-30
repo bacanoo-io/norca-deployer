@@ -191,6 +191,12 @@ for f in "$@"; do case $f in "$keep") ;; ` + tt.keeps + `) echo "find: cannot de
 				if want := strings.ReplaceAll(tt.want, "ROOT", posix); (err != nil) != (want != "") || there != (want != "") || strings.TrimSpace(after) != want {
 					t.Errorf("%v, %q, want %q", err, out, want)
 				}
+				// find ends with 0 here, as the one of busybox can: the reason is there anyway.
+				for _, dir := range []string{"/data", "/deployer"} {
+					if left := strings.Contains(tt.want, "ROOT"+dir); strings.Contains(out, "error "+posix+dir+" is not deleted completely") != left {
+						t.Errorf("the reason for %s, want %t: %s", dir, left, out)
+					}
+				}
 				if _, err := os.Stat(filepath.Join(root, "etc/norca.hcl")); (err == nil) != tt.hcl {
 					t.Errorf("the configuration: %v", err)
 				}

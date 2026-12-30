@@ -505,21 +505,32 @@ delete_dir() {
     return
   fi
   if [ -z "$3" ]; then
-    delete_tree "$2"
+    find "$2" -xdev -depth -delete
   else
     find "$2" -xdev -mindepth 1 -depth ! -path "$3" -delete
     rmdir "$2" 2>/dev/null
   fi
+  if ! something_left "$2" "$3"; then return; fi
+  # A btrfs subvolume has a device number of its own, so find does not go into it. The search for
+  # one (it has the inode 256) is only for the message: a task chose the names.
+  if [ "$(stat -f -c %t "$2")" = 9123683e ] && [ -n "$(find "$2" -xdev -mindepth 1 -type d -inum 256 2>/dev/null)" ]; then
+    printf '%s\n' "error $2 is not deleted completely. A btrfs subvolume is in it, and the deployer does not delete subvolumes. Look for them (btrfs subvolume list -o $2), delete them by hand, and apply again"
+    return
+  fi
+  printf '%s\n' "error $2 is not deleted completely. Something in it cannot be deleted: a file can have the attribute i (lsattr shows it), the file system can be read-only, or a program still writes there. Remove the cause, and apply again"
 }
 
-# delete_tree DIR deletes a directory in which nothing is mounted. find does not go into a btrfs
-# subvolume, because this has a device number of its own. It stays, and so does the directory. The
-# search for one (it has the inode 256) is only for the message: a task chose the names.
-delete_tree() {
-  if find "$1" -xdev -depth -delete; then return; fi
-  if [ -d "$1" ] && [ "$(stat -f -c %t "$1")" = 9123683e ] && [ -n "$(find "$1" -xdev -mindepth 1 -type d -inum 256 2>/dev/null)" ]; then
-    printf '%s\n' "error $1 is not deleted completely, because a btrfs subvolume is in it, and the deployer does not delete subvolumes. Look for them (btrfs subvolume list -o $1), delete them by hand, and apply again"
-  fi
+# something_left DIR KEEP says if a directory still has something but the file that stays, or if
+# nobody can look. How find ends says nothing: the one of busybox ends with 0 also when it could not
+# delete something. The place of a mount cannot be removed, so an empty directory is as good as none.
+something_left() {
+  if [ ! -e "$1" ] && [ ! -L "$1" ]; then return 1; fi
+  if [ ! -d "$1" ] || [ -L "$1" ]; then return 0; fi
+  # Without the dot, the shell takes a name of line breaks from the end of the list.
+  g_list=$(ls -A "$1" 2>/dev/null && echo .) || return 0
+  if [ "$g_list" = . ]; then return 1; fi
+  [ -z "$2" ] || [ "$g_list" != "${2##*/}
+." ]
 }
 
 # storage_fstab FILE removes the lines of the deployer. They stay if their end
