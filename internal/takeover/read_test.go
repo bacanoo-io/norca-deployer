@@ -938,8 +938,8 @@ func TestRead_WindowsWithManyPaths(t *testing.T) {
 	h.files = map[string]string{"/C:/ProgramData/Norca/config/norca.hcl": "name = \"server-1\"\n" + windowsText(serverConfig) + "client {\n enabled = true\n" + volumes.String() + "}\n",
 		dataOfWindows + "/server/node-id": "s-1"}
 	n := nodeNamed(t, readCluster(t, c, c.options()), "server-1")
-	if n.Error != "" || len(n.dirs.volumes) != 40 {
-		t.Fatalf("%q, %d volumes", n.Error, len(n.dirs.volumes))
+	if n.Error != "" || len(n.dirs.others) != 40 {
+		t.Fatalf("%q, %d volumes", n.Error, len(n.dirs.others))
 	}
 	for p, a := range n.dirs.answers {
 		if n.dirs.key(a.real) != p || !a.listed {

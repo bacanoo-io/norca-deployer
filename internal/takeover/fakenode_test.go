@@ -144,6 +144,9 @@ func (h *fakeNode) dir(p string, names bool) *dirAnswer {
 	if slices.ContainsFunc(h.closed, func(d string) bool { return isIn(real, d) }) {
 		return &dirAnswer{}
 	}
+	if _, file := h.files[real]; file {
+		return &dirAnswer{} // a shell cannot go into it
+	}
 	a := &dirAnswer{real: real, listed: true}
 	add := func(p string, dir bool) {
 		at := inFiles(real) + "/"

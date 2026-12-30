@@ -31,11 +31,15 @@ type ownDirs struct {
 	files, trees []string
 	// logs are the log files, also those that were rotated.
 	logs []logFiles
-	// volumes are the host volumes: the files of the jobs are there, and none of Norca.
-	volumes []string
+	// others are the paths that make no directory one of Norca, whatever else is in it.
+	others []otherPath
 	// answers are those of the machine, by the key of the directory.
 	answers map[string]*dirAnswer
 }
+
+// otherPath is a path that the agent only uses: a host volume, which has the files of the jobs,
+// a file of Consul or Vault, or the backups. has is what a directory with it has, for a text.
+type otherPath struct{ path, has string }
 
 // logFiles are the files with a name in a directory.
 type logFiles struct {
@@ -70,9 +74,18 @@ func dirsOf(n *Node, tree *yaml.Node) *ownDirs {
 	for _, f := range n.Config {
 		o.files = append(o.files, f.Path)
 	}
-	for _, s := range scalarsOf(tree) {
-		if isFullPath(s) {
-			o.files = append(o.files, s)
+	for i := 0; tree != nil && i+1 < len(tree.Content); i += 2 {
+		// Consul or Vault itself can read the files of its block, as another user.
+		block := tree.Content[i].Value
+		foreign := block == "consul" || block == "vault"
+		for _, s := range scalarsOf(tree.Content[i+1]) {
+			switch {
+			case !isFullPath(s):
+			case foreign:
+				o.others = append(o.others, otherPath{s, s + ", which the " + block + " block names for another program"})
+			default:
+				o.files = append(o.files, s)
+			}
 		}
 	}
 	for _, key := range []string{"ca_file", "cert_file", "key_file", "distrusted_ca_file"} {
@@ -119,7 +132,12 @@ func dirsOf(n *Node, tree *yaml.Node) *ownDirs {
 	}
 	for _, v := range volumes {
 		if !native[v.Name] {
-			o.volumes = append(o.volumes, v.Path)
+			o.others = append(o.others, otherPath{v.Path, "the host volume " + v.Path})
+		}
+	}
+	for _, l := range leavesOf(tree) {
+		if l.agent == "server.backup.destination.path" {
+			o.others = append(o.others, otherPath{l.node.Value, "the backups of the cluster in " + l.node.Value})
 		}
 	}
 	o.files = slices.DeleteFunc(o.files, func(p string) bool { return p == "" })
@@ -229,12 +247,12 @@ func (o *ownDirs) look(dir string) (why, ask string) {
 			return lead + err.Error(), ""
 		}
 	}
-	for _, v := range o.volumes {
-		if isIn(v, dir) || isIn(o.realOf(v), a.real) {
-			return lead + at + " has the host volume " + v, ""
+	for _, p := range o.others {
+		if isIn(p.path, dir) || isIn(o.realOfFile(p.path), a.real) {
+			return lead + at + " has " + p.has, ""
 		}
 	}
-	others, ask, listed := o.others(dir, a, "", o.known())
+	others, ask, listed := o.unknown(dir, a, "", o.known())
 	switch {
 	case ask != "":
 		return "nobody asked the machine what is in " + ask, ask
@@ -249,10 +267,10 @@ func (o *ownDirs) look(dir string) (why, ask string) {
 	return "", ""
 }
 
-// others are the names in a directory that nobody knows as those of the agent, with above
+// unknown are the names in a directory that nobody knows as those of the agent, with above
 // before them. A directory on the way to a file of the agent can have other files beside it, so
 // it is listed too. listed is false when the machine cannot list one of them.
-func (o *ownDirs) others(dir string, a *dirAnswer, above string, k knownPaths) (names []string, ask string, listed bool) {
+func (o *ownDirs) unknown(dir string, a *dirAnswer, above string, k knownPaths) (names []string, ask string, listed bool) {
 	if !a.listed {
 		return nil, "", false
 	}
@@ -268,7 +286,7 @@ func (o *ownDirs) others(dir string, a *dirAnswer, above string, k knownPaths) (
 			if b == nil || !b.asked {
 				return nil, p, true
 			}
-			more, ask, listed := o.others(p, b, above+e.name+"/", k)
+			more, ask, listed := o.unknown(p, b, above+e.name+"/", k)
 			if ask != "" || !listed {
 				return nil, ask, listed
 			}
@@ -295,7 +313,7 @@ type knownPaths struct {
 
 func (o *ownDirs) known() knownPaths {
 	res := knownPaths{map[string]bool{}, map[string]bool{}}
-	both := func(p string) []string { return []string{o.key(p), o.key(joinDir(o.realOf(dirOf(p)), nameOf(p)))} }
+	both := func(p string) []string { return []string{o.key(p), o.key(o.inRealDir(p))} }
 	for _, p := range o.trees {
 		for _, k := range both(p) {
 			res.trees[k] = true
@@ -317,6 +335,18 @@ func (o *ownDirs) realOf(p string) string {
 		return a.real
 	}
 	return p
+}
+
+// inRealDir is a path with its directory without links.
+func (o *ownDirs) inRealDir(p string) string { return joinDir(o.realOf(dirOf(p)), nameOf(p)) }
+
+// realOfFile is realOf for a path that can be a file. The machine says only of a directory where
+// it leads to.
+func (o *ownDirs) realOfFile(p string) string {
+	if a := o.answers[o.key(p)]; a != nil && a.real != "" {
+		return a.real
+	}
+	return o.inRealDir(p)
 }
 
 // isLink says that a directory is another place than its path says.
@@ -341,7 +371,10 @@ func shownName(name string) string {
 // askAll asks for all that notOwn needs to decide about the directories. ask gets the
 // directories to list, and paths of which it only says where they lead to.
 func (o *ownDirs) askAll(dirs []string, ask func(list, places []string) ([]*dirAnswer, error)) error {
-	places := slices.Clone(o.volumes)
+	var places []string
+	for _, p := range o.others {
+		places = append(places, p.path, dirOf(p.path))
+	}
 	for _, p := range slices.Concat(o.files, o.trees) {
 		places = append(places, dirOf(p))
 	}
