@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -93,7 +94,8 @@ if [ -L $dir/mnt ]; then rm $dir/mnt; mkdir $dir/mnt; fi
 exit $rc`,
 	"readlink": `case "$1" in */ns/mnt) cat $dir/ns; exit ;; esac
 for tool in /usr/bin/readlink /bin/readlink; do if [ -x $tool ]; then exec $tool "$@"; fi; done`,
-	"stat": `if [ "$3" = "%F|%t:%T|%n" ]; then # the open files of programs
+	"stat": `if [ "$1" = -f ]; then cat $dir/fstype 2>/dev/null || echo ef53; exit; fi
+if [ "$3" = "%F|%t:%T|%n" ]; then # the open files of programs
   # What the script opened for its lock is open in this one too, if nothing closed it.
   if (: <&9) 2>/dev/null; then echo "block special file|8:10|$dir/proc/$$/fd/9"; fi
   rc=0
@@ -106,6 +108,16 @@ for tool in /usr/bin/readlink /bin/readlink; do if [ -x $tool ]; then exec $tool
 fi
 if [ "$1" = -c ]; then cat $dir/mode; exit; fi
 for tool in /usr/bin/stat /bin/stat; do if [ -x $tool ]; then exec $tool "$@"; fi; done`,
+	// A subvolume has a device number of its own, so find does not go into it.
+	"find": `real=/usr/bin/find
+if [ ! -x $real ]; then real=/bin/find; fi
+if [ ! -e $dir/subvolume ]; then exec $real "$@"; fi
+sub=$(cat $dir/subvolume)
+case "$*" in
+*-inum*) if [ -d "$sub" ]; then echo "$sub"; fi ;;
+"$sub "*) rm $dir/subvolume; exec $real "$@" ;;
+*) $real "$1" -depth ! -path "$sub" ! -path "$sub/*" -delete ;;
+esac`,
 	"lsattr":     `if [ -e $dir/flags ]; then cat $dir/flags; else exit 1; fi`,
 	"systemctl":  `echo "systemctl $*" >>$dir/calls`,
 	"udevadm":    `exit 0`,
@@ -1052,7 +1064,42 @@ func TestDeleteDir(t *testing.T) {
 			})
 		})
 	}
-	if s := uninstallScript(nodeRoots, DeleteLine(nil, "/x", "")); strings.Contains(s, "rm -r") || strings.Count(s, "find \"") != strings.Count(s, "find \"$2\" -xdev ") {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		n := newFakeNode(t, shell)
+		del := func(keep string) string {
+			out, _ := n.run(uninstallScript(n.roots(), DeleteLine(nil, n.posix+"/lib", keep)))
+			return out
+		}
+		// The directory of the deployer is a link: what is in it goes, and nothing mounted there.
+		n.write("real/more/file", "")
+		n.write("real/.keep", "")
+		n.link("real", "lib")
+		n.write("proc/self/mountinfo", rootMount+"31 20 8:16 / "+n.posix+"/real/more rw - xfs /dev/sdb rw\n")
+		if out := del(n.posix + "/lib/.keep"); !strings.Contains(out, "something is mounted in it: "+n.posix+"/real/more") || !n.has("real/more/file") {
+			t.Errorf("a mount behind the link: %s", out)
+		}
+		n.write("proc/self/mountinfo", rootMount)
+		if out := del(n.posix + "/lib/.keep"); out != "" || n.has("real/more") || !n.has("real/.keep") || !n.has("lib") {
+			t.Errorf("a link: %s", out)
+		}
+		// Any other directory that is a link: only the link goes, as with rm.
+		if out := del(""); out != "" || n.has("lib") || !n.has("real/.keep") {
+			t.Errorf("a link that goes: %s", out)
+		}
+
+		// Subvolumes of btrfs, but nothing else that find leaves.
+		n.write("lib/a/sub/x/file", "")
+		n.write("lib/a/file", "")
+		n.write("subvolume", n.posix+"/lib/a/sub")
+		if del(""); !n.has("lib/a/sub/x/file") || n.has("lib/a/file") {
+			t.Error("a directory on another file system")
+		}
+		n.write("fstype", "9123683e\n")
+		if out := del(""); out != "" || n.has("lib") {
+			t.Errorf("a subvolume: %s", out)
+		}
+	})
+	if s := uninstallScript(nodeRoots, DeleteLine(nil, "/x", "")); strings.Contains(s, "rm -r") || len(regexp.MustCompile(`find "\$[^ ]+" `).FindAllString(s, -1)) != strings.Count(s, " -xdev ") || strings.Count(s, " -delete") != 3 {
 		t.Errorf("a deletion can leave the file system:\n%s", s)
 	}
 }

@@ -464,9 +464,16 @@ storage_clear() {
 
 # delete_dir UUIDS DIR KEEP deletes a directory. It asks for the mounts right
 # before: one that came in the meantime, or that could not be unmounted, stops
-# it. find then stays on the file system of the directory in any case.
+# it. find then stays on the file system of the directory in any case (busybox does
+# it since 1.37, and Alpine 3.22 has this one).
 delete_dir() {
   if [ ! -e "$2" ] && [ ! -L "$2" ]; then return; fi
+  if [ -n "$3" ] && [ -L "$2" ]; then
+    # Only the directory of the deployer has a file that stays. If it is a link, what is in it
+    # has to go, and the link stays. A link that leads nowhere has nothing.
+    d_real=$(cd -P "$2" 2>/dev/null && pwd -P) || return 0
+    set -- "$1" "$d_real" "$d_real/${3##*/}"
+  fi
   if [ -n "$1" ]; then storage_clear "$1" "$2"; fi
   if ! d_below=$(mounts_below "$2"); then
     echo "error the mounts of the node cannot be read, so $2 is not deleted"
@@ -477,11 +484,21 @@ delete_dir() {
     return
   fi
   if [ -z "$3" ]; then
-    find "$2" -xdev -depth -delete
+    delete_tree "$2"
   else
     find "$2" -xdev -mindepth 1 -depth ! -path "$3" -delete
     rmdir "$2" 2>/dev/null
   fi
+}
+
+# delete_tree DIR deletes a directory in which nothing is mounted. A btrfs subvolume (it has the
+# inode 256) has a device number of its own without a mount, so find leaves it.
+delete_tree() {
+  if find "$1" -xdev -depth -delete 2>/dev/null && [ ! -d "$1" ]; then return; fi
+  find "$1" -xdev -type d -inum 256 | while read -r x_sub; do
+    if [ "$x_sub" != "$1" ] && [ "$(stat -f -c %t "$x_sub")" = 9123683e ]; then delete_tree "$x_sub"; fi
+  done
+  if [ -e "$1" ] || [ -L "$1" ]; then find "$1" -xdev -depth -delete; fi
 }
 
 # storage_fstab FILE removes the lines of the deployer. They stay if their end
