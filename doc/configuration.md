@@ -1535,7 +1535,7 @@ The deployer checks the [host keys](security.md#host-keys-behind-a-bastion) in b
 | `driver_options` | | What jobs can ask of the drivers `docker`, `exec`, `java`, `qemu` and `exec2`, such as privileged containers or devices of the node. See [Driver options](#driver-options) |
 | `network_interface` | | Network card for the addresses of the allocations |
 | `gc_disk_usage_threshold` | | Threshold of the garbage collection of allocations: the disk usage in percent that the client tries to keep |
-| `max_kill_timeout` | `30s` (the agent default) | The longest `kill_timeout` that a task of the client gets: a Go duration such as `45s`. The deployer refuses a value that is no duration. It writes the key as `max_kill_timeout` of the client block. If you set it in `extra` as well, this is an error, because the agent refuses a key that the client block has twice. The stop timeout of the service with `drain_on_shutdown.force` uses this key |
+| `max_kill_timeout` | `30s` (the agent default), `5m` on a node that the [`vm`](#vm) block selects | The longest `kill_timeout` that a task of the client gets: a Go duration such as `45s`. The deployer refuses a value that is no duration. It writes the key as `max_kill_timeout` of the client block. If you set it in `extra` as well, this is an error, because the agent refuses a key that the client block has twice. The stop timeout of the service with `drain_on_shutdown.force` uses this key |
 | `native_app_volumes.enable_defaults` | `false` | Set up host volumes for native applications under `apps_dir` |
 | `custom_host_volumes[]` | | Host volumes of your own. An entry has the keys `name`, `path` (absolute), `read_only`, `owner` and `mode` |
 | `node_class` | | Class of the node, which jobs read as `${node.class}` |

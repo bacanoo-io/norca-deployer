@@ -225,8 +225,8 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 		if cs.GCDiskUsageThreshold > 0 {
 			sb.WriteString(fmt.Sprintf("  gc_disk_usage_threshold = %d\n", cs.GCDiskUsageThreshold))
 		}
-		if cs.MaxKillTimeout != "" {
-			sb.WriteString(fmt.Sprintf("  max_kill_timeout = %q\n", cs.MaxKillTimeout))
+		if limit := plan.MaxKillTimeout(node, isMaster); limit != "" {
+			sb.WriteString(fmt.Sprintf("  max_kill_timeout = %q\n", limit))
 		}
 		if cs.NodeClass != "" {
 			sb.WriteString(fmt.Sprintf("  node_class = %q\n", cs.NodeClass))

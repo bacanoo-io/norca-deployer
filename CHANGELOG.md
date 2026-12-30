@@ -22,8 +22,10 @@ GitHub release.
   (`pools`: directories for the disks of the VMs) and the place and size of the images (`image_cache`). `apply` makes
   the directories for root with the mode 0711 and writes the settings into `norca.hcl`. It never deletes a pool, also
   not with `purge_data`. While the file system of a pool is not mounted, `apply` stops before any change, because VMs
-  would fill the disk of the system. It also stops when a pool leaves the plan and VMs have disks in it. The block
-  needs a Norca release with the VM driver. See [The VM driver](doc/libvirt.md#the-vm-driver).
+  would fill the disk of the system. It also stops when a pool leaves the plan and VMs have disks in it. On the nodes of
+  the block, `max_kill_timeout` is 5 minutes if the plan does not set it, because the 30 seconds of the agent can be too
+  short to shut down a guest. The block needs a Norca release with the VM driver. See
+  [The VM driver](doc/libvirt.md#the-vm-driver).
 - `norca-deployer import` takes over a running cluster that has no plan, or whose plan or local state is lost. It logs in
   to a server and to each node, reads the configuration of the agents, and writes a new directory: the plan with its
   inventory, the CA, the gossip key, the token, the host keys and the list of installed nodes. It changes nothing on the

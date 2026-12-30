@@ -165,6 +165,14 @@ func TestAgentUnit(t *testing.T) {
 			},
 			wantTimeout: 3*time.Minute + 30*time.Second,
 		},
+		"force on a VM host": {
+			edit: func(p *config.DeploymentPlan) {
+				drain(&config.DrainOnShutdownConfig{Force: true}, "")(p)
+				p.Libvirt = &config.LibvirtConfig{}
+				p.VM = &config.VMConfig{Pools: []config.VMPool{{Name: "local", Path: "/srv/vms"}}}
+			},
+			wantTimeout: 7 * time.Minute,
+		},
 		"no deadline": {
 			edit:     drain(&config.DrainOnShutdownConfig{Deadline: "0"}, ""),
 			wantNone: true,

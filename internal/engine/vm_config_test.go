@@ -74,9 +74,21 @@ func TestGenerateVM(t *testing.T) {
 		"defaults of the driver": {func(p *config.DeploymentPlan, _ *config.ClientSettings) {
 			p.VM.Pools, p.VM.ImageCache = p.VM.Pools[1:], nil
 		}, []string{"    pool \"fast\" {\n      path = \"/srv/fast\"\n    }\n"}, []string{"reserved", "overcommit", "image_cache"}},
+		"no kill timeout in the plan": {func(*config.DeploymentPlan, *config.ClientSettings) {},
+			[]string{"\n  max_kill_timeout = \"5m\"\n"}, nil},
+		"a kill timeout": {func(_ *config.DeploymentPlan, cs *config.ClientSettings) { cs.MaxKillTimeout = "40s" },
+			[]string{"\n  max_kill_timeout = \"40s\"\n"}, []string{`"5m"`}},
+		// The agent refuses a client block that has the key twice.
+		"a kill timeout in extra": {func(_ *config.DeploymentPlan, cs *config.ClientSettings) { cs.Extra = "max_kill_timeout = \"2m\"\n" },
+			[]string{`max_kill_timeout = "2m"`}, []string{`"5m"`}},
+		"a kill timeout in an extra of HCL 1": {func(_ *config.DeploymentPlan, cs *config.ClientSettings) {
+			cs.Extra = "\"max_kill_timeout\" = \"2m\"\n"
+		}, []string{`"max_kill_timeout" = "2m"`}, []string{`"5m"`}},
+		"a comment in extra": {func(_ *config.DeploymentPlan, cs *config.ClientSettings) { cs.Extra = "# max_kill_timeout = \"2m\"\n" },
+			[]string{`max_kill_timeout = "5m"`}, nil},
 		"another host": {func(p *config.DeploymentPlan, cs *config.ClientSettings) {
 			p.Libvirt.Hosts, cs.Drivers = []string{"c1"}, []string{"docker"}
-		}, []string{`"driver.allowlist" = "docker"`}, []string{`plugin "vm"`}},
+		}, []string{`"driver.allowlist" = "docker"`}, []string{`plugin "vm"`, "max_kill_timeout"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			plan := vmGenPlan()

@@ -502,12 +502,9 @@ To remove a pool that has disks:
 
 When Norca stops a VM, it asks the guest to shut down and waits for the `kill_timeout` of the task. After this time it turns the VM off, as if somebody pulled the plug, and the guest can lose data.
 
-If a storage hangs, the requests of many VMs wait for each other. So a healthy guest can need up to a minute more until it gets its request. With a `kill_timeout` below one minute, Norca can turn it off before that. Set `kill_timeout` in the job to more than one minute, and allow it on the VM hosts, because an agent takes at most 30 seconds without this key:
+If a storage hangs, the requests of many VMs wait for each other. So a healthy guest can need up to a minute more until it gets its request. With a `kill_timeout` below one minute, Norca can turn it off before that. Set `kill_timeout` in the job to more than one minute.
 
-```yaml
-client_settings:
-  max_kill_timeout: 3m
-```
+The agent of a VM host allows a `kill_timeout` of up to 5 minutes, because the deployer writes `max_kill_timeout = "5m"` there. This limit is for all tasks of the node, and a longer `kill_timeout` is cut to it. If you want another limit, set [`client_settings.max_kill_timeout`](configuration.md#client_settings). Do not set it below one minute on a VM host.
 
 ### Network programs of the host
 

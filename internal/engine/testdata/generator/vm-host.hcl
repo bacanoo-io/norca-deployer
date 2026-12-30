@@ -36,6 +36,7 @@ client {
   enabled = true
   cni_path       = "/opt/cni/bin"
   cni_config_dir = "/opt/cni/config"
+  max_kill_timeout = "5m"
 
   server_join {
     retry_join = [

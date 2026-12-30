@@ -10,6 +10,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 )
 
 // vmDriver is the name of the VM driver of Norca.
@@ -20,6 +23,11 @@ const (
 	defaultVMReserved   = "10%"
 	defaultVMOvercommit = 1.0
 )
+
+// vmMaxKillTimeout is the max_kill_timeout of a VM host whose plan has none. The agent
+// cuts each kill_timeout at 30 seconds without the key, and a guest can need longer to
+// shut down.
+const vmMaxKillTimeout = "5m"
 
 // VMConfig turns the VM driver of Norca on, on nodes that the libvirt block
 // prepares.
@@ -62,6 +70,29 @@ func (p *DeploymentPlan) VMSelects(node *NodeConfig, isMaster bool) bool {
 	return p.VM != nil && p.Libvirt != nil && p.Libvirt.DaemonOn() &&
 		p.LibvirtSelects(node, isMaster) && (!isMaster || node.ClientSettings != nil) &&
 		AppliesTo(nil, p.VM.Hosts, node, isMaster)
+}
+
+// MaxKillTimeout is the max_kill_timeout that the deployer writes for a client, "" for
+// none: that of its settings, or on a VM host the one for VMs. If extra has the key, the
+// deployer writes none, because the agent refuses it twice.
+func (p *DeploymentPlan) MaxKillTimeout(node *NodeConfig, isMaster bool) string {
+	var cs ClientSettings
+	if node.ClientSettings != nil {
+		cs = *node.ClientSettings
+	}
+	if cs.MaxKillTimeout != "" || !p.VMSelects(node, isMaster) || extraNames(cs.Extra, "max_kill_timeout") {
+		return cs.MaxKillTimeout
+	}
+	return vmMaxKillTimeout
+}
+
+// extraNames is extraSetsAttribute for a key that must not come twice: an extra that
+// only HCL 1 can read counts if the name is anywhere in it.
+func extraNames(extra, name string) bool {
+	if _, diags := hclsyntax.ParseConfig([]byte(extra), "extra", hcl.InitialPos); diags.HasErrors() {
+		return strings.Contains(extra, name)
+	}
+	return extraSetsAttribute(extra, name)
 }
 
 // Shrinks reports whether the pool has less space for disks than with the

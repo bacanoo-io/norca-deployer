@@ -84,7 +84,9 @@ func agentUnit(plan *config.DeploymentPlan, node *config.NodeConfig, isMaster bo
 		}
 		switch {
 		case d.Force || deadline < 0:
-			unit.StopTimeout = drainStopMargin + clientMaxKillTimeout(node.ClientSettings)
+			cs := *node.ClientSettings
+			cs.MaxKillTimeout = plan.MaxKillTimeout(node, isMaster)
+			unit.StopTimeout = drainStopMargin + clientMaxKillTimeout(&cs)
 		case deadline == 0:
 			unit.NoStopTimeout = true
 		default:

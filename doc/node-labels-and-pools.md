@@ -142,7 +142,7 @@ The agent drains the node when it leaves gracefully, on SIGINT. So the deployer 
 The agent waits for the drain before it exits:
 
 - With a deadline, it stops waiting after the deadline and a margin of 5 seconds.
-- With `force`, it waits up to the `max_kill_timeout` of the client (30s by default, see [`client_settings.max_kill_timeout`](configuration.md#client_settings)) and the same margin of 5 seconds.
+- With `force`, it waits up to the `max_kill_timeout` of the client (30s by default, 5m on a VM host, see [`client_settings.max_kill_timeout`](configuration.md#client_settings)) and the same margin of 5 seconds.
 - With `deadline: "0"`, it waits until the drain ends.
 
 A second SIGINT or SIGTERM ends the wait at once. When the agent starts again and the drain was its own, it marks the node eligible again.
@@ -152,7 +152,7 @@ The restarts of `apply` are rolling and do not drain. Before the restart, the de
 The stop timeout of the service covers the drain:
 
 - With a deadline, it is the deadline and 2 minutes.
-- With `force`, it is 2 minutes and the `max_kill_timeout`. This is the key of `client_settings`, or else a literal `max_kill_timeout` in the `extra` of `client_settings`.
+- With `force`, it is 2 minutes and the `max_kill_timeout`. This is the key of `client_settings`, or else a literal `max_kill_timeout` in the `extra` of `client_settings`. Without both, it is the default.
 - With `deadline: "0"`, there is no limit (`TimeoutStopSec=infinity`, and one year in the OpenRC script).
 
 Every other node keeps 90 seconds, and a master has at least its `worker_shutdown_timeout` and a minute. If the stop timeout runs out, systemd sends SIGINT once more, which ends the agent. After the same time again, it sends SIGKILL.
