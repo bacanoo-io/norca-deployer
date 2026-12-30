@@ -102,7 +102,7 @@ func (r *Runner) lookAtClient(cs *caCopies, c *caCopy) error {
 		// The files can be from a person, and nobody knows whether the agent has read them.
 		c.lacks = append(c.lacks, "the rotation of the cluster CA waits until its agent has restarted with its files")
 	}
-	return connector.Answers(c.conn)
+	return nil
 }
 
 // unproven is why nobody can prove that a client has the files of a step, "" when send-ca can.

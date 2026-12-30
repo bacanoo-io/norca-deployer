@@ -39,13 +39,17 @@ func newSendCACmd() *cobra.Command {
 			"come one after the other. If one does not come back, no other client is changed, and the output\n" +
 			"has the commands that bring the old files back. A rotation does not wait for a client that came\n" +
 			"back, so it needs no apply --ca-rotation-confirm. The output says so when one still does.\n\n" +
+			"With cli: true, a machine also gets certs/cli.pem and its key, beside its CA file. It is the\n" +
+			"certificate of the operator for security.verify_https_client. The key goes only to machines with\n" +
+			"this field, and never with --to. A file with one of these names that is not of this cluster is\n" +
+			"left alone, and the output names it.\n\n" +
 			"A machine that cannot be reached does not stop the others. The end names all that are missing, and\n" +
 			"the exit code is 1 then.\n\n" +
 			"--to sends the CA to other places than those of the plan, as [user@]host[:port]:/path. It can be\n" +
 			"given more than once. Without a user, the login is that of the nodes. An IPv6 address needs\n" +
 			"brackets: [2001:db8::7]:/etc/norca-ca.pem. C:\\certs\\norca-ca.pem is a path of a Windows machine.\n\n" +
 			"--show changes nothing and needs no key. Its exit codes:\n" +
-			"  0  every machine has the CA\n" +
+			"  0  every machine has the CA, and its copy of certs/cli.pem is the current one\n" +
 			"  1  the command failed\n" +
 			"  2  a machine is behind, or nobody could look at it; also a command line that send-ca cannot\n" +
 			"     use, which prints an error",

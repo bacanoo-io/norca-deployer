@@ -78,7 +78,7 @@ func (r *Runner) dropNotes(res *CACopies) (changed bool) {
 	}
 	for id, n := range r.caProgress.Sent {
 		i := slices.IndexFunc(res.Machines, func(m CACopy) bool { return m.name == n.Name })
-		if i < 0 || !n.has(r.rotation.Step) || res.Machines[i].Fine() || !res.Machines[i].answered {
+		if i < 0 || !n.has(r.rotation.Step) || !res.Machines[i].behind || !res.Machines[i].answered {
 			continue
 		}
 		delete(r.caProgress.Sent, id)

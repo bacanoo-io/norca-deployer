@@ -115,6 +115,7 @@ security {
     #   address = "10.8.0.50"
     #   path    = "/etc/prometheus/norca-ca.pem"
     #   restart = "prometheus"
+    #   cli     = false # true: also certs/cli.pem and its key, an operator certificate for verify_https_client.
     # }
 
     spiffe {                           # SPIFFE IDs in the certificates (for SPIFFE consumers).

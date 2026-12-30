@@ -82,7 +82,7 @@ These are the steps for a cluster whose CA the deployer made. For your own CA th
 
    Make a new backup.
 
-6. **Replace the other certificates.** Do this before the next step, for everything in [Certificates that you gave away](#certificates-that-you-gave-away). If a client is in `security.pki.ca_copies`, run `pki send-ca` again. It gives the client its new certificate.
+6. **Replace the other certificates.** Do this before the next step, for everything in [Certificates that you gave away](#certificates-that-you-gave-away). If a client is in `security.pki.ca_copies`, run `pki send-ca` again. It gives the client its new certificate, and a machine with `cli: true` the new certificate of the operator.
 
 7. **Do the step drop.** After it, the nodes trust only the next CA. When every node has the step, the same `apply` ends the rotation.
 
@@ -219,9 +219,38 @@ Only `client: true` does all this. So `restart: norca` without it is an error.
 
 A machine of node scaling does not belong in the list, because its node group replaces it. A protected one that nobody replaces can be in it.
 
+### The certificate of the operator
+
+With `security.verify_https_client`, a program needs a client certificate for the HTTP API. If a machine uses the one of the operator, set `cli: true`:
+
+```yaml
+security:
+  verify_https_client: true
+  pki:
+    ca_copies:
+      - name: ci-runner
+        address: 10.0.0.60
+        path: /home/ci/norca/ca.pem
+        cli: true                     # also cli.pem and cli-key.pem, in /home/ci/norca
+```
+
+The machine then also gets `certs/cli.pem` and `certs/cli-key.pem`, in the directory of the CA file. With `client: true`, this is the directory of the CA file that the agent uses.
+
+Whoever can read `cli-key.pem` can connect to the API as an operator. So give the field only to a machine that you trust as much as your own computer. No other machine gets the key, and `--to` never sends it.
+
+- The key belongs to the user that owns the CA file there, with the rights 0600. On Windows, only the owner of the CA file, the administrators and the system can open it.
+- The certificate and the key change together. When the new pair is in its place, no copy of the old key stays.
+- If one of the two files is not from this cluster, the command leaves both alone, names the file and ends with the exit code 1. The machine still gets the CA. Move the file away, and run the command again.
+- The service in `restart` restarts after a change of the pair too. The agent of a client does not, because it does not use the pair.
+- `--show` says for each machine with the field if its pair is the current one.
+
+In a rotation, the pair is new after the step `issue`. Until then the old one works, and it works until the step `drop` begins. So run `pki send-ca` between these two steps. `apply` names the machines without the new pair, but it does not wait for them. A machine that you forget cannot use the API after the step `drop`, until you run the command.
+
+Plans of several regions in one directory share `certs/cli.pem`. It has the name of one region, but every region with this CA accepts it. An `apply` for another region than the last one makes a new pair with the name of its region. The copies on the machines still work then, but they are not the current ones, and `pki send-ca` sends the new pair.
+
 ### What the command cannot reach
 
-The deployer cannot write into the secret store of a CI system. Put `certs/norca-ca.pem` there yourself in each step. The command also gives no copy of `certs/cli.pem` to anyone.
+The deployer cannot write into the secret store of a CI system. Put `certs/norca-ca.pem` there yourself in each step, and the new `certs/cli.pem` with its key after the step `issue`.
 
 ## Several regions with one CA
 
@@ -245,7 +274,7 @@ The deployer finds the regions by their [lists of installed nodes](adding-and-re
 
 The nodes and the certificates next to the plan get new certificates from `apply` in the step `issue`. The deployer cannot reach the copies in other places. The servers refuse certificates of the old CA after the step `drop`, so replace these before:
 
-- With `security.verify_https_client`, the copies of `certs/cli.pem` and its key. The new files are in `certs/` after the step `issue`.
+- With `security.verify_https_client`, the copies of `certs/cli.pem` and its key. The new files are in `certs/` after the step `issue`. A machine with [`cli: true`](#the-certificate-of-the-operator) gets them from `pki send-ca`.
 - The copies of `certs/client-pool.pem` and its key on machines that joined with them. A machine with `client: true` in [`security.pki.ca_copies`](#machines-outside-the-plan) gets a certificate of its own from `pki send-ca`.
 - The intermediates of `pki issue-intermediate`. Issue each of them again with `--force`, and give it to the system that uses it.
 - A node CA of `pki issue-node-ca` that an operator has outside of the bootstrap Variable. The step `issue` renews the files `certs/node-ca-<region>*.pem` of the region.

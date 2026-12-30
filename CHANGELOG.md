@@ -12,8 +12,10 @@ GitHub release.
   `security.pki.ca_copies`, or in `--to [user@]host[:port]:/path`. CAs of others and text in the same file
   stay, one copy of the old file is kept, and `restart` names a service that restarts after a change. A machine with
   `client: true` also gets a new certificate and a restart of its agent. When the agent reaches the servers again with
-  its new files, a rotation of the CA does not wait for `--ca-rotation-confirm` because of it. `--show` says who has which CA and changes nothing. During a rotation `apply`,
-  `plan` and `status` name who is behind. See
+  its new files, a rotation of the CA does not wait for `--ca-rotation-confirm` because of it. With `cli: true` a
+  machine also gets `certs/cli.pem` and its key, the certificate of the operator for `security.verify_https_client`.
+  `--show` says who has which CA and changes nothing. During a rotation `apply`, `plan` and `status` name who is
+  behind. See
   [Machines outside the plan](doc/ca-rotation.md#machines-outside-the-plan).
 - `doc/commands.md`: every command of `norca-deployer` with its parameters and flags, the global flags and the exit
   codes. The page comes from the help texts of the program, and a test fails when they differ. The README names the

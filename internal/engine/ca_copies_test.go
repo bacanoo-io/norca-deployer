@@ -31,6 +31,9 @@ type copyHost struct {
 	broken bool
 	// calls is how many commands it got.
 	calls int
+	// swaps is how many times it got the pair of the operator, and full lets it fail.
+	swaps int
+	full  bool
 	// cleaned is of how many files the last run removed the leftovers.
 	cleaned int
 	// links lead from a path to a file.
@@ -78,6 +81,8 @@ func (h *copyHost) answer(cmd string) (string, error, bool) {
 			}
 		}
 		return "", nil, true
+	case strings.HasPrefix(cmd, "norca_ca='"):
+		return h.swap(cmd)
 	case strings.HasPrefix(cmd, "for norca_old in "):
 		h.cleaned = strings.Count(cmd, "for norca_old in ")
 		return "", nil, true
@@ -97,6 +102,32 @@ func (h *copyHost) answer(cmd string) (string, error, bool) {
 		return "", nil, true
 	}
 	return "", nil, false
+}
+
+// swap does what the script for the pair of the operator does. TestSwapPair runs the script itself.
+func (h *copyHost) swap(cmd string) (string, error, bool) {
+	v := map[string]string{}
+	for line := range strings.Lines(cmd) {
+		name, value, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "='")
+		if !ok {
+			break
+		}
+		v[name] = strings.TrimSuffix(value, "'")
+	}
+	h.swaps++
+	if h.full {
+		return "mv: no space left on device", errors.New("exit status 1"), true
+	}
+	h.rename(v["norca_up_key"], v["norca_key"])
+	h.rename(v["norca_up_cert"], v["norca_cert"])
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if v["norca_mark"] != "" {
+		h.files[v["norca_mark"]] = nil
+	}
+	delete(h.files, v["norca_key"]+keptSuffix)
+	delete(h.files, v["norca_cert"]+keptSuffix)
+	return "", nil, true
 }
 
 // put gives the machine a file with these CAs.

@@ -306,7 +306,7 @@ If there is a master key, the deployer also stores its own secrets encrypted:
 - The key of the generated [libvirt CA](#the-libvirt-ca-per-region).
 - The key of the link root of region links.
 
-The deployer never sends the key of a CA of the cluster to a machine of `security.pki.ca_copies`. A client in this list gets only [the key of its own certificate](ca-rotation.md#clients-in-the-list).
+The deployer never sends the key of a CA of the cluster to a machine of `security.pki.ca_copies`. A client in this list gets [the key of its own certificate](ca-rotation.md#clients-in-the-list). Only a machine with `cli: true` gets [the key of `certs/cli.pem`](ca-rotation.md#the-certificate-of-the-operator), which opens the HTTP API as an operator.
 
 If a master key appears later, the next `apply` encrypts the secrets that are still in plain text in place, and it reports each as "encrypted with the master key". Commands that change nothing, such as `plan`, leave them as they are.
 

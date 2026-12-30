@@ -127,6 +127,10 @@ security:
     #   - name: edge-7              # A client that somebody joined by hand: also a certificate, and its agent restarts.
     #     address: 10.8.0.77
     #     client: true
+    #   - name: ci-runner
+    #     address: 10.8.0.60
+    #     path: /home/ci/norca/ca.pem
+    #     cli: true                 # Also certs/cli.pem and its key: an operator certificate, for verify_https_client.
     spiffe:                         # SPIFFE IDs in the certificates (for SPIFFE consumers).
       enabled: true
       trust_domain: prod.example.com   # Default "<metadata.name>.norca". Nodes get

@@ -502,6 +502,8 @@ The file on a machine can have CAs of others too. They stay, and the output name
 
 A machine with client: true also gets a new certificate with its key when it needs one, as a client of the inventory does. Then its agent restarts, and the command waits until it is healthy and reaches the servers again. A client that does not reach them before is not changed, and neither is one whose agent uses other files or another region than the plan says. The clients come one after the other. If one does not come back, no other client is changed, and the output has the commands that bring the old files back. A rotation does not wait for a client that came back, so it needs no apply `--ca-rotation-confirm`. The output says so when one still does.
 
+With cli: true, a machine also gets `certs/cli.pem` and its key, beside its CA file. It is the certificate of the operator for `security.verify_https_client`. The key goes only to machines with this field, and never with `--to`. A file with one of these names that is not of this cluster is left alone, and the output names it.
+
 A machine that cannot be reached does not stop the others. The end names all that are missing, and the exit code is 1 then.
 
 `--to` sends the CA to other places than those of the plan, as `[user@]host[:port]:/path`. It can be given more than once. Without a user, the login is that of the nodes. An IPv6 address needs brackets: `[2001:db8::7]:/etc/norca-ca.pem`. C:\certs\norca-ca.pem is a path of a Windows machine.
@@ -509,7 +511,7 @@ A machine that cannot be reached does not stop the others. The end names all tha
 `--show` changes nothing and needs no key. Its exit codes:
 
 ```text
-0  every machine has the CA
+0  every machine has the CA, and its copy of certs/cli.pem is the current one
 1  the command failed
 2  a machine is behind, or nobody could look at it; also a command line that send-ca cannot
    use, which prints an error

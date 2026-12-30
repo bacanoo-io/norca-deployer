@@ -323,6 +323,7 @@ The sources limit who can connect only where the firewall of the node denies oth
 | `pki.ca_copies[].path` | | The CA file on the machine, with its whole path. A client needs it only when the deployer cannot find the files of its agent |
 | `pki.ca_copies[].restart` | | A service that restarts after the file changed, if it runs. It does not go with `client`, and `norca` needs `client: true` instead |
 | `pki.ca_copies[].client` | `false` | The machine is a client of the cluster that somebody joined by hand. It also gets a certificate, and its agent restarts |
+| `pki.ca_copies[].cli` | `false` | The machine also gets `certs/cli.pem` and its key, into the directory of the CA file. The key opens the HTTP API as an operator. Only with `verify_https_client` (see [The certificate of the operator](ca-rotation.md#the-certificate-of-the-operator)) |
 | `pki.ca_copies[].cert_path`, `key_path` | | The certificate and the key of such a client, together with `path`. They must be the files that its agent uses |
 | `pki.ca_copies[].platform` | `linux` | `linux` or `windows` |
 | `pki.ca_copies[].connection` | | As for a node. What is missing comes from the connection that the nodes have in common, without their passwords |

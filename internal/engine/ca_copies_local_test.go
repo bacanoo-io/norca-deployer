@@ -147,3 +147,85 @@ func TestLocalConfigFiles(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+// The key has only the rights of the owner of the CA file, the administrators and the system, also
+// when everybody could read the old one.
+func TestLocalSwapPair(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "it's a [dir]")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	conn := localWindows{connector.NewLocalConnector(t.Context())}
+	files := remoteFiles{conn: conn, windows: true}
+	ca, cert, key := filepath.Join(dir, "ca.pem"), filepath.Join(dir, "cli.pem"), filepath.Join(dir, "cli-key.pem")
+	write := func(path, text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(files map[string]string) {
+		t.Helper()
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != len(files) {
+			t.Errorf("the directory has %v, %v", entries, err)
+		}
+		for path, text := range files {
+			if data, err := os.ReadFile(path); err != nil || string(data) != text {
+				t.Errorf("%s has %q, %v, want %q", path, data, err, text)
+			}
+		}
+	}
+	write(ca, "ca")
+	send := func(whole bool, upCert string) error {
+		t.Helper()
+		if err := files.pairPlaces(ca, cert+".up", key+".up"); err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(conn.CopyFile(strings.NewReader("new key"), key+".up", 0o600), conn.CopyFile(strings.NewReader("new cert"), cert+".up", 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		p := &pairCopy{cert: remoteFile{path: cert}, key: remoteFile{path: key}, whole: whole}
+		return files.swapPair(p, ca, upCert, key+".up", "")
+	}
+	done := map[string]string{ca: "ca", cert: "new cert", key: "new key"}
+	if err := send(false, cert+".up"); err != nil {
+		t.Fatal(err)
+	}
+	want(done)
+	out, err := exec.Command("icacls", key).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if text := string(out); strings.Contains(text, "(I)") || strings.Count(text, ":(") != 3 || strings.Count(text, ":(F)") != 3 {
+		t.Errorf("the key has other rights than those of three accounts: %s", out)
+	}
+
+	write(cert, "old cert")
+	write(key, "old key")
+	write(key+keptSuffix, "older")
+	if err := send(true, cert+".up"); err != nil {
+		t.Fatal(err)
+	}
+	want(done)
+
+	// A certificate that cannot be moved brings the old pair back.
+	write(cert, "old cert")
+	write(key, "old key")
+	if err := send(true, cert+".lost"); err == nil {
+		t.Error("an upload that is not there is no error")
+	}
+	want(map[string]string{ca: "ca", cert: "old cert", key: "old key", cert + ".up": "new cert"})
+	if err := os.Remove(cert + ".up"); err != nil {
+		t.Fatal(err)
+	}
+
+	// A run before this one stopped after it had taken the names away.
+	if err := errors.Join(os.Rename(cert, cert+keptSuffix), os.Rename(key, key+keptSuffix)); err != nil {
+		t.Fatal(err)
+	}
+	if err := send(false, cert+".up"); err != nil {
+		t.Fatal(err)
+	}
+	want(done)
+}

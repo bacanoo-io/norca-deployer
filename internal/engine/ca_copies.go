@@ -50,6 +50,9 @@ type CACopy struct {
 	// name is that of the entry. answered: the machine could be asked, whatever it said.
 	name     string
 	answered bool
+	// behind: the CA, or a file that the agent uses, is not that of the step. The copy of
+	// certs/cli.pem does not count.
+	behind bool
 }
 
 // Lines are what there is to say about the machine beside String.
@@ -119,6 +122,8 @@ type caCopy struct {
 	lacks []string
 	// client is the agent of a client that somebody joined by hand.
 	client *joinedClient
+	// pair is the copy of certs/cli.pem and its key, nil when the machine gets none.
+	pair *pairCopy
 	// sent: this run changed something there. kept says where the old files are.
 	sent bool
 	kept string
@@ -135,6 +140,8 @@ type caCopies struct {
 	clusterCAs
 
 	list []*caCopy
+	// cli is the pair of the operator, nil when no machine gets it.
+	cli *cliPair
 }
 
 var errNoCopies = errors.New("the plan names no machine in security.pki.ca_copies, and there is no --to: name a machine with [user@]host[:port]:/path")
@@ -151,6 +158,9 @@ func (r *Runner) copiesOf(to []config.CACopyConfig) (*caCopies, error) {
 	}
 	res := &caCopies{clusterCAs: cas}
 	for i := range list {
+		if list[i].CLI && r.plan.Security.VerifyHTTPSClient && res.cli == nil {
+			res.cli = r.readCLIPair()
+		}
 		res.list = append(res.list, &caCopy{CACopyConfig: &list[i], node: r.plan.CACopyNode(&list[i]), path: list[i].Path})
 	}
 	return res, nil
@@ -180,7 +190,7 @@ func (r *Runner) checkCopies(to []config.CACopyConfig) error {
 var errNoCAYet = errors.New("the cluster has no CA in this directory yet: apply the plan first")
 
 // ShowCA says which machines have the CAs that the nodes trust now. It changes nothing and opens no
-// private key. to, if there is one, takes the place of the list in the plan.
+// private key of the directory. to, if there is one, takes the place of the list in the plan.
 func (r *Runner) ShowCA(ctx context.Context, to []config.CACopyConfig) (*CACopies, error) {
 	if err := r.checkCopies(to); err != nil {
 		return nil, err
@@ -257,8 +267,12 @@ func (r *Runner) SendCA(ctx context.Context, to []config.CACopyConfig) (*CACopie
 		return res, err
 	}
 	if missing := res.Missing(); len(missing) > 0 {
-		return res, fmt.Errorf("%d of %d machines do not have the CA of the nodes: %s. Run the command again when that is repaired: "+
-			"it leaves out who has the CA", len(missing), len(res.Machines), strings.Join(missing, ", "))
+		what := "the CA of the nodes"
+		if cs.cli != nil {
+			what += " or the current certs/" + config.CLICertName
+		}
+		return res, fmt.Errorf("%d of %d machines do not have %s: %s. Run the command again when that is repaired: "+
+			"it leaves out who has the CA", len(missing), len(res.Machines), what, strings.Join(missing, ", "))
 	}
 	return res, nil
 }
@@ -363,10 +377,22 @@ func (r *Runner) lookAtCopies(cs *caCopies, limit time.Duration) {
 }
 
 func (r *Runner) lookAtCopy(cs *caCopies, c *caCopy) error {
-	c.lacks = nil
+	c.lacks, c.pair = nil, nil
+	look := r.lookAtPlace
 	if c.Client {
-		return r.lookAtClient(cs, c)
+		look = r.lookAtClient
 	}
+	if err := look(cs, c); err != nil {
+		return err
+	}
+	if c.CLI && cs.cli != nil {
+		c.pair = cs.lookAtPair(c)
+	}
+	return connector.Answers(c.conn)
+}
+
+// lookAtPlace looks at the CA file of a machine that is no client, and at its service.
+func (r *Runner) lookAtPlace(cs *caCopies, c *caCopy) error {
 	if err := cs.lookAtFile(c); err != nil {
 		return err
 	}
@@ -381,7 +407,7 @@ func (r *Runner) lookAtCopy(cs *caCopies, c *caCopy) error {
 			c.lacks = append(c.lacks, "the service "+c.Restart+" did not restart yet after the last change")
 		}
 	}
-	return connector.Answers(c.conn)
+	return nil
 }
 
 // lookAtFile compares the CA file of a machine with the CAs of the nodes.
@@ -430,11 +456,13 @@ func (r *Runner) sendCopies(ctx context.Context, cs *caCopies) {
 	})
 	for _, c := range list {
 		switch {
-		case c.err != nil || len(c.lacks) == 0:
+		case c.err != nil || len(c.lacks) == 0 && !c.pair.due():
 		case ctx.Err() != nil || lost && c.Client:
 			c.left = true
 		case c.Client:
-			c.err = r.sendClient(cs, c)
+			if c.err = r.sendClient(cs, c); c.err == nil && c.pair.due() {
+				c.pair.err = cs.sendPair(c, "") // its agent does not use the pair
+			}
 			_, lost = errors.AsType[*clientLost](c.err)
 		default:
 			c.err = r.sendFile(cs, c)
@@ -465,10 +493,15 @@ func (r *Runner) openAgain(cs *caCopies, c *caCopy) (err error) {
 	return r.lookAtCopy(cs, c)
 }
 
-// sendFile writes the CA file of a machine and restarts its service.
+// sendFile writes the CA file of a machine, and the pair of the operator if it gets one. Then it
+// restarts the service once for both.
 func (r *Runner) sendFile(cs *caCopies, c *caCopy) error {
 	if err := r.openAgain(cs, c); err != nil {
 		return err
+	}
+	mark := ""
+	if c.Restart != "" {
+		mark = c.file.mark()
 	}
 	if !c.bundle.fits() {
 		if err := r.noteSent(&cs.clusterCAs); err != nil {
@@ -480,10 +513,6 @@ func (r *Runner) sendFile(cs *caCopies, c *caCopy) error {
 				return err
 			}
 		}
-		mark := ""
-		if c.Restart != "" {
-			mark = c.file.mark()
-		}
 		if err := c.files().replace(c.file, c.bundle.data, mark); err != nil {
 			return err
 		}
@@ -491,6 +520,12 @@ func (r *Runner) sendFile(cs *caCopies, c *caCopy) error {
 			c.kept = "The old file is " + c.file.path + keptSuffix
 		}
 		c.file.open = c.Restart != ""
+	}
+	if c.pair.due() {
+		// The service needs its restart for the CA also when this fails.
+		if c.pair.err = cs.sendPair(c, mark); c.pair.err == nil {
+			c.file.open = c.Restart != ""
+		}
 	}
 	if c.Restart != "" && c.file.open {
 		err := service.RestartNamed(c.conn, c.facts.Init, c.Restart)
@@ -501,13 +536,14 @@ func (r *Runner) sendFile(cs *caCopies, c *caCopy) error {
 			return fmt.Errorf("it has the CA now, but %w. The next run restarts the service again", err)
 		}
 	}
-	c.lacks, c.sent = nil, true
+	c.sent = c.sent || len(c.lacks) > 0
+	c.lacks = nil
 	return nil
 }
 
 // stateOf is a machine for the user.
 func (r *Runner) stateOf(cs *caCopies, c *caCopy) CACopy {
-	s := CACopy{Machine: c.String(), State: CACopyHas, name: c.Name, answered: c.answered}
+	s := CACopy{Machine: c.String(), State: CACopyHas, name: c.Name, answered: c.answered, behind: c.err != nil || len(c.lacks) > 0}
 	if text := cs.foreignText(c.bundle.foreign); text != "" {
 		s.Notes = append(s.Notes, text)
 	}
@@ -525,12 +561,35 @@ func (r *Runner) stateOf(cs *caCopies, c *caCopy) CACopy {
 		}
 	case c.left:
 		s.State = CACopyLeft
-	case len(c.lacks) > 0:
-		s.State, s.Detail = CACopyBehind, strings.Join(c.lacks, ", and ")
-	case c.sent:
-		s.State, s.Detail = CACopyNew, c.kept
+	default:
+		r.sayPair(c, &s)
 	}
 	return s
+}
+
+// sayPair is stateOf for a machine whose CA file could be read. The copy of certs/cli.pem counts as
+// the CA does.
+func (r *Runner) sayPair(c *caCopy, s *CACopy) {
+	lacks, p := c.lacks, c.pair
+	if p.due() {
+		lacks = append(slices.Clone(lacks), p.lacks)
+	}
+	switch {
+	case p != nil && p.err != nil:
+		s.State, s.Detail = CACopyFailed, r.whyOf(p.err)
+		if len(lacks) > 0 {
+			s.Detail += ". Also " + strings.Join(lacks, ", and ")
+		} else {
+			s.Detail += ". It has the CA"
+		}
+	case len(lacks) > 0:
+		s.State, s.Detail = CACopyBehind, strings.Join(lacks, ", and ")
+	case c.sent || p != nil && p.sent:
+		s.State, s.Detail = CACopyNew, c.kept
+	}
+	if p != nil && p.err == nil && p.lacks == "" {
+		s.Notes = append(s.Notes, "Its "+p.cert.path+" is the current one")
+	}
 }
 
 func (r *Runner) reportCopies(cs *caCopies) *CACopies {
