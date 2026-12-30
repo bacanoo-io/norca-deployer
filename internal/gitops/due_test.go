@@ -759,6 +759,15 @@ func TestDue_ARequestRunsLate(t *testing.T) {
 		want  []string
 	}{
 		{"nothing else", nil, []string{"v1", head}},
+		{"a push, a changed binding with the Git host", []func(*testing.T, *follower){push, func(t *testing.T, f *follower) {
+			t.Helper()
+			f.repo.away(t, false)
+			f.later(time.Hour)
+			f.changed(t)
+			f.settle(t)
+			f.wantApplied(t, "the changed binding", "v1", head)
+			f.repo.away(t, true)
+		}}, []string{"v1", head, "v2"}},
 		{"a push", []func(*testing.T, *follower){push}, []string{"v1", head, "v2"}},
 		{"a push, a new process", []func(*testing.T, *follower){push, restart}, []string{"v1", head, "v2"}},
 		{"a push, a sync of the daemon", []func(*testing.T, *follower){push, func(t *testing.T, f *follower) { t.Helper(); f.later(time.Second); f.sync(t) }}, []string{"v1", head}},
@@ -786,7 +795,6 @@ func TestDue_ARequestRunsLate(t *testing.T) {
 			for _, after := range tc.after {
 				after(t, f)
 			}
-			f.wantApplied(t, "without the Git host", "v1")
 			f.repo.away(t, false)
 			for range 3 {
 				f.later(time.Hour)
@@ -917,4 +925,93 @@ func TestDue_ARunInThePlaceOfAPushWaitsForTheWindow(t *testing.T) {
 
 	f.open(t, closed.Add(5*time.Hour))
 	f.wantApplied(t, "the window opened", head, head)
+}
+
+// A process that dies during a sync leaves the run due, also at a commit that is not
+// retried.
+func TestDue_TheProcessDiesDuringTheRun(t *testing.T) {
+	const head = "the head of the branch"
+	f := newFollower(t)
+	f.norca.applies = []fakeAnswer{refusedApply, {}}
+	f.sync(t)
+	f.store.followed = func(string) {
+		if st, err := f.store.MemoryStore.Load(t.Context(), &f.b); err == nil && st.Phase == PhaseApplying {
+			f.store.failSave.Store(true) // nothing is written any more
+		}
+	}
+	f.sync(t)
+	f.kill()
+	f.store.followed = nil
+	f.wantApplied(t, "the process that died", head, head)
+	if st := f.status(t); st.Phase != PhaseApplying {
+		t.Fatalf("status %+v", st)
+	}
+
+	f.start(t)
+	f.poll(t)
+	f.wantApplied(t, "the next process", head, head, head)
+	f.poll(t)
+	f.wantApplied(t, "the next poll", head, head, head)
+}
+
+// The failures of a Binding before its change do not count for the changed one.
+func TestDue_AChangedBindingCountsItsFailuresAnew(t *testing.T) {
+	const head = "the head of the branch"
+	down := fakeAnswer{status: http.StatusServiceUnavailable, body: "no leader"}
+	f := newFollower(t)
+	f.norca.applies = []fakeAnswer{down, down, down, {}}
+	two := 2
+	f.b.Policy.MaxFailures = &two
+	f.RegisterBinding(f.b)
+	f.sync(t)
+	f.later(time.Hour)
+	f.poll(t)
+	if st := f.status(t); st.Phase != PhaseDegraded {
+		t.Fatalf("status %+v", st)
+	}
+
+	f.b.Values = map[string]any{"count": 2}
+	f.RegisterBinding(f.b)
+	f.changed(t)
+	f.settle(t)
+	if st := f.status(t); st.Phase != PhaseFailed || st.ConsecutiveFailures != 1 {
+		t.Fatalf("status %+v", st)
+	}
+	f.later(time.Hour)
+	f.poll(t)
+	f.wantApplied(t, "the retry", head, head, head, head)
+}
+
+// The runs that were asked for and the ones that ended: a run ends those that were asked
+// for before it started, and none of another count.
+func TestBindingStatus_RunAsked(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	for name, tc := range map[string]struct {
+		asked, taken, take int
+		want               int
+		due                bool
+	}{
+		"the only one":                        {asked: 1, take: 1, want: 1},
+		"one more during the run":             {asked: 2, take: 1, want: 1, due: true},
+		"an older run ends after a newer one": {asked: 3, taken: 3, take: 2, want: 3},
+		"a status of another count":           {asked: 1, take: 5, want: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := &BindingStatus{RunAsked: tc.asked, RunTaken: tc.taken}
+			st.take(tc.take)
+			if st.RunTaken != tc.want || st.asked() != tc.due {
+				t.Fatalf("taken %d, due %t", st.RunTaken, st.asked())
+			}
+		})
+	}
+
+	// After an early end the binding waits for its retry, and a run that was asked for
+	// since then does not.
+	st := &BindingStatus{Phase: PhaseFailed, LastGoodCommit: sha, FailedEarly: true, Retryable: true, NextRetry: now.Add(time.Minute)}
+	if st.NeedsRun(sha, 3, now) {
+		t.Error("the retry does not wait")
+	}
+	if st.ask(); !st.NeedsRun(sha, 3, now) {
+		t.Error("a run that was asked for waits for the retry")
+	}
 }

@@ -233,6 +233,16 @@ func followSequence(t *testing.T, repo *releaseRepo, urls [2]string, rnd *rand.R
 		waitTried(t, f.Schedule("b", &WebhookEvent{Event: "push", Tag: v}))
 		return v, func() { f.turn(t) }, " in the debounce time of a push of " + v
 	}
+	reject := func(v string) {
+		commit := map[string]string{"v1": repo.v1, "v2": repo.v2, branchHead: repo.head}[v]
+		m.rejected, m.refused = v, m.of
+		if _, err := store.Change(t.Context(), &first.b, func(st *BindingStatus) {
+			st.ApprovalSpec = deployPrint(&first.b)
+			rejects(st, commit, reasonRejected)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	register := func(b config.GitOpsBinding) {
 		for _, d := range both {
 			d.b = b
@@ -317,7 +327,13 @@ func followSequence(t *testing.T, repo *releaseRepo, urls [2]string, rnd *rand.R
 				check(itself, "the window closes")
 				break
 			}
+			what := ""
+			if v := m.version(); v != "" && rnd.IntN(3) == 0 {
+				reject(v)
+				what = ", " + v + " is rejected"
+			}
 			open(1 + rnd.IntN(3))
+			host.Store(int32(rnd.IntN(3)))
 			f.mu.Lock()
 			run := f.opened
 			f.mu.Unlock()
@@ -325,21 +341,12 @@ func followSequence(t *testing.T, repo *releaseRepo, urls [2]string, rnd *rand.R
 				run()
 			}
 			f.settle(t)
-			check(itself, "daemon %d: the window opens", i)
+			check(itself, "daemon %d: the window opens, the Git host is in the state %d%s", i, host.Load(), what)
 		case 14:
-			v := m.version()
-			commit := map[string]string{"v1": repo.v1, "v2": repo.v2, branchHead: repo.head}[v]
-			if v == "" {
-				break
+			if v := m.version(); v != "" {
+				reject(v)
+				check(itself, "%s is rejected", v)
 			}
-			m.rejected, m.refused = v, m.of
-			if _, err := store.Change(t.Context(), &f.b, func(st *BindingStatus) {
-				st.ApprovalSpec = deployPrint(&f.b)
-				rejects(st, commit, reasonRejected)
-			}); err != nil {
-				t.Fatal(err)
-			}
-			check(itself, "%s is rejected", v)
 		case 15:
 			v, turn, what := held(f)
 			in := m.of.repo
@@ -418,10 +425,18 @@ func followSequence(t *testing.T, repo *releaseRepo, urls [2]string, rnd *rand.R
 	first.norca.mu.Unlock()
 	host.Store(0)
 	open(7)
-	m.closed, m.paused = false, false
-	if _, err := first.SetPaused(t.Context(), "b", false, ""); err != nil {
-		t.Fatal(err)
+	resume := func() {
+		m.paused = false
+		if _, err := first.SetPaused(t.Context(), "b", false, ""); err != nil {
+			t.Fatal(err)
+		}
 	}
+	m.closed = false
+	if m.paused {
+		resume()
+	}
+	due := m.due
+	ran := len(first.applied())
 	first.poll(t)
 	first.poll(t) // the first one may have run a sync request
 	check(itself, "the end")
@@ -429,6 +444,15 @@ func followSequence(t *testing.T, repo *releaseRepo, urls [2]string, rnd *rand.R
 	if st.SyncRequestPending != "" {
 		t.Fatalf("the sync request is not served\n%q\n%+v", log, st)
 	}
+	if want := m.version(); due != itself && want != "" && !m.isRejected(want) && len(first.applied()) == ran {
+		t.Fatalf("a run that somebody started is lost\n%q\n%+v", log, st)
+	}
+
+	// A version that the servers refused waits for this.
+	resume()
+	first.poll(t)
+	check(itself, "the resume")
+	st = first.status(t)
 	switch want := m.version(); {
 	case want == "" && !strings.HasPrefix(st.LastPollError, waitsPrefix):
 		t.Fatalf("the status does not say what the binding waits for\n%q\n%+v", log, st)
