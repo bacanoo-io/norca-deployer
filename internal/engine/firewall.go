@@ -92,10 +92,9 @@ func restoreRuns(c *firewall.Closed) error {
 // checkRestores stops a run before its first change when a restore of another directory runs. The
 // servers and clients that such a run starts would reach a server whose state is not there yet.
 func (r *Runner) checkRestores(masters []*target) error {
-	r.eachNode(masters, func(t *target) {
-		if t.err != nil {
-			return
-		}
+	// A check before this one spoke of the others.
+	read := slices.DeleteFunc(slices.Clone(masters), func(t *target) bool { return t.err != nil })
+	r.eachNode(read, func(t *target) {
 		c, ours, err := r.askClosedPort(t.conn, t.isWindows())
 		switch t.closed = c; {
 		case err != nil:
@@ -104,7 +103,7 @@ func (r *Runner) checkRestores(masters []*target) error {
 			t.err = restoreRuns(c)
 		}
 	})
-	return collect(answeringMasters(masters))
+	return collect(read)
 }
 
 // openPort takes away the rule with which a restore closed the RPC port of a server. It is no
