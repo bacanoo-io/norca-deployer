@@ -225,7 +225,7 @@ func (f caRotationFiles) waits(rot *caRotation) ([]caWait, error) {
 				w.nodes = slices.DeleteFunc(reg.nodes, func(key string) bool {
 					return progress != nil && progress.Nodes[key] == rot.Step
 				})
-				w.others(progress, rot.Step)
+				w.others(progress, rot)
 			}
 		}
 		if w.open() {
@@ -236,9 +236,9 @@ func (f caRotationFiles) waits(rot *caRotation) ([]caWait, error) {
 }
 
 // others looks what is open in a region beside its nodes.
-func (w *caWait) others(progress *caRegion, step caStep) {
-	w.variable = progress != nil && progress.NodeScaling && progress.VariableStep != step
-	w.machines = progress != nil && step.needsMachines() && progress.Followed != step
+func (w *caWait) others(progress *caRegion, rot *caRotation) {
+	w.variable = progress != nil && progress.NodeScaling && progress.VariableStep != rot.Step
+	w.machines = progress != nil && rot.Step.needsMachines() && !rot.Immediately && progress.Followed != rot.Step
 }
 
 // text says in one line for what the rotation waits.

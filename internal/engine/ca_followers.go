@@ -133,6 +133,8 @@ func (r *Runner) confirmMachines() error {
 	step, p, m := r.rotation.Step, r.caProgress, r.caMachines
 	no := ""
 	switch {
+	case r.rotation.hurries():
+		no = "a rotation that was begun with --immediately waits for no machine"
 	case r.ConfirmCAStep != string(step):
 		no = fmt.Sprintf("the rotation of the cluster CA is at the step %q", step)
 	case m == nil:
@@ -409,7 +411,7 @@ func machineName(t *target) string {
 // sayMachines says which machines outside the plan the next step waits for, and until when.
 func (r *Runner) sayMachines() {
 	m := r.caMachines
-	if m == nil {
+	if m == nil || r.rotation.hurries() { // no step waits for them
 		return
 	}
 	step := r.rotation.Step

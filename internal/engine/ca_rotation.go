@@ -254,6 +254,15 @@ func (f caRotationFiles) ofTheCA(rot *caRotation) (cert, key string) {
 	return f.cert, f.key
 }
 
+// oldCAFile is where the old CA is after the end of a rotation. Files of the user stay where they
+// are, and the plan does not name them any more then.
+func (f caRotationFiles) oldCAFile(rot *caRotation) string {
+	if rot.Configured {
+		return "the file of the old CA (" + describeCA(rot.old) + ")"
+	}
+	return f.retiredName(rot.Old) + ".pem"
+}
+
 // none says that there is nothing of a rotation.
 func (f caRotationFiles) none() bool {
 	return noLocalFile(f.state) && noLocalFile(f.nextCert) && noLocalFile(f.nextKey)

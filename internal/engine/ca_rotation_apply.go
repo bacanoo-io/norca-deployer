@@ -62,6 +62,7 @@ func (r *Runner) planRotation(ctx context.Context, all []*target) error {
 		if to == "" {
 			break
 		}
+		r.sayLost(to)
 		was := *r.rotation
 		if last, err = r.takeCAStep(ctx, to); err != nil {
 			return err
@@ -70,6 +71,7 @@ func (r *Runner) planRotation(ctx context.Context, all []*target) error {
 			return err
 		}
 		if last && was.sameStep(r.rotation) {
+			r.caBusy = true
 			r.printf("    Another apply runs, so the next step of the rotation of the cluster CA (%q) waits. This one goes on with %q\n", to, was.Step)
 		}
 	}
@@ -100,6 +102,7 @@ func (r *Runner) previewStep(ctx context.Context, all []*target) error {
 	if err != nil || to == "" || to == caEnded { // the end changes no node
 		return err
 	}
+	r.sayLost(to)
 	next := *r.rotation
 	next.Step = to
 	set, err := r.caRotationFiles().set(&next, false)
@@ -191,7 +194,7 @@ func (r *Runner) caWaits(all []*target) ([]caWait, error) {
 			own.nodes = append(own.nodes, key)
 		}
 	}
-	own.others(r.caProgress, r.rotation.Step)
+	own.others(r.caProgress, r.rotation)
 	if !own.open() {
 		waits = slices.Delete(waits, i, i+1)
 	}
@@ -276,6 +279,7 @@ func (r *Runner) takeCAStep(ctx context.Context, to caStep) (last bool, err erro
 		now := "nobody can read the state now"
 		if rot, readErr := files.onlyReading().readEnded(); readErr == nil && rot != nil {
 			now = fmt.Sprintf("the rotation is at the step %q now", rot.Step)
+			r.caStepChanged = rot.Step != was.Step
 		}
 		return false, fmt.Errorf("the rotation of the cluster CA cannot go from the step %q to %q (no node was changed, and %s): %w",
 			was.Step, to, now, err)
@@ -283,7 +287,8 @@ func (r *Runner) takeCAStep(ctx context.Context, to caStep) (last bool, err erro
 	if to == caEnded {
 		r.sayRotationEnded(was)
 	} else {
-		r.printf("    The rotation of the cluster CA goes from the step %q to %q\n    %s\n", was.Step, to, OldBackups)
+		r.caStepChanged = true
+		r.printf("    The rotation of the cluster CA goes from the step %q to %q\n", was.Step, to)
 	}
 	return true, nil
 }
@@ -345,6 +350,9 @@ func (r *Runner) endRotation(ctx context.Context, all []*target) error {
 		for _, w := range waits {
 			r.printf("     - %s\n", w.text(step))
 		}
+		if r.rotation.hurries() {
+			return r.sayOrder(waits)
+		}
 		r.sayMachines()
 		return nil
 	}
@@ -358,13 +366,25 @@ func (r *Runner) endRotation(ctx context.Context, all []*target) error {
 		}
 		r.printf("    Every node finished the last step of the rotation of the cluster CA (%q). The next apply of the whole plan ends the rotation\n", step)
 	default:
-		if err := r.readyFor(followingCAStep[step]); err != nil {
-			r.printf("    [WARN] Every node finished the step %q of the rotation of the cluster CA. The step %q waits: %v\n", step, followingCAStep[step], err)
-		} else {
+		next := followingCAStep[step]
+		err := r.readyFor(next)
+		switch {
+		case err != nil:
+			r.printf("    [WARN] Every node finished the step %q of the rotation of the cluster CA. The step %q waits: %v\n", step, next, err)
+		case !r.rotation.hurries():
 			r.printf("    Every node finished the step %q of the rotation of the cluster CA. The next apply of the whole plan does the next one\n", step)
+		case r.caBusy:
+			r.printf("    [WARN] Every node finished the step %q of the rotation of the cluster CA. Wait for the end of the other apply, and apply again\n", step)
+		default:
+			r.caGoesOn = true
+			r.printf("    Every node finished the step %q of the rotation of the cluster CA. This apply goes on with the step %q\n", step, next)
 		}
 		if step == caTrust {
-			r.printf("    Before that, give %s to what connects to the cluster and is not in the plan\n", r.caFileOfTheStep())
+			when := "Before that, give"
+			if r.caGoesOn {
+				when = "Give"
+			}
+			r.printf("    %s %s to what connects to the cluster and is not in the plan\n", when, r.caFileOfTheStep())
 		}
 	}
 	return nil
@@ -411,11 +431,14 @@ func (r *Runner) sayRotationEnded(rot *caRotation) {
 		r.printf("    [OK] The rotation of the cluster CA is given up: no node trusts the next CA any more\n")
 		return
 	}
-	old := ""
+	files, old := r.caRotationFiles(), ""
 	if !rot.Configured {
-		old = ". The old CA is in " + r.caRotationFiles().retired
+		old = ". The old CA is in " + files.retired
 	}
 	r.printf("    [OK] The rotation of the cluster CA has ended: the nodes have only %s%s\n", describeCA(rot.next), old)
+	if rot.Immediately {
+		r.printf("    %s\n", afterStolen(files.oldCAFile(rot)))
+	}
 }
 
 // leaveRotation notes that the rotation in this directory is of another CA than the one of the

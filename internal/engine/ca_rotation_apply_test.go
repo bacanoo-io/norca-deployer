@@ -1558,17 +1558,26 @@ func TestApart(t *testing.T) {
 	}
 }
 
+// ownCA gives the plan a CA of the user. It returns the options for a rotation to another one, and
+// the files of both.
+func (c *caCluster) ownCA() (o RotateCAOptions, files map[string]string) {
+	c.t.Helper()
+	old, oldKey := testCA(c.t, func(*x509.Certificate) {})
+	next, nextKey := testCA(c.t, func(*x509.Certificate) {})
+	files = map[string]string{ownCACert: old, ownCAKey: oldKey, "pki/next.pem": next, "pki/next-key.pem": nextKey}
+	writeFiles(c.t, c.plan.BaseDir(), files)
+	c.plan.Security.PKI = &config.PKIConfig{CACertPath: ownCACert, CAKeyPath: ownCAKey}
+	dir := filepath.Join(c.plan.BaseDir(), "pki")
+	return RotateCAOptions{CACert: filepath.Join(dir, "next.pem"), CAKey: filepath.Join(dir, "next-key.pem")}, files
+}
+
 // A CA of the user goes the same way. The plan names the files of the next one before the last
 // step, and the deployer changes none of the user's files.
 func TestApplyRotation_CAOfTheUser(t *testing.T) {
 	c := caClusterOf(t, loadPlan(t, caPlanEU))
-	old, oldKey := testCA(t, func(*x509.Certificate) {})
-	next, nextKey := testCA(t, func(*x509.Certificate) {})
-	files := map[string]string{ownCACert: old, ownCAKey: oldKey, "pki/next.pem": next, "pki/next-key.pem": nextKey}
-	writeFiles(t, c.plan.BaseDir(), files)
-	c.plan.Security.PKI = &config.PKIConfig{CACertPath: ownCACert, CAKeyPath: ownCAKey}
+	o, files := c.ownCA()
 	c.applied()
-	c.rotate(RotateCAOptions{CACert: filepath.Join(c.plan.BaseDir(), "pki", "next.pem"), CAKey: filepath.Join(c.plan.BaseDir(), "pki", "next-key.pem")})
+	c.rotate(o)
 	oldPEM, nextPEM := c.caPEMs()
 
 	contains(t, c.applied(), "give both CAs", "ca-next.pem", "The next apply of the whole plan does the next one")

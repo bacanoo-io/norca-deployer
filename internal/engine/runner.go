@@ -75,6 +75,9 @@ type Runner struct {
 	// caMachines is what an apply or a plan knows of the machines outside the plan, nil when
 	// it did not ask.
 	caMachines *caMachines
+	// caStepChanged: this pass changed the step of the rotation. caBusy: it could not, because of
+	// another apply. caGoesOn: the next pass does the next step (Apply).
+	caStepChanged, caBusy, caGoesOn bool
 	// ConfirmCAStep is the step of a rotation of the cluster CA of which the user says that the
 	// machines followed which the deployer cannot place, "" for none.
 	ConfirmCAStep string
@@ -350,10 +353,8 @@ func (t *target) cli(r *Runner, token string) *remoteCLI {
 	return &remoteCLI{conn: t.conn, plan: r.plan, node: t.node, paths: t.paths, isMaster: t.isMaster, token: token}
 }
 
-// Apply executes the entire cluster deployment plan. When ctx is done it
-// stops between the steps: the node being restarted is finished (and its
-// health checked), the next one is not started.
-func (r *Runner) Apply(ctx context.Context) error {
+// applyOnce goes through the whole plan. In a rotation of the cluster CA it does one step.
+func (r *Runner) applyOnce(ctx context.Context) error {
 	r.printf("==> [1/5] Preparing Security, PKI and artifacts...\n")
 	store, err := state.Open(r.plan, r.vault)
 	if err != nil {
@@ -366,6 +367,9 @@ func (r *Runner) Apply(ctx context.Context) error {
 	}
 	defer r.releaseCA()
 	if err := r.loadLocal(); err != nil {
+		return err
+	}
+	if err := r.refuseLimited(); err != nil {
 		return err
 	}
 	if err := r.newLogins(ctx); err != nil {
@@ -481,6 +485,9 @@ func (r *Runner) Apply(ctx context.Context) error {
 
 	if clientErr != nil {
 		return fmt.Errorf("client node provisioning failed: %w", clientErr)
+	}
+	if r.caGoesOn {
+		return nil
 	}
 	if r.Selection != nil {
 		r.printf("\n[SUCCESS] The selected nodes are deployed: %s\n", fewNames(r.Selection.Names))

@@ -51,8 +51,8 @@ func newRotateCACmd() *cobra.Command {
 			"files with --ca-cert and --ca-key. They are copied, and the files that the plan names are\n" +
 			"never changed.\n\n" +
 			"--lost-key is for a CA whose key nobody has any more. --immediately is for a stolen key: one\n" +
-			"apply is to do all steps, and it waits for no machine that is not in the plan. This version of\n" +
-			"norca-deployer does one step in each apply also then.",
+			"apply does all steps that are left, and it waits for no machine that is not in the plan. If an\n" +
+			"apply stops, the next one goes on in the same way.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if show && (o != engine.RotateCAOptions{}) {
 				return usageError{errors.New("--show goes with no other option")}
@@ -101,9 +101,10 @@ func newRotateCACmd() *cobra.Command {
 			printCARotation(out, res)
 			fmt.Fprintln(out, "  A plan in another directory that names this CA is not in this list of regions, and the rotation does not reach its nodes.")
 			fmt.Fprintln(out, "  Keep a backup of this directory: the next CA and its key are nowhere else.")
-			fmt.Fprintln(out, "  The next apply begins the rotation, and each apply does one step of three. Each step restarts the agents.")
 			if res.Immediately {
-				fmt.Fprintln(out, "[WARN] This version of norca-deployer does one step in each apply, also with --immediately: apply three times")
+				fmt.Fprintln(out, "  The next apply does all three steps. Each step restarts the agents.")
+			} else {
+				fmt.Fprintln(out, "  The next apply begins the rotation, and each apply does one step of three. Each step restarts the agents.")
 			}
 			return nil
 		},

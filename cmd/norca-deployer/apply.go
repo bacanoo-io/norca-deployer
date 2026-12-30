@@ -89,7 +89,11 @@ the machines that the cluster has now.
 A machine of node scaling keeps the CAs that it was made with, so the next step waits until its
 node group replaced it, which can take as long as its certificate is valid. With
 --replace-machines the groups that have such machines replace all of theirs now, once in each
-step, and the tasks on them move.`,
+step, and the tasks on them move.
+
+If the rotation was begun with --immediately, one apply does all its steps, and none waits for the
+machines outside the plan. The apply names those that lose the cluster. If other regions have the
+same CA, it goes as far as it can and says which plans to apply next. It refuses --limit.`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			flags.limit = *limit

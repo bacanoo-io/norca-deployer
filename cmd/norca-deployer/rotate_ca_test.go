@@ -300,7 +300,7 @@ func TestPkiRotateCA_Immediately(t *testing.T) {
 	if err != nil || stderr == "" {
 		t.Fatalf("yes: %v, %q", err, stderr)
 	}
-	wantText(t, "stdout", stdout, "all steps in one apply", "[WARN] This version of norca-deployer does one step in each apply")
+	wantText(t, "stdout", stdout, "all steps in one apply", "The next apply does all three steps")
 	if _, _, err := run("", "--cancel"); err == nil {
 		t.Error("--cancel with --immediately is accepted")
 	}

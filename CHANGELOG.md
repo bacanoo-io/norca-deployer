@@ -323,6 +323,9 @@ GitHub release.
   got a new certificate. Without `norca-join` that can take as long as a certificate is valid, and
   `apply --replace-machines` has the operator replace them at once. `apply` issues the node CA again when the next CA
   signs.
+- If the key of the cluster CA was stolen, `pki rotate-ca --immediately` has one `apply` do all steps of the rotation,
+  with a rolling restart for each step. It waits for no machine outside the plan, and names those that lose the
+  cluster. With several regions it says in which order to apply their plans.
 - Runs of `apply` with TLS that use one directory share a lock (`certs/ca-rotation.lock`), so nobody can begin a
   rotation of the cluster CA while one runs. Plans of several regions in one directory still run side by side.
 

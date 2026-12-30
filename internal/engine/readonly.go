@@ -196,6 +196,9 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 	if err := r.loadLocal(); err != nil {
 		return nil, nil, err
 	}
+	if err := r.refuseLimited(); err != nil {
+		r.reading.refuse(err)
+	}
 	if err := r.newLogins(r.reading.ctx); err != nil {
 		return nil, nil, err
 	}
