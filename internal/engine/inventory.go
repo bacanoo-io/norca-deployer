@@ -76,8 +76,8 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 					entryName(&d, name), other, key, e.Node.Host)
 			}
 			listed[key] = entryName(&d, name)
-			if d.Unreachable && e.Node.Hostname == "" {
-				return nil, nil, fmt.Errorf("%s: the node %s was installed without a hostname, so only its machine can tell which node of the cluster it is, "+
+			if d.Unreachable && e.Node.Hostname == "" && !e.HasIDs() {
+				return nil, nil, fmt.Errorf("%s: the node %s was installed without a hostname, and the list of installed nodes does not have its ID. So only its machine can tell which node of the cluster it is, "+
 					"and unreachable: true does not work for it. If the machine is gone for good, %s", entryName(&d, name), key, byHand(inst, key))
 			}
 			source, hostname := d.Source, d.Hostname

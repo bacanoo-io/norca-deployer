@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -502,6 +503,12 @@ type fakeAPI struct {
 	uuids bool
 	// gone: the servers have no node n2 any more. n2Down: it is down.
 	gone, n2Down bool
+	// newServer is another server of this name, with an ID of its own.
+	newServer string
+	// stuckPeers: the removal of a Raft peer has no effect.
+	stuckPeers bool
+	// ends: what the run does to the machine and to the client node lasts for the next run.
+	ends bool
 	// address1 and address2 are the addresses of the nodes n1 and n2; "" is 10.9.0.2 for n2.
 	address1, address2 string
 	// notInSerf are servers Serf no longer lists: the Raft configuration
@@ -586,6 +593,7 @@ func (a *fakeAPI) node(name string) *connector.FakeConnector {
 					a.events = append(a.events, "left "+name)
 				}
 				a.down[name] = true
+				a.n2Down = a.n2Down || a.ends
 			}
 			if strings.HasPrefix(cmd, "systemctl stop norca") {
 				return "", nil, true
@@ -608,6 +616,12 @@ func (a *fakeAPI) node(name string) *connector.FakeConnector {
 			if a.failUninstall[name] {
 				return "rm: cannot remove: Read-only file system", errors.New("exit status 1"), true
 			}
+			if a.ends {
+				a.noNorca[name] = true
+				if strings.Contains(cmd, "rm -rf '/var/lib/norca'") {
+					a.machine = nil
+				}
+			}
 		}
 		return "", nil, false
 	}
@@ -621,8 +635,11 @@ func (a *fakeAPI) conn() *connector.FakeConnector {
 		defer a.mu.Unlock()
 		ok := func(body string) (string, error, bool) { return "< HTTP/1.1 200 OK\n" + body, nil, true }
 		switch {
-		case strings.Contains(cmd, "'/v1/nodes'"):
+		case strings.Contains(cmd, "'/v1/nodes?filter=") || strings.Contains(cmd, "'/v1/nodes'"):
 			name := cmp.Or(a.clientNode, "w2")
+			if strings.Contains(cmd, "filter=") && !strings.Contains(cmd, url.Values{"filter": {fmt.Sprintf("Name == %q", name)}}.Encode()+"'") {
+				return ok("[]")
+			}
 			status1, status2 := "down", "ready"
 			if a.twin {
 				status1 = "ready"
@@ -662,6 +679,7 @@ func (a *fakeAPI) conn() *connector.FakeConnector {
 			return ok(`{}`)
 		case strings.Contains(cmd, "/v1/node/n2/purge"):
 			a.events = append(a.events, "purge")
+			a.gone = a.gone || a.ends
 			return ok(`{}`)
 		case strings.Contains(cmd, "/v1/operator/raft/configuration"):
 			var servers []string
@@ -675,6 +693,9 @@ func (a *fakeAPI) conn() *connector.FakeConnector {
 					addr = a.raftAddress[s]
 				}
 				servers = append(servers, fmt.Sprintf(`{"ID":"id-%s","Node":"%s.global","Address":"%s"}`, s, s, addr))
+			}
+			if a.newServer != "" {
+				servers = append(servers, fmt.Sprintf(`{"ID":"id-new","Node":"%s.global","Address":"addr-new"}`, a.newServer))
 			}
 			return ok(`{"Servers":[` + strings.Join(servers, ",") + `]}`)
 		case strings.Contains(cmd, "/v1/operator/autopilot/health"):
@@ -698,7 +719,7 @@ func (a *fakeAPI) conn() *connector.FakeConnector {
 				return "< HTTP/1.1 500 Internal Server Error\nNo cluster leader", nil, true
 			}
 			a.events = append(a.events, "remove-peer "+id)
-			a.servers = slices.DeleteFunc(a.servers, func(s string) bool { return s == id })
+			a.servers = slices.DeleteFunc(a.servers, func(s string) bool { return s == id && !a.stuckPeers })
 			return ok(``)
 		case strings.Contains(cmd, "/v1/agent/force-leave"):
 			a.events = append(a.events, "force-leave")
@@ -729,7 +750,8 @@ func (a *fakeAPI) conn() *connector.FakeConnector {
 }
 
 // nodeUUIDs are the IDs of the nodes with fakeAPI.uuids.
-var nodeUUIDs = map[string]string{"n1": "11111111-1111-1111-1111-111111111111", "n2": "22222222-2222-2222-2222-222222222222", "id-s4": "44444444-4444-4444-4444-444444444444"}
+var nodeUUIDs = map[string]string{"n1": "11111111-1111-1111-1111-111111111111", "n2": "22222222-2222-2222-2222-222222222222", "id-s4": "44444444-4444-4444-4444-444444444444",
+	"id-new": "99999999-9999-9999-9999-999999999999"}
 
 func decomRunner(t *testing.T, plan *config.DeploymentPlan, inst *state.Installed, api *fakeAPI) (*Runner, *target, map[string]*connector.FakeConnector) {
 	t.Helper()

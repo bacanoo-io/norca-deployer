@@ -19,14 +19,14 @@ GitHub release.
   a machine whose CA is another one than that of the plan, or whose `norca.hcl` has another `region` or `name`: it
   belongs to another cluster, or is another node by now. It also stops at a machine that has the service or a running
   agent of Norca, but no `norca.hcl` in the directories of the node, and at one whose service or running agent uses a
-  configuration in another directory: `path_overrides` in the entry names the right directories, also in an entry without a login. If
-  the old node is gone, `unreachable: true` takes it out of the cluster and leaves the machine alone. When a part of
-  this cannot be compared, for example because `norca.hcl` or the service cannot be read, a warning says what is
+  configuration in another directory: `path_overrides` in the entry names the right directories, also in an entry without
+  a login. If the old node is gone, `unreachable: true` takes it out of the cluster and leaves the machine alone. When a
+  part of this cannot be compared, for example because `norca.hcl` or the service cannot be read, a warning says what is
   missing, and Norca is uninstalled. On a machine without Norca nothing is uninstalled: the node leaves the cluster,
   `purge_data` deletes nothing, and a warning names the directory of the deployer and the libvirt setup that stay. If
   an `apply` only began to install the node, the machine is still that of the node, and what the `apply` left there is
-  removed. `plan` shows all of this. The uninstall removes the service first and `norca.hcl` last, so an `apply` after
-  one that broke off goes on with it.
+  removed. `plan` shows all of this. The uninstall removes the service first, and the CA and `norca.hcl` last, so an
+  `apply` after one that broke off goes on with it.
 - `inventory.dir`: the machines of a plan in a directory, which the plans of all regions can share. A plan reads the
   files of its own region (`<dir>/<region>/`, in HCL, YAML or JSON) and the files `defaults` of the directory and of
   the region, with what all nodes, the servers or the clients have in common. Blocks are joined key by key, and a
@@ -497,16 +497,21 @@ GitHub release.
 - A decommission entry with a connection of its own, for a node that is not in the list of installed nodes, has to name
   the `host`. Without it the deployer connected to the machine on which it runs. The error for such an entry without
   `role` now says first that the entry has to go when an earlier `apply` removed the node.
-- A node that was installed without a `hostname` can be decommissioned: its entry has the `host` and, as `hostname`,
-  the name that the machine has in the cluster. Machines that were made from one image often share that name, so before
-  the drain `apply` reads the ID that the agent keeps in its data directory, and asks the servers for the name of this
-  ID. If that is another one, or if the machine or the ID cannot be read, nothing is changed and the error says what to
-  do. If the servers do not know the ID, the node is no longer in the cluster, and Norca is uninstalled if the machine
-  is surely the one of the node. If several nodes of the cluster have the name, only the one of this machine is drained
-  and removed. An earlier registration with the same address that is down stays, and a warning has the command that
-  removes it. `unreachable: true` does not work for such a node, and the error names the commands to take it out by
-  hand. With only a `host` the entry was refused, and with both it counted as decommissioned earlier while the `apply`
-  stopped because the node was missing from the plan.
+- A node leaves the cluster by its ID, and no longer by its name alone. Another machine can have the same name, because
+  both were made from one image, or because it took the place of the old one. The decommission drained and purged it too,
+  and a removal that broke off could go on with a new server of the name. `apply` now writes the ID of the client and of
+  the server of each node into the list of installed nodes (`client_id` and `server_id`). For a decommission the ID in
+  the data directory of the machine counts first, then the one of the list. The servers give the name of this ID, and
+  `apply` stops if the entry has another one. Earlier registrations of the node that are down go too, if they have its
+  address. Every other node with the name stays, and a warning names it. If nobody has the ID, a node with a `hostname`
+  leaves by its name, and `apply` stops before the drain when several nodes with this name are not down. If the servers
+  do not know the ID, nothing is drained, and Norca is uninstalled only if the machine is surely the one of the node. An
+  installation that broke off before its agent ran changes nothing in the cluster. An older list has no IDs until the
+  next `apply`.
+- A node that was installed without a `hostname` can be decommissioned: its entry has the `host` and, as `hostname`, the
+  name that the machine has in the cluster. With only a `host` the entry was refused, and with both it counted as
+  decommissioned earlier while the `apply` stopped because the node was missing from the plan. `unreachable: true` works
+  for such a node when the list has its ID. Without it, the error names the commands to take the node out by hand.
 - A decommission entry with `path_overrides` keeps the directories that it does not name. One key in the entry dropped
   all directories that the list of installed nodes had for the node. So `purge_data` deleted the default ones, and the
   data stayed.

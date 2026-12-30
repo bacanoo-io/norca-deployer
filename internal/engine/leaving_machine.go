@@ -76,7 +76,7 @@ func (r *Runner) checkMachine(n *decomNode, d *config.DecommissionNode) error {
 				d.Host, d.Hostname, r.plan.Metadata.Region, path, name, region)
 		}
 		// Without a hostname in the list there is none in the file, and the ID counts (identify).
-		if region == "" || name == "" && nameless(r.installed, d) == "" {
+		if region == "" || name == "" && !nameless(r.installed, d) {
 			unsure = append(unsure, path+" does not have both its region and its name")
 		}
 	}
@@ -91,15 +91,12 @@ func (r *Runner) checkMachine(n *decomNode, d *config.DecommissionNode) error {
 		}
 	}
 	n.unsure = unsure
-	if nameless(r.installed, d) == "" { // identify can still stop the other ones
-		r.warnUnsure(n, d)
-	}
 	return nil
 }
 
 // warnUnsure names what could not be checked on a machine that is uninstalled all the same.
 func (r *Runner) warnUnsure(n *decomNode, d *config.DecommissionNode) {
-	if len(n.unsure) > 0 {
+	if n != nil && len(n.unsure) > 0 {
 		r.printf("    [WARN] %s: the deployer could not fully check that the machine is still the node %s of the region %s: %s. Norca is uninstalled from it all the same\n",
 			d.Host, d.Hostname, r.plan.Metadata.Region, strings.Join(n.unsure, ", and "))
 	}

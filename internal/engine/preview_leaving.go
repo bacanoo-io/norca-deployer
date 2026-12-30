@@ -7,7 +7,6 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"net/url"
 	"slices"
 	"strings"
 
@@ -94,16 +93,17 @@ func (c *clusterRead) leavingChanges(answer error) {
 	}
 }
 
-// identified finds out which node the machine of t is, as an apply does before it changes anything
-// for the node (identify). unread is why nobody knows it. answer is the one of connect.
+// identified finds out which node t is, as an apply does before it changes anything for the node
+// (identify). unread is why nobody knows it. answer is the one of connect.
 func (c *clusterRead) identified(t *target, answer error) (stops, unread error) {
-	if nameless(c.installed, t.leaves) == "" {
+	if answer != nil {
+		if nameless(c.installed, t.leaves) {
+			return nil, answer
+		}
+		c.warnUnsure(t.machine, t.leaves)
 		return nil, nil
 	}
-	if answer != nil {
-		return nil, answer
-	}
-	if err := c.identify(t.machine, t.leaves, c.get); isRightError(err) {
+	if _, err := c.identify(t.machine, t.leaves, c.get); isRightError(err) {
 		return nil, err
 	} else if err != nil {
 		return err, nil
@@ -129,7 +129,7 @@ func (c *clusterRead) goneTargets(byName []*config.DecommissionNode, answer erro
 		var nodes []clientNode // of this name: all nodes of a large region would not come in time
 		err := answer
 		if err == nil {
-			err = c.need(nodesPath+"?"+url.Values{"filter": {fmt.Sprintf("Name == %q", d.Hostname)}}.Encode(), rightNodes, &nodes)
+			err = c.need(nodesNamedPath(d.Hostname), rightNodes, &nodes)
 		}
 		if err != nil {
 			t := leavingTarget(d)

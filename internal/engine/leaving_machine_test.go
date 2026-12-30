@@ -296,12 +296,12 @@ func TestDecommission_InstallationThatBrokeOff(t *testing.T) {
 		purge      bool
 		events     string
 	}{
-		{"w2", config.RoleClient, false, "connect w2, drain, drain-status, gc, stop w2, uninstall w2, purge"},
-		{"w2", config.RoleClient, true, "connect w2, drain, drain-status, gc, stop w2, uninstall w2, purge"},
-		{"s3", config.RoleMaster, false, "connect s3, remove-peer s3, stop s3, uninstall s3, force-leave"},
+		{"w2", config.RoleClient, false, "connect w2, stop w2, uninstall w2"},
+		{"w2", config.RoleClient, true, "connect w2, stop w2, uninstall w2"},
+		{"s3", config.RoleMaster, false, "connect s3, stop s3, uninstall s3"},
 	} {
 		plan := planWith([]string{"s1", "s2"}, nil, config.DecommissionNode{Hostname: tt.name, PurgeData: tt.purge})
-		api := &fakeAPI{servers: []string{"s1", "s2", "s3"}, noNorca: map[string]bool{tt.name: true}}
+		api := &fakeAPI{servers: []string{"s1", "s2"}, gone: true, noNorca: map[string]bool{tt.name: true}}
 		r, first, nodes := machineRunner(t, plan, tt.role, api, testCA(t, "ours"), map[string]string{cliStateDir: "x"}, "")
 		r.installed.Nodes[tt.name].State = state.StateInstalling
 		var err error
@@ -390,13 +390,12 @@ func TestCheckMachine_WindowsService(t *testing.T) {
 		n := &decomNode{conn: conn, drivers: &platform.Drivers{Service: service.Windows{}}, paths: paths}
 		r := NewRunner(plan, nil)
 		r.installed = &state.Installed{}
-		var err error
-		out := captureStdout(t, func() { err = r.checkMachine(n, d) })
+		err := r.checkMachine(n, d)
 		if tt.err == "" && err != nil || tt.err != "" && (err == nil || !strings.Contains(err.Error(), tt.err)) {
 			t.Errorf("%s: err %v, want %q", tt.name, err, tt.err)
 		}
-		if tt.warns == "" && strings.Contains(out, "service norca") || !strings.Contains(out, tt.warns) {
-			t.Errorf("%s printed\n%s", tt.name, out)
+		if got := strings.Join(n.unsure, "\n"); tt.warns == "" && strings.Contains(got, "service norca") || !strings.Contains(got, tt.warns) {
+			t.Errorf("%s: unsure %q", tt.name, got)
 		}
 	}
 }

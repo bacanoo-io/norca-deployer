@@ -56,6 +56,14 @@ const (
 // apply.
 func (e *InstalledNode) Installed() bool { return e.State != StateInstalling }
 
+// HasIDs says whether the list has the ID of all that runs on the node, so that the cluster can be
+// asked for it without its machine.
+func (e *InstalledNode) HasIDs() bool {
+	server := e.Role == config.RoleMaster
+	client := !server || e.Node.ClientSettings != nil
+	return (e.ServerID != "" || !server) && (e.ClientID != "" || !client)
+}
+
 // RemovedNode is a node that an apply decommissioned. Its machine can be a node of another cluster
 // by now, so a later apply leaves it alone, although its entry can still be in the plan.
 type RemovedNode struct {
@@ -194,14 +202,6 @@ func (inst *Installed) KeysOf(entry *config.NodeConfig) []string {
 		n := inst.Nodes[key].Node
 		return n.Hostname != "" || !config.EntryMeans(&config.NodeConfig{Host: entry.Host}, key, n.Host)
 	})
-}
-
-// Rename gives an installed node its hostname, by which the list has it from then on.
-func (inst *Installed) Rename(key, hostname string) {
-	e := inst.Nodes[key]
-	delete(inst.Nodes, key)
-	e.Node.Hostname = hostname
-	inst.Nodes[hostname] = e
 }
 
 // Keys returns the node keys in order.

@@ -107,8 +107,9 @@ inventory:
     #   unreachable: true
 
     # A node that was installed without a hostname: the host, and the name that
-    # its machine has in the cluster (norca node status). The ID in the data
-    # directory of the machine has to fit, so unreachable: true does not work.
+    # its machine has in the cluster (norca node status). unreachable: true works
+    # here only if the list of installed nodes has the ID of the node: each apply
+    # writes it there.
     # - host: 10.8.0.31
     #   hostname: worker-image
 

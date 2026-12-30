@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -20,31 +21,38 @@ import (
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
-// A node that was installed without a hostname is in the list by its address. The cluster has it
-// by the name of its machine, and machines that were made from one image often share that name. So
-// the name in an entry of inventory.decommission proves nothing. The agent keeps the ID of its node
-// in its data directory, and the servers know the name of this ID.
+// The name of a node does not say which one it is: machines that were made from one image often have
+// one name, and a new machine can have that of an old one. The ID says it, which the agent keeps in
+// its data directory. An apply writes it into the list of installed nodes, and a node leaves the
+// cluster by it.
 
-// nameless is the key of the installed node d when it has no hostname in the list, else "".
-func nameless(inst *state.Installed, d *config.DecommissionNode) string {
-	if keys := inst.KeysOf(&d.NodeConfig); len(keys) == 1 && inst.Nodes[keys[0]].Node.Hostname == "" {
-		return keys[0]
+// nameless says whether the installed node d has no hostname in the list. It is there by its address,
+// and the cluster has it by the name of its machine.
+func nameless(inst *state.Installed, d *config.DecommissionNode) bool {
+	e := installedNode(inst, d)
+	return e != nil && e.Node.Hostname == ""
+}
+
+// installedNode is the node of the list that the entry d is about, nil for none.
+func installedNode(inst *state.Installed, d *config.DecommissionNode) *state.InstalledNode {
+	if keys := inst.KeysOf(&d.NodeConfig); len(keys) == 1 {
+		return inst.Nodes[keys[0]]
 	}
-	return ""
+	return nil
 }
 
 const unreachableIfGone = "If the old node is gone for good, set unreachable: true on its inventory.decommission entry, which only takes it out of this cluster"
 
 // ifGone says what the user can do when the machine of the node d is gone: named, which is about
-// unreachable: true, for a node that has a hostname.
+// unreachable: true, unless only the machine can say which node it is.
 func (r *Runner) ifGone(d *config.DecommissionNode, named string) string {
-	if key := nameless(r.installed, d); key != "" {
-		return "If the node is gone for good, " + byHand(r.installed, key)
+	if nameless(r.installed, d) && !installedNode(r.installed, d).HasIDs() {
+		return "If the node is gone for good, " + byHand(r.installed, leavingKey(r.installed, d))
 	}
 	return named
 }
 
-// byHand is how a node without a hostname leaves when nobody can find out its ID on its machine.
+// byHand is how a node leaves when nobody can tell its ID.
 func byHand(inst *state.Installed, key string) string {
 	list := fmt.Sprintf("delete %s from nodes-%s.json in the state directory", key, inst.Region)
 	if inst.Encrypted() {
@@ -57,106 +65,288 @@ func byHand(inst *state.Installed, key string) string {
 
 func purgeCommand(id string) string { return "norca operator api -X POST /v1/node/" + id + "/purge" }
 
-// clusterNode is what the cluster has of a node that was found by the IDs on its machine.
+// clusterNode is what the cluster has of a node that leaves.
 type clusterNode struct {
-	// client is the ID of its client, and server the one of its server in Raft, "" for none.
-	client, server string
-	// down: its client has no agent that runs.
-	down bool
+	// drain is the ID of its client, "" for none that runs. purge are the IDs of its client, that of
+	// drain first, and of its earlier registrations.
+	drain string
+	purge []string
+	// peers are the entries of its server in Raft.
+	peers []raftServer
+	// nameStays: another server has its name in Serf, or its agent never ran, so nothing is done by
+	// the name.
+	nameStays bool
+
+	// clientID and serverID are the IDs that the list gets (keepIDs), "" for none.
+	clientID, serverID string
 }
+
+// agentID is an ID of a node that leaves, and who says it.
+type agentID struct {
+	id string
+	// listed: the list has it. onMachine: the machine has it.
+	listed, onMachine bool
+}
+
+// proves says whether the ID shows that the machine is the one of the node.
+func (a agentID) proves() bool { return a.id != "" && a.listed && a.onMachine }
 
 // askCluster asks the servers for path, which needs a right, and says whether it is there.
 type askCluster func(path, right string, v any) (bool, error)
 
-// identify finds out which node of the cluster the machine of a node without a hostname is, and
-// stops when that is not the one of the entry. n gets the IDs of the node, because several nodes of
-// the cluster can have its name.
-func (r *Runner) identify(n *decomNode, d *config.DecommissionNode, ask askCluster) error {
-	if n == nil || nameless(r.installed, d) == "" {
+// identify finds out which node of the cluster d is, and changes nothing. The ID on the machine
+// counts first, then that of the list. A node of which nobody has an ID leaves by its hostname, if
+// it has one. n is nil for a machine that is gone.
+func (r *Runner) identify(n *decomNode, d *config.DecommissionNode, ask askCluster) (*clusterNode, error) {
+	is := &clusterNode{}
+	var server, client agentID
+	found := false
+	if d.Role == config.RoleMaster {
+		var err error
+		if server, err = r.findServer(is, n, d, ask); err != nil {
+			return nil, err
+		}
+		found = len(is.peers) > 0
+	}
+	if d.Role == config.RoleClient || d.ClientSettings != nil {
+		there, err := false, error(nil)
+		if client, there, err = r.findClient(is, n, d, ask); err != nil {
+			return nil, err
+		}
+		found = found || there
+	}
+	if id := cmp.Or(server.id, client.id); !found && id != "" {
+		if err := r.checkUnknown(n, d, server, client); err != nil {
+			return nil, err
+		}
+		r.printf("    The cluster does not have the node of the ID %s any more, so none is drained or removed for %s\n", id, d.Hostname)
+	}
+	r.warnUnsure(n, d)
+	return is, nil
+}
+
+// checkUnknown stops at a machine whose node the cluster does not have: only the machine can say
+// now that it was this node.
+func (r *Runner) checkUnknown(n *decomNode, d *config.DecommissionNode, server, client agentID) error {
+	if n == nil || server.proves() || client.proves() {
 		return nil
 	}
-	is, names, err := r.clusterNode(n, d, ask)
+	reasons := n.unsure
+	if n.noNorca && nameless(r.installed, d) && !server.listed && !client.listed {
+		reasons = []string{"there is no Norca on it"}
+	}
+	if len(reasons) == 0 {
+		return nil
+	}
+	return leftAlone(r.ifGone(d, unreachableIfGone), "the cluster does not have the node of the machine %s any more, and nobody can tell whose machine it is: %s",
+		d.Host, strings.Join(reasons, ", and "))
+}
+
+// findServer looks for the server of d in Raft, and puts what it finds into is.
+func (r *Runner) findServer(is *clusterNode, n *decomNode, d *config.DecommissionNode, ask askCluster) (agentID, error) {
+	var listed string
+	if e := installedNode(r.installed, d); e != nil {
+		listed = e.ServerID
+	}
+	id, why, err := r.idOf(n, d, listed, func(p *storage.ResolvedPaths) string { _, path := agentIDPaths(p); return path })
 	if err != nil {
-		return leftAlone("If its data directory is at another place, set path_overrides on its inventory.decommission entry. "+r.ifGone(d, ""),
-			"cannot tell whether the machine %s is the node %s of the cluster, as the node was installed without a hostname: %w", d.Host, d.Hostname, err)
+		return id, err
 	}
-	for _, name := range names {
-		if name != d.Hostname {
-			return leftAlone("If this machine leaves, set hostname: "+name+" on its inventory.decommission entry. If another one leaves, correct the host",
-				"the machine %s is the node %s of the cluster, and the entry has the hostname %s", d.Host, name, d.Hostname)
+	var raft raftConfiguration
+	if there, err := ask(raftConfigurationPath, rightOperator, &raft); err != nil || !there {
+		return id, fmt.Errorf("the servers of the cluster: %w", cmp.Or(err, errors.New("no answer to "+raftConfigurationPath)))
+	}
+	is.nameStays = id.id == "" && why == nil
+	member := r.member(d)
+	if why != nil {
+		is.peers = r.peersOf(raft, d, member)
+		if len(is.peers) > 0 {
+			is.serverID = is.peers[0].ID
+		}
+		return id, nil
+	}
+	is.serverID = id.id
+	for _, s := range raft.Servers {
+		switch {
+		case s.ID == id.id && id.id != "":
+			unnamed := s.Node == "" || s.Node == unknownRaftNode
+			if unnamed && nameless(r.installed, d) && !id.listed {
+				return id, r.cannotTell(d, fmt.Errorf("the servers have its ID %s, but not its name. Its agent has to run for that", id.id))
+			}
+			if name := strings.TrimSuffix(s.Node, "."+r.plan.Metadata.Region); !unnamed && name != d.Hostname {
+				return id, anotherNode(d, id, name)
+			}
+			is.peers = append(is.peers, s)
+		case s.Node == member || s.Node == d.Hostname:
+			is.nameStays = true
+			r.printf("    [WARN] The cluster has another server with the name %s, which stays: %s (%s)\n", d.Hostname, s.ID, s.Address)
 		}
 	}
-	if len(names) == 0 {
-		// Only the machine itself can say now that it was this node.
-		reasons := n.unsure
-		if n.noNorca {
-			reasons = []string{"there is no Norca on it"}
-		}
-		if len(reasons) > 0 {
-			return leftAlone(r.ifGone(d, ""), "the cluster does not have the node of the machine %s any more, and nobody can tell whose machine it is: %s",
-				d.Host, strings.Join(reasons, ", and "))
-		}
-		r.printf("    %s: the cluster does not have the node of this machine any more, so nothing is drained or removed there\n", d.Host)
+	return id, nil
+}
+
+// findClient looks for the client of d, and puts what it finds into is. there says whether the cluster has
+// it.
+func (r *Runner) findClient(is *clusterNode, n *decomNode, d *config.DecommissionNode, ask askCluster) (id agentID, there bool, err error) {
+	var listed, address string
+	if e := installedNode(r.installed, d); e != nil {
+		listed, address = e.ClientID, e.ClusterAddress
 	}
-	n.is = is
-	r.warnUnsure(n, d)
+	id, why, err := r.idOf(n, d, listed, func(p *storage.ResolvedPaths) string { path, _ := agentIDPaths(p); return path })
+	if err != nil {
+		return id, false, err
+	}
+	var node clientNode
+	if id.id != "" {
+		if there, err = ask("/v1/node/"+id.id, rightNodes, &node); err != nil {
+			return id, false, fmt.Errorf("the node %s in the cluster: %w", id.id, err)
+		}
+		if there && node.Name != d.Hostname {
+			return id, false, anotherNode(d, id, node.Name)
+		}
+	}
+	var named []clientNode // all nodes of a large region would not come in time
+	if ok, err := ask(nodesNamedPath(d.Hostname), rightNodes, &named); err != nil || !ok {
+		return id, false, fmt.Errorf("the nodes of the cluster: %w", cmp.Or(err, errors.New("no answer to "+nodesPath)))
+	}
+	if why != nil {
+		err := r.byName(is, n, d, named, why)
+		return id, len(is.purge) > 0, err
+	}
+
+	is.clientID = id.id
+	if there {
+		is.purge = append(is.purge, id.id)
+		if node.Status != "down" {
+			is.drain = id.id
+		}
+	}
+	address = cmp.Or(address, discovery.ResolveNodeAddress(&r.plan.Network, ClusterAddress(&d.NodeConfig)))
+	if i := slices.IndexFunc(named, func(c clientNode) bool { return c.ID == id.id }); i >= 0 {
+		address = cmp.Or(named[i].Address, address)
+	}
+	for _, c := range named {
+		switch {
+		case c.ID == id.id:
+		case c.Status == "down" && c.Address == address:
+			is.purge = append(is.purge, c.ID) // the machine registered again since
+		default:
+			hint := ""
+			if c.Status == "down" {
+				hint = ". If it is an earlier registration of this machine, remove it with " + purgeCommand(c.ID)
+			}
+			r.printf("    [WARN] The cluster has another node with the name %s, which stays: %s (%s, %s)%s\n", d.Hostname, c.ID, c.Address, c.Status, hint)
+		}
+	}
+	return id, there, nil
+}
+
+// byName takes the nodes of its hostname for d, as nobody has its ID. why says that.
+func (r *Runner) byName(is *clusterNode, n *decomNode, d *config.DecommissionNode, named []clientNode, why error) error {
+	var run []string
+	for _, c := range named {
+		if c.Status != "down" {
+			run = append(run, c.ID)
+		}
+	}
+	if len(run) > 1 {
+		todo := "If its machine is there, put the node into masters or clients again and apply: the list then has its ID. Otherwise "
+		if n != nil {
+			todo = "If its data directory is at another place, set path_overrides on its inventory.decommission entry. Otherwise "
+		}
+		return leftAlone(todo+byHand(r.installed, leavingKey(r.installed, d)),
+			"the cluster has %d nodes with the name %s that are not down (%s), and nobody can tell which one leaves: %w", len(run), d.Hostname, strings.Join(run, " and "), why)
+	}
+	is.drain, is.purge = nodesNamed(named, d.Hostname)
+	if len(is.purge) > 0 {
+		is.clientID = is.purge[0]
+	}
 	return nil
 }
 
-// clusterNode reads the IDs on the machine and asks the servers for them. names are the names of
-// those that the cluster has.
-func (r *Runner) clusterNode(n *decomNode, d *config.DecommissionNode, ask askCluster) (is *clusterNode, names []string, err error) {
-	is = &clusterNode{}
-	if d.Role == config.RoleMaster {
-		id, err := agentID(n, "server", "node-id")
-		if err != nil {
-			return nil, nil, err
-		}
-		var raft raftConfiguration
-		if there, err := ask(raftConfigurationPath, rightOperator, &raft); err != nil || !there {
-			return nil, nil, fmt.Errorf("the servers of the cluster: %w", cmp.Or(err, errors.New("no answer to "+raftConfigurationPath)))
-		}
-		if i := slices.IndexFunc(raft.Servers, func(s raftServer) bool { return s.ID == id }); i >= 0 {
-			name := raft.Servers[i].Node
-			if name == "" || name == unknownRaftNode {
-				return nil, nil, fmt.Errorf("the servers have its ID %s, but not its name. Its agent has to run for that", id)
-			}
-			is.server, names = id, append(names, strings.TrimSuffix(name, "."+r.plan.Metadata.Region))
-		}
+// anotherNode is the error for an ID that belongs to the node name of the cluster.
+func anotherNode(d *config.DecommissionNode, id agentID, name string) error {
+	who, leaves := "the machine "+d.Host, "this machine leaves"
+	if !id.onMachine {
+		who, leaves = "the node of the entry", "this node leaves"
 	}
-	if d.Role == config.RoleClient || d.ClientSettings != nil {
-		id, err := agentID(n, "client", "client-id")
-		if err != nil {
-			return nil, nil, err
-		}
-		var node clientNode
-		there, err := ask("/v1/node/"+id, rightNodes, &node)
-		if err != nil {
-			return nil, nil, fmt.Errorf("the node %s in the cluster: %w", id, err)
-		}
-		if there {
-			is.client, is.down, names = id, node.Status == "down", append(names, node.Name)
-		}
+	return leftAlone("If "+leaves+", set hostname: "+name+" on its inventory.decommission entry. If another one leaves, correct the host",
+		"%s is the node %s of the cluster, and the entry has the hostname %s", who, name, d.Hostname)
+}
+
+// cannotTell is the error for a node without a hostname that nobody can find in the cluster.
+func (r *Runner) cannotTell(d *config.DecommissionNode, why error) error {
+	return leftAlone("If its data directory is at another place, set path_overrides on its inventory.decommission entry. "+r.ifGone(d, unreachableIfGone),
+		"cannot tell whether the machine %s is the node %s of the cluster, as the node was installed without a hostname: %w", d.Host, d.Hostname, why)
+}
+
+// idOf is an ID of d: the one in the file on its machine, or else listed, the one of the list. why
+// says that there is none, and is an error for a node without a hostname. Both are empty for a node
+// whose installation broke off before its agent ran: the cluster never had it, so another node with
+// its name is another machine.
+func (r *Runner) idOf(n *decomNode, d *config.DecommissionNode, listed string, file func(*storage.ResolvedPaths) string) (id agentID, why, err error) {
+	if n != nil && n.begun {
+		return agentID{}, nil, nil
 	}
-	return is, names, nil
+	why = errors.New("the list of installed nodes does not have its ID")
+	if n != nil {
+		found, missing := readAgentID(n, file(n.paths))
+		if missing == nil {
+			return agentID{id: found, listed: found == listed, onMachine: true}, nil, nil
+		}
+		if e := installedNode(r.installed, d); listed == "" && errors.Is(missing, errNoID) && e != nil && !e.Installed() {
+			return agentID{}, nil, nil
+		}
+		why = fmt.Errorf("%w, and the list of installed nodes does not have it", missing)
+	}
+	switch {
+	case listed != "":
+		return agentID{id: listed, listed: true}, nil, nil
+	case nameless(r.installed, d):
+		return agentID{}, nil, r.cannotTell(d, why)
+	}
+	return agentID{}, why, nil
 }
 
 var agentIDRe = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
-// agentID reads an ID that the agent keeps in a directory of its data directory.
-func agentID(n *decomNode, dir, file string) (string, error) {
-	path := joinPath(n.paths, joinPath(n.paths, n.paths.DataDir, dir), file)
+// errNoID: the agent never wrote its ID, or its data directory is gone.
+var errNoID = errors.New("does not exist")
+
+// readAgentID reads an ID that the agent keeps in the file path.
+func readAgentID(n *decomNode, path string) (string, error) {
 	text, there, err := readNodeFile(n.conn, path)
 	id := strings.ToLower(strings.TrimSpace(string(text)))
 	switch {
 	case err != nil:
 		return "", fmt.Errorf("%s cannot be read: %w", path, err)
 	case !there:
-		return "", fmt.Errorf("%s, which has its ID, does not exist", path)
+		return "", fmt.Errorf("%s, which has its ID, %w", path, errNoID)
 	case !agentIDRe.MatchString(id):
 		return "", fmt.Errorf("%s has no ID", path)
 	}
 	return id, nil
+}
+
+// keepIDs writes the IDs of a node that leaves into the list before the first change. If the apply
+// breaks off, the next one finds the node by them, also when the data directory is gone and another
+// machine has the name by then.
+func (r *Runner) keepIDs(d *config.DecommissionNode, is *clusterNode) error {
+	e := installedNode(r.installed, d)
+	if e == nil {
+		return nil
+	}
+	before := [2]string{e.ClientID, e.ServerID}
+	e.ClientID, e.ServerID = cmp.Or(is.clientID, e.ClientID), cmp.Or(is.serverID, e.ServerID)
+	if before == [2]string{e.ClientID, e.ServerID} {
+		return nil
+	}
+	return r.saveInstalled()
+}
+
+// nodesNamedPath asks the servers for the client nodes with this name.
+func nodesNamedPath(name string) string {
+	return nodesPath + "?" + url.Values{"filter": {fmt.Sprintf("Name == %q", name)}}.Encode()
 }
 
 // get reads path into v, and says whether it is there. right is the right that the token needs.
@@ -174,44 +364,6 @@ func (c *remoteCLI) get(path, right string, v any) (bool, error) {
 		return false, fmt.Errorf("%s: %w", path, err)
 	}
 	return true, nil
-}
-
-// lookForOthers names what else the cluster has of a node without a hostname: an earlier
-// registration of its machine that is down, and other nodes with its name. When there is none of
-// the name, the node gets it in the list, so an apply that breaks off after it deleted the data
-// directory can go on without the ID.
-func (r *Runner) lookForOthers(cli *remoteCLI, n *decomNode, d *config.DecommissionNode) error {
-	if n == nil || n.is == nil {
-		return nil
-	}
-	nodes, err := clientNodes(cli)
-	if err != nil {
-		return err
-	}
-	address := discovery.ResolveNodeAddress(&r.plan.Network, ClusterAddress(&d.NodeConfig))
-	if i := slices.IndexFunc(nodes, func(c clientNode) bool { return c.ID == n.is.client }); i >= 0 {
-		address = cmp.Or(nodes[i].Address, address)
-	}
-	shared := false
-	for _, c := range nodes {
-		if c.ID == n.is.client {
-			continue
-		}
-		shared = shared || c.Name == d.Hostname
-		if c.Status == "down" && c.Address == address {
-			r.printf("    [WARN] The cluster has another node with the address %s, %s (%s), which is down and stays. If it is an earlier registration of this machine, remove it with %s\n",
-				address, c.Name, c.ID, purgeCommand(c.ID))
-		}
-	}
-	if n.is.client == "" && n.is.server == "" {
-		return nil // the servers did not confirm the name
-	}
-	if shared && (d.Role == config.RoleClient || d.ClientSettings != nil) {
-		r.printf("    The cluster has other nodes with the name %s too: only the one of this machine leaves\n", d.Hostname)
-		return nil
-	}
-	r.installed.Rename(nameless(r.installed, d), d.Hostname)
-	return r.saveInstalled()
 }
 
 // agentIDPaths are the files in which the agent keeps the ID of its client and that of its server.

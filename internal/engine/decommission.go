@@ -118,16 +118,17 @@ func (r *Runner) takeOutNode(cli *remoteCLI, d *config.DecommissionNode) error {
 		return err
 	}
 	defer n.close()
-	if err := r.identify(n, d, cli.get); err != nil {
+	is, err := r.identify(n, d, cli.get)
+	if err != nil {
 		return err
 	}
-	if err := r.lookForOthers(cli, n, d); err != nil {
+	if err := r.keepIDs(d, is); err != nil {
 		return err
 	}
 	if d.Role == config.RoleClient {
-		err = r.decommissionClient(cli, n, d)
+		err = r.decommissionClient(cli, n, d, is)
 	} else {
-		err = r.decommissionServer(cli, n, d)
+		err = r.decommissionServer(cli, n, d, is)
 	}
 	if err != nil {
 		return err
@@ -172,10 +173,11 @@ func leavesByName(inst *state.Installed, d *config.DecommissionNode) bool {
 // findByName asks the cluster for a node of leavesByName. It is nil when the cluster does not
 // have it.
 func (r *Runner) findByName(cli *remoteCLI, d *config.DecommissionNode) (*config.DecommissionNode, error) {
-	peers, err := r.raftPeers(cli, d, r.member(d))
+	raft, err := r.raftConfig(cli)
 	if err != nil {
 		return nil, err
 	}
+	peers := r.peersOf(raft, d, r.member(d))
 	_, ids, err := nodeIDs(cli, d.Hostname)
 	if err != nil {
 		return nil, err
@@ -225,43 +227,25 @@ func leavingOrder(gone, listed []*config.DecommissionNode) []*config.Decommissio
 	return res
 }
 
-func (r *Runner) decommissionClient(cli *remoteCLI, n *decomNode, d *config.DecommissionNode) error {
-	ids, err := r.drainClient(cli, n, d)
-	if err != nil {
+func (r *Runner) decommissionClient(cli *remoteCLI, n *decomNode, d *config.DecommissionNode, is *clusterNode) error {
+	if err := r.drainClient(cli, d, is.drain); err != nil {
 		return err
 	}
 	// The agent is stopped before the purge, or it would register again.
 	if err := r.uninstall(n, d); err != nil {
 		return err
 	}
-	return r.purgeClient(cli, d, ids)
+	return r.purgeClient(cli, d, is.purge)
 }
 
-// drainClient drains the client of node d and collects its allocations
-// before its agent is stopped. It returns the IDs of the nodes of its name
-// (an earlier registration too), none when it is not registered; the one
-// that is not down is drained. A node that was found by its ID (identify) is only that one.
-func (r *Runner) drainClient(cli *remoteCLI, n *decomNode, d *config.DecommissionNode) ([]string, error) {
-	var ids []string
-	id := ""
-	if n != nil && n.is != nil {
-		if n.is.client != "" {
-			ids = []string{n.is.client}
-		}
-		if !n.is.down {
-			id = n.is.client
-		}
-	} else {
-		var err error
-		if id, ids, err = nodeIDs(cli, d.Hostname); err != nil {
-			return nil, err
-		}
-	}
+// drainClient drains the client id of node d and collects its allocations
+// before its agent is stopped. There is nothing to do when id is "".
+func (r *Runner) drainClient(cli *remoteCLI, d *config.DecommissionNode, id string) error {
 	if id == "" {
-		return ids, nil
+		return nil
 	}
 	if err := r.drain(cli, id, d); err != nil {
-		return nil, err
+		return err
 	}
 	// Drained allocations keep their network (the pause container of
 	// bridge mode) until the client garbage-collects them; collect them
@@ -269,7 +253,7 @@ func (r *Runner) drainClient(cli *remoteCLI, n *decomNode, d *config.Decommissio
 	if status, out, err := cli.api(writes, "GET", "/v1/client/gc?node_id="+id, nil); err != nil || status != 200 {
 		r.printf("    [WARN] %v\n", apiError(d.Hostname+": client GC", status, out, err))
 	}
-	return ids, nil
+	return nil
 }
 
 // purgeClient removes the client nodes ids from the cluster, after the
@@ -293,24 +277,16 @@ func (r *Runner) purgeClient(cli *remoteCLI, d *config.DecommissionNode, ids []s
 // there is none. A node that registered again (a new node ID) leaves its
 // earlier registration down under the same name.
 func nodeIDs(cli *remoteCLI, name string) (live string, ids []string, err error) {
-	nodes, err := clientNodes(cli)
-	if err != nil {
-		return "", nil, err
+	status, out, err := cli.api(reads, "GET", nodesPath, nil)
+	if err != nil || status != 200 {
+		return "", nil, apiError("list nodes", status, out, err)
+	}
+	var nodes []clientNode
+	if err := json.Unmarshal([]byte(out), &nodes); err != nil {
+		return "", nil, fmt.Errorf("list nodes: %w", err)
 	}
 	live, ids = nodesNamed(nodes, name)
 	return live, ids, nil
-}
-
-// clientNodes are the client nodes that the cluster has.
-func clientNodes(cli *remoteCLI) (nodes []clientNode, err error) {
-	status, out, err := cli.api(reads, "GET", nodesPath, nil)
-	if err != nil || status != 200 {
-		return nil, apiError("list nodes", status, out, err)
-	}
-	if err := json.Unmarshal([]byte(out), &nodes); err != nil {
-		return nil, fmt.Errorf("list nodes: %w", err)
-	}
-	return nodes, nil
 }
 
 // clientNode is a node of the list of the cluster.
@@ -387,35 +363,21 @@ func (r *Runner) drain(cli *remoteCLI, id string, d *config.DecommissionNode) er
 // avoided. A server that did not leave is stopped only while the healthy
 // others are a majority without it; otherwise it stays, and the error says
 // how to get the leader back.
-func (r *Runner) decommissionServer(cli *remoteCLI, n *decomNode, d *config.DecommissionNode) error {
+func (r *Runner) decommissionServer(cli *remoteCLI, n *decomNode, d *config.DecommissionNode, is *clusterNode) error {
 	// A server that runs a client too is drained first, as a client is:
 	// the uninstall would otherwise kill its allocations, and it would stay
 	// listed as a down node.
-	var clientIDs []string
-	if d.ClientSettings != nil {
-		var err error
-		if clientIDs, err = r.drainClient(cli, n, d); err != nil {
-			return err
-		}
+	if err := r.drainClient(cli, d, is.drain); err != nil {
+		return err
 	}
 
-	member := r.member(d)
-	// Without its ID in Raft the name can be the one of another server.
-	inCluster := n == nil || n.is == nil || n.is.server != ""
-	var peers []raftServer
-	if inCluster {
-		var err error
-		if peers, err = r.raftPeers(cli, d, member); err != nil {
-			return err
-		}
-	}
-	wasPeer := len(peers) > 0
+	wasPeer := len(is.peers) > 0
 	if wasPeer && n.hasNorca() {
-		q, err := r.waitLeaveQuorum(cli, d, peers)
+		q, err := r.waitLeaveQuorum(cli, d, is.peers)
 		if err != nil {
 			return err
 		}
-		if err := r.leaveRaft(cli, n, d, member); err != nil {
+		if err := r.leaveRaft(cli, n, d, is.peers); err != nil {
 			if !q.stopKeepsQuorum() {
 				return fmt.Errorf("%s did not leave Raft: %w\n"+
 					"  It was not stopped: without it the remaining servers have no quorum (%s). "+
@@ -431,25 +393,23 @@ func (r *Runner) decommissionServer(cli *remoteCLI, n *decomNode, d *config.Deco
 			}
 		}
 	}
-	if inCluster {
-		if err := r.removeRaftPeers(cli, d, member); err != nil {
-			return err
-		}
+	if err := r.removeRaftPeers(cli, d, is.peers); err != nil {
+		return err
 	}
 	if err := r.uninstall(n, d); err != nil {
 		return err
 	}
 	if d.ClientSettings != nil {
-		if err := r.purgeClient(cli, d, clientIDs); err != nil {
+		if err := r.purgeClient(cli, d, is.purge); err != nil {
 			return err
 		}
 	}
-	if !inCluster {
-		r.printf("    %s is not a Raft peer\n", d.Hostname)
+	// Serf would otherwise list the server as failed (or left) for a long
+	// time. It knows a server only by its name.
+	member := r.member(d)
+	if is.nameStays {
 		return nil
 	}
-	// Serf would otherwise list the server as failed (or left) for a long
-	// time.
 	if status, out, err := cli.api(writes, "POST", "/v1/agent/force-leave?node="+url.QueryEscape(member), nil); err != nil || status != 200 {
 		r.printf("    [WARN] %v\n", apiError("force-leave "+member, status, out, err))
 	}
@@ -568,25 +528,24 @@ func (r *Runner) waitLeaveQuorum(cli *remoteCLI, d *config.DecommissionNode, lea
 	return q, nil
 }
 
-// raftPeers returns the entries of the Raft configuration (asked through
-// the first server, which forwards to the leader) that are the server d:
-// by its Serf name, or by its RPC address, as the configuration lists a
-// server Serf no longer knows ("(unknown)").
-func (r *Runner) raftPeers(cli *remoteCLI, d *config.DecommissionNode, member string) ([]raftServer, error) {
+// raftConfig is the Raft configuration, asked through the first server, which
+// forwards to the leader.
+func (r *Runner) raftConfig(cli *remoteCLI) (cfg raftConfiguration, err error) {
 	status, out, err := cli.api(reads, "GET", raftConfigurationPath, nil)
 	if err != nil || status != 200 {
-		return nil, apiError("raft configuration", status, out, err)
+		return cfg, apiError("raft configuration", status, out, err)
 	}
-	var cfg raftConfiguration
 	if err := json.Unmarshal([]byte(out), &cfg); err != nil {
-		return nil, fmt.Errorf("raft configuration: %w", err)
+		return cfg, fmt.Errorf("raft configuration: %w", err)
 	}
-	return r.peersOf(cfg, d, member), nil
+	return cfg, nil
 }
 
 type raftConfiguration struct{ Servers []raftServer }
 
-// peersOf is raftPeers in a configuration.
+// peersOf are the entries of a configuration that are the server d: by its Serf
+// name, or by its RPC address, as the configuration lists a server Serf no
+// longer knows ("(unknown)").
 func (r *Runner) peersOf(cfg raftConfiguration, d *config.DecommissionNode, member string) []raftServer {
 	// The address it advertised, when the plan names it (not an interface
 	// template, resolved on the node).
@@ -619,7 +578,7 @@ const leaveOnInterrupt = "\n# Added by norca-deployer for the decommission: the 
 // into its norca.hcl, a restart so that the agent reads it (a reload does
 // not), a wait until it is back with a leader, then the stop (SIGINT), and a
 // wait until the Raft configuration no longer lists it.
-func (r *Runner) leaveRaft(cli *remoteCLI, n *decomNode, d *config.DecommissionNode, member string) error {
+func (r *Runner) leaveRaft(cli *remoteCLI, n *decomNode, d *config.DecommissionNode, peers []raftServer) error {
 	path := joinPath(n.paths, n.paths.ConfigDir, "norca.hcl")
 	hcl, err := n.conn.ReadFile(path)
 	if err != nil {
@@ -641,7 +600,7 @@ func (r *Runner) leaveRaft(cli *remoteCLI, n *decomNode, d *config.DecommissionN
 	if err := n.drivers.Service.Stop(n.conn); err != nil {
 		return err
 	}
-	if err := r.waitRaftGone(cli, d, member); err != nil {
+	if err := r.waitRaftGone(cli, d, peers); err != nil {
 		return err
 	}
 	r.printf("    [OK] %s left Raft\n", d.Hostname)
@@ -652,28 +611,36 @@ func (r *Runner) leaveRaft(cli *remoteCLI, n *decomNode, d *config.DecommissionN
 // configuration still has through the leader, and waits until they are gone.
 // Other servers of the same apply may still be peers, so the count of the
 // plan is no measure here.
-func (r *Runner) removeRaftPeers(cli *remoteCLI, d *config.DecommissionNode, member string) error {
-	peers, err := r.raftPeers(cli, d, member)
-	if err != nil || len(peers) == 0 {
+func (r *Runner) removeRaftPeers(cli *remoteCLI, d *config.DecommissionNode, peers []raftServer) error {
+	cfg, err := r.raftConfig(cli)
+	if err != nil {
 		return err
 	}
-	for _, s := range peers {
+	for _, s := range cfg.still(peers) {
 		if status, out, err := cli.api(writes, "DELETE", "/v1/operator/raft/peer?id="+url.QueryEscape(s.ID), nil); err != nil || status != 200 {
 			return apiError(fmt.Sprintf("remove raft peer %s", s.ID), status, out, err)
 		}
 	}
-	return r.waitRaftGone(cli, d, member)
+	return r.waitRaftGone(cli, d, peers)
 }
 
-// waitRaftGone waits until the Raft configuration no longer lists d.
-func (r *Runner) waitRaftGone(cli *remoteCLI, d *config.DecommissionNode, member string) error {
+// still are the entries of the configuration with the IDs of peers.
+func (cfg raftConfiguration) still(peers []raftServer) []raftServer {
+	return slices.DeleteFunc(slices.Clone(cfg.Servers), func(s raftServer) bool {
+		return !slices.ContainsFunc(peers, func(p raftServer) bool { return p.ID == s.ID })
+	})
+}
+
+// waitRaftGone waits until the Raft configuration no longer lists peers, the
+// entries of d.
+func (r *Runner) waitRaftGone(cli *remoteCLI, d *config.DecommissionNode, peers []raftServer) error {
 	return r.waitFor(d.Hostname+" gone from the raft configuration", func() (bool, string) {
-		peers, err := r.raftPeers(cli, d, member)
-		switch {
-		case err != nil:
+		cfg, err := r.raftConfig(cli)
+		if err != nil {
 			return false, err.Error()
-		case len(peers) > 0:
-			return false, fmt.Sprintf("still listed as %s (%s)", peers[0].ID, peers[0].Address)
+		}
+		if left := cfg.still(peers); len(left) > 0 {
+			return false, fmt.Sprintf("still listed as %s (%s)", left[0].ID, left[0].Address)
 		}
 		return true, ""
 	})
@@ -711,8 +678,6 @@ type decomNode struct {
 	begun bool
 	// unsure are the reasons why the machine is not surely the one of the node.
 	unsure []string
-	// is has the IDs of a node without a hostname in the list, nil for one that the cluster has by its name.
-	is *clusterNode
 }
 
 // hasNorca says whether there can be an agent to stop.
