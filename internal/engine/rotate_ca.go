@@ -228,6 +228,7 @@ func (r *Runner) RotateCA(ctx context.Context, o RotateCAOptions, now time.Time,
 			ask(lines, "")
 		}
 	}
+	rot.Unopened = files.unopened(rot)
 	if err := files.prepare(rot, next.KeyPEM); err != nil {
 		return nil, err
 	}

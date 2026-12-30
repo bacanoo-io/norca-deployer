@@ -594,3 +594,80 @@ func TestKeyHint(t *testing.T) {
 		t.Errorf("a lost key: %v", err)
 	}
 }
+
+// A key file that nobody can open is a lost key for a plan too, which opens none. With another file
+// in its place, nobody knows that any more.
+func TestLostKey_KeyFileThatNobodyCanOpen(t *testing.T) {
+	c := newCACluster(t)
+	h, key := c.hosts["10.0.0.11"], readFile(t, caKeyFile(c.plan))
+	h.files[clientCert] = c.ending(h.files[clientCert], 20*day)
+	soon, ended := h.files[clientCert], c.ending(h.files[clientCert], -time.Hour)
+	if err := os.WriteFile(caKeyFile(c.plan), []byte("broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c.rotate(RotateCAOptions{LostKey: true})
+	if state := readFile(t, newCARotationFiles(c.plan, state.New(c.plan, nil), false).state); strings.Contains(state, "broken\"") || strings.Contains(state, "norca-ca-key") {
+		t.Errorf("the state has the path or the reason:\n%s", state)
+	}
+	preview := func() Notes {
+		t.Helper()
+		for _, h := range c.hosts {
+			h.writes = 0
+		}
+		r, _ := c.newRun()
+		if _, err := c.previewWith(t, r); err != nil {
+			t.Fatal(err)
+		}
+		return r.Notes()
+	}
+	const end = "The certificate of the node c1 ends on"
+	if got := preview(); len(got.Refusals) > 0 || !strings.Contains(strings.Join(got.Warnings, "\n"), end) {
+		t.Errorf("the plan: %+v", got)
+	}
+	h.files[clientCert] = ended
+	if got := preview(); len(got.Refusals) != 1 || !strings.Contains(got.Refusals[0].Reason, "ended on") {
+		t.Errorf("the certificate has ended, and the plan refuses %+v", got.Refusals)
+	}
+	h.files[clientCert] = soon
+
+	// The file is another one now, and an apply sees that nobody can open this one either.
+	if err := os.WriteFile(caKeyFile(c.plan), []byte("also broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c.touched(caKeyFile(c.plan), time.Hour)
+	c.applied()
+	c.want(caTrust)
+	if got := preview(); !strings.Contains(strings.Join(got.Warnings, "\n"), "The key of the CA is missing") {
+		t.Errorf("the plan after the apply: %+v", got)
+	}
+
+	// Somebody found the key.
+	if err := os.WriteFile(caKeyFile(c.plan), []byte(key), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c.touched(caKeyFile(c.plan), 2*time.Hour)
+	if got := preview(); len(got.Refusals) > 0 || strings.Contains(strings.Join(got.Warnings, "\n"), "is missing") {
+		t.Errorf("the key is there: %+v", got)
+	}
+	files := newCARotationFiles(c.plan, state.New(c.plan, nil), false)
+	rot, err := files.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at := files.unopened(rot); !at.IsZero() {
+		t.Errorf("a note about a good key: %v", at)
+	}
+	rot.Step, rot.Unopened = caIssue, changedAt(files.nextKey)
+	if set, err := files.set(rot, false); err != nil || set.NoKey {
+		t.Errorf("the note is about the old key only: %+v, %v", set, err)
+	}
+}
+
+// touched gives a file another time than that of its last change, whatever the disk can tell apart.
+func (c *caCluster) touched(path string, later time.Duration) {
+	c.t.Helper()
+	at := time.Now().Add(later)
+	if err := os.Chtimes(path, at, at); err != nil {
+		c.t.Fatal(err)
+	}
+}

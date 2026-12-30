@@ -75,6 +75,10 @@ type caRotation struct {
 	StartedAt   time.Time `json:"started_at"`
 	Immediately bool      `json:"immediately,omitempty"`
 	LostKey     bool      `json:"lost_key,omitempty"`
+	// Unopened is the time of the last change of the old key file, when nobody could open it. A run
+	// that only reads opens no key, and with this it knows that the key is lost. A file with
+	// another time can be the key that somebody found.
+	Unopened time.Time `json:"unopened,omitzero"`
 	// NotBegun: it was given up before an apply began it, so no node has the next CA.
 	NotBegun bool `json:"not_begun,omitempty"`
 	// Done: all regions finished the last step, and only files are left to remove.
@@ -474,6 +478,7 @@ func (f caRotationFiles) set(rot *caRotation, withKey bool) (*caSet, error) {
 	}
 	s.KeyPath = keys[i]
 	if !withKey {
+		s.NoKey = s.Lost && changedAt(s.KeyPath).Equal(rot.Unopened)
 		return s, nil
 	}
 	ca, err := f.withKey(signer, s.KeyPath)
@@ -486,6 +491,23 @@ func (f caRotationFiles) set(rot *caRotation, withKey bool) (*caSet, error) {
 		return nil, fmt.Errorf("the key of the CA (%s): %w", s.KeyPath, err)
 	}
 	return s, nil
+}
+
+// unopened is the value of caRotation.Unopened now.
+func (f caRotationFiles) unopened(rot *caRotation) time.Time {
+	if set, err := f.set(rot, true); err == nil && set.cannotIssue() {
+		return changedAt(set.KeyPath)
+	}
+	return time.Time{}
+}
+
+// changedAt is when a file changed last, zero when nobody can tell.
+func changedAt(path string) time.Time {
+	info, err := os.Stat(path)
+	if err != nil {
+		return time.Time{}
+	}
+	return info.ModTime().UTC()
 }
 
 // withKey is a CA with its key. The file stays as it is, also when it is in plain text: nobody
@@ -599,6 +621,7 @@ func (f caRotationFiles) advance(rot *caRotation, to caStep) error {
 	}
 	changed := *rot
 	changed.Step = to
+	changed.Unopened = f.unopened(&changed)
 	return f.begin(rot, changed)
 }
 
