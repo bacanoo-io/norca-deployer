@@ -21,17 +21,19 @@ type AgentCommand struct {
 	Configs []string
 	// These flags go before the configuration, "" without the flag.
 	Region, DataDir, StateDir string
+	// Servers are those of the flag -servers, with commas between them.
+	Servers string
 	// Server: the flag -server is there.
 	Server bool
 }
 
 // Equal says that two agents take the same configuration.
 func (c AgentCommand) Equal(o AgentCommand) bool {
-	return slices.Equal(c.Configs, o.Configs) && c.Region == o.Region && c.DataDir == o.DataDir && c.StateDir == o.StateDir && c.Server == o.Server
+	return slices.Equal(c.Configs, o.Configs) && c.Region == o.Region && c.DataDir == o.DataDir && c.StateDir == o.StateDir && c.Servers == o.Servers && c.Server == o.Server
 }
 
 var (
-	otherFlagRe  = regexp.MustCompile(`[ \t]--?(region|data-dir|state-dir)(?:=|[ \t]+)("[^"\n]+"|[^\s"]+)`)
+	otherFlagRe  = regexp.MustCompile(`[ \t]--?(region|data-dir|state-dir|servers)(?:=|[ \t]+)("[^"\n]+"|[^\s"]+)`)
 	serverFlagRe = regexp.MustCompile(`[ \t]--?server(?:=(?:true|1|t))?(?:[ \t";]|$)`)
 )
 
@@ -44,6 +46,8 @@ func commandIn(line string) AgentCommand {
 			c.Region = value
 		case "data-dir":
 			c.DataDir = value
+		case "servers":
+			c.Servers = value
 		default:
 			c.StateDir = value
 		}

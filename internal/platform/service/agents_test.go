@@ -123,18 +123,18 @@ func TestLoadedCommand(t *testing.T) {
 	systemd := func(line string) string {
 		return "ExecStart={ path=/n/norca ; argv[]=" + line + " ; ignore_errors=no ; start_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\n"
 	}
-	all := AgentCommand{Configs: []string{"/a", "/b"}, Region: "eu", DataDir: "/d", StateDir: "/s", Server: true}
+	all := AgentCommand{Configs: []string{"/a", "/b"}, Region: "eu", DataDir: "/d", StateDir: "/s", Servers: "10.0.0.1:4647,s2", Server: true}
 	for name, tt := range map[string]struct {
 		init host.Init
 		text string
 		want AgentCommand
 	}{
-		"systemd":       {host.InitSystemd, systemd("/n/norca agent -config=/a -region eu -config /b --data-dir=/d -state-dir=/s -server -encrypt=k"), all},
-		"no server":     {host.InitSystemd, systemd("/n/norca agent -config=/a -server=false -servers=x -region="), AgentCommand{Configs: []string{"/a"}}},
+		"systemd":       {host.InitSystemd, systemd("/n/norca agent -config=/a -region eu -config /b --data-dir=/d -state-dir=/s -servers=10.0.0.1:4647,s2 -server -encrypt=k"), all},
+		"no server":     {host.InitSystemd, systemd("/n/norca agent -config=/a -server=false -servers=x -region="), AgentCommand{Configs: []string{"/a"}, Servers: "x"}},
 		"the last flag": {host.InitSystemd, systemd("/n/norca agent -config=/a -server"), AgentCommand{Configs: []string{"/a"}, Server: true}},
 		"no config":     {host.InitSystemd, systemd("/n/norca agent -dev"), AgentCommand{}},
 		"no service":    {host.InitSystemd, "", AgentCommand{}},
-		"OpenRC": {host.InitOpenRC, "# agent -config=/x\ncommand_args=\"agent -config=/a -region=eu -config=/b -data-dir=/d -state-dir=/s -server\"\n",
+		"OpenRC": {host.InitOpenRC, "# agent -config=/x\ncommand_args=\"agent -config=/a -region=eu -config=/b -data-dir=/d -state-dir=/s -servers 10.0.0.1:4647,s2 -server\"\n",
 			all},
 		"Windows": {host.InitWindows, `"C:\n\norca.exe" agent -config="C:\x y\a.hcl" -data-dir="D:\a b" -region=eu` + "\r\n",
 			AgentCommand{Configs: []string{`C:\x y\a.hcl`}, DataDir: `D:\a b`, Region: "eu"}},
@@ -168,9 +168,9 @@ func TestRunningCommands(t *testing.T) {
 	if got, err := RunningCommands(conn, false); err == nil {
 		t.Errorf("an answer without an end: %+v", got)
 	}
-	a := AgentCommand{Configs: []string{"/a"}, Region: "r", DataDir: "d", StateDir: "s", Server: true}
-	for _, b := range []AgentCommand{{}, {[]string{"/b"}, "r", "d", "s", true}, {a.Configs, "x", "d", "s", true}, {a.Configs, "r", "x", "s", true},
-		{a.Configs, "r", "d", "x", true}, {a.Configs, "r", "d", "s", false}} {
+	a := AgentCommand{Configs: []string{"/a"}, Region: "r", DataDir: "d", StateDir: "s", Servers: "v", Server: true}
+	for _, b := range []AgentCommand{{}, {[]string{"/b"}, "r", "d", "s", "v", true}, {a.Configs, "x", "d", "s", "v", true}, {a.Configs, "r", "x", "s", "v", true},
+		{a.Configs, "r", "d", "x", "v", true}, {a.Configs, "r", "d", "s", "x", true}, {a.Configs, "r", "d", "s", "v", false}} {
 		if a.Equal(b) {
 			t.Errorf("%+v is equal to %+v", a, b)
 		}

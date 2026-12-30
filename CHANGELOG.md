@@ -61,6 +61,7 @@ GitHub release.
   `client: true` also gets a new certificate and a restart of its agent. When the agent reaches the servers again with
   its new files, a rotation of the CA does not wait for `--ca-rotation-confirm` because of it. A client that lost the
   servers because it has only an old CA of the cluster gets them back, for example after a `restore` that made a new CA.
+  A client that sees the leader of another cluster, or that lost its servers and names none of the plan, stays as it is.
   With `cli: true` a machine also gets `certs/cli.pem` and its key, the certificate of the operator for
   `security.verify_https_client`. `--show` says who has which CA and changes nothing. During a rotation `apply`, `plan`
   and `status` name who is behind. While a `restore` is not over, the command sends nothing. See

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"path"
 	"regexp"
@@ -32,6 +33,8 @@ type joinedAgent struct {
 	// dataDir, stateDir and port are empty when the configuration does not have them.
 	dataDir, stateDir string
 	port              int
+	// servers are the names and addresses under which it looks for its servers.
+	servers []string
 	// tls: the HTTP API has TLS.
 	tls bool
 	// server: the agent is a server too.
@@ -68,19 +71,26 @@ func (a *joinedAgent) add(data []byte) (err error) {
 			err = errNoAgentsConfig
 		}
 	}()
+	// Blocks and not lists of them: the decoder takes a block with a list in it, such as servers, for
+	// several values otherwise. A block that is there twice is read twice into the same place.
 	var conf struct {
 		Region  string `hcl:"region"`
 		DataDir string `hcl:"data_dir"`
-		Ports   []struct {
+		Ports   struct {
 			HTTP int `hcl:"http"`
 		} `hcl:"ports"`
-		Client []struct {
-			StateDir string `hcl:"state_dir"`
+		Client struct {
+			StateDir string   `hcl:"state_dir"`
+			Servers  []string `hcl:"servers"`
+			Join     struct {
+				Start []string `hcl:"start_join"`
+				Retry []string `hcl:"retry_join"`
+			} `hcl:"server_join"`
 		} `hcl:"client"`
-		Server []struct {
+		Server struct {
 			Enabled bool `hcl:"enabled"`
 		} `hcl:"server"`
-		TLS []struct {
+		TLS struct {
 			HTTP bool   `hcl:"http"`
 			CA   string `hcl:"ca_file"`
 			Cert string `hcl:"cert_file"`
@@ -91,19 +101,12 @@ func (a *joinedAgent) add(data []byte) (err error) {
 		return errNoAgentsConfig // the error could have a secret of the file
 	}
 	a.region, a.dataDir = cmp.Or(conf.Region, a.region), cmp.Or(conf.DataDir, a.dataDir)
-	for _, p := range conf.Ports {
-		a.port = cmp.Or(p.HTTP, a.port)
-	}
-	for _, c := range conf.Client {
-		a.stateDir = cmp.Or(c.StateDir, a.stateDir)
-	}
-	for _, s := range conf.Server {
-		a.server = a.server || s.Enabled
-	}
-	for _, t := range conf.TLS {
-		a.ca, a.cert, a.key = cmp.Or(t.CA, a.ca), cmp.Or(t.Cert, a.cert), cmp.Or(t.Key, a.key)
-		a.tls = a.tls || t.HTTP
-	}
+	a.port, a.stateDir = cmp.Or(conf.Ports.HTTP, a.port), cmp.Or(conf.Client.StateDir, a.stateDir)
+	a.servers = append(a.servers, slices.Concat(conf.Client.Servers, conf.Client.Join.Start, conf.Client.Join.Retry)...)
+	a.server = a.server || conf.Server.Enabled
+	t := conf.TLS
+	a.ca, a.cert, a.key = cmp.Or(t.CA, a.ca), cmp.Or(t.Cert, a.cert), cmp.Or(t.Key, a.key)
+	a.tls = a.tls || t.HTTP
 	return nil
 }
 
@@ -133,6 +136,9 @@ func loadedAgent(t *target) (*joinedAgent, error) {
 	a.region = cmp.Or(command.Region, a.region, "global") // as the agent does without one
 	a.dataDir, a.stateDir = cmp.Or(command.DataDir, a.dataDir), cmp.Or(command.StateDir, a.stateDir)
 	a.server = a.server || command.Server
+	if command.Servers != "" {
+		a.servers = append(a.servers, strings.Split(command.Servers, ",")...)
+	}
 	return a, nil
 }
 
@@ -246,6 +252,47 @@ func (a *joinedAgent) samePlaces(files remoteFiles, c *config.CACopyConfig) erro
 		return fmt.Errorf("its agent uses %s, and %s in the plan is %s", p.agent, p.key, p.plan)
 	}
 	return nil
+}
+
+// fitsPlan says why nobody can tell that an agent belongs to the cluster of the plan, nil when one of
+// the servers of its configuration is one of the plan. seen are the addresses that the servers have
+// of each other. One is enough: the others can be servers from before.
+func (a *joinedAgent) fitsPlan(plan *config.DeploymentPlan, seen []string) error {
+	if a.unread != "" {
+		return fmt.Errorf("nobody can read its configuration, which would say who its servers are: %s", a.unread)
+	}
+	names := map[string]bool{}
+	add := func(list ...string) {
+		for _, s := range list {
+			names[hostOf(s)] = true
+		}
+	}
+	add(seen...)
+	for i := range plan.Inventory.Masters {
+		m := &plan.Inventory.Masters[i]
+		add(m.Host, m.Hostname, m.ClusterAddress)
+	}
+	if p := plan.Security.PKI; p != nil {
+		add(p.ServerAdditionalDNSSANs...)
+		add(p.ServerAdditionalIPSANs...)
+	}
+	delete(names, "")
+	switch {
+	case len(a.servers) == 0:
+		return errors.New("its configuration names no server")
+	case !slices.ContainsFunc(a.servers, func(s string) bool { return names[hostOf(s)] }):
+		return fmt.Errorf("its configuration names the servers %s, and none of them is one of this plan", someNames(a.servers, machinesNamed))
+	}
+	return nil
+}
+
+// hostOf is an address or a name without its port.
+func hostOf(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if host, _, err := net.SplitHostPort(s); err == nil {
+		return host
+	}
+	return strings.Trim(s, "[]")
 }
 
 var nodeIDRe = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)

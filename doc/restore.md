@@ -312,7 +312,7 @@ If the restore made a new cluster CA, run [`norca-deployer pki send-ca`](ca-rota
 norca-deployer pki send-ca -c cluster.hcl
 ```
 
-It gives the new CA to the machines in `security.pki.ca_copies`, and the clients among them get their servers back. For a client, the certificate of the old CA has to be in `certs/retired/`. Otherwise the command refuses it, and it needs `certs/norca-ca.pem`, a new certificate and a restart by hand. Copy `certs/norca-ca.pem` by hand to every other place outside the plan.
+It gives the new CA to the machines in `security.pki.ca_copies`, and the clients among them get their servers back. For a client, the certificate of the old CA has to be in `certs/retired/`, and the configuration of the client has to name a server of the plan. Otherwise the command refuses it, and it needs `certs/norca-ca.pem`, a new certificate and a restart by hand. Copy `certs/norca-ca.pem` by hand to every other place outside the plan.
 
 The restore keeps the certificate of each old CA that a client of the inventory still has. It is in `certs/retired/`, under the name that a [rotation](ca-rotation.md#the-files-of-a-rotation) uses.
 

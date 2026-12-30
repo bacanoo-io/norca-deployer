@@ -92,7 +92,10 @@ var (
 const joinedConfig = `
 region = "eu"
 data_dir = "/srv/norca"
-client { enabled = true }
+client {
+  enabled = true
+  servers = ["10.0.0.1:4647", "10.0.0.9"]
+}
 tls {
   http      = true
   rpc       = true
@@ -737,7 +740,7 @@ func TestFollowers_Confirmed(t *testing.T) {
 
 func TestJoinedAgent_Add(t *testing.T) {
 	all := joinedAgent{ca: "/etc/norca.d/tls/ca.pem", cert: "/etc/norca.d/tls/client.pem", key: "/etc/norca.d/tls/client-key.pem",
-		region: "eu", dataDir: "/srv/norca", tls: true}
+		region: "eu", dataDir: "/srv/norca", tls: true, servers: []string{"10.0.0.1:4647", "10.0.0.9"}}
 	later := all
 	later.region, later.port, later.stateDir, later.server = "us", 4000, "/s", true
 	for name, tt := range map[string]struct {
@@ -747,7 +750,9 @@ func TestJoinedAgent_Add(t *testing.T) {
 		"all": {[]string{joinedConfig}, all},
 		"a later file goes before": {[]string{joinedConfig, `region = "us"` + "\nports { http = 4000 }\nclient { state_dir = \"/s\" }\nserver { enabled = true }\ntls { http = false }"},
 			later},
-		"JSON":    {[]string{`{"data_dir": "/d", "tls": {"http": true, "ca_file": "/a"}, "ports": {"http": 5}}`}, joinedAgent{ca: "/a", dataDir: "/d", port: 5, tls: true}},
+		"JSON": {[]string{`{"data_dir": "/d", "tls": {"http": true, "ca_file": "/a"}, "ports": {"http": 5}}`}, joinedAgent{ca: "/a", dataDir: "/d", port: 5, tls: true}},
+		"servers": {[]string{`client { servers = ["a", "b"] }`, "client {\n  server_join {\n    retry_join = [\"c\"]\n    start_join = [\"d\"]\n  }\n}",
+			`{"client": {"servers": ["e", "f"]}}`}, joinedAgent{servers: []string{"a", "b", "d", "c", "e", "f"}}},
 		"nothing": {[]string{""}, joinedAgent{}},
 	} {
 		var got joinedAgent
@@ -832,6 +837,83 @@ func TestSendCA_ClientAfterARestore(t *testing.T) {
 	}
 }
 
+// Two clusters can have the same CA, now or from before a rotation. So the CA alone does not say
+// that a client is one of this cluster, and a client of another one is refused before any change.
+func TestSendCA_ClientOfAnotherCluster(t *testing.T) {
+	const conf = "/etc/norca.d/norca.hcl"
+	config := func(old, text string) func(*caCluster, *joinedHost) {
+		return func(_ *caCluster, h *joinedHost) {
+			h.files[conf] = []byte(strings.Replace(string(h.files[conf]), old, text, 1))
+		}
+	}
+	const servers = `servers = ["10.0.0.1:4647", "10.0.0.9"]`
+	unread := func(c *caCluster, h *joinedHost) {
+		h.files[conf] = []byte("= no configuration")
+		m := &c.plan.Security.PKI.CACopies[0]
+		m.Path, m.CertPath, m.KeyPath = nodeCAFile, joinedCert, joinedKey
+	}
+	for name, tt := range map[string]struct {
+		lost   bool // the client has no leader
+		change func(c *caCluster, h *joinedHost)
+		want   string // "" for a client that gets its files
+	}{
+		"its leader is another one": {false, func(_ *caCluster, h *joinedHost) { h.leader = `"10.9.9.9:4647"` }, "it sees the leader 10.9.9.9:4647, which is no server of this cluster"},
+		"another leader, and the configuration cannot be read": {false, func(c *caCluster, h *joinedHost) {
+			unread(c, h)
+			h.leader = `"10.9.9.9:4647"`
+		}, "it sees the leader 10.9.9.9:4647"},
+		"a leader, and no server of the plan answers": {false, func(c *caCluster, _ *joinedHost) {
+			c.down["10.0.0.2"], c.down["10.0.0.3"] = true, true
+		}, "no server of the plan names a leader now"},
+		"lost, with servers of another cluster":    {true, config(servers, `servers = ["10.9.9.9:4647"]`), "names the servers 10.9.9.9:4647, and none of them is one of this plan"},
+		"lost, without servers":                    {true, config(servers, ""), "names no server"},
+		"lost, found by the cloud":                 {true, config(servers, `server_join { retry_join = ["provider=aws tag_key=10.0.0.1"] }`), "none of them is one of this plan"},
+		"lost, and the configuration is not clear": {true, unread, "nobody can read its configuration"},
+		"lost since a run that did not end, with other servers": {true, func(c *caCluster, h *joinedHost) {
+			config(servers, `servers = ["10.9.9.9:4647"]`)(c, h)
+			h.files[nodeCAFile+openSuffix] = nil
+		}, "none of them is one of this plan"},
+		"lost, with server_join": {true, config(servers, `server_join { retry_join = ["10.0.0.3"] }`), ""},
+		"lost, with start_join":  {true, config(servers, `server_join { start_join = ["[fd00::1]:4648", "S2:4648"] }`), ""},
+		"lost, with a name of the certificates": {true, func(c *caCluster, h *joinedHost) {
+			c.plan.Security.PKI.ServerAdditionalDNSSANs = []string{"norca.example.com"}
+			config(servers, `servers = ["norca.example.com"]`)(c, h)
+		}, ""},
+		"lost, with a flag": {true, func(c *caCluster, h *joinedHost) {
+			config(servers, "")(c, h)
+			h.command = strings.Replace(h.command, " -config=", " -servers=10.9.9.9,10.0.0.2:4647 -config=", 1)
+			h.running = h.command
+		}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newCACluster(t)
+			c.plan.Upgrade.HealthTimeout = 0
+			h := c.joins("edge-7", "10.0.0.77", edge7)
+			if tt.lost {
+				old := newTestCA(t, "prod")
+				c.losesServers(h, old)
+				c.retires(old)
+			}
+			tt.change(c, h)
+			before := maps.Clone(h.files)
+			c.restarted("10.0.0.77")
+			res, _, err := c.send()
+			if tt.want == "" {
+				if err != nil {
+					t.Errorf("got %+v, %v", res, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(res.Machines[0].Detail, tt.want) || !strings.Contains(res.Machines[0].Detail, "nothing was changed there") {
+				t.Errorf("got %+v, %v, want %q", res, err, tt.want)
+			}
+			if !h.unchanged(before) || c.restarted("10.0.0.77") != 0 {
+				t.Error("the client was changed")
+			}
+		})
+	}
+}
+
 func TestSendCA_ClientAfterAnImmediateRotation(t *testing.T) {
 	c := newCACluster(t)
 	h := c.joins("edge-7", "10.0.0.77", edge7)
@@ -886,5 +968,16 @@ func TestSendCA_ClientStaysLost(t *testing.T) {
 				t.Errorf("the client was changed: %t, want %t\n%s", !tt.changed, tt.changed, out)
 			}
 		})
+	}
+}
+
+// The servers can know each other by other addresses than the plan.
+func TestJoinedAgent_FitsPlan(t *testing.T) {
+	a := joinedAgent{servers: []string{"192.0.2.7:4647"}}
+	if err := a.fitsPlan(&config.DeploymentPlan{}, []string{"192.0.2.7:4648"}); err != nil {
+		t.Errorf("an address that the servers have of each other: %v", err)
+	}
+	if err := a.fitsPlan(&config.DeploymentPlan{}, []string{"192.0.2.8:4647"}); err == nil {
+		t.Error("another address: no error")
 	}
 }

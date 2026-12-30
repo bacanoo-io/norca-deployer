@@ -83,7 +83,7 @@ func (r *Runner) lookAtClient(cs *caCopies, c *caCopy) error {
 	}
 	if !cs.knows(&c.bundle) {
 		return errors.New("its CA file has no CA of this cluster that the directory of the plan knows, so it can be a client of another " +
-			"cluster (nothing was changed there). If it is one of this cluster, give it the CA file, a certificate and a restart by hand")
+			"cluster (nothing was changed there). " + clientByHand)
 	}
 	if cl.id, err = r.nodeIdentity(t); err != nil {
 		return err
@@ -104,6 +104,9 @@ func (r *Runner) lookAtClient(cs *caCopies, c *caCopy) error {
 	}
 	return nil
 }
+
+// clientByHand is what a person can do for a client that the command refuses.
+const clientByHand = "If it is a client of this cluster, give it certs/norca-ca.pem, a certificate and a restart by hand"
 
 // unproven is why nobody can prove that a client has the files of a step, "" when send-ca can.
 func (r *Runner) unproven(cl *joinedClient) string {
@@ -212,7 +215,7 @@ func (r *Runner) sendClient(cs *caCopies, c *caCopy) error {
 	}
 	servers, err := r.serversOf(cs, c)
 	if err != nil {
-		return fmt.Errorf("%w (nothing was changed there)", err)
+		return err
 	}
 	var cert *pki.CertificateBundle
 	if cl.newCert {
@@ -259,23 +262,34 @@ func (r *Runner) sendClient(cs *caCopies, c *caCopy) error {
 	return nil
 }
 
-// serversOf are the servers of which one has to be the leader that the client sees after the change.
-// A client that has a leader names them itself. One without a leader gets its files only when its CA
-// file explains that. Otherwise something else is wrong there, and new files would hide it.
+// serversOf are the servers of the region, of which one has to be the leader that the client sees
+// after the change. Nothing is changed before the client shows that it is one of this cluster, as
+// the CA does not say that: two clusters can have the same one. A client that has a leader shows it
+// with that. One without a leader gets its files only when its CA file or an earlier run explains why
+// it has none, and when its configuration names a server of the plan.
 func (r *Runner) serversOf(cs *caCopies, c *caCopy) ([]string, error) {
-	if c.file.open { // it can be without a leader because of the change that did not end
-		return r.regionServers()
+	fail := func(format string, args ...any) ([]string, error) {
+		return nil, fmt.Errorf(format+" (nothing was changed there)", args...)
 	}
-	servers, err := serversSeen(c.client.cli(r, ""))
+	servers, err := r.regionServers()
+	if err != nil {
+		return fail("%w", err)
+	}
+	seen, err := c.client.cli(r, "").leader()
 	switch {
+	case err == nil && !slices.Contains(servers, seen):
+		return nil, fmt.Errorf("it sees the leader %s, which is no server of this cluster, so it is a client of another one (nothing was changed there)", seen)
 	case err == nil:
 		return servers, nil
-	case !cs.left(&c.bundle):
-		return nil, fmt.Errorf("it has no connection to the servers now, and its CA file does not explain that: it has a CA that the nodes "+
+	case !c.file.open && !cs.left(&c.bundle): // a change that did not end explains it too
+		return fail("it has no connection to the servers now, and its CA file does not explain that: it has a CA that the nodes "+
 			"trust. Look for the cause there first: %w", err)
 	}
-	if servers, err = r.regionServers(); err != nil {
-		return nil, fmt.Errorf("it has lost the servers, and %w", err)
+	if err := c.client.agent.fitsPlan(r.plan, servers); err != nil {
+		return nil, fmt.Errorf("it has no connection to the servers now, and it can be a client of another cluster: %w (nothing was changed there). %s", err, clientByHand)
+	}
+	if c.file.open {
+		return servers, nil
 	}
 	r.printf("    %s has lost the servers. Of this cluster, its CA file has only %s, which the nodes do not trust any more. "+
 		"That explains it, so it gets its new files\n", c.String(), describeCAs(c.bundle.old))
