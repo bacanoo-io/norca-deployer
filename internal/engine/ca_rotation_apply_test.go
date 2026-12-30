@@ -943,6 +943,7 @@ func TestSyncProgress(t *testing.T) {
 	for name, change := range map[string]func(*caRegion, []*target){
 		"the region uses the CA again": func(reg *caRegion, _ []*target) { reg.OtherCA = true },
 		"a node has older files":       func(_ *caRegion, ts []*target) { ts[4].caLevel = caHasOld },
+		"no node scaling any more":     func(reg *caRegion, _ []*target) { reg.NodeScaling = true },
 	} {
 		r, _ := c.at(caTrust)
 		reg := r.rotation.newRegion()
@@ -960,9 +961,18 @@ func TestSyncProgress(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, err := f.readRegion(r.rotation, "eu")
-		if err != nil || got.OtherCA || (got.Nodes["c2"] == caTrust) != (all[4].caLevel == caHasBoth) || got.Nodes["c1"] != caTrust {
+		if err != nil || got.OtherCA || got.NodeScaling || (got.Nodes["c2"] == caTrust) != (all[4].caLevel == caHasBoth) || got.Nodes["c1"] != caTrust {
 			t.Errorf("%s: the file has %+v, %v", name, got, err)
 		}
+	}
+	c.plan.NodeScaling = &config.NodeScalingConfig{Enabled: true}
+	r, _ := c.at(caTrust)
+	r.caProgress, r.caJoined = r.rotation.newRegion(), true
+	if err := r.syncProgress(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.readRegion(r.rotation, "eu"); err != nil || !got.NodeScaling {
+		t.Errorf("a region with node scaling: %+v, %v", got, err)
 	}
 }
 

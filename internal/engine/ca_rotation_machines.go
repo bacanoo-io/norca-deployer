@@ -5,6 +5,7 @@ package engine
 
 import (
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -84,4 +85,44 @@ func (r *Runner) renewNodeCA(*target, string) error {
 	}
 	r.printf("    [OK] The next CA issued the node CA of the region %s again (%s)\n", region, paths[0])
 	return nil
+}
+
+// variableWaits says that the bootstrap Variable has to be written for this step. It is written then
+// also when its content did not change: only the answer of the servers tells when they had it.
+func (r *Runner) variableWaits() bool {
+	return r.caSet != nil && r.caSet.Step != caPrepared && r.caProgress.VariableStep != r.caSet.Step
+}
+
+// recordVariable notes when the servers got the bootstrap Variable with the CAs of the step. answer
+// is that of the write. A machine that was made later has these CAs, so the first write of a step
+// counts, unless the cluster had none (isNew).
+func (r *Runner) recordVariable(answer string, isNew bool) error {
+	if r.caSet == nil || r.caSet.Step == caPrepared || !r.variableWaits() && !isNew {
+		return nil
+	}
+	var written struct{ ModifyTime int64 }
+	if err := json.Unmarshal([]byte(answer), &written); err != nil || written.ModifyTime <= 0 {
+		// The answer has the key of the node CA, so nobody may see it, also not in an error.
+		return errors.New("the servers did not say when they wrote it, and the rotation of the cluster CA has to know that")
+	}
+	return r.variableOfStep(time.Unix(0, written.ModifyTime).UTC())
+}
+
+func (r *Runner) variableOfStep(at time.Time) error {
+	r.caProgress.VariableStep, r.caProgress.VariableAt = r.caSet.Step, at
+	return r.caRotationFiles().writeRegion(r.plan.Metadata.Region, r.caProgress)
+}
+
+// noBootstrap ends the step for a region without a node CA, whose bootstrap Variable no apply
+// wrote. If one did, the Variable is there, and its machines come with the CAs of an earlier step.
+func (r *Runner) noBootstrap(v nodeScalingVariable) error {
+	if !r.variableWaits() {
+		return nil
+	}
+	if prev, _ := r.nodeScalingMarker(v); prev != "" {
+		r.printf("    [WARN] An earlier apply wrote the %s, and now the region has no node CA. The Variable keeps the CAs that it has, "+
+			"and the rotation of the cluster CA waits\n", v.label())
+		return nil
+	}
+	return r.variableOfStep(time.Time{})
 }

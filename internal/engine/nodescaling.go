@@ -305,11 +305,17 @@ func (r *Runner) publishNodeScaling(first *target, token string) error {
 		return err
 	}
 	cli := first.cli(r, token)
+	bootstrap := nodeScalingBootstrapPath(r.plan.Metadata.Region)
+	if vars[len(vars)-1].path != bootstrap {
+		if err := r.noBootstrap(nodeScalingVariable{namespace: vars[0].namespace, path: bootstrap}); err != nil {
+			return err
+		}
+	}
 	for _, v := range vars {
 		label, body := v.label(), v.body()
 		d := digest(body)
 		prev, save := r.nodeScalingMarker(v)
-		if prev == d {
+		if prev == d && (v.path != bootstrap || !r.variableWaits()) {
 			r.printf("    %s unchanged (skipped)\n", label)
 			continue
 		}
@@ -323,6 +329,11 @@ func (r *Runner) publishNodeScaling(first *target, token string) error {
 			return fmt.Errorf("%s: %w", label, err)
 		case status != 200:
 			return fmt.Errorf("%s: HTTP %d: %s", label, status, redact(out, nodeScalingSecrets(v.items)))
+		}
+		if v.path == bootstrap {
+			if err := r.recordVariable(out, prev == ""); err != nil {
+				return fmt.Errorf("%s: %w", label, err)
+			}
 		}
 		save(d)
 		r.printf("    [OK] %s written\n", label)

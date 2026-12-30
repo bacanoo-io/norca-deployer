@@ -707,7 +707,11 @@ func (c *clusterRead) nodeScaling() error {
 	}
 	for _, v := range vars {
 		prev, _ := c.nodeScalingMarker(v)
-		c.written(v.label(), prev, digest(v.body()))
+		if d := digest(v.body()); prev != d || v.path != nodeScalingBootstrapPath(c.plan.Metadata.Region) || !c.variableWaits() {
+			c.written(v.label(), prev, d)
+		} else {
+			c.add(connector.ChangeUpdate, v.label(), "it is written again for the step of the rotation of the cluster CA")
+		}
 	}
 	return nil
 }

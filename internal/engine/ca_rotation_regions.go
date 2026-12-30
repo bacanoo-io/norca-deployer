@@ -27,7 +27,10 @@ type caRegion struct {
 	OtherCA bool `json:"other_ca,omitempty"`
 	// Nodes are the steps that the nodes finished last, by config.NodeKey.
 	Nodes map[string]caStep `json:"nodes,omitempty"`
-	// VariableAt is when the Variable of node scaling was written for VariableStep.
+	// NodeScaling: the region makes machines, which get the CAs of the step from a Variable.
+	NodeScaling bool `json:"node_scaling,omitempty"`
+	// VariableStep is the step whose CAs are in that Variable, and VariableAt is when the servers
+	// got it, by their clock. It has no time when the region never had the Variable.
 	VariableAt   time.Time `json:"variable_at,omitzero"`
 	VariableStep caStep    `json:"variable_step,omitempty"`
 	// Confirmed is the step that the machines followed which the deployer cannot see.
@@ -170,8 +173,12 @@ type caWait struct {
 	// nobody knows how far the region is.
 	list  string
 	nodes []string
-	err   error
+	// variable: the Variable of node scaling does not have the CAs of the step.
+	variable bool
+	err      error
 }
+
+func (w caWait) open() bool { return w.err != nil || len(w.nodes) > 0 || w.variable }
 
 // waits are the regions that have not finished the step. The next one can begin when there is
 // none. A region that never took part counts, except after a cancel: its nodes do not have the
@@ -198,13 +205,19 @@ func (f caRotationFiles) waits(rot *caRotation) ([]caWait, error) {
 				w.nodes = slices.DeleteFunc(reg.nodes, func(key string) bool {
 					return progress != nil && progress.Nodes[key] == rot.Step
 				})
+				w.others(progress, rot.Step)
 			}
 		}
-		if w.err != nil || len(w.nodes) > 0 {
+		if w.open() {
 			res = append(res, w)
 		}
 	}
 	return res, nil
+}
+
+// others looks what is open in a region beside its nodes.
+func (w *caWait) others(progress *caRegion, step caStep) {
+	w.variable = progress != nil && progress.NodeScaling && progress.VariableStep != step
 }
 
 // text says in one line for what the rotation waits.
@@ -213,7 +226,13 @@ func (w caWait) text(step caStep) string {
 	if w.err != nil {
 		what = fmt.Sprintf("nobody can tell how far the region %q is: %v", w.region, w.err)
 	} else {
-		what = fmt.Sprintf("the region %q has not finished the step %q on %s", w.region, step, fewNames(w.nodes))
+		what = fmt.Sprintf("the region %q has not finished the step %q", w.region, step)
+		if len(w.nodes) > 0 {
+			what += " on " + fewNames(w.nodes)
+		}
+		if w.variable {
+			what += ": the Variable of node scaling does not have the CAs of the step, and an apply of the whole plan writes it"
+		}
 	}
 	if w.own {
 		return what

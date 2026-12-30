@@ -60,6 +60,9 @@ func (c *rotationCase) waiting(t *testing.T) string {
 		if w.err != nil {
 			text = w.region + ": error"
 		}
+		if w.variable {
+			text += " +variable"
+		}
 		res = append(res, text)
 	}
 	return strings.Join(res, "; ")
@@ -104,6 +107,47 @@ func TestCARotation_Waits(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("a region whose list was moved away", "eu: s1 vm-01")
+}
+
+// A region with node scaling has not finished a step before its Variable has the CAs of the step.
+// This holds for a region of another plan too.
+func TestCARotation_WaitsForTheVariable(t *testing.T) {
+	c := newRotationCase(t, nil, false).at(t, caTrust)
+	install(t, c.plan, nil, "us", "u1")
+	for _, tt := range []struct {
+		scaling bool
+		written caStep
+		node    caStep
+		want    string
+	}{
+		{true, "", caTrust, "us:  +variable"},
+		{true, caPrepared, caTrust, "us:  +variable"},
+		{true, caTrust, caTrust, ""},
+		{true, "", caPrepared, "us: u1 +variable"},
+		{false, "", caTrust, ""},
+	} {
+		reg := c.rot.newRegion()
+		reg.Nodes["u1"], reg.NodeScaling, reg.VariableStep = tt.node, tt.scaling, tt.written
+		if err := c.files().writeRegion("us", reg); err != nil {
+			t.Fatal(err)
+		}
+		if got := c.waiting(t); got != tt.want {
+			t.Errorf("%+v: it waits for %q", tt, got)
+		}
+	}
+	reg := c.rot.newRegion()
+	reg.Nodes["u1"], reg.NodeScaling = caTrust, true
+	if err := c.files().writeRegion("us", reg); err != nil {
+		t.Fatal(err)
+	}
+	waits, err := c.reader().waits(c.rot)
+	if err != nil || len(waits) != 1 {
+		t.Fatalf("%+v, %v", waits, err)
+	}
+	contains(t, waits[0].text(caTrust), `"us"`, `"trust"`, "the Variable of node scaling", "Apply its plan")
+	if text := waits[0].text(caTrust); strings.Contains(text, " on ") {
+		t.Errorf("it names nodes: %s", text)
+	}
 }
 
 // Nobody began with the next CA at the step prepared. After a cancel only the regions count whose

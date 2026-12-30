@@ -6,12 +6,14 @@ package engine
 import (
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"os"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 	"github.com/bacanoo-io/norca-pki"
 )
 
@@ -162,6 +164,174 @@ func TestRenewNodeCA_TheSigner(t *testing.T) {
 	}
 	if end := pemCertificates([]byte(readFile(t, files[0])))[0].NotAfter; end.After(r.caSet.Signer.Certificate.NotAfter) || time.Until(end) < 29*day {
 		t.Errorf("it ends on %s", end)
+	}
+}
+
+// scalingRun is a runner of a plan with node scaling at a step, with the API of its cluster.
+func scalingRun(t *testing.T, step caStep, nodeCA bool) (*Runner, *target, *apiRecorder, *rotationCase) {
+	t.Helper()
+	c := newRotationCase(t, nil, false)
+	c.plan.NodeScaling = &config.NodeScalingConfig{Enabled: true}
+	if nodeCA {
+		if _, err := IssueNodeCA(c.plan, NodeCAOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := c.at(t, step).loaded(t)
+	r.caProgress.NodeScaling = true
+	api := &apiRecorder{bodies: map[string]string{}, conflict: map[string]bool{}, answers: map[string]string{}, queued: map[string][]string{}}
+	first := c.nodes()[0]
+	first.conn = api.conn()
+	return r, first, api, c
+}
+
+const putBootstrap = "PUT /v1/var/nodescaler/bootstrap/eu"
+
+func writtenAt(at time.Time) string {
+	return fmt.Sprintf(answer200+`{"ModifyTime": %d}`, at.UnixNano())
+}
+
+// The first write in a step says since when new machines have its CAs. The time is the one of the
+// servers. A later write in the same step is another change of the plan, and says nothing new.
+func TestPublishNodeScaling_RecordsTheStep(t *testing.T) {
+	r, first, api, c := scalingRun(t, caTrust, true)
+	at := time.Date(2026, 12, 30, 10, 0, 0, 123, time.UTC)
+	write := func(name string, at time.Time, wantStep caStep, wantAt time.Time, wantPuts int) {
+		t.Helper()
+		_, statErr := os.Stat(r.store.Path("nodescaler"))
+		isNew := statErr != nil
+		api.calls, api.answers[putBootstrap] = nil, writtenAt(at)
+		if err := r.publishNodeScaling(first, ""); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		reg, err := c.reader().readRegion(c.rot, "eu")
+		if err != nil || reg == nil || reg.VariableStep != wantStep || !reg.VariableAt.Equal(wantAt) {
+			t.Errorf("%s: recorded %+v, %v", name, reg, err)
+		}
+		if got := strings.Count(strings.Join(api.calls, "\n"), putBootstrap); got != wantPuts {
+			t.Errorf("%s: %d writes", name, got)
+		}
+		if network := strings.Contains(strings.Join(api.calls, "\n"), "nodescaler/network"); network != isNew {
+			t.Errorf("%s: %q", name, api.calls)
+		}
+	}
+	write("the first apply", at, caTrust, at, 1)
+	write("nothing changed", at.Add(time.Hour), caTrust, at, 0)
+	r.plan.NodeScaling.Validity = "30d"
+	write("another change", at.Add(2*time.Hour), caTrust, at, 1)
+	marker := r.store.Path("nodescaler")
+	if err := os.RemoveAll(marker); err != nil {
+		t.Fatal(err)
+	}
+	write("a cluster without the Variable", at.Add(3*time.Hour), caTrust, at.Add(3*time.Hour), 1)
+
+	// Cancelled before a write in this step: the content is the one of the Variable, and nobody
+	// knows since when.
+	r.caProgress.VariableStep = caPrepared
+	write("written for another step", at.Add(4*time.Hour), caTrust, at.Add(4*time.Hour), 1)
+}
+
+// While nobody knows that the Variable has the CAs of the step, and since when, the step is open.
+func TestPublishNodeScaling_StepStaysOpen(t *testing.T) {
+	check := func(name string, r *Runner, want bool) {
+		t.Helper()
+		waits, err := r.caWaits(nil)
+		if err != nil || len(waits) > 1 || (len(waits) == 1 && waits[0].variable) != want {
+			t.Errorf("%s: it waits for %+v, %v", name, waits, err)
+		}
+	}
+	r, first, api, _ := scalingRun(t, caTrust, true)
+	check("before the write", r, true)
+	key := strings.TrimSpace(readFile(t, nodeCAFiles(r.plan, "eu")[1]))
+	inOneLine := strings.ReplaceAll(key, "\n", `\n`)
+	for name, answer := range map[string]string{
+		"refused":        "< HTTP/1.1 500 Internal Server Error\nno leader",
+		"no time":        answer200 + `{"Items": {"node_ca_key": "` + inOneLine + `"}}`,
+		"another answer": answer200 + `{"Items": {"node_ca_key": "` + inOneLine + `"}, "ModifyTime": "now"}`,
+	} {
+		api.answers[putBootstrap] = answer
+		err := r.publishNodeScaling(first, "")
+		if err == nil || !strings.Contains(err.Error(), "nodescaler/bootstrap/eu") || strings.Contains(err.Error(), "PRIVATE KEY") {
+			t.Errorf("%s: %v", name, err)
+		}
+		check(name, r, true)
+	}
+	api.answers[putBootstrap] = writtenAt(time.Now())
+	r.plan.Security.ACL = &config.ACLConfig{Enabled: true}
+	if err := r.publishNodeScaling(first, ""); err != nil {
+		t.Fatal(err)
+	}
+	check("without a token", r, true)
+	if err := r.publishNodeScaling(first, "token"); err != nil {
+		t.Fatal(err)
+	}
+	check("written", r, false)
+
+	// Nothing is written for a rotation that no node knows about, or without one.
+	r, first, api, c := scalingRun(t, caPrepared, true)
+	for range 2 {
+		if err := r.publishNodeScaling(first, ""); err != nil {
+			t.Error(err)
+		}
+	}
+	if len(api.calls) != 2 {
+		t.Errorf("prepared: %q", api.calls)
+	}
+	if reg, err := c.reader().readRegion(c.rot, "eu"); reg != nil || err != nil {
+		t.Errorf("prepared: %+v, %v", reg, err)
+	}
+}
+
+// A region without a node CA makes no machine, so its step does not wait for a Variable. But one
+// that an earlier apply wrote still has the CAs of an earlier step.
+func TestPublishNodeScaling_NoNodeCA(t *testing.T) {
+	r, first, api, c := scalingRun(t, caTrust, false)
+	if err := r.publishNodeScaling(first, ""); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := c.reader().readRegion(c.rot, "eu")
+	if err != nil || reg == nil || reg.VariableStep != caTrust || !reg.VariableAt.IsZero() || strings.Contains(strings.Join(api.calls, " "), "bootstrap") {
+		t.Errorf("%q, recorded %+v, %v", api.calls, reg, err)
+	}
+
+	r, first, api, _ = scalingRun(t, caTrust, true)
+	api.answers[putBootstrap] = writtenAt(time.Now())
+	if err := r.publishNodeScaling(first, ""); err != nil {
+		t.Fatal(err)
+	}
+	r.caProgress.VariableStep = caPrepared
+	for _, path := range nodeCAFiles(r.plan, "eu") {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out strings.Builder
+	r.Out = &out
+	if err := r.publishNodeScaling(first, ""); err != nil || r.caProgress.VariableStep != caPrepared {
+		t.Errorf("%+v, %v", r.caProgress, err)
+	}
+	contains(t, out.String(), "[WARN] An earlier apply wrote the Variable norca-system/nodescaler/bootstrap/eu")
+}
+
+// An apply writes the Variable in each step, and a plan says so also when its content stays.
+func TestPreviewCluster_VariableOfTheStep(t *testing.T) {
+	r, first, api, _ := scalingRun(t, caTrust, true)
+	api.answers[putBootstrap] = writtenAt(time.Now())
+	if err := r.publishNodeScaling(first, ""); err != nil {
+		t.Fatal(err)
+	}
+	for step, want := range map[caStep]string{caTrust: "", caPrepared: "update Variable norca-system/nodescaler/bootstrap/eu"} {
+		r.caProgress.VariableStep = step
+		read, got := &clusterRead{Runner: r, ctx: t.Context()}, ""
+		if err := read.nodeScaling(); err != nil {
+			t.Fatal(err)
+		}
+		for _, change := range read.changes {
+			got += change.Kind + " " + change.Name
+		}
+		if got != want {
+			t.Errorf("written for %s: got %q, want %q", step, got, want)
+		}
 	}
 }
 

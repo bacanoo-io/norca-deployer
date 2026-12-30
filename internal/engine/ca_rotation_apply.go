@@ -123,8 +123,10 @@ func (r *Runner) checkNextSigner(all []*target, was caStep) error {
 // the first node gets the next CA. So a cancel knows that this region has some of it.
 func (r *Runner) syncProgress(all []*target) error {
 	step, p := r.rotation.Step, r.caProgress
-	changed := !r.caJoined || p.OtherCA
-	p.OtherCA = false
+	ns := r.plan.NodeScaling
+	scaling := ns != nil && ns.Enabled
+	changed := !r.caJoined || p.OtherCA || p.NodeScaling != scaling
+	p.OtherCA, p.NodeScaling = false, scaling
 	for _, t := range all {
 		key := config.NodeKey(t.node)
 		if t.caLevel != caUnread && t.caLevel != step.level() && p.Nodes[key] == step {
@@ -158,23 +160,28 @@ func (r *Runner) nextCAStep(all []*target) (caStep, error) {
 	return to, nil
 }
 
-// caWaits are the regions that have not finished the step (waits), with the nodes of this run that
-// are in no list of installed nodes.
+// caWaits are the regions that have not finished the step (waits). Of its own region this run knows
+// more than the files: the nodes that are in no list of installed nodes, and what it did not write
+// because it only reads.
 func (r *Runner) caWaits(all []*target) ([]caWait, error) {
 	waits, err := r.caRotationFiles().waits(r.rotation)
 	if err != nil || r.rotation.Step == caPrepared {
 		return nil, err
 	}
-	own := slices.IndexFunc(waits, func(w caWait) bool { return w.own })
+	i := slices.IndexFunc(waits, func(w caWait) bool { return w.own })
+	if i < 0 {
+		waits, i = append(waits, caWait{region: r.plan.Metadata.Region, own: true}), len(waits)
+	}
+	own := &waits[i]
 	for _, t := range all {
 		key := config.NodeKey(t.node)
-		if t.caLevel < caHasOld || r.caProgress.Nodes[key] == r.rotation.Step || own >= 0 && slices.Contains(waits[own].nodes, key) {
-			continue
+		if t.caLevel >= caHasOld && r.caProgress.Nodes[key] != r.rotation.Step && !slices.Contains(own.nodes, key) {
+			own.nodes = append(own.nodes, key)
 		}
-		if own < 0 {
-			waits, own = append(waits, caWait{region: r.plan.Metadata.Region, own: true}), len(waits)
-		}
-		waits[own].nodes = append(waits[own].nodes, key)
+	}
+	own.others(r.caProgress, r.rotation.Step)
+	if !own.open() {
+		waits = slices.Delete(waits, i, i+1)
 	}
 	return waits, nil
 }
