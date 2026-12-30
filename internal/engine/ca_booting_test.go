@@ -33,7 +33,11 @@ func TestBootingMachines(t *testing.T) {
 	c.rotate(RotateCAOptions{})
 	written := c.machines.now
 	want := "Machines that boot now can still join until " + written.Add(65*time.Minute).Format(minuteLayout)
-	contains(t, c.applied(), want, `from before the step "trust"`)
+	first := c.applied()
+	contains(t, first, want, `from before the step "trust"`)
+	if n := strings.Count(first, "can still join until"); n != 1 {
+		t.Errorf("the time is there %d times:\n%s", n, first)
+	}
 	c.want(caTrust)
 
 	c.machines.now = written.Add(2 * time.Minute)

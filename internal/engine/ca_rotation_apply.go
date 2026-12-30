@@ -363,6 +363,9 @@ func (r *Runner) endRotation(ctx context.Context, all []*target) error {
 	if len(waits) > 0 {
 		r.printf("    The rotation of the cluster CA is at the step %q, and the next step waits:\n", step)
 		for _, w := range waits {
+			if w.own { // this run says it in a line of its own
+				w.joinsUntil = time.Time{}
+			}
 			r.printf("     - %s\n", w.text(step))
 		}
 		if r.rotation.hurries() {
