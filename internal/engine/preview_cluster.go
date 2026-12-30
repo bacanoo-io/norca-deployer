@@ -108,7 +108,7 @@ func clusterReads(planStacks bool) func(method, path string) bool {
 		path, _, _ = strings.Cut(path, "?")
 		switch method + " " + path {
 		case "GET /v1/regions", "GET /v1/acl/token/self", "GET " + autopilotConfigPath, "GET " + linkCAStatusPath,
-			"GET " + nodesPath, "GET " + raftConfigurationPath, "GET /v1/secrets", "GET /v1/vars", "POST /v1/rigger/stack/check":
+			"GET " + nodesPath, "GET " + raftConfigurationPath, "GET /v1/secrets", "GET /v1/vars", "GET /v1/var/" + stackMarkPath, "POST /v1/rigger/stack/check":
 			return true
 		case "PUT /v1/rigger/stack/plan":
 			return planStacks
@@ -834,10 +834,10 @@ func (c *clusterRead) stack() error {
 		}
 	}
 	name := "Rigger stack " + stack.Name()
-	if waits, err := c.stackWaits(); err != nil {
+	if mark, err := heldStack(c.ctx, c.api(stackMarkRight), c.plan); err != nil {
 		return err
-	} else if waits {
-		c.add(connector.ChangeRun, name, "an apply leaves it out now: "+stackWaitsText)
+	} else if mark != nil {
+		c.add(connector.ChangeRun, name, "an apply leaves it out now: "+mark.waits())
 	}
 	if err := c.compareStack(name, stack); err != nil {
 		c.unknown(name, err)

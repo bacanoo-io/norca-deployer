@@ -56,8 +56,11 @@ func (s *restoreRun) pause(context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := s.holdStack(ctx, store.Client); err != nil {
+		return err
+	}
 	s.st.Paused = append(paused, objects...)
-	r.printf("    [OK] %d bindings are paused\n", len(s.st.Paused))
+	r.printf("    [OK] %d bindings are paused, and no apply puts a Rigger stack over the restored releases\n", len(s.st.Paused))
 	return nil
 }
 

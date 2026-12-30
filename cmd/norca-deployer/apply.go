@@ -68,9 +68,10 @@ binding that is paused or outside its change window, or whose version an operato
 rejected, and says what ends that. It leaves out the workbook of the plan while that is
 paused (gitops pause workbook).
 
-After a restore, an apply leaves out the Rigger stack of the plan until one runs with
---after-restore. The releases of the backup are older than the stack of the plan, so look
-at the output of plan first. With no stack in the plan, the flag does nothing.
+After a restore, every apply for the region leaves out the Rigger stack of its plan until
+one runs with --after-restore, in any directory. The releases of the backup are older than
+the stack of the plan, so look at the output of plan first. With no stack in the plan, the
+flag does nothing.
 
 With --limit, apply prepares and restarts only the selected nodes, for example to repair
 one machine. Nothing is changed on another node or in the cluster: no ACLs, namespaces,

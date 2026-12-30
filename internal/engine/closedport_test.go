@@ -6,8 +6,8 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -52,9 +52,9 @@ func (c *readCluster) endedRestoreOf(t *testing.T, id string) {
 	t.Helper()
 	store, err := state.Open(c.plan, nil)
 	if err == nil {
-		err = os.WriteFile(store.AfterRestorePath(c.plan.Metadata.Region), []byte(id+"\n"), 0o600)
+		err = store.EndRestore(&state.Restore{ID: id, Region: c.plan.Metadata.Region})
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) { // no restore ran here
 		t.Fatal(err)
 	}
 }

@@ -91,6 +91,8 @@ type Installed struct {
 	Nodes  map[string]*InstalledNode `json:"nodes"`
 	// Removed are the nodes that an apply decommissioned and that an entry of the plan can still name.
 	Removed []RemovedNode `json:"removed,omitempty"`
+	// EndedRestore is the ID of the last restore of the region that came to its end.
+	EndedRestore string `json:"ended_restore,omitempty"`
 
 	path      string
 	encrypted bool

@@ -104,7 +104,7 @@ Git and the plan are newer than the backup. So nothing puts their state over the
 
 - The GitOps bindings are paused with the reason `restored from backup <id>`. These are the bindings of the plan, all others with a status in the cluster, and the Binding objects of the [GitOps operator](gitops-operator.md). A binding that was paused before keeps its reason.
 - The [workbook](workbook.md) of the plan is paused in the same way, under the name `workbook`.
-- `apply` leaves out the [Rigger stack](rigger.md) of the plan until you run it once with `--after-restore`.
+- Every `apply` for this region leaves out the [Rigger stack](rigger.md) of its plan until one runs with `--after-restore`. The mark for this is in the cluster, in the Variable `gitops/_rigger/after-restore` of the namespace `default`. So it also holds an `apply` from another directory, for example in CI. `plan` and `status` show it. It does not hold back `norca rigger stack apply` when a person runs it.
 
 Do these steps when the cluster runs as you expect:
 
@@ -123,7 +123,7 @@ Do these steps when the cluster runs as you expect:
    norca-deployer apply
    ```
 
-3. **Apply the Rigger stack of the plan.**
+3. **Apply the Rigger stack of the plan.** You can do this in any directory with a plan of this region. After the stack is applied, every later `apply` includes its stack again. If the run fails, run the same command again.
 
    ```sh
    norca-deployer apply --after-restore

@@ -48,13 +48,8 @@ func TestStore_Restore(t *testing.T) {
 			t.Errorf("%s is left: %v", path, err)
 		}
 	}
-	for range 2 {
-		if err := s.ForgetEndedRestore("eu"); err != nil {
-			t.Fatal(err)
-		}
-		if id, err := s.EndedRestore("eu"); id != "" || err != nil {
-			t.Errorf("after it was forgotten: %q, %v", id, err)
-		}
+	if id, err := s.EndedRestore("us"); id != "" || err != nil {
+		t.Errorf("another region: %q, %v", id, err)
 	}
 }
 

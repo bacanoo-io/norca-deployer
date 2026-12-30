@@ -137,7 +137,7 @@ With ACLs, these tasks need the management token. There is none in two cases: `a
 - It writes the ACL policies of `security.acl.policies`, which can be bound to jobs, and the node pools of `node_pools` (description and meta).
 - It creates each namespace that is missing: `norca-system`, which is the namespace of the operator modules, and those of `namespaces`. If a namespace of `namespaces` exists already, it gets the description and the meta of the plan and keeps its other settings. `apply` deletes no namespace (see [Namespaces](secrets-and-policies.md#namespaces)).
 - It writes the secrets and Variables of `secrets.bootstrap` (see [Bootstrap secrets and ACL policies](secrets-and-policies.md)). With `node_scaling.enabled`, it also writes the Variables of the node scaling operator.
-- It packs the stack of the `rigger` section. Once the servers answer, it sends the package to them through the CLI of the first server. The servers evaluate and apply the stack (see [Rigger stacks](rigger.md)). After a [restore](restore.md#after-the-restore), `apply` leaves the stack out until you run it once with `--after-restore`.
+- It packs the stack of the `rigger` section. Once the servers answer, it sends the package to them through the CLI of the first server. The servers evaluate and apply the stack (see [Rigger stacks](rigger.md)). After a [restore](restore.md#after-the-restore), `apply` leaves the stack out until you run it once with `--after-restore`. This is so in every directory with a plan of this region.
 - It fetches the stack of each enabled GitOps binding into memory, and the servers plan the stack. If a stack is not in sync, it is applied. With `plan-only`, its plan is shown instead. `apply` leaves out a binding that is paused, that is outside its change window or whose version was rejected, and gives the reason (see [GitOps](gitops.md#on-apply)).
 - It applies the workbook that the `workbook` block of the plan names (see [Platform workbook](workbook.md)). It leaves the workbook out while it is [paused](gitops.md#pause-the-workbook-of-the-plan).
 
@@ -286,7 +286,7 @@ A token that is not a management token needs these rights:
 - the right to read the namespaces of the plan,
 - the right to list the secrets and Variables of `secrets.bootstrap`,
 - `node:read`, if `inventory.decommission` has an entry with `unreachable: true`,
-- for the Rigger stack, the rights of a [binding that only plans](gitops.md#only-the-stacks-that-changed),
+- for the Rigger stack, the rights of a [binding that only plans](gitops.md#only-the-stacks-that-changed), and the right to read the Variable `gitops/_rigger/after-restore` in the namespace `default`,
 - for the GitOps bindings, the right to read the Variables `gitops/<binding>/status`. If a deployment of a binding waits for an approval, also the right to read its releases.
 
 With `--limit` it needs only `agent:read`, for the release of the servers.
@@ -533,7 +533,6 @@ If a first installation stopped, the next `apply` goes on with it. Its standbys 
 | `.norca-deployer/generated/`, `nkeys/` | The generated values and the NATS NKey seeds. If a master key exists, they are encrypted |
 | `.norca-deployer/secrets/`, `acl-policies/`, `node-pools/`, `namespaces/`, `nodescaler/` | The digests of the written secrets, policies, node pools and node scaling Variables, and of the namespace entries |
 | `.norca-deployer/restore-<region>.json`, `restore-<region>/` | How far a [restore](restore.md) is that is not over, and its copy of the backup. The copy is encrypted |
-| `.norca-deployer/after-restore-<region>` | The ID of a restore that ended. The file stays until an `apply` ran the Rigger stack again |
 | `certs/libvirt-ca-<region>.pem`, `certs/libvirt-ca-<region>-key.pem` | The CA of the VM hosts and its key, with `libvirt.migration` (see [The libvirt CA](libvirt.md#the-libvirt-ca)) |
 | `.norca-deployer/cache/` | The downloaded Norca and CNI artifacts, and the programs of `programs` |
 

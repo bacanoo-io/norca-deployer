@@ -7,10 +7,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -34,7 +37,13 @@ type apiRecorder struct {
 	// (POST /v1/rigger/stack/check), which the fake does not have: HTTP
 	// 404, and every stack is sent. They are not in calls.
 	checks int
+	// mark is the Variable with which a restore holds the Rigger stack back. The questions about it
+	// are not in calls.
+	mark *stackMarkVar
 }
+
+// asked says whether the calls are these alone.
+func (a *apiRecorder) asked(calls ...string) bool { return slices.Equal(a.calls, calls) }
 
 var apiCallRe = regexp.MustCompile(`'-X' '([A-Z]+)' '([^']+)'`)
 
@@ -54,7 +63,10 @@ func (a *apiRecorder) conn() *connector.FakeConnector {
 		}
 		a.calls = append(a.calls, call)
 		a.bodies[call] = string(f.Files[callFile(cmd, "body")])
-		path, _, _ := strings.Cut(m[2], "?")
+		path, query, _ := strings.Cut(m[2], "?")
+		if _, ok := a.answers[m[1]+" "+path]; path == "/v1/var/"+stackMarkPath && !ok {
+			return a.answerMark(m[1], query, a.bodies[call])
+		}
 		if a.conflict[path] {
 			return "< HTTP/1.1 409 Conflict\ncas conflict", nil, true
 		}
@@ -68,6 +80,33 @@ func (a *apiRecorder) conn() *connector.FakeConnector {
 		return "< HTTP/1.1 200 OK\n{}", nil, true
 	}
 	return f
+}
+
+// answerMark answers for the mark of a restore, in the namespace and the region that it belongs to.
+func (a *apiRecorder) answerMark(method, query, body string) (string, error, bool) {
+	a.calls = a.calls[:len(a.calls)-1]
+	q, _ := url.ParseQuery(query)
+	if q.Get("namespace") != stackMarkNamespace || q.Get("region") != "eu" {
+		return "< HTTP/1.1 400 Bad Request\n" + query, nil, true
+	}
+	switch {
+	case method == http.MethodPut:
+		a.mark = &stackMarkVar{}
+		if json.Unmarshal([]byte(body), a.mark) != nil {
+			return "< HTTP/1.1 400 Bad Request\nno Variable", nil, true
+		}
+		a.mark.ModifyIndex = 7
+	case a.mark == nil:
+		return "< HTTP/1.1 404 Not Found\nvariable not found", nil, true
+	case method == http.MethodDelete:
+		if q.Get("cas") != strconv.FormatUint(a.mark.ModifyIndex, 10) {
+			return "< HTTP/1.1 409 Conflict\ncas conflict", nil, true
+		}
+		a.mark = nil
+		return "< HTTP/1.1 204 No Content\n", nil, true
+	}
+	out, err := json.Marshal(a.mark)
+	return "< HTTP/1.1 200 OK\n" + string(out), err, true
 }
 
 const bootstrapPlan = `

@@ -111,6 +111,8 @@ func (f *clusterAPI) on(h *previewHost) {
 		switch call {
 		case "GET /v1/regions":
 			return answer200 + `["eu"]`, nil, true
+		case "GET /v1/var/" + stackMarkPath:
+			return f.reply("< HTTP/1.1 404 Not Found\nvariable not found")
 		case "GET /v1/acl/token/self":
 			return answer200 + `{"Type":"management"}`, nil, true
 		case "GET " + autopilotPath:
@@ -435,9 +437,11 @@ func TestPreviewCluster(t *testing.T) {
 			f.answers["GET /v1/var/gitops/workbook/status"] = forbidden
 		}, []string{"unknown workbook book: not compared: "}},
 		{"a stack after a restore", func(t *testing.T, c *readCluster, f *clusterAPI) {
-			writeFiles(t, c.plan.BaseDir(), map[string]string{config.StateDirName + "/after-restore-eu": "ffff\n"})
+			f.answers["GET /v1/var/"+stackMarkPath] = answer200 + `{"ModifyIndex":3,"Items":{"restore":"{\"backup\":\"b1\",\"started_at\":\"2026-12-30T09:15:00Z\"}"}}`
 			f.answers[check] = stackAnswer("send", "values")
-		}, []string{"run Rigger stack platform: an apply leaves it out now: a restore ", "update Rigger stack platform: its values changed"}},
+		}, []string{"run Rigger stack platform: an apply leaves it out now: the restore of 2026-12-30 09:15 UTC brought the releases of the backup b1 back", "update Rigger stack platform: its values changed"}},
+		{"a mark of a restore that nobody may read", answer("GET /v1/var/"+stackMarkPath, forbidden),
+			[]string{"unknown Rigger stack: not compared: the token has no right to read the Variable " + stackMarkPath}},
 		{"a workbook binding", replace("  vars: {password:", "  gitops: {enabled: true, bindings: [{name: all, workbook: {}, forgejo: {url: \"https://git.example/all.git\"}}, "+
 			"{name: web, namespace: web, source: norca/web, version: \"~> 1.0\"}]}\n  vars: {password:"),
 			[]string{"run GitOps binding all: not compared: an apply skips a workbook binding; gitops daemon or gitops run applies it",

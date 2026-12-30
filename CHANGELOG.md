@@ -411,8 +411,10 @@ GitHub release.
   paused. `gitops pause workbook` and `gitops resume workbook` pause it and end the pause. `plan` says it before. A plan
   with a `workbook` block can no longer have a GitOps binding with the name `workbook`, as both would share one pause:
   give the binding another name.
-- After a `restore`, `apply` leaves out the Rigger stack of the plan until one runs with the new flag `--after-restore`.
-  The stack of the plan can be newer than the releases of the backup. `plan` says it, and shows what the stack changes.
+- After a `restore`, every `apply` for the region leaves out the Rigger stack of its plan until one runs with the new
+  flag `--after-restore`, also in another directory. The stack of the plan can be newer than the releases of the backup.
+  `plan` and `status` say it, and `plan` shows what the stack changes. A token of your own for `plan` or `status` needs
+  the right to read the Variable `gitops/_rigger/after-restore` in the namespace `default` when the plan has a stack.
 - A GitOps version whose deployment was rejected is not submitted for approval again by an `apply` or by `gitops run`.
   Until now an `apply` that only added a node asked the operators again for what they had rejected. `apply` leaves the
   binding out, names the commit and what runs it, and goes on. `gitops run` ends with the exit code 3, also when

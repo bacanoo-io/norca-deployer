@@ -555,6 +555,38 @@ func TestStatus_ExpiredToken(t *testing.T) {
 	sameLines(t, linesOf(res.Clients), []string{"unknown : the cluster does not accept the ACL token"})
 }
 
+// The Rigger stack of the plan waits since a restore. A plan without one asks nothing.
+func TestStatus_StackAfterRestore(t *testing.T) {
+	c, f := newStatusCluster(t, threeServers)
+	const path = "/v1/var/" + stackMarkPath
+	of := func() string {
+		t.Helper()
+		for _, l := range c.status(t, c.runner()).Servers {
+			if l.Kind == "rigger_stack" {
+				return l.Level + " " + l.Name + ": " + l.Detail
+			}
+		}
+		return ""
+	}
+	f.answers[path] = "< HTTP/1.1 403 Forbidden\nPermission denied"
+	if got := of(); got != "" {
+		t.Errorf("a plan without a stack: %s", got)
+	}
+	c.plan.Rigger = &config.RiggerConfig{StackDir: "stack"}
+	if got, want := of(), "unknown Rigger stack: the token has no right to read the Variable "+stackMarkPath+" in the namespace default"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	f.answers[path] = "< HTTP/1.1 404 Not Found\nvariable not found"
+	if got := of(); got != "" {
+		t.Errorf("without a mark: %s", got)
+	}
+	f.answers[path] = `{"ModifyIndex":3,"Items":{"restore":"{\"backup\":\"b1\",\"backup_time\":\"2026-12-24T14:00:00Z\",\"started_at\":\"2026-12-30T09:15:00Z\"}"}}`
+	if got, want := of(), "warn Rigger stack: an apply leaves it out: the restore of 2026-12-30 09:15 UTC brought the releases of the backup b1 back"; !strings.HasPrefix(got, want) ||
+		!strings.Contains(got, "`norca-deployer apply --after-restore` applies it") {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 // A text of a server that never ends must not fill the output, once for each line.
 func TestStatus_LongText(t *testing.T) {
 	c, f := newStatusCluster(t, threeServers)

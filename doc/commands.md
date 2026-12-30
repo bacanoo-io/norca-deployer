@@ -100,7 +100,7 @@ apply brings the nodes and the cluster to the state of the plan. It changes only
 
 The command plan shows before what an apply would change. What each apply does without a comparison, such as a script with always, runs again. A workbook binding of the plan is left to `gitops daemon` and `gitops run`, and apply says so. It also leaves out a GitOps binding that is paused or outside its change window, or whose version an operator rejected, and says what ends that. It leaves out the workbook of the plan while that is paused (`gitops pause` workbook).
 
-After a restore, an apply leaves out the Rigger stack of the plan until one runs with `--after-restore`. The releases of the backup are older than the stack of the plan, so look at the output of plan first. With no stack in the plan, the flag does nothing.
+After a restore, every apply for the region leaves out the Rigger stack of its plan until one runs with `--after-restore`, in any directory. The releases of the backup are older than the stack of the plan, so look at the output of plan first. With no stack in the plan, the flag does nothing.
 
 With `--limit`, apply prepares and restarts only the selected nodes, for example to repair one machine. Nothing is changed on another node or in the cluster: no ACLs, namespaces, secrets, stacks or bindings, and no node is decommissioned. The servers are read all the same, as at least one must run, and as the others must be healthy before a server restarts. A run about clients goes on without a server that does not answer, if most servers of the plan answer and one of them knows a leader. It needs `--yes` then, as nobody knows the release of that server. At its end the run says what is left, which an apply without `--limit` does.
 

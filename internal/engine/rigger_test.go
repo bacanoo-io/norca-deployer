@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -225,60 +224,113 @@ rigger:
 	}
 }
 
-// After a restore the stack of the plan waits until the user says it with a flag, once.
+// After a restore the stack of a plan waits until the user says it with a flag, once. The mark for
+// that is in the cluster, so an apply of every other directory knows it too.
 func TestDeployRigger_AfterRestore(t *testing.T) {
 	const stack = "\nrigger:\n  stack_dir: stacks/platform\n"
-	restored := func(r *Runner) (marker string) {
-		marker = r.store.AfterRestorePath("eu")
-		if err := os.WriteFile(marker, []byte("ffff\n"), 0o600); err != nil {
+	// The directory of the restore has no stack, and CI has another one.
+	home, first, api := bootstrapRunner(t, bootstrapPlan)
+	riggerAnswers(api)
+	directory := func() *Runner {
+		r, _, _ := bootstrapRunner(t, bootstrapPlan+stack)
+		writeStack(t, r, "stacks/platform")
+		return r
+	}
+	run := func(r *Runner, token string) (string, error) {
+		t.Helper()
+		api.calls = nil
+		var err error
+		out := captureStdout(t, func() { err = r.deployRigger(first, token) })
+		return out, err
+	}
+	begun := time.Date(2026, 12, 30, 9, 15, 0, 0, time.UTC)
+	s := &restoreRun{r: home, st: &state.Restore{ID: "0a1b", Region: "eu", Backup: restoredID, BackupTime: begun.Add(-144 * time.Hour), StartedAt: begun}}
+	hold := func() {
+		t.Helper()
+		if err := s.holdStack(t.Context(), remoteAPI{cli: first.cli(home, "token")}); err != nil {
 			t.Fatal(err)
 		}
-		return marker
 	}
-	gone := func(path string) bool {
-		_, err := os.Stat(path)
-		return errors.Is(err, fs.ErrNotExist)
+	hold()
+
+	// Without the flag nothing is sent, however often an apply runs, and a plan without a stack
+	// leaves the mark as it is.
+	ci := directory()
+	for _, r := range []*Runner{ci, directory(), home, ci} {
+		out, err := run(r, "token")
+		if err != nil || len(api.calls) > 1 || api.mark == nil {
+			t.Fatalf("%v, calls %q, the mark %v", err, api.calls, api.mark)
+		}
+		if r == home {
+			continue
+		}
+		for _, want := range []string{"The Rigger stack is left out: ", "the restore of 2026-12-30 09:15 UTC", restoredID + " back, taken on 2026-12-24 09:15 UTC", "norca-deployer apply --after-restore"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("no %q in\n%s", want, out)
+			}
+		}
 	}
 
-	// Without the flag nothing is sent, however often an apply runs.
-	r, first, api := bootstrapRunner(t, bootstrapPlan+stack)
-	writeStack(t, r, "stacks/platform")
-	marker := restored(r)
-	riggerAnswers(api)
-	for range 2 {
-		var err error
-		out := captureStdout(t, func() { err = r.deployRigger(first, "token") })
-		if err != nil || !strings.Contains(out, "The Rigger stack is left out: ") || !strings.Contains(out, "norca-deployer apply --after-restore") {
-			t.Fatalf("%v\n%s", err, out)
-		}
-		if len(api.calls) != 0 || gone(marker) {
-			t.Fatalf("calls %q, the marker is gone: %t", api.calls, gone(marker))
+	// Without an answer nobody knows whether the stack may run.
+	const get = "GET /v1/var/" + stackMarkPath
+	for answer, want := range map[string]string{
+		"< HTTP/1.1 403 Forbidden\nPermission denied":             "the token has no right to read the Variable " + stackMarkPath + " in the namespace default",
+		"< HTTP/1.1 500 Internal Server Error\nno key to read it": "HTTP 500: no key to read it",
+		"< HTTP/1.1 200 OK\n" + `{"Items":{"restore":"{"}}`:       "cannot be read",
+		"< HTTP/1.1 200 OK\n" + `{"Items":{"something":"else"}}`:  "cannot be read",
+	} {
+		api.answers[get] = answer
+		for _, flag := range []bool{false, true} {
+			ci.AfterRestore = flag
+			if _, err := run(ci, "token"); err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), stackMarkPath) || len(api.calls) > 2 {
+				t.Errorf("flag %t: got %v, want %q, calls %q", flag, err, want, api.calls)
+			}
 		}
 	}
+	delete(api.answers, get)
 
 	// A run that fails or has no token leaves the next one waiting.
+	r := directory()
 	r.AfterRestore = true
-	if err := r.deployRigger(first, ""); err != nil || gone(marker) {
-		t.Fatalf("without a token: %v, the marker is gone: %t", err, gone(marker))
+	if _, err := run(r, ""); err != nil || api.mark == nil {
+		t.Fatalf("without a token: %v, the mark %v", err, api.mark)
 	}
 	api.answers["PUT /v1/rigger/stack/plan"] = "< HTTP/1.1 500 Internal Server Error\nno"
-	if err := r.deployRigger(first, "token"); err == nil || gone(marker) {
-		t.Fatalf("a refused stack: %v, the marker is gone: %t", err, gone(marker))
+	if _, err := run(r, "token"); err == nil || api.mark == nil {
+		t.Fatalf("a refused stack: %v, the mark %v", err, api.mark)
 	}
 
+	// The run ends after the stack and before the mark is gone. The next one does both again.
 	riggerAnswers(api)
-	if err := r.deployRigger(first, "token"); err != nil || !gone(marker) {
-		t.Fatalf("%v, the marker is gone: %t", err, gone(marker))
+	const remove = "DELETE /v1/var/" + stackMarkPath
+	api.answers[remove] = "< HTTP/1.1 500 Internal Server Error\nno leader"
+	if _, err := run(r, "token"); err == nil || !strings.Contains(err.Error(), "no leader") || api.mark == nil {
+		t.Fatalf("the mark is not removed: %v, %v", err, api.mark)
 	}
-	if !slices.Contains(api.calls, "PUT /v1/rigger/stack/apply?namespace=platform") {
-		t.Fatalf("calls %q", api.calls)
+	delete(api.answers, remove)
+	ci.AfterRestore = false
+	if out, err := run(ci, "token"); err != nil || !strings.Contains(out, "is left out") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	const apply = "PUT /v1/rigger/stack/apply?namespace=platform"
+	if _, err := run(r, "token"); err != nil || api.mark != nil || !slices.Contains(api.calls, apply) {
+		t.Fatalf("%v, the mark %v, calls %q", err, api.mark, api.calls)
 	}
 
-	// Without a stack nothing waits.
-	r, first, _ = bootstrapRunner(t, bootstrapPlan)
-	marker = restored(r)
-	if err := r.deployRigger(first, "token"); err != nil || !gone(marker) {
-		t.Fatalf("a plan without a stack: %v, the marker is gone: %t", err, gone(marker))
+	// The flag of one directory was enough for all.
+	if out, err := run(ci, "token"); err != nil || strings.Contains(out, "left out") || !slices.Contains(api.calls, apply) {
+		t.Fatalf("%v, calls %q\n%s", err, api.calls, out)
+	}
+
+	// The mark of a restore that ended meanwhile stays.
+	hold()
+	mark, err := heldStack(t.Context(), remoteAPI{cli: first.cli(home, "token")}, home.plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api.mark.ModifyIndex++
+	if err := releaseStack(t.Context(), remoteAPI{cli: first.cli(home, "token")}, home.plan, mark); err == nil || api.mark == nil {
+		t.Errorf("a later mark: %v, %v", err, api.mark)
 	}
 }
 
@@ -509,7 +561,7 @@ func TestDeployRigger_StackNotPacked(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 
-	if len(api.calls) != 0 {
+	if !api.asked(regionsCall) {
 		t.Errorf("calls %v: a stack that was not packed was sent", api.calls)
 	}
 }
@@ -520,13 +572,14 @@ func TestDeployRigger_StackNotPacked(t *testing.T) {
 func TestDeployRiggerRefusesStackAroundThePlan(t *testing.T) {
 	r, first, api := bootstrapRunner(t, bootstrapPlan+"\nrigger:\n  stack_dir: .\n")
 	writeStack(t, r, ".")
+	riggerAnswers(api)
 
 	err := r.deployRigger(first, "token")
 	if err == nil || !strings.Contains(err.Error(), "directory of its own") {
 		t.Fatalf("deployRigger of a stack in the directory of the plan = %v, want an error", err)
 	}
 
-	if len(api.calls) != 0 {
+	if !api.asked(regionsCall) {
 		t.Errorf("calls %v: want nothing sent", api.calls)
 	}
 }
@@ -535,13 +588,14 @@ func TestDeployRiggerRefusesStackAroundThePlan(t *testing.T) {
 // anything is packed or sent.
 func TestDeployRiggerRefusesMissingStackDirectory(t *testing.T) {
 	r, first, api := bootstrapRunner(t, bootstrapPlan+"\nrigger:\n  stack_dir: stacks/platform\n")
+	riggerAnswers(api)
 
 	err := r.deployRigger(first, "token")
 	if err == nil || !strings.Contains(err.Error(), "stack.hcl") || !strings.Contains(err.Error(), filepath.Join("stacks", "platform")) {
 		t.Fatalf("deployRigger of a missing stack directory = %v, want an error that names the directory and stack.hcl", err)
 	}
 
-	if len(api.calls) != 0 {
+	if !api.asked(regionsCall) {
 		t.Fatalf("calls %v: want nothing sent for a missing stack directory", api.calls)
 	}
 }

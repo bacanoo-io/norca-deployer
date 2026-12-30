@@ -95,6 +95,8 @@ type lostCluster struct {
 	// statuses are the binding statuses of the backup, by the namespace and the path of the
 	// Variable, and objects its Binding objects, by namespace/name; nil without the kind.
 	statuses, objects map[string]string
+	// mark is the Variable that holds the Rigger stack back, as the restore wrote it.
+	mark string
 	// webhook refuses each change of a Binding object.
 	webhook bool
 	// node is what the servers have of the client, nil for nothing.
@@ -343,13 +345,23 @@ func (c *lostCluster) stored(method, target, body string) (int, string) {
 	const kind = "gitops.norca.io/Binding"
 	switch path, isVar := strings.CutPrefix(u.Path, "/v1/var/"); {
 	case u.Path == "/v1/vars":
-		list := []map[string]string{{"Namespace": "ops", "Path": "gitops/web/images/status"}, {"Namespace": "ops", "Path": "gitops/web/other"}}
+		list := []map[string]string{{"Namespace": "ops", "Path": "gitops/web/images/status"}, {"Namespace": "ops", "Path": "gitops/web/other"},
+			{"Namespace": stackMarkNamespace, "Path": stackMarkPath}}
 		for _, key := range slices.Sorted(maps.Keys(c.statuses)) {
 			ns, path, _ := strings.Cut(key, "/")
 			list = append(list, map[string]string{"Namespace": ns, "Path": path})
 		}
 		raw, _ := json.Marshal(list)
 		return http.StatusOK, string(raw)
+	case u.Path == "/v1/var/"+stackMarkPath && method == http.MethodPut:
+		if u.Query().Get("namespace") != stackMarkNamespace || u.Query().Get("region") != "eu" {
+			return http.StatusBadRequest, target
+		}
+		if !c.change("hold the stack") {
+			return 0, ""
+		}
+		c.mark = body
+		return http.StatusOK, "{}"
 	case isVar && method == http.MethodGet:
 		st, ok := c.statuses[namespace+"/"+path]
 		switch {
@@ -547,6 +559,9 @@ func (c *lostCluster) complete() {
 	if !c.restored {
 		c.t.Error("no backup was restored")
 	}
+	if !strings.Contains(c.mark, stackMarkPath) || !strings.Contains(c.mark, restoredID) {
+		c.t.Errorf("no apply of another directory knows of the restore: %q", c.mark)
+	}
 	for _, all := range []map[string]string{c.statuses, c.objects} {
 		for name, text := range all {
 			if paused(c.t, text) == "not paused" {
@@ -579,7 +594,7 @@ func TestRestore(t *testing.T) {
 		t.Fatalf("%v\n%s", res.err, res.out)
 	}
 	c.complete()
-	want := []string{"close 10.0.0.1", "close 10.0.0.1", "start 10.0.0.1 alone", "bootstrap", "restore", "pause ops/gitops/web/status", "open 10.0.0.1",
+	want := []string{"close 10.0.0.1", "close 10.0.0.1", "start 10.0.0.1 alone", "bootstrap", "restore", "pause ops/gitops/web/status", "hold the stack", "open 10.0.0.1",
 		"start 10.0.0.2", "start 10.0.0.3", "start 10.0.0.1", "start 10.0.0.4"}
 	if !slices.Equal(c.events, want) {
 		t.Errorf("events %q\nwant   %q", c.events, want)
@@ -1366,9 +1381,7 @@ func TestRestore_ConnectionLost(t *testing.T) {
 // The rule and the file of a restore that ended do not stop the next one.
 func TestRestore_AfterAnother(t *testing.T) {
 	c := newLostCluster(t, restorePlan)
-	if err := os.WriteFile(c.store().AfterRestorePath("eu"), []byte("ffff\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	c.endedRestoreOf(t, "ffff")
 	c.hosts["10.0.0.2"].files[closedPortFile] = []byte("restore ffff\nregion eu\nsince 2026-12-30T09:15:00Z\nport 4647\nprogram nft\n")
 	if res := c.restore(nil); res.err != nil || c.events[0] != "open 10.0.0.2" {
 		t.Fatalf("%v, %q", res.err, c.events)
@@ -1434,7 +1447,7 @@ func TestRestore_ClosesAgain(t *testing.T) {
 		t.Fatal(res.err)
 	}
 	c.complete()
-	if want := []string{"stop 10.0.0.1", "close 10.0.0.1", "close 10.0.0.1", "start 10.0.0.1 alone", "pause ops/gitops/web/status", "open 10.0.0.1"}; !slices.Equal(c.events[:6], want) {
+	if want := []string{"stop 10.0.0.1", "close 10.0.0.1", "close 10.0.0.1", "start 10.0.0.1 alone", "pause ops/gitops/web/status", "hold the stack", "open 10.0.0.1"}; !slices.Equal(c.events[:7], want) {
 		t.Errorf("events %q, want %q first", c.events, want)
 	}
 }

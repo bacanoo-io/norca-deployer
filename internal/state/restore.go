@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"strings"
 	"time"
 )
 
@@ -47,10 +46,6 @@ func (s *Store) RestorePath(region string) string { return s.Path("restore-" + r
 // RestoreDir is the directory of its copy of the backup.
 func (s *Store) RestoreDir(region string) string { return s.Path("restore-" + region) }
 
-// AfterRestorePath is the file with the ID of a restore of the region that came to its end. It
-// stays until an apply ran the Rigger stack of the plan again.
-func (s *Store) AfterRestorePath(region string) string { return s.Path("after-restore-" + region) }
-
 // LoadRestore reads the restore of a region that is not over, nil when there is none.
 func (s *Store) LoadRestore(region string) (*Restore, error) {
 	path := s.RestorePath(region)
@@ -86,13 +81,17 @@ func (s *Store) SaveRestore(r *Restore) error {
 	return nil
 }
 
-// EndRestore ends a restore: it goes, with its copy of the backup, and its ID stays in
-// AfterRestorePath. Each part can be done again.
+// EndRestore ends a restore: it goes, with its copy of the backup, and its ID stays in the list of
+// the installed nodes. Each part can be done again.
 func (s *Store) EndRestore(r *Restore) error {
 	if s.readOnly {
 		return ErrReadOnly
 	}
-	err := writeFileAtomic(s.AfterRestorePath(r.Region), []byte(r.ID+"\n"))
+	inst, err := s.LoadInstalled(r.Region)
+	if err == nil {
+		inst.EndedRestore = r.ID
+		err = s.SaveInstalled(inst)
+	}
 	if err == nil {
 		err = os.RemoveAll(s.RestoreDir(r.Region))
 	}
@@ -105,25 +104,12 @@ func (s *Store) EndRestore(r *Restore) error {
 	return nil
 }
 
-// ForgetEndedRestore removes AfterRestorePath: an apply did again what waited after the restore.
-func (s *Store) ForgetEndedRestore(region string) error {
-	if s.readOnly {
-		return ErrReadOnly
-	}
-	if err := os.Remove(s.AfterRestorePath(region)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("the restore that ended last: %w", err)
-	}
-	return nil
-}
-
-// EndedRestore is the ID in AfterRestorePath, "" without the file.
+// EndedRestore is the ID of the last restore of the region that came to its end in this
+// directory, "" without one. A server whose port it left closed is no server of a restore that runs.
 func (s *Store) EndedRestore(region string) (string, error) {
-	data, err := ReadFile(s.AfterRestorePath(region))
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", nil
-	}
+	inst, err := s.LoadInstalled(region)
 	if err != nil {
 		return "", fmt.Errorf("the restore that ended last: %w", err)
 	}
-	return strings.TrimSpace(string(data)), nil
+	return inst.EndedRestore, nil
 }
