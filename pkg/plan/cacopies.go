@@ -251,10 +251,10 @@ func (p *DeploymentPlan) validateCACopy(c *CACopyConfig) error {
 		return err
 	}
 	n := p.CACopyNode(c)
-	if err := p.validateCACopyConnection(n); err != nil {
+	if err := p.isNoNode(c, n); err != nil {
 		return err
 	}
-	return p.isNoNode(c, n)
+	return p.validateCACopyConnection(n)
 }
 
 func notPrinted(r rune) bool { return r <= ' ' || r == 0x7f }
