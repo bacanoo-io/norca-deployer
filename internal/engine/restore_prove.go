@@ -9,8 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"time"
-
-	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 // prove looks at what the exit status of the norca program does not say: it is 0 too when the
@@ -54,7 +52,6 @@ func (s *restoreRun) proveToken() error {
 // openStore waits until the store of the secrets is open. The first server opens it a moment after
 // it became the leader. A server without this store has nothing to open.
 func (s *restoreRun) openStore() error {
-	r := s.r
 	var last serverSeal
 	why := s.r.waitFor("the open store of the secrets", func() (bool, string) {
 		seal, _, err := s.askSeal()
@@ -74,8 +71,8 @@ func (s *restoreRun) openStore() error {
 		return false, "it is closed"
 	})
 	if last.SecretCoreRecovery {
-		return fmt.Errorf("the store of the secrets is closed, as the backup has no key for it. The holders of the unseal shares of the old cluster open it at the API of %s, port %d: "+
-			"norca operator unseal -recover. Then run the restore again", config.NodeKey(s.first.node), r.plan.Network.Ports.HTTP)
+		return fmt.Errorf("the store of the secrets is closed, as the backup has no key for it. The holders of the unseal shares of the old cluster open it, each with one share:\n%s\n"+
+			"Then run the restore again", s.norcaByHand("operator unseal -recover"))
 	}
 	return why
 }

@@ -55,7 +55,7 @@ SSH must allow a forwarded port on the servers, because the backup goes into the
 
 6. **Read what the command shows, and answer.** It shows the ID and the time of the backup, how old it is, who signed it, the servers, and what follows. It also names each server that nobody could ask. Make sure that this is the backup that you want. The name `latest` comes from a file that nobody signs.
 
-7. **Wait for the end.** With `keyring.seal = "shares"`, the command stops at the seal of the first server. It shows the command that makes new shares, and it waits. The holders must keep the new shares, because the old ones do not open the new servers. In step 10, they open each server that starts.
+7. **Wait for the end.** With `keyring.seal = "shares"`, the command stops at the seal of the first server. It shows the whole command that makes new shares, and it waits. Run the command on a machine that reaches the API of the first server and has the CA file, and put the management token into `NORCA_TOKEN` there. The holders must keep the new shares, because the old ones do not open the new servers. In step 10, they open each server that starts.
 
 8. **Look at the report and at the cluster.** Continue with [After the restore](#after-the-restore).
 

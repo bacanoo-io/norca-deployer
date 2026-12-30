@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -241,9 +243,9 @@ func (s *restoreRun) seal(ctx context.Context) error {
 				return fmt.Errorf("nobody can tell whether the first server is sealed: %w", err)
 			}
 		case !seal.Initialized || rewraps:
-			text = "It has no unseal shares yet. Make new ones, and give them to their holders: norca operator keyring rewrap -to shares"
+			text = "It has no unseal shares yet. Make new ones, and give them to their holders:\n" + s.norcaByHand("operator keyring rewrap -to shares")
 		case seal.Sealed:
-			text = "It is sealed. The holders of the shares of this new server open it: norca operator unseal"
+			text = "It is sealed. The holders of the shares of this new server open it, each with one share:\n" + s.norcaByHand("operator unseal")
 		default:
 			r.printf("    [OK] [%s] unsealed\n", s.first.node.Host)
 			return nil
@@ -253,7 +255,7 @@ func (s *restoreRun) seal(ctx context.Context) error {
 		}
 		if text != "" && text != said {
 			said = text
-			r.printf("    [%s] %s\n    The other machines reach its API at the port %d. Waiting...\n", s.first.node.Host, text, r.plan.Network.Ports.HTTP)
+			r.printf("    [%s] %s\n    Waiting...\n", s.first.node.Host, text)
 		}
 		if err := sleep(ctx, healthPollInterval); err != nil {
 			return interrupted(ctx, "the first server was unsealed")
@@ -368,6 +370,31 @@ func (s *restoreRun) access(local string) toolAccess {
 		}
 	}
 	return a
+}
+
+// norcaByHand is a command of norca that a person runs on another machine against the first server. Its
+// files are those of this machine. The token is not in it, as a list of processes shows the arguments.
+func (s *restoreRun) norcaByHand(command string) string {
+	host := s.first.node.Host
+	if host == "" || strings.EqualFold(s.first.node.Connection.Mode, "local") {
+		host = s.first.node.Address()
+	}
+	a := s.access(net.JoinHostPort(host, strconv.Itoa(s.r.plan.Network.Ports.HTTP)))
+	words := []string{"norca", command, "-address=" + a.Addr, "-region=" + a.Region}
+	for _, f := range [][2]string{{"-ca-cert=", a.CACert}, {"-tls-server-name=", a.ServerName}, {"-client-cert=", a.ClientCert}, {"-client-key=", a.ClientKey}} {
+		switch {
+		case f[1] == "":
+		case strings.Contains(f[1], " "):
+			words = append(words, f[0]+`"`+f[1]+`"`)
+		default:
+			words = append(words, f[0]+f[1])
+		}
+	}
+	res := "        " + strings.Join(words, " ")
+	if a.Token != "" {
+		res += "\n    Before that, put the management token of the old cluster into the environment variable NORCA_TOKEN"
+	}
+	return res
 }
 
 // keepToken makes the token of --token-file the one of the state directory, now that the cluster

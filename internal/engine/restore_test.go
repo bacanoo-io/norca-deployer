@@ -1221,7 +1221,7 @@ func TestRestore_Secrets(t *testing.T) {
 		"active and sealed": {func(c *lostCluster) {
 			c.seal = seal(`,"SecretCoreInitialized":true,"SecretCoreActive":true,"SecretCoreSealed":true`)
 		}, "it is closed", "", 0},
-		"no key": {func(c *lostCluster) { c.seal = seal(`,"SecretCoreInitialized":true,"SecretCoreRecovery":true`) }, "norca operator unseal -recover", "", 0},
+		"no key": {func(c *lostCluster) { c.seal = seal(`,"SecretCoreInitialized":true,"SecretCoreRecovery":true`) }, "norca operator unseal -recover -address=https://10.0.0.1:4646 -region=eu -ca-cert=", "", 0},
 		"open":   {func(c *lostCluster) { c.seal = seal(`,"SecretCoreInitialized":true,"SecretCoreActive":true`) }, "", "The secrets can be read", 1},
 		"open later": {func(c *lostCluster) {
 			asked := 0
@@ -1956,6 +1956,34 @@ func TestRestore_StatusNotRead(t *testing.T) {
 	}
 }
 
+// A person runs the norca program on a machine without any setting for the new cluster.
+func TestNorcaByHand(t *testing.T) {
+	r := &Runner{plan: loadPlan(t, restorePlan)}
+	r.plan.Security.TLSEnabled, r.plan.Security.VerifyHTTPSClient = true, true
+	s := &restoreRun{r: r, first: &target{node: &config.NodeConfig{Host: "fd00::7", ClusterAddress: "10.1.0.1"}}, token: "t0ken-of-the-old-one"}
+	certs := filepath.Join(r.plan.BaseDir(), "certs")
+	ca, _, _ := caPaths(r.plan)
+	file := func(flag, path string) string {
+		if strings.Contains(path, " ") {
+			path = `"` + path + `"`
+		}
+		return " " + flag + "=" + path
+	}
+	want := "norca operator unseal -address=https://[fd00::7]:4646 -region=eu" + file("-ca-cert", ca) + " -tls-server-name=server.eu.norca" +
+		file("-client-cert", filepath.Join(certs, "cli.pem")) + file("-client-key", filepath.Join(certs, "cli-key.pem")) + "\n"
+	got := s.norcaByHand("operator unseal")
+	if !strings.Contains(got, want) || !strings.Contains(got, "NORCA_TOKEN") || strings.Contains(got, s.token) {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+
+	r.plan.Security.TLSEnabled, r.plan.Security.PKI = true, &config.PKIConfig{CACertPath: "own ca/ca.pem", CAKeyPath: "own ca/key.pem"}
+	s.first.node.Connection.Mode, s.token = "local", ""
+	got = s.norcaByHand("operator unseal")
+	if !strings.Contains(got, "-address=https://10.1.0.1:4646 ") || !strings.Contains(got, `ca.pem" `) || strings.Contains(got, "NORCA_TOKEN") {
+		t.Errorf("got\n%s", got)
+	}
+}
+
 // The shares of the new server are made by people. The restore waits for them, and says what to
 // do.
 func TestRestore_SealShares(t *testing.T) {
@@ -1977,7 +2005,8 @@ func TestRestore_SealShares(t *testing.T) {
 	if res.err != nil {
 		t.Fatal(res.err)
 	}
-	for _, line := range []string{"norca operator keyring rewrap -to shares", "norca operator unseal"} {
+	for _, line := range []string{"norca operator keyring rewrap -to shares -address=https://10.0.0.1:4646 -region=eu -ca-cert=",
+		"norca operator unseal -address=https://10.0.0.1:4646 -region=eu -ca-cert="} {
 		if strings.Count(res.out, line) != 1 {
 			t.Errorf("%q comes %d times:\n%s", line, strings.Count(res.out, line), res.out)
 		}
