@@ -165,11 +165,11 @@ func TestValidate_WindowsDirs(t *testing.T) {
 		{"bin_dir: /tmp", "bin_dir: /tmp is"},
 		{"cni_bin_dir: /", "cni_bin_dir: / is the root"},
 		{"cni_config_dir: /var/tmp", "cni_config_dir: /var/tmp is"},
-	} {
 		{"bin_dir: /etc/ssl/private", "bin_dir: /etc/ssl/private is"},
 		{"bin_dir: /etc/pki/tls/private/", "bin_dir: /etc/pki/tls/private/ is"},
 		{"cni_bin_dir: /boot", "cni_bin_dir: /boot is"},
 		{"cni_config_dir: /home", "cni_config_dir: /home is"},
+	} {
 		if _, err := Parse([]byte(windowsPathsPlan("linux", "", tt.paths)), FormatYAML, t.TempDir()); err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%s: %v, want %q", tt.paths, err, tt.want)
 		}

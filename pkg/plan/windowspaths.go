@@ -51,7 +51,7 @@ func CheckOwnDir(dir string, windows bool) error {
 
 func sharedDirs(windows bool) []string {
 	if windows {
-		return nil
+		return []string{`C:\ProgramData\ssh`} // the keys of the SSH server
 	}
 	return linuxSharedDirs
 }
@@ -82,7 +82,7 @@ func CheckProgramsOf(dir string) error {
 // the system.
 func (p *DeploymentPlan) CheckPurge(d *DecommissionNode) error {
 	if !d.PurgeData || d.Unreachable {
-		return []string{`C:\ProgramData\ssh`} // the keys of the SSH server
+		return nil
 	}
 	c := p.PathsOf(&d.NodeConfig)
 	for _, dir := range [][2]string{{"data_dir", c.DataDir}, {"log_dir", c.LogDir}, {"apps_dir", c.AppsDir}} {
