@@ -549,6 +549,25 @@ type clusterKey struct {
 	of   func(n *nodePlan) bool
 }
 
+// byServers are the keys that protect the cluster, and its version. The servers decide
+// about them, however many clients say something else. If the servers have two values, it
+// is the one that is better than the others.
+var byServers = map[string]func(a, b reflect.Value) bool{
+	"security.tls_enabled": stricter, "security.acl.enabled": stricter,
+	"security.verify_server_hostname": stricter, "security.verify_https_client": stricter,
+	"release.version": func(a, b reflect.Value) bool { return engine.NewerRelease(a.String(), b.String()) },
+}
+
+func stricter(a, b reflect.Value) bool { return isOn(a) && !isOn(b) }
+
+// isOn says that a switch of the plan is there and true.
+func isOn(v reflect.Value) bool {
+	if v.IsValid() && v.Kind() == reflect.Pointer {
+		v = v.Elem()
+	}
+	return v.IsValid() && v.Bool()
+}
+
 var clusterKeys = func() []clusterKey {
 	all := func(*nodePlan) bool { return true }
 	server := func(n *nodePlan) bool { return n.Role == RoleServer }
@@ -656,21 +675,34 @@ func mostOf(texts []string) (first, times int) {
 	return first, times
 }
 
-// vote gives the keys that the plan has once the values that most nodes have. No value
-// is one too. A key for which no node has a say stays as it is.
+// vote gives the keys that the plan has once the values that most nodes have, but for
+// those of byServers. No value is one too. A key for which no node has a say stays as it
+// is.
 func vote(p *config.DeploymentPlan, nodes []*nodePlan) {
 	for _, key := range clusterKeys {
 		var texts []string
 		var values []reflect.Value
+		var servers []int
 		for _, n := range nodes {
 			if key.of(n) {
 				v := valueAt(reflect.ValueOf(n.own).Elem(), key.plan)
 				texts, values = append(texts, shownValue(v)), append(values, v)
+				if n.Role == RoleServer {
+					servers = append(servers, len(values)-1)
+				}
 			}
 		}
 		i, _ := mostOf(texts)
 		if i < 0 {
 			continue
+		}
+		if better := byServers[key.plan]; better != nil && len(servers) > 0 {
+			i = servers[0]
+			for _, j := range servers {
+				if better(values[j], values[i]) {
+					i = j
+				}
+			}
 		}
 		if v := values[i]; v.IsValid() && !v.IsZero() {
 			fieldAt(reflect.ValueOf(p).Elem(), key.plan).Set(v)

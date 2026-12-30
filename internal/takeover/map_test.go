@@ -692,11 +692,11 @@ func TestMap_NodesThatDiffer(t *testing.T) {
 	nodes[0].Service.FileLimit, nodes[2].Service.FileLimit = 9, 9
 	p, rest := mapNodes(t, nodes...)
 	sameLines(t, restOf(rest), []string{
-		"s1 ports.http = 14646", "s1 server.mtls.trust_domain = a", "s1 +advertise.http = 10.0.0.11:4646",
-		"s2 the version of the program = 1.2.4", "s2 the limit of open files = 5",
-		"s3 server.rebalancer.enabled = true extra",
+		"s1 ports.http = 14646", "s1 server.mtls.trust_domain = a", "s1 +advertise.http = 10.0.0.11:4646", "s1 the version of the program = 1.2.3",
+		"s2 the limit of open files = 5",
+		"s3 server.rebalancer.enabled = true extra", "s3 the version of the program = 1.2.3",
 	})
-	if p.Network.Ports.HTTP != 4646 || p.MTLS == nil || p.MTLS.TrustDomain != "b" || p.Rebalancer != nil || p.Release.Version != "v1.2.3" || p.Tuning.FileDescriptorLimit != 9 {
+	if p.Network.Ports.HTTP != 4646 || p.MTLS == nil || p.MTLS.TrustDomain != "b" || p.Rebalancer != nil || p.Release.Version != "v1.2.4" || p.Tuning.FileDescriptorLimit != 9 {
 		t.Errorf("%+v %+v %+v", p.Network.Ports, p.MTLS, p.Rebalancer)
 	}
 	m := p.Inventory.Masters
@@ -956,7 +956,8 @@ func TestMap_OtherDirectories(t *testing.T) {
 	odd := dir("c3", "10.0.0.23", "/big", "/pki/mine.pem")
 	odd.Service.Program = "/opt/norca/norca"
 	p, rest := mapNodes(t, s, dir("c1", "10.0.0.21", "/data", "/pki/client.pem"), dir("c2", "10.0.0.22", "/data", "/pki/client.pem"), odd)
-	sameLines(t, restOf(rest), []string{"s1 tls.verify_server_hostname = true", "c3 tls.cert_file = /pki/mine.pem"})
+	sameLines(t, restOf(rest), []string{"c1 +tls.verify_server_hostname = true", "c2 +tls.verify_server_hostname = true",
+		"c3 tls.cert_file = /pki/mine.pem", "c3 +tls.verify_server_hostname = true"})
 	if l := p.Paths.Linux; l.DataDir != "/data" || l.TLSDir != "/pki" || l.BinDir != "/usr/local/bin" {
 		t.Errorf("paths: %+v", l)
 	}
@@ -969,7 +970,7 @@ func TestMap_OtherDirectories(t *testing.T) {
 	if p.Inventory.Clients[0].PathOverrides != nil {
 		t.Errorf("c1: %+v", p.Inventory.Clients[0].PathOverrides)
 	}
-	if s := p.Security; !s.TLSEnabled || s.VerifyServerHostname == nil || *s.VerifyServerHostname {
+	if s := p.Security; !s.TLSEnabled || s.VerifyServerHostname == nil || !*s.VerifyServerHostname {
 		t.Errorf("security: %+v", s)
 	}
 }
@@ -1084,16 +1085,61 @@ func TestMap_EachHasAnother(t *testing.T) {
 	}
 }
 
-// ACLs that are off are the same as none, also where the nodes are counted.
+// The servers decide what protects the cluster, and which version it has. Of two values it
+// is the stricter one or the newer one. Most nodes are clients, which often do not have
+// these keys.
+func TestMap_ServersDecide(t *testing.T) {
+	const checks = "acl { enabled = true }\ntls { http = true, rpc = true, verify_server_hostname = true, verify_https_client = true, ca_file = \"/p/ca.pem\", cert_file = \"/p/server.pem\", key_file = \"/p/server-key.pem\" }\n"
+	server := func(i int, text, version string) Node {
+		n := aNode(fmt.Sprintf("s%d", i), RoleServer, fmt.Sprintf("10.0.0.%d", i), text+strings.Replace(aServer, "= 1", "= 3", 1))
+		n.Version = version
+		return n
+	}
+	weak := strings.NewReplacer("_hostname = true", "_hostname = false", "https_client = true", "https_client = false", "acl { enabled = true }", "", "server.pem", "client.pem", "server-key", "client-key").Replace(checks)
+	clients := []Node{}
+	for i := range 5 {
+		n := aNode(fmt.Sprintf("c%d", i), RoleClient, fmt.Sprintf("10.0.1.%d", i), weak+"client { enabled = true }\n")
+		n.Version = "1.4.0"
+		clients = append(clients, n)
+	}
+	half := strings.Replace(strings.Replace(checks, "verify_https_client = true", "verify_https_client = false", 1), "acl { enabled = true }", "acl { enabled = false }", 1)
+	p, rest := mapNodes(t, append([]Node{server(1, "", "1.3.0-rc.2"), server(2, checks, "1.3.0-rc.10"), server(3, half, "1.2.9")}, clients...)...)
+	if s := p.Security; !s.TLSEnabled || s.ACL == nil || !s.ACL.Enabled || s.VerifyServerHostname == nil || !*s.VerifyServerHostname || !s.VerifyHTTPSClient || p.Release.Version != "v1.3.0-rc.10" {
+		t.Errorf("%+v %+v", p.Security, p.Release)
+	}
+	lines := restOf(rest)
+	for _, want := range []string{"s1 +acl.enabled = true", "s1 +tls.verify_server_hostname = true", "s1 +tls.http = true", "s1 the version of the program = 1.3.0-rc.2",
+		"s3 acl.enabled = false", "s3 tls.verify_https_client = false", "s3 the version of the program = 1.2.9",
+		"c4 +acl.enabled = true", "c4 tls.verify_server_hostname = false", "c4 the version of the program = 1.4.0"} {
+		if !slices.Contains(lines, want) {
+			t.Errorf("no line %q in\n  %s", want, strings.Join(lines, "\n  "))
+		}
+	}
+	if slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "s2 ") }) {
+		t.Errorf("a line for the server that has it all: %q", lines)
+	}
+
+	// What only the clients have is no setting of the cluster.
+	p, rest = mapNodes(t, append(clients, server(1, "", "1.3.0"))...)
+	if p.Security.TLSEnabled || p.Security.ACL != nil || p.Release.Version != "v1.3.0" || !slices.Contains(restOf(rest), "c0 tls.rpc = true") {
+		t.Errorf("%+v %+v %q", p.Security, p.Release, restOf(rest))
+	}
+}
+
+// ACLs that are off are the same as none. If one of the servers has them, the plan does.
 func TestMap_NoACL(t *testing.T) {
 	var nodes []Node
 	for i, text := range []string{"acl { enabled = true }", "acl { enabled = true }", "acl { enabled = false }", "", ""} {
 		nodes = append(nodes, aNode(fmt.Sprintf("s%d", i), RoleServer, fmt.Sprintf("10.0.0.%d", i+1), text+"\n"+strings.Replace(aServer, "= 1", "= 5", 1)))
 	}
 	p, rest := mapNodes(t, nodes...)
-	sameLines(t, restOf(rest), []string{"s0 acl.enabled = true", "s1 acl.enabled = true"})
-	if p.Security.ACL != nil || p.Tuning.FileDescriptorLimit != 65536 {
+	sameLines(t, restOf(rest), []string{"s2 acl.enabled = false", "s3 +acl.enabled = true", "s4 +acl.enabled = true"})
+	if p.Security.ACL == nil || p.Tuning.FileDescriptorLimit != 65536 {
 		t.Errorf("%+v %+v", p.Security.ACL, p.Tuning)
+	}
+	p, _ = mapNodes(t, nodes[2:]...)
+	if p.Security.ACL != nil {
+		t.Errorf("%+v", p.Security.ACL)
 	}
 }
 

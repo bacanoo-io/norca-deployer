@@ -1017,6 +1017,13 @@ func newerRelease(a, b string) (newer, ok bool) {
 	return comparePrerelease(va.pre, vb.pre) > 0, true
 }
 
+// NewerRelease is newerRelease for the plan of a running cluster. A text that is no version is
+// not newer.
+func NewerRelease(a, b string) bool {
+	newer, _ := newerRelease(a, b)
+	return newer
+}
+
 func sameRelease(a, b string) bool {
 	newer, ok := newerRelease(a, b)
 	older, _ := newerRelease(b, a)
