@@ -1,0 +1,246 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package engine
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// apply --replace-machines: node scaling makes new machines in place of those from before a step
+// of a rotation, instead of at the end of their certificates. A node group replaces all machines
+// whose generation is lower than its own, so raising that is enough.
+
+const nodeGroupKind = "norca.io/NodeGroup"
+
+// caReplaced is the generation that a node group gets for a step.
+type caReplaced struct {
+	Step       caStep `json:"step"`
+	Generation int64  `json:"generation"`
+}
+
+// nodeGroup is a node group as the servers have it. All of it is sent back with a change.
+type nodeGroup map[string]any
+
+// UnmarshalJSON keeps the numbers as they are written, so that a change sends the same ones back.
+func (g *nodeGroup) UnmarshalJSON(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	return dec.Decode((*map[string]any)(g))
+}
+
+func (g nodeGroup) spec() map[string]any {
+	spec, _ := g["Spec"].(map[string]any)
+	return spec
+}
+
+func (g nodeGroup) rolling() map[string]any {
+	rolling, _ := g.spec()["rolling"].(map[string]any)
+	return rolling
+}
+
+// wholeNumber reads a number of an object. The servers can send 3 as 3.0.
+func wholeNumber(v any) int64 {
+	n, _ := v.(json.Number)
+	f, _ := n.Float64()
+	return int64(f)
+}
+
+func (g nodeGroup) generation() int64 { return wholeNumber(g.rolling()["generation"]) }
+
+func (g nodeGroup) raise(to int64) {
+	rolling := g.rolling()
+	if rolling == nil {
+		rolling = map[string]any{}
+		g.spec()["rolling"] = rolling
+	}
+	rolling["generation"] = to
+}
+
+// replacesNothing is the setting with which a node group replaces no machine, "" without one.
+func (g nodeGroup) replacesNothing() string {
+	if enforce, ok := g.spec()["enforce"].(bool); ok && !enforce {
+		return "enforce = false"
+	}
+	if g.rolling()["mode"] == "paused" {
+		return `rolling.mode = "paused"`
+	}
+	return ""
+}
+
+// replaceMachines raises the generation of the node groups that have machines from before the
+// step, once in each step. A failure is a warning: nothing is lost, and the next step waits.
+func (r *Runner) replaceMachines(ctx context.Context, all []*target) error {
+	if !r.ReplaceMachines || r.Selection != nil {
+		return nil
+	}
+	behind := map[string]bool{}
+	if r.caMachines != nil {
+		// A new generation replaces every machine of a group. That is too much for one that is
+		// down: it counts only until the servers forget it.
+		for _, f := range r.caMachines.open(kindScaled) {
+			if !f.Down {
+				behind[f.ID] = true
+			}
+		}
+	}
+	if len(behind) == 0 {
+		r.printf("    --replace-machines: no machine of node scaling has to be replaced now\n")
+		return nil
+	}
+	token, err := r.sealToken()
+	if err != nil {
+		return err
+	}
+	q := r.machineQuery(ctx, all, token)
+	groups, err := r.groupsOf(q, behind)
+	if err != nil {
+		r.printf("    [WARN] --replace-machines: %v\n", err)
+		return nil
+	}
+	owners, ownersErr := groupOwners(q)
+	if ownersErr != nil {
+		r.printf("    [WARN] --replace-machines: nobody can tell which releases own the node groups: %v\n", ownersErr)
+	}
+	for _, name := range groups {
+		if err := r.replaceGroup(q, name, owners[name]); err != nil {
+			if errors.Is(err, errRegionNotSaved) {
+				return err
+			}
+			r.printf("    [WARN] --replace-machines: the node group %s: %v\n", name, err)
+		}
+	}
+	return nil
+}
+
+// groupsOf are the node groups of some machines. The node list does not have them, but the servers
+// can filter by them.
+func (r *Runner) groupsOf(q *machineQuery, machines map[string]bool) ([]string, error) {
+	var list []struct{ Name string }
+	if _, err := q.get("the node groups", "/v1/objects/"+nodeGroupKind, &list); err != nil {
+		return nil, err
+	}
+	var res []string
+	left := len(machines)
+	for _, g := range list {
+		nodes, err := q.nodes(createdFilter + ` and Meta["norca.node_group"] == ` + strconv.Quote(g.Name))
+		if err != nil {
+			return nil, err
+		}
+		n := 0
+		for i := range nodes {
+			if machines[nodes[i].ID] {
+				n++
+			}
+		}
+		if n > 0 {
+			res = append(res, g.Name)
+			left -= n
+		}
+	}
+	if left > 0 {
+		r.printf("    [WARN] --replace-machines: %d machines have no node group any more, so nothing replaces them\n", left)
+	}
+	slices.Sort(res)
+	return res, nil
+}
+
+// groupOwners are the releases that own node groups, by the name of the group.
+func groupOwners(q *machineQuery) (map[string]string, error) {
+	var releases []struct {
+		Namespace, Name string
+		Spec            struct {
+			Owner *struct{ Kind, Namespace, Name string }
+		}
+		Status struct {
+			Resources []struct{ Type, Name string }
+		}
+	}
+	if _, err := q.get("the releases", "/v1/releases?"+url.Values{"namespace": {"*"}}.Encode(), &releases); err != nil {
+		return nil, err
+	}
+	res := map[string]string{}
+	for _, rel := range releases {
+		owner := "the release " + rel.Namespace + "/" + rel.Name
+		if o := rel.Spec.Owner; o != nil {
+			owner += fmt.Sprintf(" of the %s %s/%s", o.Kind, o.Namespace, o.Name)
+		}
+		for _, ref := range rel.Status.Resources {
+			if name, ok := strings.CutPrefix(ref.Name, nodeGroupKind+"/"); ok && ref.Type == "object" {
+				res[name] = owner
+			}
+		}
+	}
+	return res, nil
+}
+
+// groupTries is how often a run begins again when somebody else changes the node group.
+const groupTries = 3
+
+func (r *Runner) replaceGroup(q *machineQuery, name, owner string) error {
+	path, step := "/v1/object/"+nodeGroupKind+"/"+url.PathEscape(name), r.rotation.Step
+	for try := 1; ; try++ {
+		var g nodeGroup
+		found, err := q.get("the node group", path, &g)
+		if err == nil && (!found || g.spec() == nil) {
+			err = errors.New("the servers do not have it any more")
+		}
+		if err != nil {
+			return err
+		}
+		note, noted := r.caProgress.Replaced[name]
+		if !noted || note.Step != step {
+			note = caReplaced{Step: step, Generation: g.generation() + 1}
+			if r.caProgress.Replaced == nil {
+				r.caProgress.Replaced = map[string]caReplaced{}
+			}
+			r.caProgress.Replaced[name] = note
+			// Before the change. A run that stops after it raises the group only up to this.
+			if err := r.caRotationFiles().writeRegion(r.plan.Metadata.Region, r.caProgress); err != nil {
+				return errors.Join(errRegionNotSaved, err)
+			}
+		}
+		if g.generation() >= note.Generation {
+			r.printf("    The node group %s replaces its machines already%s\n", name, stopsAt(g))
+			return nil
+		}
+		g.raise(note.Generation)
+		body, err := json.Marshal(g)
+		if err != nil {
+			return err
+		}
+		index := wholeNumber(g["ModifyIndex"])
+		status, out, err := q.clis[0].api(writes, http.MethodPut, path+"?cas="+strconv.FormatInt(index, 10), body)
+		switch {
+		case err == nil && status == http.StatusConflict && try < groupTries:
+			continue
+		case err != nil || status != http.StatusOK:
+			return apiError("the change", status, out, err)
+		}
+		r.printf("    [OK] The node group %s replaces all its machines from before the step %q (generation %d). Their tasks move%s\n",
+			name, step, note.Generation, stopsAt(g))
+		if owner != "" {
+			r.printf("    [WARN] The node group %s belongs to %s, whose next run sets the old generation again. "+
+				"Machines that are not replaced by then stay. Raise rolling.generation there too\n", name, owner)
+		}
+		return nil
+	}
+}
+
+func stopsAt(g nodeGroup) string {
+	if why := g.replacesNothing(); why != "" {
+		return ". But it has " + why + ", so it replaces nothing before you change that"
+	}
+	return ""
+}
+
+var errRegionNotSaved = errors.New("no node group was changed")

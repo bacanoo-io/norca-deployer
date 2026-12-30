@@ -78,6 +78,9 @@ type Runner struct {
 	// ConfirmCAStep is the step of a rotation of the cluster CA of which the user says that the
 	// machines followed which the deployer cannot place, "" for none.
 	ConfirmCAStep string
+	// ReplaceMachines has node scaling replace its machines from before the step of a rotation of
+	// the cluster CA.
+	ReplaceMachines bool
 	// caUnlock gives back the lock of the CA that an apply shares until its end (holdCA).
 	caUnlock func()
 	// caDisk are the changes of a rotation on the disk, nil for the real ones (replaced in tests).

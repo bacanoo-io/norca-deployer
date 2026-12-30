@@ -170,6 +170,16 @@ type machineQuery struct {
 	clis []*remoteCLI
 }
 
+func (r *Runner) machineQuery(ctx context.Context, all []*target, token string) *machineQuery {
+	q := &machineQuery{ctx: ctx}
+	for _, t := range all {
+		if t.isMaster && t.conn != nil && t.err == nil {
+			q.clis = append(q.clis, t.cli(r, token))
+		}
+	}
+	return q
+}
+
 func (q *machineQuery) get(what, path string, v any) (found bool, err error) {
 	err = errors.New("no server was reached")
 	for i := 0; i < len(q.clis); {
@@ -208,12 +218,7 @@ func (q *machineQuery) nodes(filter string) ([]clientStub, error) {
 // the CAs of a step whose Variable the servers got at since. Without that time nothing gives a
 // machine new CAs but a person.
 func (r *Runner) followers(ctx context.Context, all []*target, token string, since time.Time) ([]follower, error) {
-	q := &machineQuery{ctx: ctx}
-	for _, t := range all {
-		if t.isMaster && t.conn != nil && t.err == nil {
-			q.clis = append(q.clis, t.cli(r, token))
-		}
-	}
+	q := r.machineQuery(ctx, all, token)
 	nodes, err := q.nodes("")
 	if err != nil {
 		return nil, err
@@ -440,7 +445,8 @@ func (m *caMachines) lines(step caStep) []string {
 
 	scaled, joins, other := m.open(kindScaled), m.open(kindJoin), m.open(kindOther)
 	if len(scaled) > 0 {
-		add("Machines of node scaling from before the step %q: %s. Their node groups replace them before their certificates end, around %s at the latest",
+		add("Machines of node scaling from before the step %q: %s. Their node groups replace them before their certificates end, around %s at the latest. "+
+			"apply with --replace-machines does it now, for all machines of these groups, and their tasks move",
 			step, names(scaled), latest(scaled).Format(layout))
 	}
 	unread := slices.DeleteFunc(slices.Clone(joins), func(f follower) bool { return !f.Unread })

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -44,6 +45,11 @@ type fakeMachines struct {
 	// fails has the requests, by a part of their path, that the servers answer with an error.
 	fails string
 	calls []string
+	// groups are the node groups, and releases the answer about those that own them. When
+	// somebody else changes a group, changes counts it down, and each write is too late.
+	groups   map[string]nodeGroup
+	releases string
+	changes  int
 }
 
 func newFakeMachines() *fakeMachines {
@@ -88,7 +94,9 @@ func (f *fakeMachines) answer(cmd string, body func() []byte) (string, error, bo
 		return answer200 + string(data), err, true
 	}
 	isVar := strings.HasPrefix(path, "/v1/var")
-	if path != nodesPath && !isVar {
+	group, isGroup := strings.CutPrefix(path, "/v1/object/norca.io/NodeGroup/")
+	isList := path == "/v1/objects/norca.io/NodeGroup"
+	if path != nodesPath && path != "/v1/releases" && !isVar && !isGroup && !isList {
 		return "", nil, false
 	}
 	f.calls = append(f.calls, call[1]+" "+call[2])
@@ -96,6 +104,31 @@ func (f *fakeMachines) answer(cmd string, body func() []byte) (string, error, bo
 		return "< HTTP/1.1 500 Internal Server Error\nbroken", errors.New("exit status 1"), true
 	}
 	switch {
+	case path == "/v1/releases":
+		return answer200 + cmp.Or(f.releases, "[]"), nil, true
+	case isList:
+		return reply(slices.Collect(maps.Values(f.groups)))
+	case isGroup && f.groups[group] == nil:
+		return "< HTTP/1.1 404 Not Found\nno object", errors.New("exit status 1"), true
+	case isGroup && call[1] == "GET":
+		return reply(f.groups[group])
+	case isGroup:
+		index := wholeNumber(f.groups[group]["ModifyIndex"])
+		if f.changes > 0 {
+			f.changes--
+			index++
+			f.groups[group]["ModifyIndex"] = json.Number(strconv.FormatInt(index, 10))
+		}
+		if q.Get("cas") != strconv.FormatInt(index, 10) {
+			return "< HTTP/1.1 409 Conflict\ncas conflict", errors.New("exit status 1"), true
+		}
+		var g nodeGroup
+		if err := json.Unmarshal(body(), &g); err != nil {
+			return "", err, true
+		}
+		g["ModifyIndex"] = json.Number(strconv.FormatInt(index+1, 10))
+		f.groups[group] = g
+		return reply(g)
 	case path == nodesPath:
 		list := []*fakeMachine{}
 		for _, m := range f.list {

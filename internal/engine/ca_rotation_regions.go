@@ -40,6 +40,8 @@ type caRegion struct {
 	Renewed []string `json:"renewed,omitempty"`
 	// Confirmed are the machines of which only a person knows that they followed a step.
 	Confirmed *caConfirmed `json:"confirmed,omitempty"`
+	// Replaced are the node groups that --replace-machines gave a new generation, by their names.
+	Replaced map[string]caReplaced `json:"replaced,omitempty"`
 }
 
 // caConfirmed are the machines that somebody confirmed for a step, their names by their IDs.

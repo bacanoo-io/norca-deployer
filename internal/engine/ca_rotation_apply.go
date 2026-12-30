@@ -41,6 +41,9 @@ func (r *Runner) planRotation(ctx context.Context, all []*target) error {
 		if r.ConfirmCAStep != "" {
 			r.printf("    [WARN] --ca-rotation-confirm %s was not taken: there is no rotation of the CA of this cluster\n", r.ConfirmCAStep)
 		}
+		if r.ReplaceMachines {
+			r.printf("    [WARN] --replace-machines does nothing: there is no rotation of the CA of this cluster\n")
+		}
 		return nil
 	}
 	began := r.caSet.Step
@@ -324,6 +327,9 @@ func (r *Runner) endRotation(ctx context.Context, all []*target) error {
 		return r.leaveRotation()
 	}
 	if err := r.lookAtMachines(ctx, all); err != nil {
+		return err
+	}
+	if err := r.replaceMachines(ctx, all); err != nil {
 		return err
 	}
 	waits, err := r.caWaits(all)

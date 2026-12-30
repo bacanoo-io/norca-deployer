@@ -21,6 +21,7 @@ type applyFlags struct {
 	yes          bool
 	startStopped bool
 	confirmCA    string
+	replace      bool
 }
 
 // check refuses a command line that has no meaning.
@@ -29,6 +30,8 @@ func (f *applyFlags) check() error {
 	switch {
 	case limited && f.confirmCA != "":
 		return usageError{errors.New("--ca-rotation-confirm does not go with --limit, as a limited run begins no step of a rotation")}
+	case limited && f.replace:
+		return usageError{errors.New("--replace-machines does not go with --limit, which changes nothing in the cluster")}
 	case f.confirmCA != "" && !slices.Contains(engine.CARotationConfirmSteps, f.confirmCA):
 		return usageError{fmt.Errorf("--ca-rotation-confirm is the name of a step, %s, and not %q",
 			strings.Join(engine.CARotationConfirmSteps, " or "), f.confirmCA)}
@@ -81,7 +84,12 @@ In a rotation of the cluster CA (pki rotate-ca), each apply does one step when e
 followed the last one. The deployer cannot tell this of a client that somebody joined by hand.
 Its apply names such machines and what they need, and the next step waits. When they have it,
 run apply with --ca-rotation-confirm and the name of the step. It counts for this step and for
-the machines that the cluster has now.`,
+the machines that the cluster has now.
+
+A machine of node scaling keeps the CAs that it was made with, so the next step waits until its
+node group replaced it, which can take as long as its certificate is valid. With
+--replace-machines the groups that have such machines replace all of theirs now, once in each
+step, and the tasks on them move.`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			flags.limit = *limit
@@ -124,6 +132,7 @@ the machines that the cluster has now.`,
 			runner.AcceptRelease = flags.yes
 			runner.StartStoppedCluster = flags.startStopped
 			runner.ConfirmCAStep = flags.confirmCA
+			runner.ReplaceMachines = flags.replace
 			runner.Abort = abort
 			if err := runner.Apply(gentle); err != nil {
 				return fmt.Errorf("deployment failed: %w", err)
@@ -141,6 +150,8 @@ the machines that the cluster has now.`,
 		"Start the servers of an installed cluster in which no voter runs, and keep the records of what was written to it")
 	applyCmd.Flags().StringVar(&flags.confirmCA, "ca-rotation-confirm", "",
 		"In a rotation of the cluster CA: say that the machines which the deployer cannot place followed this step (trust or issue)")
+	applyCmd.Flags().BoolVar(&flags.replace, "replace-machines", false,
+		"In a rotation of the cluster CA: node scaling replaces its machines from before the step now, and their tasks move")
 
 	return applyCmd
 }
