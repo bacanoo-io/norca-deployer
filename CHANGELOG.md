@@ -312,7 +312,7 @@ GitHub release.
   missing. An `apply` that comes too early does its normal work, and one with `--limit` never begins a step. A machine
   that was away or restored gets the files of the step over SSH; when most nodes have later files than the state in
   `certs/ca-rotation.json`, `apply` stops, because the directory is an old copy. If that copy is all you have left,
-  `pki rotate-ca --step-from-nodes` takes the step from the nodes. Make a new backup of the directory after each step,
+  `pki rotate-ca --step-from-nodes` takes the step from the nodes, also when they are in the middle of one. Make a new backup of the directory after each step,
   as `apply` says. `pki rotate-ca --cancel` gives the rotation up before the next CA signs, and keeps the next CA with
   its key in `certs/retired/`. It refuses if an agent uses the next CA already, and asks if it cannot know that. With
   `keyring.seal = "shares"`, `apply` waits until each server is unsealed before it restarts the next one. A CA of your

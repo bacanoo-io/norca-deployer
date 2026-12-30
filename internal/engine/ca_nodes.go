@@ -182,7 +182,9 @@ func listOf(lines []string) string {
 }
 
 // stepOfNodes is the later step that the nodes have, with lines about what they said. Each server
-// has to answer, and more than half of all nodes, and all with the CAs of one step.
+// has to answer, and more than half of all nodes. They can have two steps that follow each other: a
+// step begins only when all nodes have the one before, so the cluster is in the middle of the later
+// one then.
 func stepOfNodes(rot *caRotation, nodes []*caNode) (to caStep, found []string, err error) {
 	byLevel := map[caLevel][]string{}
 	var silent, silentServers []string
@@ -204,12 +206,16 @@ func stepOfNodes(rot *caRotation, nodes []*caNode) (to caStep, found []string, e
 	}
 	answered := total - len(silent)
 	var level caLevel
+	var all []string // of found, with every node
 	for l := caForeign; l <= caHasNext; l++ {
 		if len(byLevel[l]) > 0 {
 			level = l
 			found = append(found, fmt.Sprintf("%s: %s", l.text(), fewNames(byLevel[l])))
+			all = append(all, fmt.Sprintf("%s: %s", l.text(), strings.Join(byLevel[l], ", ")))
 		}
 	}
+	before := level - 1
+	neighbours := len(byLevel) == 2 && before >= caHasOld && len(byLevel[before]) > 0
 	if len(silent) > 0 {
 		found = append(found, "no answer: "+fewNames(silent))
 	}
@@ -221,8 +227,8 @@ func stepOfNodes(rot *caRotation, nodes []*caNode) (to caStep, found []string, e
 			"inventory.decommission with unreachable: true", fewNames(silentServers))
 	case 2*answered <= total:
 		return "", found, fmt.Errorf("only %d of %d nodes answered, and it needs more than half", answered, total)
-	case len(byLevel) > 1:
-		return "", found, errors.New("the nodes are not all at one step")
+	case len(byLevel) > 1 && !neighbours:
+		return "", all, errors.New("the nodes have different CAs, and not those of two steps that follow each other")
 	case level == caForeign:
 		return "", found, fmt.Errorf("the nodes have another CA than the two of this rotation, which goes %s", rot.describe())
 	case level <= rot.Step.level():
@@ -232,6 +238,9 @@ func stepOfNodes(rot *caRotation, nodes []*caNode) (to caStep, found []string, e
 		if s.level() == level {
 			to = s
 		}
+	}
+	if neighbours {
+		found = append(found, fmt.Sprintf("so the step %q has begun, and it is not on all nodes. The next apply brings it to the others", to))
 	}
 	return to, found, nil
 }

@@ -42,8 +42,9 @@ func newRotateCACmd() *cobra.Command {
 			"no node answers or if it does not know the nodes of another region.\n\n" +
 			"--step-from-nodes is for an older copy of this directory that is all you have left. It reads the\n" +
 			"CA files of the nodes of the region, asks, and writes their step into ca-rotation.json. Every\n" +
-			"server and more than half of all nodes have to answer, all with one step that is later than the\n" +
-			"one in the file, and the key of the next CA has to be here. Then apply the plan again, and the\n" +
+			"server and more than half of all nodes have to answer, and the key of the next CA has to be here.\n" +
+			"If the nodes are in the middle of a step, it takes that step, and the next apply gives it to the\n" +
+			"others. The step has to be later than the one in the file. Then apply the plan again, and the\n" +
 			"plan of each other region too.\n\n" +
 			"The machines outside the plan have to follow each step too: those of node scaling, and clients that\n" +
 			"somebody joined by hand. An apply names those that are behind. See apply --help for\n" +

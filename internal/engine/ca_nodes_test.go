@@ -243,10 +243,20 @@ func TestStepOfNodes(t *testing.T) {
 		{"a server lost its file", caPrepared, "sn s- cn", "", "every server has to answer, and these did not: n1"},
 		{"a server that the list does not have", caPrepared, "sn +s? cn", "", "every server has to answer, and these did not: n1"},
 		{"clients that the list does not have", caPrepared, "sn +c? +c?", "", "only 1 of 3 nodes answered"},
-		{"two steps", caPrepared, "sn sn cb", "", "not all at one step"},
-		{"an old node", caPrepared, "sn sn co", "", "not all at one step"},
+		{"in the middle of the first step", caPrepared, "so sb co", caTrust, ""},
+		{"in the middle of a step", caPrepared, "sn sb cb", caIssue, ""},
+		{"in the middle of a step that begins", caTrust, "sb sb sn cb", caIssue, ""},
+		{"one client missed the step", caTrust, "sn sn cb", caIssue, ""},
+		{"in the middle of the last step", caTrust, "sn sd cn", caDrop, ""},
+		{"in the middle, and a server does not answer", caTrust, "sn sb s?", "", "every server has to answer"},
+		{"in the middle, and half of the nodes", caTrust, "sn cb c? c?", "", "only 2 of 4 nodes answered"},
+		{"in the middle of the step of the state", caIssue, "sn cb", "", "no later step than the state"},
+		{"an old node", caPrepared, "sn sn co", "", "not those of two steps that follow each other"},
+		{"not neighbours", caPrepared, "sb sd", "", "not those of two steps that follow each other"},
+		{"three steps", caPrepared, "sb sn sd", "", "not those of two steps that follow each other"},
+		{"another CA beside the old one", caPrepared, "so cf", "", "not those of two steps that follow each other"},
 		{"another CA", caPrepared, "sf cf", "", "another CA than the two"},
-		{"one with another CA", caPrepared, "sn cf", "", "not all at one step"},
+		{"one with another CA", caPrepared, "sn cf", "", "not those of two steps that follow each other"},
 		{"the same step", caTrust, "sb cb", "", "no later step than the state"},
 		{"an earlier step", caIssue, "sb cb", "", "no later step than the state"},
 		{"nothing began", caPrepared, "so co", "", "no later step than the state"},
@@ -272,6 +282,89 @@ func TestStepOfNodes(t *testing.T) {
 			t.Errorf("%s: %q does not say who is away", tt.name, found)
 		}
 	}
+}
+
+// The text names every node with its step when nobody can tell the step.
+func TestStepOfNodes_NamesAll(t *testing.T) {
+	rot := newRotationCase(t, nil, false).rot
+	var nodes []*caNode
+	for i := range 98 {
+		level := caHasOld
+		if i%2 == 1 {
+			level = caHasNext
+		}
+		nodes = append(nodes, &caNode{target: &target{caLevel: level}, key: fmt.Sprintf("node-%02d", i), listed: true})
+	}
+	_, found, err := stepOfNodes(rot, nodes)
+	if text := strings.Join(found, "\n"); err == nil || strings.Count(text, "node-") != 98 || !strings.Contains(text, `(step "drop"): node-01`) {
+		t.Errorf("%v\n%s", err, text)
+	}
+}
+
+// The computer broke during an apply, and the backup is from the step before. The step of the nodes
+// is the one that has begun, and an apply brings it to the others.
+func TestStepFromNodes_MiddleOfAStep(t *testing.T) {
+	quickPolls(t)
+	for _, tt := range []struct {
+		name       string
+		backup, at caStep
+		stop       func(c *caCluster)
+	}{
+		{"one server restarted", caTrust, caIssue, func(c *caCluster) { stopsAfter(c, "10.0.0.1") }},
+		{"two servers restarted", caTrust, caIssue, func(c *caCluster) { stopsAfter(c, "10.0.0.2") }},
+		{"the first step", caPrepared, caTrust, func(c *caCluster) { stopsAfter(c, "10.0.0.2") }},
+		{"the last step", caIssue, caDrop, func(c *caCluster) { stopsAfter(c, "10.0.0.2") }},
+		{"a client was away", caTrust, caIssue, func(c *caCluster) {
+			c.down["10.0.0.12"] = true
+			if _, err := c.run(); err == nil {
+				t.Error("the apply does not miss the client")
+			}
+			c.down["10.0.0.12"] = false
+		}},
+	} {
+		c := newCACluster(t)
+		c.to(tt.backup)
+		_, next := c.caPEMs()
+		nextKey := c.nextKey()
+		dir := t.TempDir()
+		if err := os.CopyFS(dir, os.DirFS(c.plan.BaseDir())); err != nil {
+			t.Fatal(err)
+		}
+		tt.stop(c)
+		c.want(tt.at)
+		plan := *c.plan
+		c.plan = loadPlanFile(t, filepath.Join(dir, "plan.yaml"))
+		c.plan.Release, c.plan.Upgrade = plan.Release, plan.Upgrade
+		c.want(tt.backup)
+		r, _ := c.newRun()
+		ask, asked := answering(true)
+		if _, err := r.StepFromNodes(t.Context(), ask); err != nil {
+			t.Fatalf("%s: %v", tt.name, err)
+		}
+		contains(t, *asked, fmt.Sprintf("so the step %q has begun, and it is not on all nodes", tt.at))
+		c.want(tt.at)
+		c.applied()
+		c.ends(tt.name, next, nextKey)
+	}
+}
+
+// stopsAfter is an apply that ends with the restart of a server.
+func stopsAfter(c *caCluster, host string) {
+	c.t.Helper()
+	ctx, cancel := context.WithCancel(c.t.Context())
+	defer cancel()
+	h := c.hosts[host]
+	answer := h.answer
+	h.answer = func(cmd string) (string, error, bool) {
+		if strings.Contains(cmd, "systemctl restart norca") {
+			cancel()
+		}
+		return answer(cmd)
+	}
+	if _, err := c.runUntil(ctx); !errors.Is(err, context.Canceled) {
+		c.t.Fatal(err)
+	}
+	h.answer = answer
 }
 
 // The last step needs the files of the next CA in the plan, if the CA is one of the user.
