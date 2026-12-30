@@ -17,7 +17,9 @@ func newInitCmd() *cobra.Command {
 	initCmd := &cobra.Command{
 		Use:   "init",
 		Short: "Generate a sample deployment configuration file",
-		Args:  usageArgs(cobra.NoArgs),
+		Long: `Writes a sample plan to the file that --config names. An existing file stays as it is, and the
+command fails, unless you give --force.`,
+		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			out := cmd.OutOrStdout()
 			plan := &config.DeploymentPlan{

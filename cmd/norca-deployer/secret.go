@@ -26,7 +26,12 @@ func newSecretCmd() *cobra.Command {
 	secretCmd.AddCommand(&cobra.Command{
 		Use:   "create-key",
 		Short: "Generate a new 256-bit AES Master Key file (.norca-deployer.key)",
-		Args:  usageArgs(cobra.NoArgs),
+		Long: `Writes a new 256-bit master key to .norca-deployer.key in the current directory. The other
+commands use this file if no flag or environment variable names another key. The command never
+overwrites an existing key, because that key decrypts the secrets that you have.
+
+Keep a copy of the key in a safe place, and never commit it.`,
+		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			out := cmd.OutOrStdout()
 			if err := createKeyFile(".norca-deployer.key"); err != nil {
