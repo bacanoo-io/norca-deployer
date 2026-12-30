@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -424,15 +425,24 @@ func (r *Reconciler) recordChosen() {
 	defer cancel()
 
 	r.mu.Lock()
-	chosen := maps.Clone(r.chosen)
+	chosen, owed := maps.Clone(r.chosen), maps.Clone(r.owed)
 	r.mu.Unlock()
-	for name := range chosen {
+	names := slices.Collect(maps.Keys(chosen))
+	for name := range owed {
+		if _, ok := chosen[name]; !ok {
+			names = append(names, name)
+		}
+	}
+	for _, name := range names {
 		b, ok := r.binding(name)
 		if !ok {
 			continue
 		}
 		if _, err := r.updateStatus(ctx, &b, func(*BindingStatus) {}); err != nil {
-			const lost = "The tag or branch of the last push was not written into the status: the next start does not run it unless its webhook is sent again"
+			lost := "The tag or branch of the last push was not written into the status: the next start does not run it unless its webhook is sent again"
+			if owed[name] > 0 {
+				lost = "The run that was asked for was not written into the status: the next start does not run it unless it is asked for again"
+			}
 			r.logger.Log(LogEntry{BindingName: name, Provider: b.EffectiveProvider(), Trigger: "shutdown", Phase: "WARN", Details: lost, Error: err.Error()})
 			fmt.Fprintf(r.errOut, "[WARN] gitops binding %s: %s: %s\n", name, lost, safeError(err))
 		}

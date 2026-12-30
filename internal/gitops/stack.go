@@ -885,6 +885,10 @@ func (r *Runner) fetch(ctx context.Context, b *config.GitOpsBinding, opts *Fetch
 	if err != nil {
 		return nil, fmt.Errorf("gitops binding %s: fetching %s from %s: %w", b.Name, what, source, err)
 	}
+	if res.CommitSHA != "" && res.CommitSHA != wantedCommit(opts) {
+		// At once: a run that fails after this failed for this commit.
+		r.report(Event{Phase: PhaseFetch, Details: "fetched the commit " + shortCommit(res.CommitSHA), Commit: res.CommitSHA})
+	}
 	if res.ArchiveError != "" {
 		r.report(Event{Phase: PhaseFetch, Details: "the archive API of the host was not used (" + res.ArchiveError + "): the repository was cloned", Commit: res.CommitSHA})
 	}

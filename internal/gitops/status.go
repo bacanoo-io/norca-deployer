@@ -75,6 +75,16 @@ type BindingStatus struct {
 	Retryable           bool      `json:"retryable,omitempty"`
 	NextRetry           time.Time `json:"nextRetry,omitzero"`
 	ConsecutiveFailures int       `json:"consecutiveFailures,omitempty"`
+	// FailedEarly says that the last run failed before it knew its commit: it did
+	// not run what it was started for, so it is tried again from NextRetry on, at
+	// whatever commit is there then, also the good one.
+	FailedEarly bool `json:"failedEarly,omitempty"`
+	// RunAsked counts the runs that something asked for apart from the commit at
+	// the head (ask), and RunTaken is the count that the last run had when it
+	// started. While they differ the next poll runs the binding, also at the good
+	// commit or at one that failed.
+	RunAsked int `json:"runAsked,omitempty"`
+	RunTaken int `json:"runTaken,omitempty"`
 
 	// Stacks are the outcomes of the stacks of the last run of a tree
 	// binding; Stack is the stack of a stack binding.
@@ -193,8 +203,9 @@ func (st *BindingStatus) ShouldRun(commit string, maxFailures int, now time.Time
 		return false, "the binding is paused" + reason(st.PauseReason)
 	case st.rejects(commit):
 		return false, "a deployment of the commit " + shortCommit(commit) + " was " + st.RejectedText() + ": the binding waits for " + UntilSync
-	case commit == "" || commit != st.LastFailedCommit:
-		// A new commit, or one that is not known yet, always gets a run.
+	case commit == "" || commit != st.LastFailedCommit || st.runDue():
+		// A new commit, or one that is not known yet, always gets a run, and
+		// so does one for which a run is still due.
 		return true, ""
 	case maxFailures > 0 && st.ConsecutiveFailures >= maxFailures:
 		return false, fmt.Sprintf("the binding is Degraded after %d failed runs: it waits for %s", st.ConsecutiveFailures, UntilResume)
@@ -295,17 +306,30 @@ func (st *BindingStatus) Pause(why string) {
 // failures, so the failed commit runs at the next poll or push.
 func (st *BindingStatus) Resume() {
 	st.Paused, st.PauseReason, st.PausedHead = false, "", ""
-	if st.LastFailedCommit != "" {
-		// The failed run may have left the cluster in between, so no commit is the
-		// good one until a run ends well. As the good one it would not run
-		// (NeedsRun): not the failed commit when it was good before, and not the
-		// one before it when the branch goes back.
-		st.LastGoodCommit = ""
+	if st.ConsecutiveFailures > 0 || st.LastFailedCommit != "" {
+		// The failed run may have left the cluster in between, so whatever commit is
+		// there runs, the good one too.
+		st.ask()
 	}
-	st.ConsecutiveFailures, st.LastFailedCommit, st.Retryable, st.NextRetry = 0, "", false, time.Time{}
+	st.ConsecutiveFailures, st.LastFailedCommit, st.Retryable, st.NextRetry, st.FailedEarly = 0, "", false, time.Time{}, false
 	if st.Phase == PhaseDegraded || st.Phase == PhaseFailed {
 		st.Phase = PhaseOutOfSync
 	}
+}
+
+// ask records that a run is due, whatever commit it finds.
+func (st *BindingStatus) ask() { st.RunAsked++ }
+
+// take records that a run ended which started when asked was the count of the
+// runs that were asked for. What was asked for during the run stays due.
+func (st *BindingStatus) take(asked int) { st.RunTaken = max(st.RunTaken, min(asked, st.RunAsked)) }
+
+// asked reports whether a run is due that nothing has to wait for.
+func (st *BindingStatus) asked() bool { return st.RunAsked > st.RunTaken }
+
+// runDue reports whether a run is due apart from the commit at the head.
+func (st *BindingStatus) runDue() bool {
+	return st.asked() || (st.FailedEarly && st.Phase != PhaseDegraded)
 }
 
 // Destroyed is the status after gitops destroy uninstalled the stacks of
@@ -411,10 +435,16 @@ func keptOutputs(outputs map[string]json.RawMessage) map[string]json.RawMessage 
 // another commit the good one runs again (a branch reset to it), as the
 // cluster may be left in between. A commit only planned outside the change
 // window runs once the window has opened, when the run at its opening did
-// not happen (WindowWait is still set): its plan made it the good one.
+// not happen (WindowWait is still set): its plan made it the good one. A run that
+// is due (runDue) takes any commit. After one that failed early the binding waits
+// for its retry, unless the head moved since.
 func (st *BindingStatus) NeedsRun(head string, maxFailures int, now time.Time) bool {
 	windowMissed := !st.WindowWait.IsZero() && !now.Before(st.WindowWait)
-	if head == st.LastGoodCommit && st.LastFailedCommit == "" && !windowMissed {
+	if head == st.LastGoodCommit && st.LastFailedCommit == "" && !windowMissed && !st.runDue() {
+		return false
+	}
+	seen := head == st.LastGoodCommit || head == st.LastSeenCommit || head == st.LastFailedCommit
+	if st.FailedEarly && !st.asked() && seen && now.Before(st.NextRetry) {
 		return false
 	}
 
@@ -443,7 +473,7 @@ func reason(r string) string {
 func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 	st.LastRun, st.Updated = now, now
 	st.endPause(res.Commit)
-	st.ConsecutiveFailures, st.LastError, st.LastFailedCommit, st.Retryable, st.NextRetry = 0, "", "", false, time.Time{}
+	st.ConsecutiveFailures, st.LastError, st.LastFailedCommit, st.Retryable, st.NextRetry, st.FailedEarly = 0, "", "", false, time.Time{}, false
 	st.RejectedCommit, st.RejectedReason, st.FailedApprovalCommit = "", "", ""
 
 	waits := len(res.Gated) > 0 && (res.Outcome == OutcomeApplied || res.Outcome == OutcomeInSync)
@@ -543,16 +573,19 @@ func (st *BindingStatus) RejectedText() string {
 	return "rejected"
 }
 
-// Failed records a run that failed for commit ("" when the fetch did not
-// get as far as a commit).
+// Failed records a run that failed for commit, "" when it did not get as far as a
+// commit. Such a run is tried again whatever the error is, and it does not make the
+// binding Degraded: nothing says that the stack is wrong. Only an error that a
+// change of the binding ends (ErrDegraded) stops it.
 func (st *BindingStatus) Failed(commit string, err error, maxFailures int, now time.Time) {
 	st.LastRun, st.Updated = now, now
 	st.endPause(commit)
 
-	if commit != "" && commit != st.LastFailedCommit {
+	if commit != "" && (commit != st.LastFailedCommit || st.FailedEarly) {
 		// The count is of the failures of one commit in a row.
 		st.ConsecutiveFailures = 0
 	}
+	st.FailedEarly = commit == ""
 
 	if commit != "" {
 		st.LastSeenCommit, st.LastFailedCommit = commit, commit
@@ -560,7 +593,7 @@ func (st *BindingStatus) Failed(commit string, err error, maxFailures int, now t
 
 	st.ConsecutiveFailures++
 	st.LastError = safeError(err)
-	st.Retryable = IsTransient(err)
+	st.Retryable = IsTransient(err) || (st.FailedEarly && !errors.Is(err, ErrDegraded))
 	st.NextRetry = time.Time{}
 
 	if st.Retryable {
@@ -568,7 +601,7 @@ func (st *BindingStatus) Failed(commit string, err error, maxFailures int, now t
 	}
 
 	st.Phase = PhaseFailed
-	if (maxFailures > 0 && st.ConsecutiveFailures >= maxFailures) || errors.Is(err, ErrDegraded) {
+	if (maxFailures > 0 && st.ConsecutiveFailures >= maxFailures && !st.FailedEarly) || errors.Is(err, ErrDegraded) {
 		st.Phase = PhaseDegraded
 	}
 }

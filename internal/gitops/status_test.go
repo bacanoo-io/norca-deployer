@@ -453,12 +453,13 @@ func newTarballServer(t *testing.T) string {
 	return newTarballServerOf(t, map[string]string{"r/stack.hcl": stackHCL})
 }
 
-// newTarballServerOf is a Git host whose archive API answers these files.
+// newTarballServerOf is a Git host whose archive API answers these files, at the
+// commit sha: the archives of the hosts name their commit.
 func newTarballServerOf(t *testing.T, files map[string]string) string {
 	t.Helper()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write(tarball(t, "", files))
+		_, _ = w.Write(tarball(t, sha, files))
 	}))
 	t.Cleanup(srv.Close)
 

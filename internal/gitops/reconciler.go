@@ -44,6 +44,9 @@ type Reconciler struct {
 	// chosen are the tags and branches that pushes and gitops sync chose for
 	// the bindings and that the status does not have yet (choose).
 	chosen map[string]choice
+	// owed counts the runs that a person asked for and that ended before the
+	// status knew of them: its next write makes them due (BindingStatus.ask).
+	owed map[string]int
 	// recorders write the choices of pushes; recordEvery is the time between
 	// two tries, and recordWait how long a webhook waits for the first one.
 	recorders               map[string]*choiceRecorder
@@ -118,6 +121,7 @@ func NewReconciler(logger *RingLogger, client APIClient, debounce time.Duration)
 		now:          time.Now,
 		head:         HeadCommit,
 		chosen:       make(map[string]choice),
+		owed:         make(map[string]int),
 		recorders:    make(map[string]*choiceRecorder),
 		recordEvery:  30 * time.Second,
 		recordWait:   3 * time.Second,
@@ -261,6 +265,7 @@ func (r *Reconciler) updateStatus(ctx context.Context, b *config.GitOpsBinding, 
 	defer lock.Unlock()
 
 	pick, chosen := r.chosenFor(b.Name)
+	owed := r.owes(b.Name, 0)
 	if change == nil {
 		st, err := store.Load(ctx, b)
 		if err != nil {
@@ -270,6 +275,7 @@ func (r *Reconciler) updateStatus(ctx context.Context, b *config.GitOpsBinding, 
 			// The status has it already.
 			r.recorded(b.Name, pick)
 		}
+		st.RunAsked += owed
 		metrics.observe(b.Name, st)
 		return st, nil
 	}
@@ -280,6 +286,7 @@ func (r *Reconciler) updateStatus(ctx context.Context, b *config.GitOpsBinding, 
 		if registered {
 			st.keepFollowed(&present)
 		}
+		st.RunAsked += owed
 		change(st)
 		st.Updated = r.now()
 	})
@@ -289,8 +296,33 @@ func (r *Reconciler) updateStatus(ctx context.Context, b *config.GitOpsBinding, 
 	if chosen {
 		r.recorded(b.Name, pick)
 	}
+	r.owes(b.Name, owed)
 	metrics.observe(b.Name, st)
 	return st, nil
+}
+
+// owe keeps that the run of an event of a person ended without its status. The next
+// write of the status makes the run due, and gitops sync goes to the branch of the
+// plan then too.
+func (r *Reconciler) owe(b *config.GitOpsBinding, event *WebhookEvent) {
+	if event == nil || event.Event != eventFollowed {
+		ref, _ := chosenRef(b, event)
+		r.chooseForRun(b, ref)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.owed[b.Name]++
+}
+
+// owes returns how many runs the status of a binding does not know of (owe), and
+// forgets the written ones first.
+func (r *Reconciler) owes(name string, written int) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.owed[name] -= written; r.owed[name] <= 0 {
+		delete(r.owed, name)
+	}
+	return r.owed[name]
 }
 
 // Status returns the status of a binding.
@@ -381,9 +413,13 @@ func (r *Reconciler) RegisterBinding(b config.GitOpsBinding) {
 func (r *Reconciler) Close() {
 	r.cancelOnShutdown()
 
+	asked := map[string]*WebhookEvent{}
 	r.mu.Lock()
 	r.closed = true
-	for _, d := range r.debouncers {
+	for name, d := range r.debouncers {
+		if d.pending != nil && d.trigger == TriggerManual {
+			asked[name] = d.pending
+		}
 		if d.timer != nil {
 			d.timer.Stop()
 		}
@@ -395,6 +431,11 @@ func (r *Reconciler) Close() {
 	r.mu.Unlock()
 	r.cancel(errClosed)
 	r.wg.Wait()
+	for name, event := range asked {
+		if b, ok := r.binding(name); ok {
+			r.owe(&b, event)
+		}
+	}
 	r.recordChosen()
 }
 
@@ -717,11 +758,9 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 	// A webhook is a trigger only: the run takes the head of the branch or
 	// the tag as the Git host has it now, never the commit of the payload,
 	// so a replayed or redelivered old push deploys nothing old.
+	var headErr error // why the commit of this run is not known
 	if trigger == triggerWebhook && event != nil && !binding.IsSource() && env.err == nil {
-		var err error
-		if event, err = r.currentHead(ctx, &binding, event); err != nil {
-			log("WARN", "The head was not read; the run fetches the tip of the branch or tag", err)
-		}
+		event, headErr = r.currentHead(ctx, &binding, event)
 		entry.CommitSHA = event.CommitSHA
 	}
 
@@ -731,6 +770,11 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 	// paused. The next poll or push tries again.
 	st, err := r.updateStatus(ctx, &binding, nil)
 	if err != nil {
+		if trigger == TriggerManual {
+			// The head may be the good commit, which no poll runs: what a person
+			// asked for would be lost.
+			r.owe(&binding, event)
+		}
 		log("SKIPPED", "The binding status was not read: the run does not start", err)
 		metrics, _ := r.observers()
 		metrics.ran(binding.Name, "skipped", 0)
@@ -745,6 +789,7 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 			st = cur
 		}
 	}
+	asked := st.RunAsked // the run takes what was asked for until now
 	metrics, _ := r.observers()
 	// The opening of the change window and a changed Binding name no tag or
 	// branch: the run takes the one that the binding follows.
@@ -757,17 +802,13 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 			r.saveStatus(ctx, &binding, log, func(st *BindingStatus) { st.LastPollError = errWaits(waits).Error() })
 			return nil
 		}
-		// A window that opens is no word of a person about the version. So the run
-		// needs the commit, as a poll does: a rejected or failed one does not run.
-		if trigger == triggerWindow && env.err == nil {
-			var err error
+		// Neither a window that opens nor a changed Binding is a word of a person
+		// about the version. So the run needs the commit, as a poll does.
+		if env.err == nil {
 			if binding.IsSource() {
-				event.CommitSHA, err = sourceHead(ctx, env.client, &binding, "")
+				event.CommitSHA, headErr = sourceHead(ctx, env.client, &binding, "")
 			} else {
-				event, err = r.currentHead(ctx, &binding, event)
-			}
-			if err != nil {
-				log("WARN", "The head was not read; the run fetches it", err)
+				event, headErr = r.currentHead(ctx, &binding, event)
 			}
 			entry.CommitSHA = event.CommitSHA
 		}
@@ -805,6 +846,8 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 		r.chooseForRun(&binding, ref)
 	}
 
+	// started says that the status knows of the run.
+	started := false
 	// fail records a failed run: the status, the metrics and the events.
 	fail := func(err error) error {
 		switch {
@@ -816,13 +859,22 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 			// No failure of the binding: the instance no longer leads, or the
 			// reconciler closed. The next leader or start runs it.
 			log("CANCELLED", "The run is stopped: the instance no longer leads or stops", err)
+			if trigger == TriggerManual && !started {
+				r.owe(&binding, event)
+			}
 			return err
 		}
 		log("FAILED", "The run failed", err)
+		failed := entry.CommitSHA
+		if !started {
+			// It did not come to the commit, also when the event names one.
+			failed = ""
+		}
 		var degraded, ended bool
 		r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
 			was := st.Phase
-			st.Failed(entry.CommitSHA, err, binding.MaxFailures(), r.now())
+			st.Failed(failed, err, binding.MaxFailures(), r.now())
+			st.take(asked)
 			if entry.Operation != "" {
 				st.LastOperation = entry.Operation
 			}
@@ -861,6 +913,13 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 	if env.err != nil && trigger != triggerHeal {
 		return fail(env.err)
 	}
+	if headErr != nil {
+		// A run that fetched the tip would not see that the commit there was rejected.
+		if trigger == TriggerManual || st.RejectedCommit != "" || stopped(ctx, headErr) {
+			return fail(fmt.Errorf("gitops binding %s: the head was not read: %w", binding.Name, headErr))
+		}
+		log("WARN", "The head was not read; the run fetches the tip of the branch or tag", headErr)
+	}
 
 	// Outside the change window a run only plans, and a run applies when
 	// it opens; gitops sync applies. A heal decides for itself.
@@ -877,7 +936,15 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 	}
 	// The phase a heal keeps: never the Applying a stopped run left.
 	phase := st.restingPhase()
+	started = true
+	took := asked
 	r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
+		asked = took
+		if trigger == TriggerManual && !st.asked() {
+			// A process that stops or dies during the run leaves it due.
+			st.ask()
+			asked = st.RunAsked
+		}
 		st.Phase = PhaseApplying
 		if c := getEventCommit(event); c != "" {
 			st.LastSeenCommit = c
@@ -954,6 +1021,7 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 	log("SUCCESS", fmt.Sprintf("%s, in %dms", res, time.Since(start).Milliseconds()), nil)
 	r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
 		st.Succeeded(res, r.now())
+		st.take(asked)
 		st.endRequest(req)
 		if !windowWait.IsZero() {
 			st.WindowWait = windowWait

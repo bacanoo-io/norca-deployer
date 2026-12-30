@@ -243,6 +243,7 @@ func (r *Reconciler) UnregisterBinding(name string) <-chan struct{} {
 	r.mu.Lock()
 	delete(r.bindings, name)
 	delete(r.chosen, name)
+	delete(r.owed, name)
 	var run <-chan struct{}
 	if d, ok := r.debouncers[name]; ok {
 		if d.timer != nil {

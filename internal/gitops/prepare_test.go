@@ -143,7 +143,8 @@ func TestPreparer_ErrorFailsRun(t *testing.T) {
 	if serr != nil {
 		t.Fatal(serr)
 	}
-	if st.Phase != PhaseFailed || st.LastError != "no token for stack x" || st.Retryable {
+	// The run did not come to its commit: it is tried again.
+	if st.Phase != PhaseFailed || st.LastError != "no token for stack x" || !st.Retryable || st.LastFailedCommit != "" {
 		t.Fatalf("status %+v", st)
 	}
 
