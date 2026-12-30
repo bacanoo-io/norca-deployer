@@ -72,7 +72,8 @@ const (
 // that can belong to somebody else, who can exchange each name in it at any moment. So a script goes
 // into the directory and looks where it is: a shell stays in its directory, whoever renames it. It
 // prepares each file in a directory of its own there, which nobody else can open, and moves it to
-// "..". That is a rename, which never follows a link.
+// "..". That is a rename, which never follows a link. It works with a second name of an old file, as
+// a copy is no atomic look: cp of busybox can take the rights of one file and the text of another.
 const safePosix = `set -e
 umask 077
 norca_fail() { echo "$1" >&2; exit 1; }
@@ -99,9 +100,15 @@ norca_unstage() (
   norca_in "$1/$2" && norca_own && rm -rf ./norca-old ./norca-new && cd / && rmdir "$1/$2"
 ) 2>/dev/null
 norca_there() { [ -e "../$1" ] || [ -L "../$1" ]; }
+norca_links() ( # root can link each file, unless the file system has no such links
+  [ "$(id -u)" = 0 ] && : >norca-old/.norca && ln norca-old/.norca norca-old/.norca-link && rm -f norca-old/.norca norca-old/.norca-link
+) 2>/dev/null
 norca_pin() {
   if [ -L "../$1" ] || [ ! -f "../$1" ]; then norca_fail "$1 is a link now, or no file"; fi
-  ln "../$1" "$2" 2>/dev/null || cp -pP "../$1" "$2"
+  if ! ln "../$1" "$2" 2>/dev/null; then
+    if norca_links; then norca_fail "somebody changes $1 now"; fi
+    cp -pP "../$1" "$2"
+  fi
   if [ -L "$2" ] || [ ! -f "$2" ]; then norca_fail "$1 is a link now, or no file"; fi
 }
 norca_put() { # mv refuses two names of one file
