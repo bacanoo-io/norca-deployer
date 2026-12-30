@@ -213,6 +213,8 @@ func TestValidateCACopies(t *testing.T) {
 		"same file":        {"      - {name: m, address: H, path: /a}\n      - {name: n, address: h, path: /a}", "the same file"},
 		"client twice":     {"      - {name: m, address: h, client: true}\n      - {name: n, address: h, client: true}", "the same file"},
 		"client restart":   {"      - {name: m, address: h, client: true, restart: x}", "restart does not go with client"},
+		"the agent":        {"      - {name: m, address: h, path: /ca, restart: norca}", "set client: true instead"},
+		"the unit":         {"      - {name: m, address: h, path: /ca, restart: Norca.service}", "set client: true instead"},
 		"half a client":    {"      - {name: m, address: h, client: true, path: /ca}", "set all three, or none"},
 		"one path twice":   {"      - {name: m, address: h, client: true, path: /ca, cert_path: /c, key_path: /c}", "also the path of another"},
 		"key without":      {"      - {name: m, address: h, path: /ca, key_path: /c}", "go with client: true"},

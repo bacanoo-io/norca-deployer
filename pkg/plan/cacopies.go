@@ -263,6 +263,8 @@ func (c *CACopyConfig) validateFiles() error {
 	switch {
 	case c.Client && c.Restart != "":
 		return errors.New("restart does not go with client: true, which restarts the agent")
+	case !c.Client && strings.EqualFold(strings.TrimSuffix(c.Restart, ".service"), "norca"):
+		return errors.New("restart is the agent of a client: set client: true instead, which also gives it a certificate and waits for it")
 	case !c.Client && (c.CertPath != "" || c.KeyPath != ""):
 		return errors.New("cert_path and key_path go with client: true. Without it a machine gets no certificate")
 	case !c.Client && c.Path == "":
