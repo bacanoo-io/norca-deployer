@@ -30,7 +30,10 @@ type CACopyConfig struct {
 	Restart string `yaml:"restart,omitempty" json:"restart,omitempty"`
 	// Client: a client of the cluster runs there that somebody joined by hand. It gets a new
 	// certificate too, and its agent restarts.
-	Client     bool             `yaml:"client,omitempty" json:"client,omitempty"`
+	Client bool `yaml:"client,omitempty" json:"client,omitempty"`
+	// CLI: the machine also gets certs/cli.pem and its key, beside the CA file. The key is that of
+	// an operator, so only an entry of the plan can ask for it, and --to never does.
+	CLI        bool             `yaml:"cli,omitempty" json:"cli,omitempty"`
 	Platform   string           `yaml:"platform,omitempty" json:"platform,omitempty"` // linux (default), windows
 	Connection ConnectionConfig `yaml:"connection,omitempty" json:"connection,omitzero"`
 
@@ -40,6 +43,22 @@ type CACopyConfig struct {
 
 // LabelledBlock marks ca_copies "name" { ... } in HCL.
 func (CACopyConfig) LabelledBlock() {}
+
+// The names of the certificate of the operator and its key, in certs/ and on a machine.
+const (
+	CLICertName = "cli.pem"
+	CLIKeyName  = "cli-key.pem"
+)
+
+// CLIPaths are the places of the pair for a CA file at path.
+func (c *CACopyConfig) CLIPaths(path string) (cert, key string) {
+	ends := "/"
+	if c.isWindows() {
+		ends = `/\`
+	}
+	dir := path[:strings.LastIndexAny(path, ends)+1]
+	return dir + CLICertName, dir + CLIKeyName
+}
 
 func (c *CACopyConfig) isWindows() bool { return c.Platform == "windows" }
 
@@ -224,10 +243,17 @@ func (p *DeploymentPlan) ValidateCACopies(copies []CACopyConfig) error {
 		} else {
 			key += c.Path
 		}
-		if other, ok := files[key]; ok {
-			return fmt.Errorf("%s: it is the same file as that of %s", place, other)
+		keys := []string{key}
+		if c.CLI && c.Path != "" {
+			_, pair := c.CLIPaths(c.Path)
+			keys = append(keys, hostSpelling(c.Address)+"\n"+p.CACopyNode(c).Connection.bastionName()+"\n"+pair)
 		}
-		files[key] = place
+		for _, key := range keys {
+			if other, ok := files[key]; ok {
+				return fmt.Errorf("%s: it is the same file as that of %s", place, other)
+			}
+			files[key] = place
+		}
 	}
 	return nil
 }
@@ -275,6 +301,14 @@ func (c *CACopyConfig) validateFiles() error {
 		return errors.New("restart is the name of one service, such as prometheus")
 	}
 	seen := map[string]bool{}
+	if c.CLI && c.Path != "" {
+		cert, key := c.CLIPaths(c.Path)
+		for _, f := range []string{c.Path, c.CertPath, c.KeyPath} {
+			if f == cert || f == key {
+				return fmt.Errorf("cli: true puts %s and %s beside the CA file, so no other file can have one of these names", CLICertName, CLIKeyName)
+			}
+		}
+	}
 	for _, f := range []namedText{{"path", c.Path}, {"cert_path", c.CertPath}, {"key_path", c.KeyPath}} {
 		if f.value == "" {
 			continue
@@ -363,4 +397,22 @@ func (p *DeploymentPlan) keepNodeDefaults(nodes *yaml.Node) error {
 	}
 	p.nodeDefaults = &defaults.Connection
 	return nil
+}
+
+// cliCopyWarning names the entries whose cli: true has no use.
+func (p *DeploymentPlan) cliCopyWarning() string {
+	if p.Security.VerifyHTTPSClient {
+		return ""
+	}
+	var names []string
+	for _, c := range p.CACopies() {
+		if c.CLI {
+			names = append(names, c.Name)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return "security.pki.ca_copies: cli: true has no use without security.verify_https_client, as there is no certs/" + CLICertName +
+		" then: " + strings.Join(names, ", ")
 }

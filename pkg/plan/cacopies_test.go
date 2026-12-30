@@ -193,6 +193,8 @@ func TestValidateCACopies(t *testing.T) {
       - {name: m2, address: 10.0.0.50, path: /b.pem, restart: "postgresql@16-main.service"}
       - {name: w, address: "2001:db8::7", path: 'C:\certs\a.pem', platform: windows, restart: Prometheus Server (x)}
       - {name: e, address: 10.0.0.77, client: true, path: /ca, cert_path: /c, key_path: /k}
+      - {name: ci, address: 10.0.0.60, path: /home/ci/ca.pem, cli: true}
+      - {name: e2, address: 10.0.0.78, client: true, cli: true}
       - {name: far, address: 10.0.0.2, path: /a.pem, connection: {bastion: jump}}
 `, ""},
 		"no name":          {"      - {address: 10.0.0.50, path: /a}", "'name' field is required"},
@@ -215,6 +217,9 @@ func TestValidateCACopies(t *testing.T) {
 		"client restart":   {"      - {name: m, address: h, client: true, restart: x}", "restart does not go with client"},
 		"the agent":        {"      - {name: m, address: h, path: /ca, restart: norca}", "set client: true instead"},
 		"the unit":         {"      - {name: m, address: h, path: /ca, restart: Norca.service}", "set client: true instead"},
+		"cli twice":        {"      - {name: m, address: h, path: /d/a, cli: true}\n      - {name: n, address: h, path: /d/b, cli: true}", "the same file"},
+		"cli and its CA":   {"      - {name: m, address: h, path: /d/cli.pem, cli: true}", "no other file can have one of these names"},
+		"cli and a client": {"      - {name: m, address: h, client: true, cli: true, path: /d/ca, cert_path: /d/c, key_path: /d/cli-key.pem}", "no other file"},
 		"half a client":    {"      - {name: m, address: h, client: true, path: /ca}", "set all three, or none"},
 		"one path twice":   {"      - {name: m, address: h, client: true, path: /ca, cert_path: /c, key_path: /c}", "also the path of another"},
 		"key without":      {"      - {name: m, address: h, path: /ca, key_path: /c}", "go with client: true"},
@@ -295,6 +300,42 @@ func TestParseCACopyTarget(t *testing.T) {
 	} {
 		if _, err := ParseCACopyTarget(text); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: got the error %v, want one with %q", text, err, want)
+		}
+	}
+}
+
+func TestCACopies_CLI(t *testing.T) {
+	entries := "      - {name: ci, address: h, path: /home/ci/ca.pem, cli: true}\n      - {name: m, address: h, path: /m.pem}\n"
+	p, err := copiesPlan(t, entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := func() string {
+		for _, w := range p.Warnings() {
+			if strings.Contains(w, "cli: true") {
+				return w
+			}
+		}
+		return ""
+	}
+	if w := found(); !strings.HasSuffix(w, "then: ci") || !strings.Contains(w, "verify_https_client") {
+		t.Errorf("got the warning %q", w)
+	}
+	p.Security.VerifyHTTPSClient = true
+	if w := found(); w != "" {
+		t.Errorf("got the warning %q", w)
+	}
+	if c, err := ParseCACopyTarget("h:/ca.pem"); err != nil || c.CLI {
+		t.Errorf("--to asks for the key of an operator: %+v, %v", c, err)
+	}
+	for _, tt := range []struct{ platform, path, cert, key string }{
+		{"", "/a/b.pem", "/a/cli.pem", "/a/cli-key.pem"},
+		{"linux", `/a\b.pem`, "/cli.pem", "/cli-key.pem"},
+		{"windows", `C:\a b\ca.pem`, `C:\a b\cli.pem`, `C:\a b\cli-key.pem`},
+	} {
+		c := &CACopyConfig{Platform: tt.platform}
+		if cert, key := c.CLIPaths(tt.path); cert != tt.cert || key != tt.key {
+			t.Errorf("%s: got %s and %s", tt.path, cert, key)
 		}
 	}
 }

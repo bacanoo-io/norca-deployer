@@ -569,6 +569,9 @@ func (p *DeploymentPlan) Warnings() []string {
 	res = append(res, p.windowsVolumeWarnings()...)
 	res = append(res, p.libvirtWarnings()...)
 	res = append(res, p.autopilotWarnings()...)
+	if w := p.cliCopyWarning(); w != "" {
+		res = append(res, w)
+	}
 	res = append(res, p.workbookWarnings()...)
 	// What only the servers decide: a binding run asks them.
 	return append(res, p.gitOpsWarnings()...)
