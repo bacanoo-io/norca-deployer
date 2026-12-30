@@ -213,7 +213,7 @@ func (r *Runner) compareCAs(ts []*target) error {
 		return r.wrongCAs(why+", and the nodes have older CAs than", behind, r.giveNodesTheCA(ts))
 	}
 	r.printf("    [WARN] Nodes have older CAs than the step %q of the rotation of the cluster CA needs, as after a restore of a machine. "+
-		"They have lost the cluster, and this apply gives them the files of the step:\n     - %s\n", step, strings.Join(behind, "\n     - "))
+		"They have lost the cluster, and an apply gives them the files of the step:\n     - %s\n", step, strings.Join(behind, "\n     - "))
 	return nil
 }
 

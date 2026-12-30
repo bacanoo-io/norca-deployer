@@ -19,7 +19,7 @@ import (
 // How far the regions are in a rotation of the cluster CA. The next step waits for all of them.
 
 // caRegion is the progress of a region, in certs/ca-rotation-<region>.json. Only an apply of this
-// region writes it, so two regions can work side by side.
+// region writes it, so two regions can work side by side, and pki send-ca, which has the lock alone.
 type caRegion struct {
 	Version int `json:"version"`
 	// Next is the next CA of the rotation. The file of an earlier rotation says nothing about
@@ -52,6 +52,9 @@ type caRegion struct {
 	Renewed []string `json:"renewed,omitempty"`
 	// Confirmed are the machines of which only a person knows that they followed a step.
 	Confirmed *caConfirmed `json:"confirmed,omitempty"`
+	// Sent are the clients outside the plan that pki send-ca saw run with the files of a step, by
+	// their IDs. A note is about this one machine and says nothing about others.
+	Sent map[string]caSent `json:"sent,omitempty"`
 	// Replaced are the node groups that --replace-machines gave a new generation, by their names.
 	Replaced map[string]caReplaced `json:"replaced,omitempty"`
 }

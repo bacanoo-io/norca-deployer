@@ -61,6 +61,7 @@ Errors go to stderr as `[ERROR] ...`. A command with `-o json` prints a JSON doc
 | [`pki issue-node-ca`](#pki-issue-node-ca) | Issue the name-constrained intermediate CA of a region for nodes that join by themselves |
 | [`pki rotate-ca`](#pki-rotate-ca) | Prepare, show or cancel a rotation of the cluster CA |
 | [`pki rotate-link-root`](#pki-rotate-link-root) | Start a rotation of the link root of region links (`security.region_links.ca` `AUTO_GENERATE`) |
+| [`pki send-ca`](#pki-send-ca) | Give the cluster CA to the machines outside the plan that need it |
 | [`plan`](#plan) | Show what apply would change on each node and in the cluster, and change nothing |
 | [`restore`](#restore) | Build the cluster again from a backup, after the loss of all servers |
 | [`secret`](#secret) | Manage encrypted credentials and Master Key |
@@ -461,6 +462,7 @@ Its commands are:
 - [`pki issue-node-ca`](#pki-issue-node-ca)
 - [`pki rotate-ca`](#pki-rotate-ca)
 - [`pki rotate-link-root`](#pki-rotate-link-root)
+- [`pki send-ca`](#pki-send-ca)
 
 ### pki issue-intermediate
 
@@ -546,6 +548,38 @@ norca-deployer pki rotate-link-root [flags]
 | Flag | Description |
 | --- | --- |
 | `--immediately` | Replace the root at once (a compromised root): links fail until every region is applied |
+
+### pki send-ca
+
+Gives the CAs that the nodes trust now to the machines in `security.pki.ca_copies`, over SSH. These are machines that are no nodes of the plan: monitoring, a computer of an operator, a client that somebody joined by hand. Run it at each step of a rotation of the CA (`pki rotate-ca`). Who has the CAs already is left out, so you can run it again at any time. The key of the CA is never sent.
+
+The file on a machine can have CAs of others too. They stay, and the output names them. Only the CAs of this cluster are added and taken out, and text between the certificates stays too. A file with a private key or a certificate that is not one of a CA is left alone. One copy of the old file stays beside it, with `.before-send-ca` at the end of its name. If the entry has restart, that service restarts after a change, if it runs.
+
+A machine with client: true also gets a new certificate with its key when it needs one, as a client of the inventory does. Then its agent restarts, and the command waits until it is healthy and reaches the servers again. A client that does not reach them before is changed only when its CA file explains that: it has an old CA of this cluster and none that the nodes trust. One whose agent uses other files or another region than the plan says is not changed. The clients come one after the other. If one does not come back, no other client is changed, and the output has the commands that bring the old files back. A rotation does not wait for a client that came back, so it needs no apply `--ca-rotation-confirm`. The output says so when one still does.
+
+With cli: true, a machine also gets `certs/cli.pem` and its key, beside its CA file. It is the certificate of the operator for `security.verify_https_client`. The key goes only to machines with this field, and never with `--to`. A file with one of these names that is not of this cluster is left alone, and the output names it.
+
+A machine that cannot be reached does not stop the others. The end names all that are missing, and the exit code is 1 then.
+
+`--to` sends the CA to other places than those of the plan, as `[user@]host[:port]:/path`. It can be given more than once. Without a user, the login is that of the nodes. An IPv6 address needs brackets: `[2001:db8::7]:/etc/norca-ca.pem`. C:\certs\norca-ca.pem is a path of a Windows machine.
+
+`--show` changes nothing and needs no key. Its exit codes:
+
+```text
+0  every machine has the CA, and its copy of certs/cli.pem is the current one
+1  the command failed
+2  a machine is behind, or nobody could look at it; also a command line that send-ca cannot
+   use, which prints an error
+```
+
+```sh
+norca-deployer pki send-ca [flags]
+```
+
+| Flag | Description |
+| --- | --- |
+| `--show` | Say who has which CA, and change nothing |
+| `--to <string>` | Send the CA to `[user@]host[:port]:/path`, and not to the machines of the plan (repeatable) |
 
 ## plan
 

@@ -9,13 +9,13 @@ GitHub release.
 
 - `storage`: the deployer makes a file system (`xfs` or `ext4`) on an empty disk of a Linux node and mounts it before it
   makes the directories of Norca, so `data_dir` can be there. A disk is given by its identity (`/dev/disk/by-id/`), in
-  the entry or in `storage_devices` of a node. The deployer formats a disk only when each of eleven checks says that it is
-  empty, and checks again in the script that formats it. Everything else, also a check that fails or does not answer,
+  the entry or in `storage_devices` of a node. The deployer formats a disk only when each of eleven checks says that it
+  is empty, and checks again in the script that formats it. Everything else, also a check that fails or does not answer,
   stops the `apply` before the first change on any node, and there is no option that forces a format. Only the packages
-  of the tools for the checks (`util-linux`, `findutils`, `xfsprogs`, `e2fsprogs`) come earlier, if a node lacks them. A disk that two
-  nodes see is refused too. `adopt: true` takes over a file system that is there already. `plan` shows each format as
-  `FORMATS`, with the model, the size and the serial number of the disk, and `status` shows what is mounted. A
-  decommission unmounts the file systems and never deletes what is on them, also with `purge_data`. See
+  of the tools for the checks (`util-linux`, `findutils`, `xfsprogs`, `e2fsprogs`) come earlier, if a node lacks them. A
+  disk that two nodes see is refused too. `adopt: true` takes over a file system that is there already. `plan` shows
+  each format as `FORMATS`, with the model, the size and the serial number of the disk, and `status` shows what is
+  mounted. A decommission unmounts the file systems and never deletes what is on them, also with `purge_data`. See
   [File systems on disks](doc/storage.md). The example script `prepare-data-disk.sh` is gone, because it formatted a
   disk also when `blkid` could not read it.
 - `norca-deployer import` takes over a running cluster that has no plan, or whose plan or local state is lost. It logs in
@@ -39,6 +39,31 @@ GitHub release.
   again. While a restore is not over, an `apply` for the same region stops before its first change, also one from
   another directory. `status` and `plan` say so too. The first `apply` after the end of a restore opens the RPC port of
   a server that is still closed, and says it. See [Restore a cluster from a backup](doc/restore.md).
+- `backup.destination.auth` is the login of the store of the backups: keys in the plan, a profile of an AWS credentials
+  file beside it, or, as before, what the servers find by themselves. Keys and file can be encrypted with the master
+  key. The servers get the login in a file that only root can read, and `norca.hcl` never has it. A new login restarts
+  the servers one by one. `apply` and `plan` ask each store from each server, with a request that only reads: a wrong
+  login, a bucket that does not exist or a certificate that is not trusted stops an `apply` before its first change. An
+  old login stays on the servers until all of them are restarted. The deployer deletes only files that it wrote and that
+  `norca.hcl` does not name. Before it replaces a file of a user, it keeps that as `<name>.before-deployer`. If a server
+  has a login and the plan has none, `apply` and `plan` warn. `import` takes the login and the CA of a store into the
+  new plan. See [The login of a destination](doc/configuration.md#the-login-of-a-destination).
+- The `backup` block has the other settings of Norca: several destinations (`destinations`, in HCL a repeated
+  `destination`), `region`, `ca_file`, `sse`, `kms_key`, `prune` and recipients of its own for a destination,
+  `interval`, `jitter`, `timeout`, `retry_interval`, `part_size`, `upload_concurrency`, `include_keyring`,
+  `verify_checksum`, `browse_cache_ttl`, `approval_ttl`, `retention.min_keep` and `retention.keep_failed`. `validate`
+  checks them as Norca does, with the recipients, the addresses of the stores and the names of the buckets, because one
+  wrong destination ends the backups to all of them. See [backup](doc/configuration.md#backup).
+- `norca-deployer pki send-ca` gives the cluster CA over SSH to machines that are no nodes of the plan, such as
+  monitoring, the computer of an operator or a client that somebody joined by hand. The machines are in
+  `security.pki.ca_copies`, or in `--to [user@]host[:port]:/path`. CAs of others and text in the same file stay, one
+  copy of the old file is kept, and `restart` names a service that restarts after a change. A machine with
+  `client: true` also gets a new certificate and a restart of its agent. When the agent reaches the servers again with
+  its new files, a rotation of the CA does not wait for `--ca-rotation-confirm` because of it. A client that lost the
+  servers because it has only an old CA of the cluster gets them back, for example after a `restore` that made a new CA.
+  With `cli: true` a machine also gets `certs/cli.pem` and its key, the certificate of the operator for
+  `security.verify_https_client`. `--show` says who has which CA and changes nothing. During a rotation `apply`, `plan`
+  and `status` name who is behind. See [Machines outside the plan](doc/ca-rotation.md#machines-outside-the-plan).
 - `doc/commands.md`: every command of `norca-deployer` with its parameters and flags, the global flags and the exit
   codes. The page comes from the help texts of the program, and a test fails when they differ. The README names the
   commands and links to it.
@@ -80,21 +105,6 @@ GitHub release.
   what waits for it ends with an error. A bastion that is gone from the inventory stops the decommission of its nodes
   before anything is changed, and so do two leaving nodes that are reached in the same way. See
   [bastions](doc/configuration.md#bastions).
-- `backup.destination.auth` is the login of the store of the backups: keys in the plan, a profile of an AWS credentials
-  file beside it, or, as before, what the servers find by themselves. Keys and file can be encrypted with the master
-  key. The servers get the login in a file that only root can read, and `norca.hcl` never has it. A new login restarts
-  the servers one by one. `apply` and `plan` ask each store from each server, with a request that only reads: a wrong
-  login, a bucket that does not exist or a certificate that is not trusted stops an `apply` before its first change. An
-  old login stays on the servers until all of them are restarted. The deployer deletes only files that it wrote and that
-  `norca.hcl` does not name. Before it replaces a file of a user, it keeps that as `<name>.before-deployer`. If a server
-  has a login and the plan has none, `apply` and `plan` warn. `import` takes the login and the CA of a store into the
-  new plan. See [The login of a destination](doc/configuration.md#the-login-of-a-destination).
-- The `backup` block has the other settings of Norca: several destinations (`destinations`, in HCL a repeated
-  `destination`), `region`, `ca_file`, `sse`, `kms_key`, `prune` and recipients of its own for a destination,
-  `interval`, `jitter`, `timeout`, `retry_interval`, `part_size`, `upload_concurrency`, `include_keyring`,
-  `verify_checksum`, `browse_cache_ttl`, `approval_ttl`, `retention.min_keep` and `retention.keep_failed`. `validate`
-  checks them as Norca does, with the recipients, the addresses of the stores and the names of the buckets, because one
-  wrong destination ends the backups to all of them. See [backup](doc/configuration.md#backup).
 - `variables`: values that a plan needs in many places, such as the network of the nodes, are written once and used as
   `"${var.name}"`, in HCL, YAML and JSON. A variable is a text, a number, `true`, `false`, or a list of these. The
   files of `inventory.dir` use the variables of the plan, so a file that all regions share can have a value of each

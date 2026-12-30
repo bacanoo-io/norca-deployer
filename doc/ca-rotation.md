@@ -24,7 +24,7 @@ If all machines of the cluster are in the plan, you can run the three applies di
 | --- | --- |
 | Made by node scaling, with `norca-join` | Until the machine renews its certificate. A certificate of `norca-join` usually lives 7 days, and then this is about 5 days |
 | Made by node scaling, without `norca-join` | Until its node group replaces it. This can take as long as its certificate is valid, 60 days by default (`node_scaling.validity`). You can [have it replaced at once](#replace-the-machines-at-once) |
-| Joined by hand | Until you gave it its files and told the deployer so |
+| Joined by hand | Until it has its files. `pki send-ca` [gives them to it](#machines-outside-the-plan), or you do it and tell the deployer so |
 
 ## Before you begin
 
@@ -35,7 +35,7 @@ If all machines of the cluster are in the plan, you can run the three applies di
 - Run `norca-deployer status`. A node of the plan that does not answer holds up the next step.
 - With `keyring.seal = "shares"`, tell the people who have the shares. Each step restarts each server once, and the server is sealed after that. `apply` waits until it is unsealed before it restarts the next one, for as long as the people need.
 - If the CA of today is in `security.pki.distrusted_ca_files`, take it out. Otherwise, the deployer refuses the rotation.
-- Make a list of everything outside the plan that connects to the cluster with a CA file, such as the computers of the operators, CI jobs, monitoring and `gitops daemon`.
+- Make a list of everything outside the plan that connects to the cluster with a CA file, such as the computers of the operators, CI jobs, monitoring and `gitops daemon`. Put the machines that the deployer can reach over SSH into the plan, in [`security.pki.ca_copies`](#machines-outside-the-plan). Then one command gives them the CA in each step.
 
 ## The normal way
 
@@ -60,7 +60,13 @@ These are the steps for a cluster whose CA the deployer made. For your own CA th
 
    At its end, `apply` says whether every node finished the step and for what the next step waits. Make a new backup.
 
-3. **Give both CAs to everything outside the plan.** `certs/norca-ca.pem` has both CAs now. Copy it to each place that has a copy of the CA, before you go on. A program that has only the old CA cannot connect from the next step on. If a program reads the file only at its start, as `gitops daemon` does, restart it. If the plan writes the file into a secret or a Variable with `@certs/norca-ca.pem`, the entry needs [`overwrite: true`](secrets-and-policies.md#secrets-and-variables) to follow the rotation.
+3. **Give both CAs to everything outside the plan.** The command does this for the [machines in `security.pki.ca_copies`](#machines-outside-the-plan):
+
+   ```sh
+   norca-deployer pki send-ca -c cluster-deploy.yaml
+   ```
+
+   `certs/norca-ca.pem` has both CAs now. Copy it to each other place that has a copy of the CA, before you go on. A program that has only the old CA cannot connect from the next step on. If a program reads the file only at its start, as `gitops daemon` does, restart it. If the plan writes the file into a secret or a Variable with `@certs/norca-ca.pem`, the entry needs [`overwrite: true`](secrets-and-policies.md#secrets-and-variables) to follow the rotation.
 
 4. **See what is missing.** The command names the nodes and the regions for which the next step waits. `plan` also names the machines outside the plan.
 
@@ -76,7 +82,7 @@ These are the steps for a cluster whose CA the deployer made. For your own CA th
 
    Make a new backup.
 
-6. **Replace the other certificates.** Do this before the next step, for everything in [Certificates that you gave away](#certificates-that-you-gave-away).
+6. **Replace the other certificates.** Do this before the next step, for everything in [Certificates that you gave away](#certificates-that-you-gave-away). If a client is in `security.pki.ca_copies`, run `pki send-ca` again. It gives the client its new certificate, and a machine with `cli: true` the new certificate of the operator.
 
 7. **Do the step drop.** After it, the nodes trust only the next CA. When every node has the step, the same `apply` ends the rotation.
 
@@ -84,7 +90,7 @@ These are the steps for a cluster whose CA the deployer made. For your own CA th
    norca-deployer apply -c cluster-deploy.yaml
    ```
 
-   Make a new backup. Then you can copy `certs/norca-ca.pem` once more to the places of step 3. It has only the next CA now.
+   Make a new backup. Then run `pki send-ca` once more, and copy `certs/norca-ca.pem` to the other places of step 3. The file has only the next CA now.
 
 <!-- /steps -->
 
@@ -115,7 +121,8 @@ All of them are in `certs/` next to the plan:
 | `norca-ca-key.pem` | The key of the old CA, and from the step `drop` on the key of the next one |
 | `norca-ca-next.pem`, `norca-ca-next-key.pem` | The next CA and its key, until the step `drop` |
 | `ca-rotation.json`, `ca-rotation-<region>.json` | The step, and how far each region is. The deployer removes them at the end |
-| `ca-rotation.lock` | A lock that every `apply` with TLS takes, also without a rotation. It has no content that you need |
+| `ca-rotation.lock` | A lock that every `apply` with TLS takes, also without a rotation. `pki send-ca` takes it too. It has no content that you need |
+| `norca-ca-sent.pem` | The CAs that `pki send-ca` has given to machines so far. With it, the command knows an old CA of this cluster and takes it out later. The file has no key |
 | `retired/` | After the step `drop` the old CA with its key, and after a cancel the next CA with its key. A [restore](restore.md#without-the-local-state) that makes a new CA puts the certificate of the old one here, without a key. The names have a part of the fingerprint of the CA |
 
 The deployer never deletes a file in `certs/retired/`. When nothing needs the old CA anymore, delete its key yourself.
@@ -135,6 +142,117 @@ While an `apply` runs, `pki rotate-ca` ends with an error, because nobody can be
 - With your own CA, the plan does not name the next CA yet. This counts only before the step `drop`.
 
 A machine of the plan can come back with older CA files, for example from an older copy of its disk. The next `apply` gives it the files of the present step. If most nodes are behind, or too few servers are left for a leader, `apply` stops before it changes anything. Then the directory of the plan is probably the wrong one, and the error says what you can do.
+
+## Machines outside the plan
+
+Monitoring, the computer of an operator or a CI runner has a copy of the CA file, and no `apply` reaches it. Put such machines into the plan, and `pki send-ca` keeps their copies right:
+
+```yaml
+security:
+  pki:
+    ca_copies:
+      - name: monitoring              # needs only the CA file
+        address: 10.0.0.50
+        path: /etc/prometheus/norca-ca.pem
+        restart: prometheus
+      - name: edge-7                  # a client that somebody joined by hand
+        address: 10.0.0.77
+        client: true
+```
+
+```sh
+norca-deployer pki send-ca --show -c cluster-deploy.yaml     # who has which CA
+norca-deployer pki send-ca -c cluster-deploy.yaml            # gives it to everyone who is behind
+```
+
+A machine gets the CAs that the nodes trust at that moment, so run the command after each step of a rotation. It leaves out who has them already, and you can run it again at any time. It never sends the key of the CA. The command also works without a rotation, for example for a new monitoring machine.
+
+`--show` changes nothing. In a script, its exit code 2 says that a machine is behind or did not answer.
+
+For a place that is not in the plan, give it on the command line:
+
+```sh
+norca-deployer pki send-ca --to anna@10.0.0.61:/home/anna/norca-ca.pem -c cluster-deploy.yaml
+```
+
+The connection of an entry has the [same keys as that of a node](configuration.md#connection). If the entry has no login, the deployer uses the user and the SSH key that the nodes have in common. It never gives a password of the nodes to another machine. `--to` can only name the user and the port. So in the example, the SSH key of the nodes must open the account of `anna`. A machine with another login needs an entry in the plan.
+
+While the command runs, an `apply` with one of the plans of this directory waits up to 30 seconds and then ends with an error. A client that comes back slowly can take longer than that. Run the `apply` again afterwards.
+
+While a rotation is open, `apply`, `plan` and `status` name the machines of the list that are behind. They change nothing there. At other times they do not ask these machines.
+
+### What happens to the file
+
+- The file can have CAs of others too. They stay, and the output names them. The command adds and takes out only CAs of this cluster.
+- If the deployer does not know an old CA of the cluster anymore, it cannot tell it from a CA of others. It stays too. The output has its name and fingerprint, so you can take it out by hand.
+- Text between the certificates, such as a comment with the name of a CA, stays as it is.
+- If the file has a private key, a certificate that is not one of a CA or a block that nobody can read, the command leaves it alone and says so. It does the same with a file that has no certificate.
+- If there is no file and its directory exists, the command makes the file with the rights 0644. An existing file keeps its owner and its rights. If the path is a link, the file behind the link changes, and the output names it. Everything that reads this file then trusts the cluster CA. With a link into the certificate store of the system, that is the whole machine.
+- If one CA file serves clusters of two directories that have the same CA, run the command from both directories in each step. After the rotation in the first directory, the command takes the old CA out of the file, although the cluster of the second one still needs it. The command in the second directory puts it back.
+- One copy of the old file stays beside it, with `.before-send-ca` at the end of its name.
+- The service in `restart` restarts after a change, and only if it runs. Until that is done, an empty file with `.send-ca-restart` at the end of its name is there, so that a later run does the restart if this one breaks off.
+
+If a machine cannot be reached, the others still get their files. The end names who is missing, and the exit code is 1.
+
+### Clients in the list
+
+With `client: true`, the machine is a client of the cluster that is not in the inventory. The command reads the configuration that the service `norca` gives its agent, with all its files, and finds the paths of the CA file, the certificate and the key there.
+
+The command changes nothing on a client in these cases, and it says why:
+
+- The agent uses other files than `path`, `cert_path` and `key_path` of the entry.
+- The agent is in another region than the plan, or the machine also runs a server.
+- The agent does not run, or it runs with another configuration than the service would give it now. Restart it first.
+- The CA file of the client has no CA of this cluster that the directory of the plan knows. The machine can belong to another cluster.
+- The client has no connection to the servers, although its CA file has a CA that the nodes trust. Then something else is wrong there, and new files would hide it. Find the cause first.
+
+A client can also lose the servers because its CA file has only an old CA of this cluster. This is so after `pki rotate-ca --immediately`, and after a restore that made a new CA. The command says that this client has lost the servers and why, and gives it its new files. For this, the directory of the plan must know the old CA, for example from `certs/retired/`. If it does not, give the client [its files by hand](#clients-that-somebody-joined-by-hand).
+
+If no such case stops the command, the client gets the CAs and, if it needs one, a new certificate and key, as a client of the inventory does. Then its agent restarts. The command waits until the agent is healthy and sees the leader of its cluster. The clients follow one after the other. If one does not come back, the command changes no other client, and it prints the commands that bring back the old files.
+
+The rotation then knows that this client followed the step, and you need no `--ca-rotation-confirm` for it. For this, each client restarts once in each step. Before the next step begins, `apply` looks at these clients once more. If one has older files again, for example from a copy of its disk, the rotation waits for it.
+
+In two cases the command gives the client its files but cannot tell whether the agent uses them. Each run then warns that the step needs `--ca-rotation-confirm`:
+
+- The command cannot read the configuration of the agent, and the entry has `path`, `cert_path` and `key_path`. Without these three keys, the command changes nothing.
+- The command cannot read the ID of the client, which is in the data directory of its agent.
+
+Only `client: true` does all this. So `restart: norca` without it is an error.
+
+A machine of node scaling does not belong in the list, because its node group replaces it. A protected one that nobody replaces can be in it.
+
+### The certificate of the operator
+
+With `security.verify_https_client`, a program needs a client certificate for the HTTP API. If a machine uses the one of the operator, set `cli: true`:
+
+```yaml
+security:
+  verify_https_client: true
+  pki:
+    ca_copies:
+      - name: ci-runner
+        address: 10.0.0.60
+        path: /home/ci/norca/ca.pem
+        cli: true                     # also cli.pem and cli-key.pem, in /home/ci/norca
+```
+
+The machine then also gets `certs/cli.pem` and `certs/cli-key.pem`, in the directory of the CA file. With `client: true`, this is the directory of the CA file that the agent uses.
+
+Whoever can read `cli-key.pem` can connect to the API as an operator. So give the field only to a machine that you trust as much as your own computer. No other machine gets the key, and `--to` never sends it.
+
+- The key belongs to the user that owns the CA file there, with the rights 0600. On Windows, only the owner of the CA file, the administrators and the system can open it.
+- The certificate and the key change together. When the new pair is in its place, no copy of the old key stays.
+- If one of the two files is not from this cluster, the command leaves both alone, names the file and ends with the exit code 1. The machine still gets the CA. Move the file away, and run the command again.
+- The service in `restart` restarts after a change of the pair too. The agent of a client does not, because it does not use the pair.
+- `--show` says for each machine with the field if its pair is the current one.
+
+In a rotation, the pair is new after the step `issue`. Until then the old one works, and it works until the step `drop` begins. So run `pki send-ca` between these two steps. `apply` names the machines without the new pair, but it does not wait for them. A machine that you forget cannot use the API after the step `drop`, until you run the command.
+
+Plans of several regions in one directory share `certs/cli.pem`. It has the name of one region, but every region with this CA accepts it. An `apply` for another region than the last one makes a new pair with the name of its region. The copies on the machines still work then, but they are not the current ones, and `pki send-ca` sends the new pair.
+
+### What the command cannot reach
+
+The deployer cannot write into the secret store of a CI system. Put `certs/norca-ca.pem` there yourself in each step, and the new `certs/cli.pem` with its key after the step `issue`.
 
 ## Several regions with one CA
 
@@ -158,8 +276,8 @@ The deployer finds the regions by their [lists of installed nodes](adding-and-re
 
 The nodes and the certificates next to the plan get new certificates from `apply` in the step `issue`. The deployer cannot reach the copies in other places. The servers refuse certificates of the old CA after the step `drop`, so replace these before:
 
-- With `security.verify_https_client`, the copies of `certs/cli.pem` and its key. The new files are in `certs/` after the step `issue`.
-- The copies of `certs/client-pool.pem` and its key on machines that joined with them.
+- With `security.verify_https_client`, the copies of `certs/cli.pem` and its key. The new files are in `certs/` after the step `issue`. A machine with [`cli: true`](#the-certificate-of-the-operator) gets them from `pki send-ca`.
+- The copies of `certs/client-pool.pem` and its key on machines that joined with them. A machine with `client: true` in [`security.pki.ca_copies`](#machines-outside-the-plan) gets a certificate of its own from `pki send-ca`.
 - The intermediates of `pki issue-intermediate`. Issue each of them again with `--force`, and give it to the system that uses it.
 - A node CA of `pki issue-node-ca` that an operator has outside of the bootstrap Variable. The step `issue` renews the files `certs/node-ca-<region>*.pem` of the region.
 
@@ -198,6 +316,7 @@ The operator never replaces a machine with the meta `norca.scale.protect = "true
 
 - Drain the machine and remove it.
 - Take the mark off, or set `enforce = true` in the node group.
+- Put the machine into [`security.pki.ca_copies`](#machines-outside-the-plan) with `client: true`, and run `pki send-ca` in each step.
 
 ### If you turn node scaling off
 
@@ -209,7 +328,11 @@ The deployer sees that `norca-join` got a new certificate. It does not see wheth
 
 ## Clients that somebody joined by hand
 
-No `apply` gives files to a client that is not in the plan and that node scaling did not make. The deployer also cannot tell what it has. So `apply` names it and waits until you tell the deployer that it followed the step.
+No `apply` gives files to a client that is not in the plan and that node scaling did not make. The deployer also cannot tell what it has. So `apply` names it and waits.
+
+The easy way is to put the client into [`security.pki.ca_copies`](#machines-outside-the-plan) with `client: true`. Then run `norca-deployer pki send-ca` after the step `trust` and after the step `issue`. It does everything that this section describes for the client, and the next `apply` goes on.
+
+Without that, give the client its files by hand, and tell the deployer that it followed the step.
 
 At the step `trust`:
 
@@ -267,6 +390,8 @@ norca-deployer pki rotate-ca --cancel -c cluster-deploy.yaml
 
 If no `apply` ran since `pki rotate-ca`, the rotation ends at once. Otherwise, the next `apply` of each region that took part takes the next CA from the nodes again, with one more rolling restart.
 
+The machines outside the plan still have both CAs then. After the last of these `apply` runs, run `pki send-ca` for those in [`security.pki.ca_copies`](#machines-outside-the-plan), and copy `certs/norca-ca.pem` to the other places again.
+
 The command looks at the nodes first:
 
 - If an agent uses the next CA already, it refuses. The directory is an older copy then.
@@ -298,6 +423,8 @@ There are two differences from [the normal way](#the-normal-way):
   cat ca.pem certs/norca-ca-next.pem > both-cas.pem
   ```
 
+  `pki send-ca` needs no such file. It gives both CAs to its machines here too.
+
 - You have to change the plan between the steps `issue` and `drop`. Set `ca_cert_path` and `ca_key_path` to your files of the next CA, not to the copies in `certs/`. At the step `trust` and before, the plan has to name the old CA. At the step `issue` it can name either one. The step `drop` does not begin before the plan names the next one.
 
 After the rotation, the deployer removes its copies. The files of the old CA stay where you have them.
@@ -323,7 +450,7 @@ Whoever has the key of the CA can make a certificate for a server, until the ste
        distrusted_ca_files: [certs/retired/norca-ca-3f9a1c5e7b20d486.pem]
    ```
 
-5. Give `certs/norca-ca.pem` to everything outside the plan, and replace the [certificates that you gave away](#certificates-that-you-gave-away). Open the ports again.
+5. Run `norca-deployer pki send-ca -c cluster-deploy.yaml` for the [machines in `security.pki.ca_copies`](#machines-outside-the-plan). The clients among them get the cluster back with it. Give `certs/norca-ca.pem` to everything else outside the plan, and replace the [certificates that you gave away](#certificates-that-you-gave-away). Open the ports again.
 
 If a rotation runs already, the same command makes it an immediate one, from its present step on. There is no way back to one step for each `apply`. `--cancel` works until the step `issue` begins.
 
@@ -337,7 +464,7 @@ What else can happen:
 ### The machines that lose the cluster
 
 - Machines of node scaling: their node groups make new ones in their place. But nobody replaces a protected machine, or one in a node group with `enforce = false`. Drain and remove these yourself.
-- Clients that somebody joined by hand: give each one the new CA file and a certificate of the next CA, and restart its agent.
+- Clients that somebody joined by hand: give each one the new CA file and a certificate of the next CA, and restart its agent. `pki send-ca` does this for those in `security.pki.ca_copies`.
 
 ## A lost key
 

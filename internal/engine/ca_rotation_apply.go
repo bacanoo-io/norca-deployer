@@ -43,7 +43,7 @@ func (r *Runner) planRotation(ctx context.Context, all []*target) error {
 	}
 	began, took := r.caSet.Step, false
 	if r.Selection == nil {
-		if err := errors.Join(r.syncProgress(all), r.lookAtMachines(ctx, all), r.confirmMachines()); err != nil {
+		if err := errors.Join(r.syncProgress(all), r.recheckNotes(ctx), r.lookAtMachines(ctx, all), r.confirmMachines()); err != nil {
 			return err
 		}
 	}
@@ -104,11 +104,12 @@ func (r *Runner) previewRotation(ctx context.Context, all []*target) error {
 }
 
 func (r *Runner) previewStep(ctx context.Context, all []*target) error {
-	if err := errors.Join(r.syncProgress(all), r.lookAtMachines(ctx, all)); err != nil {
+	if err := errors.Join(r.syncProgress(all), r.recheckNotes(ctx), r.lookAtMachines(ctx, all)); err != nil {
 		return err
 	}
 	r.sayTurnedOff()
 	r.sayMachines()
+	r.sayCopies(ctx)
 	if err := r.sayLeftBehind(ctx, all); err != nil {
 		return err
 	}
@@ -369,6 +370,7 @@ func (r *Runner) endRotation(ctx context.Context, all []*target, failed bool) er
 	if err != nil {
 		return err
 	}
+	r.sayCopies(ctx)
 	step := r.rotation.Step
 	if len(waits) > 0 {
 		r.printf("    The rotation of the cluster CA is at the step %q, and the next step waits:\n", step)
@@ -415,7 +417,8 @@ func (r *Runner) endRotation(ctx context.Context, all []*target, failed bool) er
 			if r.caGoesOn {
 				when = "Give"
 			}
-			r.printf("    %s %s to what connects to the cluster and is not in the plan\n", when, r.caFileOfTheStep())
+			r.printf("    %s %s to what connects to the cluster and is not in the plan. `norca-deployer pki send-ca` does that for the machines "+
+				"in security.pki.ca_copies\n", when, r.caFileOfTheStep())
 		}
 	}
 	return nil

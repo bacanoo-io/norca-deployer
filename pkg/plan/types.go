@@ -93,6 +93,9 @@ type DeploymentPlan struct {
 	// baseDir is the directory of the loaded configuration file; relative
 	// script paths are resolved against it.
 	baseDir string
+	// nodeDefaults is the connection in the defaults of inventory.dir for every node, nil without
+	// a directory.
+	nodeDefaults *ConnectionConfig
 
 	// sources are the files that the plan was made of (SourceChanged).
 	sources planSources
@@ -755,6 +758,8 @@ type PKIConfig struct {
 	// was lost: a client whose chain has one of their public keys is
 	// refused (the tls distrusted_ca_file of the servers).
 	DistrustedCAFiles []string `yaml:"distrusted_ca_files,omitempty" json:"distrusted_ca_files,omitempty"`
+	// CACopies are the machines outside the plan that have a copy of the cluster CA (pki send-ca).
+	CACopies []CACopyConfig `yaml:"ca_copies,omitempty" json:"ca_copies,omitempty"`
 }
 
 // SPIFFEConfig sets the trust domain of the cluster certificates. The node

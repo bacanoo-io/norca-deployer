@@ -52,7 +52,7 @@ func (p *DeploymentPlan) validatePKI() error {
 	if (s.CACertPath == "") != (s.CAKeyPath == "") {
 		return fmt.Errorf("security.pki.ca_cert_path and ca_key_path go together: set both to use your own CA, or neither")
 	}
-	return nil
+	return p.ValidateCACopies(s.CACopies)
 }
 
 // validateSPIFFE checks the trust domain and that the region and the node
