@@ -56,6 +56,10 @@ type BindingStatus struct {
 	// LastGoodCommit is the last commit whose run succeeded: applied, in
 	// sync, or planned.
 	LastGoodCommit string `json:"lastGoodCommit,omitempty"`
+	// GoodSpec says what the binding deployed with LastGoodCommit (deployPrint). It is ""
+	// from the moment that a version which waits for its approval was applied: that one may
+	// have changed other releases, so nobody knows what is deployed.
+	GoodSpec string `json:"goodSpec,omitempty"`
 	// FollowedRef is the tag or branch (refs/tags/<name>, refs/heads/<name>)
 	// that the binding follows, when a push that its webhook filters let in
 	// chose another one than its plan names (follow.go), and FollowedRepo the
@@ -519,8 +523,8 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 	waits := len(res.Gated) > 0 && (res.Outcome == OutcomeApplied || res.Outcome == OutcomeInSync)
 	if res.Commit != "" {
 		st.LastSeenCommit = res.Commit
-		if !waits {
-			st.LastGoodCommit = res.Commit
+		if st.GoodSpec = ""; !waits {
+			st.LastGoodCommit, st.GoodSpec = res.Commit, res.spec
 		}
 	}
 
@@ -578,7 +582,7 @@ func (st *BindingStatus) Approved() {
 	if st.Phase == PhaseAwaitingApproval {
 		st.Phase = PhaseInSync
 		if st.ApprovalCommit != "" {
-			st.LastGoodCommit = st.ApprovalCommit
+			st.LastGoodCommit, st.GoodSpec = st.ApprovalCommit, st.ApprovalSpec
 		}
 	}
 	st.AwaitingApproval, st.ApprovalCommit, st.ApprovalSpec = nil, "", ""
@@ -599,7 +603,8 @@ func (st *BindingStatus) Rejected(reason string) {
 
 // countsFor is the status as it counts for a binding: a rejection, or a failure that
 // is not retried, is of a commit with the values and the target of then. When the
-// binding deploys something else now, the commit runs again.
+// binding deploys something else now, the commit runs again. So does the good commit after
+// a version that waits for its approval or was rejected.
 func (st *BindingStatus) countsFor(b *config.GitOpsBinding) *BindingStatus {
 	spec := deployPrint(b)
 	other := func(of string) bool { return of != "" && of != spec }
@@ -611,6 +616,11 @@ func (st *BindingStatus) countsFor(b *config.GitOpsBinding) *BindingStatus {
 		// The cluster may be left in between: no commit is the good one.
 		cp.LastFailedCommit, cp.FailedSpec, cp.LastGoodCommit = "", "", ""
 		cp.ConsecutiveFailures, cp.Retryable, cp.NextRetry = 0, false, time.Time{}
+	}
+	if (st.ApprovalCommit != "" || st.RejectedCommit != "") && st.GoodSpec != spec {
+		// What waits or was rejected came after the good commit, and that one is not
+		// what is deployed, or nobody knows it.
+		cp.LastGoodCommit = ""
 	}
 	return &cp
 }

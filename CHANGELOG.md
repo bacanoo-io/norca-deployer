@@ -522,6 +522,9 @@ GitHub release.
 - A `gitops sync` that ended before it knew its commit runs again as a sync: also a version that was rejected, and also
   outside the change window. The next poll took it for a run that nobody asked for, so a rejected version never ran.
   The status has a new field `syncDue`.
+- A GitOps binding that goes back to its last good commit runs it, when a later version waits for its approval or was
+  rejected. When only a poll saw the change, nothing ran: values that had changed since were not applied, and a
+  person could still approve the later version. The status has a new field `goodSpec`.
 - A push whose head the daemon cannot read does not run while the last version that the binding saw is a rejected one.
 - When a run of a GitOps binding failed, a person resumed the binding, and its branch or plan then went back to the
   version before, that version runs again. The binding stayed `OutOfSync` and ran nothing until the next commit.
