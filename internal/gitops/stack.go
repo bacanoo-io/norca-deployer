@@ -1790,7 +1790,8 @@ func (s *stackSync) call(ctx context.Context, timeout time.Duration, method, pat
 		return err
 	}
 	if status != http.StatusOK {
-		return &apiError{Status: status, Body: answer}
+		// Here and not later: the text of the error is cut, and then nobody finds a value at its end.
+		return &apiError{Status: status, Body: values.Redact(answer, s.run.Sensitive)}
 	}
 	if err := json.Unmarshal([]byte(answer), out); err != nil {
 		return &answerError{err: err}

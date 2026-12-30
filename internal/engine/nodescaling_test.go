@@ -211,34 +211,21 @@ func TestNodeScalingBootstrap_Rotation(t *testing.T) {
 }
 
 // An error of the server about a node scaling Variable keeps its text; only
-// the secret item, the key of the node CA, is redacted (review 2026-11-28
-// S8.8: every item of 4 characters or more was, "service": "norca" among
-// them, so the error read `namespace "<redacted>-system" not found`).
+// the secret item, the key of the node CA, is no part of it. The others, as
+// the service "norca", are no secrets.
 func TestPublishNodeScalingErrorIsReadable(t *testing.T) {
 	r, first, api := bootstrapRunner(t, nodeScalingPlan)
 	if err := r.initPKI(); err != nil {
 		t.Fatal(err)
 	}
-	files, err := IssueNodeCA(r.plan, NodeCAOptions{})
-	if err != nil {
+	if _, err := IssueNodeCA(r.plan, NodeCAOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	nodeKey, err := os.ReadFile(files[1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	api.answers["PUT /v1/var/"+nodeScalingBootstrapPath("eu")] = "< HTTP/1.1 404 Not Found\n" +
-		`namespace "norca-system" not found (` + strings.TrimSpace(string(nodeKey)) + ")"
+	const text = `namespace "norca-system" not found`
+	api.answers["PUT /v1/var/"+nodeScalingBootstrapPath("eu")] = answerOf("404 Not Found", text, len(text))
 
-	err = r.publishNodeScaling(first, "token")
-	if err == nil {
-		t.Fatal("no error")
-	}
-	if !strings.Contains(err.Error(), `namespace "norca-system" not found`) {
+	if err := r.publishNodeScaling(first, "token"); err == nil || !strings.Contains(err.Error(), "HTTP 404: "+text) {
 		t.Errorf("the error of the server was rewritten: %v", err)
-	}
-	if strings.Contains(err.Error(), "PRIVATE KEY") || !strings.Contains(err.Error(), "<redacted>") {
-		t.Errorf("the key of the node CA is not redacted: %v", err)
 	}
 }
 
@@ -299,11 +286,8 @@ func TestPublishNodeScalingBootstrapErrors(t *testing.T) {
 	}
 }
 
-// The error answer of a node scaling Variable is shown as it is: its items
-// (service "norca", paths, the template) are no secrets, and redacting them
-// turned "norca-system" into "<redacted>-system". Only the key of the node
-// CA is redacted.
-func TestPublishNodeScalingErrorIsNotRedacted(t *testing.T) {
+// An error answer with the key of the node CA in it is not shown at all.
+func TestPublishNodeScalingErrorWithTheKey(t *testing.T) {
 	r, first, api := bootstrapRunner(t, nodeScalingPlan)
 	if err := r.initPKI(); err != nil {
 		t.Fatal(err)
@@ -321,8 +305,8 @@ func TestPublishNodeScalingErrorIsNotRedacted(t *testing.T) {
 		`namespace "norca-system" not found; body: ` + string(key) + string(inJSON)
 
 	err = r.publishNodeScaling(first, "token")
-	if err == nil || !strings.Contains(err.Error(), `namespace "norca-system" not found`) {
-		t.Fatalf("err = %v, want the answer as it is", err)
+	if err == nil || !strings.Contains(err.Error(), "HTTP 404 (the text is not shown") {
+		t.Fatalf("err = %v, want only the status", err)
 	}
 	if strings.Contains(err.Error(), "PRIVATE KEY") {
 		t.Fatalf("the key of the node CA is in the error: %v", err)

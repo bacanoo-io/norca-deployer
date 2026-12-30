@@ -337,12 +337,13 @@ func (r *Runner) publishNodeScaling(first *target, token string) error {
 		if err != nil {
 			return err
 		}
-		status, out, err := cli.api(writes, "PUT", "/v1/var/"+v.path+"?"+url.Values{"namespace": {v.namespace}}.Encode(), data)
+		status, out, err := cli.writeSecret(secretWrite{label: label, path: "/v1/var/" + v.path + "?" + url.Values{"namespace": {v.namespace}}.Encode(),
+			body: data, secrets: nodeScalingSecrets(v.items), look: lookAtVariable(v.namespace, v.path)})
 		switch {
 		case err != nil:
-			return fmt.Errorf("%s: %w", label, err)
+			return err
 		case status != 200:
-			return fmt.Errorf("%s: HTTP %d: %s", label, status, redact(out, nodeScalingSecrets(v.items)))
+			return fmt.Errorf("%s: %s", label, out)
 		}
 		if v.path == bootstrap {
 			if err := r.recordVariable(out, prev == ""); err != nil {
@@ -360,13 +361,12 @@ func (r *Runner) publishNodeScaling(first *target, token string) error {
 // stay readable in an error of the server.
 var nodeScalingSecretItems = []string{"node_ca_key"}
 
-// nodeScalingSecrets returns the secret items of a Variable, trimmed: the
-// server may echo a value without its final line break.
-func nodeScalingSecrets(items map[string]string) map[string]string {
-	secrets := map[string]string{}
+// nodeScalingSecrets returns the secret items of a Variable, trimmed.
+func nodeScalingSecrets(items map[string]string) []string {
+	var secrets []string
 	for _, k := range nodeScalingSecretItems {
 		if v := strings.TrimSpace(items[k]); v != "" {
-			secrets[k] = v
+			secrets = append(secrets, v)
 		}
 	}
 	return secrets

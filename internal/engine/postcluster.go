@@ -239,14 +239,19 @@ func (r *Runner) bootstrapSecrets(first *target, token string) error {
 			query.Set("cas", "0")
 		}
 		data, _ := json.Marshal(body)
-		status, out, err := cli.api(writes, "PUT", endpoint+"?"+query.Encode(), data)
+		look := lookAtVariable(b.Namespace, b.Path)
+		if b.Type != config.SecretTypeVariable {
+			look = fmt.Sprintf("norca secret info -namespace=%s %s", b.Namespace, b.Path)
+		}
+		status, out, err := cli.writeSecret(secretWrite{label: label, path: endpoint + "?" + query.Encode(), body: data,
+			secrets: slices.Collect(maps.Values(items)), look: look})
 		switch {
 		case err != nil:
-			return fmt.Errorf("%s: %w", label, err)
+			return err
 		case status == 409 && !b.Overwrite:
 			r.printf("    %s exists (kept)\n", label)
 		case status != 200:
-			return fmt.Errorf("%s: HTTP %d: %s", label, status, redact(out, items))
+			return fmt.Errorf("%s: %s", label, out)
 		default:
 			save(d)
 			r.printf("    [OK] %s written\n", label)
@@ -517,5 +522,9 @@ func (a remoteAPI) API(ctx context.Context, method, path string, body []byte) (i
 	if a.reads != nil && a.reads(method, path) {
 		acc = reads
 	}
-	return a.cli.api(acc, method, path, body)
+	status, out, err := a.cli.api(acc, method, path, body)
+	if err != nil && body != nil { // a stack can have secrets among its values
+		return status, "", withoutAnswer(out, err)
+	}
+	return status, out, err
 }

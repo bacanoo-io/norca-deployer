@@ -1744,14 +1744,14 @@ func (r *Runner) bootstrapACL(first *target, secret string) (bool, error) {
 		if strings.Contains(out, "bootstrap already done") {
 			return false, nil
 		}
-		return false, fmt.Errorf("acl bootstrap failed: %w", err)
+		return false, fmt.Errorf("acl bootstrap failed: %w", withoutToken(out, secret, err))
 	}
 	var resp struct {
 		SecretID string `json:"SecretID"`
 	}
 	start := strings.Index(out, "{")
 	if start < 0 || json.Unmarshal([]byte(out[start:]), &resp) != nil || resp.SecretID == "" {
-		return false, fmt.Errorf("unexpected acl bootstrap output: %s", out)
+		return false, errors.New("the output of acl bootstrap cannot be read. It is not shown, as it can have the management token")
 	}
 	if resp.SecretID != secret {
 		return false, fmt.Errorf("acl bootstrap returned another token than the secret it was given")
@@ -1818,7 +1818,7 @@ func (r *Runner) tokenAccepted(first *target, token string) (bool, error) {
 		case strings.Contains(out, "ACL token not found") || strings.Contains(out, "ACL token expired"):
 			return true, ""
 		}
-		return false, strings.TrimSpace(fmt.Sprintf("%v: %s", err, out))
+		return false, withoutToken(out, token, err).Error()
 	})
 	return accepted, err
 }

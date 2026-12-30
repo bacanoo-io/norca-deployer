@@ -122,6 +122,7 @@ func (c *remoteCLI) exec(acc access, args []string, body []byte, bodyAsArg bool)
 		return change(c.conn, what, cmd)
 	}
 	out, err := run(command, args, body, bodyAsArg, c.env())
+	out, err = withoutTokenHeader(out, err)
 	return redactToken(c.token, out, err)
 }
 
@@ -362,6 +363,11 @@ func (c *remoteCLI) api(acc access, method, path string, body []byte) (int, stri
 	if status == 0 {
 		return 0, out, fmt.Errorf("no HTTP status in the response of %s %s: %s", method, path, strings.TrimSpace(out))
 	}
+	return status, strings.TrimSpace(answerBody(out)), nil
+}
+
+// answerBody is the output of operator api without the lines of -verbose.
+func answerBody(out string) string {
 	var bodyLines []string
 	for line := range strings.SplitSeq(out, "\n") {
 		if strings.HasPrefix(line, "> ") || strings.HasPrefix(line, "< ") || strings.HasPrefix(line, "* ") ||
@@ -370,7 +376,7 @@ func (c *remoteCLI) api(acc access, method, path string, body []byte) (int, stri
 		}
 		bodyLines = append(bodyLines, line)
 	}
-	return status, strings.TrimSpace(strings.Join(bodyLines, "\n")), nil
+	return strings.Join(bodyLines, "\n")
 }
 
 // apiError is the error of a call of api that failed (err), or that was

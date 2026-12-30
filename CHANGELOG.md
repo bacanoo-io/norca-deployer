@@ -506,6 +506,10 @@ GitHub release.
   reason, and no text of the file. A forgotten `=` in `ssh_password = "..."`, a `*` at the beginning of an unquoted value
   in YAML, or a text where a number belongs showed the value, which can be a password. What Rigger says about a stack
   that it evaluates is not changed, and it can have a text of the stack.
+- An error of `apply` about a secret or a Variable that it writes, about the management token or about a stack has no part
+  of a secret, also when the connection breaks off in the middle of an answer. It has the status of the answer, and the
+  text of the servers only if that surely has no value. It names the command that shows whether the secret or the
+  Variable is there.
 - An error about a name in a plan, such as an unknown key or the name of a secret item, does not show a name that can
   have a value in it, as after a forgotten colon. An error about a URL shows none that can have a login in it.
 - A YAML plan without the line of `ssh_private_key` before the text of the key is an error that shows no value. The text

@@ -553,6 +553,17 @@ func TestSync_ContextCancelled(t *testing.T) {
 	})
 }
 
+// The text of an error is cut. A secret value at the place of the cut is gone before.
+func TestSync_ErrorTextCutInASecret(t *testing.T) {
+	const secret = "s3cr3t-0f-th3-us3r"
+	run := stackRun()
+	run.Sensitive = []string{secret}
+	f := &fakeNorca{plans: []fakeAnswer{{status: http.StatusBadRequest, body: strings.Repeat("x", maxMessageBytes-10) + secret}}}
+	if _, _, err := syncStack(t.Context(), f, run); err == nil || strings.Contains(err.Error(), secret[:5]) {
+		t.Errorf("got %v", err)
+	}
+}
+
 // A change of leader fails some reads before it ends the operation as
 // Interrupted: the run reads again instead of giving up.
 func TestSync_FollowReadsAgainAfterAReadThatFailed(t *testing.T) {
