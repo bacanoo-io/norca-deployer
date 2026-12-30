@@ -255,6 +255,11 @@ func TestCheckPurge_HostVolumes(t *testing.T) {
 		p.ClientDefaults = &ClientSettings{CustomHostVolumes: volumes}
 		d.ClientSettings = nil
 		check("of all clients")
+		d.ClientSettings = &ClientSettings{CustomHostVolumes: volumes[:1]} // it takes the place of the common ones
+		if err := p.CheckPurge(d); err != nil {
+			t.Errorf("a node with volumes of its own: %v", err)
+		}
+		d.ClientSettings = nil
 		d.Role = RoleMaster
 		if err := p.CheckPurge(d); err != nil {
 			t.Errorf("a server: %v", err)
