@@ -23,7 +23,7 @@ The nodes were not compared with the plan, or not all of them. The reason is:
 c3 did not answer
 ```
 
-This is the output of `plan` at the end of the import. A new unit file of the service and another order of the keys in `norca.hcl` are usual.
+This is the output of `plan` at the end of the import. Read each line of it before the first apply. If the deployer set up this cluster, there are few differences. If somebody set it up by hand, there are many: a new unit file, another `norca.hcl`, new certificates, new directories, and other rights on the old ones. Each agent whose files change restarts.
 
 ```text
 c1: 1 change
@@ -79,6 +79,7 @@ Node scaling made 7 machines: web-a, web-b, web-c, web-d, web-e and 2 more. They
 - libvirt on the hosts: the section `libvirt` of a plan
 - programs that are no part of Norca: `programs`
 - the rights on the directories of Windows nodes, which an apply sets
+- certificates that are on no agent, for example those of the operators and of monitoring: `security.pki`
 - packages, scripts, kernel settings, firewall rules and `/etc/hosts`: `host_packages`, `scripts`, `tuning`, `hosts`
 
 ## Notes

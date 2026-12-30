@@ -110,9 +110,29 @@ If the servers do not agree about ACLs or about the checks of the certificates, 
 
 At the end, `import` compares the nodes with the new plan, as [`plan`](how-apply-works.md#see-the-changes-first-with-plan) does. For that it downloads the release of the cluster. If the machine of the operator cannot download it, `IMPORT.md` says that the nodes were not compared. Then set `source: local-path` and `local_binary_path` in the section [`release`](configuration.md#release), and run `plan`.
 
-For a cluster that the deployer set up, the comparison usually finds nothing. For a cluster that somebody set up by hand, a new unit file and another order of the keys in `norca.hcl` are usual. An agent whose configuration or unit file changes restarts, the servers one after the other.
+For a cluster that the deployer set up, the comparison usually finds nothing. For a cluster that somebody set up by hand, it finds much, and you must read each line before the first `apply`:
+
+- A new unit file, and another `norca.hcl` with other names of files.
+- New certificates, if the files do not have the names or the subjects that the deployer gives them.
+- New directories, and other rights on the directories that stay.
+
+Each agent whose files change restarts, the servers one after the other and the clients in batches. So usually all agents of such a cluster restart.
 
 If an `apply` refuses the plan as it is, `import` writes the directory all the same. `IMPORT.md` says what to complete, and the nodes are not compared.
+
+### Directories that change
+
+An `apply` sets the owner and the rights of the directories in the plan, so the plan has only directories of Norca alone. A directory is one of Norca if it is in `data_dir`, or if it or a directory above it has the name `norca`, alone or as the first word, such as `norca.d`. For all others, such as `/etc` or `/var/log`, the plan has the default of the deployer. The report has a line for each with the old and the new directory.
+
+An `apply` moves and deletes no files. Copy what the nodes still need to the new directory before the first `apply`, for example the network files of CNI. After it, delete the old files of Norca, because some of them have secrets.
+
+If `data_dir` itself is a directory with other files, the node is not taken over, and the message says so.
+
+### Names in the certificates
+
+`import` reads the certificate of each agent. The names and addresses of the servers that the deployer does not add by itself go into [`security.pki`](security.md#node-certificates) as `server_additional_dns_sans` and `server_additional_ip_sans`. SPIFFE IDs turn on `spiffe` with their trust domain. The report names what the plan cannot have, for example another name in the certificate of a client. Such a name goes when the deployer issues the next certificate.
+
+Without the key of the CA, the plan has only the names that all servers have. The report names the others.
 
 ### Settings without a place in the plan
 
@@ -120,7 +140,7 @@ The agent has settings that no key of the plan has. If a setting is in the `serv
 
 The report never shows a secret. If a value is a secret, or its key has a name like one, the report has only the key, and the plan does not have the value. The first `apply` removes it from the node. The report names the key of the plan for it, if there is one. If a node needs the value, write it there before the first `apply`. The deployer keeps only the Consul token encrypted, in the file of `consul.token_file`. All other keys of the report have the value in clear text.
 
-Two secrets have no key in the plan, and what needs them stops after the first `apply`:
+These values have no key in the plan, and what needs them stops after the first `apply`:
 
 - The login of a backup destination, such as `access_key`. The backups stop, unless the servers find a login elsewhere. Give them the variables `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, or a role of the machine.
 - The variables of the service. If an agent needs them, set them in a drop-in of systemd, for example `/etc/systemd/system/norca.service.d/variables.conf`. No `apply` changes a drop-in. Name a file that only `root` can read there with `EnvironmentFile=`, because every user can read the variables that are in the unit itself.
@@ -138,9 +158,11 @@ Some secrets are on no node, or only as copies that the deployer cannot use. An 
 
 `import` does not look at libvirt on the hosts, at programs that are no part of Norca, or at the rights on the directories of Windows nodes. It also reads no packages, scripts, kernel settings, firewall rules or `/etc/hosts`. If the deployer has to manage them, add them to the plan.
 
+It reads only the names of the drop-ins of systemd and of their variables, and no certificates that are not on an agent, such as those of the operators and of monitoring. Before you replace the CA, make a list of them.
+
 ## An import without the key of the CA
 
-Without `--ca-key`, the plan has only the certificate of the CA. `plan` works, and `apply` can change a node whose certificate stays. Nobody can add a node, and nobody can change the address of a server. Before you do that, replace the CA with `pki rotate-ca --lost-key` (see [A lost key](ca-rotation.md#a-lost-key)).
+Without `--ca-key`, the plan has only the certificate of the CA. `plan` works, and `apply` can change a node whose certificate stays. Nobody can add a node, and nobody can change the address of a server. If the deployer did not set up the cluster, usually no certificate stays: the deployer looks for the files `server.pem` and `client.pem` in the directory `tls_dir` of the plan. Then each `apply` stops before it changes something. Before you do any of this, replace the CA with `pki rotate-ca --lost-key` (see [A lost key](ca-rotation.md#a-lost-key)).
 
 The same is true if the key is not an ECDSA key, for example an RSA key, or if it belongs to another certificate. If you find the key later, write it to `certs/norca-ca-key.pem`.
 

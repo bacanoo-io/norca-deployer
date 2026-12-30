@@ -209,6 +209,7 @@ func (w *writer) report() string {
 	r.item("libvirt on the hosts: the section `libvirt` of a plan")
 	r.item("programs that are no part of Norca: `programs`")
 	r.item("the rights on the directories of Windows nodes, which an apply sets")
+	r.item("certificates that are on no agent, for example those of the operators and of monitoring: `security.pki`")
 	r.item("packages, scripts, kernel settings, firewall rules and `/etc/hosts`: `host_packages`, `scripts`, `tuning`, `hosts`")
 
 	if len(c.Notes) > 0 {
@@ -360,7 +361,9 @@ func (w *writer) differences(r *reportWriter) {
 		}
 		r.text("")
 	}
-	r.text("This is the output of `plan` at the end of the import. A new unit file of the service and another order of the keys in `norca.hcl` are usual.\n")
+	r.text("This is the output of `plan` at the end of the import. Read each line of it before the first apply. " +
+		"If the deployer set up this cluster, there are few differences. If somebody set it up by hand, there are many: a new unit file, another `norca.hcl`, new certificates, new directories, and other rights on the old ones. " +
+		"Each agent whose files change restarts.\n")
 	r.fenced(w.res.Proof)
 }
 
