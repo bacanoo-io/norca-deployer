@@ -500,7 +500,7 @@ Gives the CAs that the nodes trust now to the machines in `security.pki.ca_copie
 
 The file on a machine can have CAs of others too. They stay, and the output names them. Only the CAs of this cluster are added and taken out, and text between the certificates stays too. A file with a private key or a certificate that is not one of a CA is left alone. One copy of the old file stays beside it, with `.before-send-ca` at the end of its name. If the entry has restart, that service restarts after a change, if it runs.
 
-A machine with client: true also gets a new certificate with its key when it needs one, as a client of the inventory does. Then its agent restarts, and the command waits until it is healthy. The clients come one after the other. If one does not come back, the command stops there and says where the old files are. A rotation does not wait for these clients any more, so they need no apply `--ca-rotation-confirm`.
+A machine with client: true also gets a new certificate with its key when it needs one, as a client of the inventory does. Then its agent restarts, and the command waits until it is healthy and reaches the servers again. A client that does not reach them before is not changed, and neither is one whose agent uses other files or another region than the plan says. The clients come one after the other. If one does not come back, no other client is changed, and the output has the commands that bring the old files back. A rotation does not wait for a client that came back, so it needs no apply `--ca-rotation-confirm`. The output says so when one still does.
 
 A machine that cannot be reached does not stop the others. The end names all that are missing, and the exit code is 1 then.
 

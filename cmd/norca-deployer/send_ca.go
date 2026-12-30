@@ -33,10 +33,12 @@ func newSendCACmd() *cobra.Command {
 			"old file stays beside it, with .before-send-ca at the end of its name. If the entry has restart,\n" +
 			"that service restarts after a change, if it runs.\n\n" +
 			"A machine with client: true also gets a new certificate with its key when it needs one, as a\n" +
-			"client of the inventory does. Then its agent restarts, and the command waits until it is healthy.\n" +
-			"The clients come one after the other. If one does not come back, the command stops there and says\n" +
-			"where the old files are. A rotation does not wait for these clients any more, so they need no\n" +
-			"apply --ca-rotation-confirm.\n\n" +
+			"client of the inventory does. Then its agent restarts, and the command waits until it is healthy\n" +
+			"and reaches the servers again. A client that does not reach them before is not changed, and\n" +
+			"neither is one whose agent uses other files or another region than the plan says. The clients\n" +
+			"come one after the other. If one does not come back, no other client is changed, and the output\n" +
+			"has the commands that bring the old files back. A rotation does not wait for a client that came\n" +
+			"back, so it needs no apply --ca-rotation-confirm. The output says so when one still does.\n\n" +
 			"A machine that cannot be reached does not stop the others. The end names all that are missing, and\n" +
 			"the exit code is 1 then.\n\n" +
 			"--to sends the CA to other places than those of the plan, as [user@]host[:port]:/path. It can be\n" +
