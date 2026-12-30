@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -312,8 +313,12 @@ func TestPublishNodeScalingErrorIsNotRedacted(t *testing.T) {
 		t.Fatal(err)
 	}
 	key, _ := os.ReadFile(files[1])
+	inJSON, err := json.Marshal(map[string]string{"node_ca_key": string(key)})
+	if err != nil {
+		t.Fatal(err)
+	}
 	api.answers["PUT /v1/var/"+nodeScalingBootstrapPath("eu")] = "< HTTP/1.1 404 Not Found\n" +
-		`namespace "norca-system" not found; body: ` + string(key)
+		`namespace "norca-system" not found; body: ` + string(key) + string(inJSON)
 
 	err = r.publishNodeScaling(first, "token")
 	if err == nil || !strings.Contains(err.Error(), `namespace "norca-system" not found`) {

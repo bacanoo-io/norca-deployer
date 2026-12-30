@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -257,14 +258,37 @@ func (r *Runner) bootstrapSecrets(first *target, token string) error {
 	return nil
 }
 
-// redact removes item values from an error response.
+// redact removes item values from an error response. A longer value goes first, because a shorter
+// one can be a part of it.
 func redact(out string, items map[string]string) string {
-	for _, v := range items {
+	values := slices.Collect(maps.Values(items))
+	slices.SortFunc(values, func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) })
+	for _, v := range values {
 		if len(v) >= 4 {
-			out = strings.ReplaceAll(out, v, "<redacted>")
+			out = withoutValue(out, v)
 		}
 	}
 	return out
+}
+
+// withoutValue takes a value out of the answer of an API, as it is and as JSON has it: a key has
+// line breaks there. An error in JSON can have the JSON of a request in it, which is encoded twice.
+func withoutValue(out, value string) string {
+	encoded := func(s string, html bool) string {
+		var buf strings.Builder
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(html)
+		_ = enc.Encode(s) // a string can always be encoded
+		text := strings.TrimSuffix(buf.String(), "\n")
+		return text[1 : len(text)-1]
+	}
+	for _, html := range []bool{true, false} {
+		once := encoded(value, html)
+		for _, form := range []string{encoded(once, html), once} {
+			out = strings.ReplaceAll(out, form, redactedToken)
+		}
+	}
+	return strings.ReplaceAll(out, value, redactedToken)
 }
 
 func nodePoolBody(np *config.NodePoolConfig) map[string]any {

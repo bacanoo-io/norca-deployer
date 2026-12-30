@@ -133,11 +133,12 @@ func redactToken(token, out string, err error) (string, error) {
 	if token == "" {
 		return out, err
 	}
-	out = strings.ReplaceAll(out, token, redactedToken)
-	if err != nil && strings.Contains(err.Error(), token) {
-		err = &redactedError{msg: strings.ReplaceAll(err.Error(), token, redactedToken), err: err}
+	if err != nil {
+		if msg := withoutValue(err.Error(), token); msg != err.Error() {
+			err = &redactedError{msg: msg, err: err}
+		}
 	}
-	return out, err
+	return withoutValue(out, token), err
 }
 
 // redactedError is an error whose text had the token taken out; it still
