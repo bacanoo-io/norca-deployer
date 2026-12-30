@@ -17,7 +17,10 @@ import (
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
-const notRestartedYet = "] not restarted yet: "
+const (
+	notRestartedYet = "] not restarted yet: "
+	leftOutVoter    = ", and this run leaves it out: an apply that selects it can give it the vote"
+)
 
 // standbyPlan are three voters and the standby s4.
 var standbyPlan = strings.Replace(serversPlan(4), "hostname: s4,", "hostname: s4, server_settings: {role: standby},", 1)
@@ -45,7 +48,7 @@ func voteOfServer2(t *testing.T, plan string) (c *readCluster, f *raftServers, p
 func TestApplyLimit_OtherServerHasNoVote(t *testing.T) {
 	c, f, patience := voteOfServer2(t, serversPlan(3))
 	run := c.limitedApply(t, nil, "s1")
-	const want = "server [10.0.0.1]: not enough voters without it after 0s: only 1 of the 2 voters of Raft would be left. Not among them: s2 (it has no vote).\n" +
+	const want = "server [10.0.0.1]: not enough voters without it after 0s: only 1 of the 2 voters of Raft would be left. Not among them: s2 (it has no vote" + leftOutVoter + ").\n" +
 		"  Its restart could cost the cluster its leader. See `norca operator autopilot health`, and apply again when all of them vote " +
 		"(rolling restart stopped; the remaining servers were not restarted)"
 	if run.err == nil || run.err.Error() != want {
@@ -57,7 +60,7 @@ func TestApplyLimit_OtherServerHasNoVote(t *testing.T) {
 	patience()
 	run = c.limitedApply(t, nil, "s1")
 	f.restartsOnly(t, run, "10.0.0.1")
-	const says = "    [10.0.0.1] not restarted yet: only 1 of the 2 voters of Raft would be left. Not among them: s2 (it has no vote)\n"
+	const says = "    [10.0.0.1] not restarted yet: only 1 of the 2 voters of Raft would be left. Not among them: s2 (it has no vote" + leftOutVoter + ")\n"
 	if strings.Count(run.out, says) != 1 {
 		t.Errorf("want one line %q in\n%s", says, run.out)
 	}
@@ -426,6 +429,20 @@ func TestApply_OnlyItselfSeesLeader(t *testing.T) {
 	}
 }
 
+// The plan makes the standby a voter, and a limited run leaves it out. It gets no vote before its own restart.
+func TestApplyLimit_NewVoterLeftOut(t *testing.T) {
+	c, f := appliedRaftServers(t, strings.Replace(serversPlan(3), "hostname: s3,", "hostname: s3, server_settings: {role: standby},", 1))
+	f.setRoles(c, map[string]string{"s3": "voter"})
+	patience := noPatience(t, c)
+	run := c.limitedApply(t, nil, "s1", "s2")
+	const want = "only 1 of the 2 voters of Raft would be left. Not among them: s3 (it has no vote, and this run leaves it out: an apply that selects it can give it the vote)"
+	if run.err == nil || !strings.Contains(run.err.Error(), want) || len(f.events) != 0 {
+		t.Errorf("err = %v\nwant  %s\nevents %q", run.err, want, f.events)
+	}
+	patience()
+	f.restartsOnly(t, c.limitedApply(t, nil, "s1", "s3"), "10.0.0.3", "10.0.0.1")
+}
+
 // The cards of all servers have other addresses, or those of most. No server reaches another one, and the
 // restart of one does not change that. An apply stops before its first change and says the way back, and
 // a plan says so too. The way back works to its end.
@@ -610,7 +627,7 @@ func TestApplyLimit_InterruptedWhileWaiting(t *testing.T) {
 		name, plan, says string
 		change           func(c *readCluster, f *raftServers)
 	}{
-		{"for a vote", serversPlan(3), "] not restarted yet: only 1 of the 2 voters of Raft would be left. Not among them: s2 (it has no vote)\n",
+		{"for a vote", serversPlan(3), "] not restarted yet: only 1 of the 2 voters of Raft would be left. Not among them: s2 (it has no vote" + leftOutVoter + ")\n",
 			func(_ *readCluster, f *raftServers) {
 				f.noVote("10.0.0.2")
 				f.votes = func(*raftEntry) bool { return false }

@@ -241,6 +241,8 @@ func (r *Runner) votersMissing(servers []raftServer, t *target, masters []*targe
 			why = "the others do not reach it"
 		} else if old[m] {
 			why = "the others still have its old address"
+		} else if m.leftOut {
+			why += ", and this run leaves it out: an apply that selects it can give it the vote"
 		}
 		missing = append(missing, fmt.Sprintf("%s (%s)", config.NodeKey(m.node), why))
 	}
