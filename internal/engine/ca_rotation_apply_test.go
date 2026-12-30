@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -578,6 +579,63 @@ func TestApplyRotation_RestoredMachine(t *testing.T) {
 			}
 			c.ends(host+" at "+string(step), next, nextKey)
 		}
+	}
+}
+
+const caPlanOne = `
+metadata: {name: prod, region: eu}
+release: {version: v0.2.0}
+security: {tls_enabled: true}
+inventory:
+  masters:
+    - {host: 10.0.0.1, hostname: s1}
+`
+
+// The only server of a region comes back from a snapshot. Nobody can confirm the step then, so the
+// apply stops. The error names a way that keeps the data of the server, and this test goes it.
+func TestApplyRotation_OnlyServerRestored(t *testing.T) {
+	way := regexp.MustCompile(`put (\S+) on the node \[10\.0\.0\.1\] as (\S+), and apply again`)
+	for _, step := range []caStep{caIssue, caDrop} {
+		c := caClusterOf(t, loadPlan(t, caPlanOne))
+		c.applied()
+		us := c.beside(caPlanUS)
+		restore := c.saved("10.0.0.1")
+		c.to(caPrepared)
+		_, next := c.caPEMs()
+		nextKey := c.nextKey()
+		for range 3 {
+			if c.applied(); c.step() == step {
+				break
+			}
+			us.applied()
+		}
+		c.want(step) // the other region did not finish it
+		restore()
+		before := c.caFiles()
+		_, err := c.run()
+		if err == nil {
+			t.Fatalf("%s: nobody confirmed the step, and the apply goes on", step)
+		}
+		contains(t, err.Error(), "nothing was changed", "a node is behind that had finished a later step")
+		if len(c.starts) > 0 || !mapsEqual(before, c.caFiles()) {
+			t.Errorf("%s: the node was changed", step)
+		}
+		m := way.FindStringSubmatch(err.Error())
+		if m == nil || m[2] != nodeCAFile {
+			t.Fatalf("%s: the error names no way: %v", step, err)
+		}
+		c.hosts["10.0.0.1"].files[m[2]] = []byte(readFile(t, m[1]))
+		c.applied()
+		if !slices.Equal(c.starts, []string{"10.0.0.1"}) {
+			t.Errorf("%s: %q started", step, c.starts)
+		}
+		for range 3 {
+			us.applied()
+			c.applied()
+		}
+		c.want("")
+		c.allHave(string(step), next)
+		c.hasKey(string(step), c.plan, next, nextKey)
 	}
 }
 

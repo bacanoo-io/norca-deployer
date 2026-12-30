@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
@@ -753,6 +754,56 @@ func TestCompareCAs_FewNodes(t *testing.T) {
 		if err == nil && !strings.Contains(out.String(), "[WARN] Nodes have older CAs") {
 			t.Errorf("%s: no warning", tt.name)
 		}
+	}
+}
+
+// Only a region with one server has the way out with ca.pem. Of two servers, the one with the new
+// CA has no leader, so an apply could not restart the other one.
+func TestCompareCAs_WayOut(t *testing.T) {
+	const old, next, way = caHasOld, caNextSigns, "came back from an older copy"
+	for _, tt := range []struct {
+		name       string
+		step       caStep
+		configured bool
+		planNext   bool   // the plan names the next CA already
+		levels     string // s: a server, c: a client, each with the old CA, S and C with the next one
+		want       []string
+	}{
+		{"the server", caIssue, false, false, "sC", []string{"put certs/norca-ca.pem on the node [s0] as " + nodeCAFile}},
+		{"the server and its client", caIssue, false, false, "sc", []string{"put certs/norca-ca.pem on each of these nodes in the place of its ca.pem"}},
+		{"the server and most clients", caIssue, false, false, "sccC", []string{"put certs/norca-ca.pem on each of these nodes in the place of its ca.pem"}},
+		{"two servers", caIssue, false, false, "sS", nil},
+		{"a CA of the user", caIssue, true, false, "s", []string{"one file with certs/norca-ca-next.pem and then " + ownCACert + " on the node [s0] as " + nodeCAFile}},
+		{"a CA of the user, and the plan names the next one", caIssue, true, true, "s", []string{"one file with certs/norca-ca-next.pem and then the file of the old CA (", ") on the node [s0] as "}},
+		{"a CA of the user at the last step", caDrop, true, true, "s", []string{"put " + nextCACert + " on the node [s0] as " + nodeCAFile}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newRotationCase(t, nil, tt.configured).at(t, tt.step)
+			if tt.planNext {
+				c.nameCA(nextCACert, nextCAKey)
+			}
+			r := c.loaded(t)
+			var ts []*target
+			for i, kind := range tt.levels {
+				name := fmt.Sprintf("%c%d", unicode.ToLower(kind), i)
+				n := &config.NodeConfig{Host: name, Hostname: name}
+				level := old
+				if unicode.IsUpper(kind) {
+					level = next
+				}
+				ts = append(ts, &target{node: n, isMaster: strings.HasPrefix(name, "s"), caLevel: level, paths: storage.ResolveNodePaths(n, c.plan)})
+				r.caProgress.Nodes[name] = tt.step
+			}
+			err := r.compareCAs(ts)
+			if err == nil {
+				t.Fatal("it is accepted")
+			}
+			text := strings.ReplaceAll(filepath.ToSlash(err.Error()), filepath.ToSlash(c.plan.BaseDir())+"/", "")
+			if strings.Contains(text, way) != (tt.want != nil) {
+				t.Errorf("%s", text)
+			}
+			contains(t, text, tt.want...)
+		})
 	}
 }
 

@@ -217,7 +217,7 @@ func (r *Runner) compareCAs(ts []*target) error {
 		return nil
 	}
 	if why := r.tooFarBehind(ts); why != "" {
-		return r.wrongCAs(why+", and the nodes have older CAs than", behind, "")
+		return r.wrongCAs(why+", and the nodes have older CAs than", behind, r.giveNodesTheCA(ts))
 	}
 	r.printf("    [WARN] Nodes have older CAs than the step %q of the rotation of the cluster CA needs, as after a restore of a machine. "+
 		"They have lost the cluster, and this apply gives them the files of the step:\n     - %s\n", step, strings.Join(behind, "\n     - "))
@@ -234,6 +234,44 @@ func (r *Runner) stepOfTheNodes(level caLevel) string {
 		}
 	}
 	return ""
+}
+
+// giveNodesTheCA says how the user confirms the step for machines that came back from a copy: with
+// its CA file on them, an apply takes them for nodes of the step. It is "" for more than one server.
+// The one that has the CA of the step keeps no leader then, so the apply could not restart another.
+func (r *Runner) giveNodesTheCA(ts []*target) string {
+	servers := 0
+	var behind []*target
+	for _, t := range ts {
+		if t.isMaster && t.caLevel != caNoFile {
+			servers++
+		}
+		if t.older {
+			behind = append(behind, t)
+		}
+	}
+	if servers != 1 {
+		return ""
+	}
+	files, rot := r.caRotationFiles(), r.rotation
+	file := files.cert
+	switch {
+	case rot.Configured && rot.Step == caDrop:
+		file = files.planCert
+	case rot.Configured:
+		old := "the file of the old CA (" + describeCA(rot.old) + ")"
+		data, _ := files.store.ReadUserFile(files.planCert) // ofAnotherCA has read it
+		if certs := pemCertificates(data); len(certs) > 0 && certs[0].Equal(rot.old) {
+			old = files.planCert
+		}
+		file = "one file with " + files.nextCert + " and then " + old
+	}
+	where := "on each of these nodes in the place of its ca.pem"
+	if len(behind) == 1 {
+		where = fmt.Sprintf("on the node [%s] as %s", behind[0].node.Host, caPath(behind[0]))
+	}
+	return fmt.Sprintf("\n - if this directory is the one of the last apply, and the machine came back from an older copy of its disk, "+
+		"put %s %s, and apply again", file, where)
 }
 
 func (r *Runner) wrongCAs(what string, nodes []string, hint string) error {
