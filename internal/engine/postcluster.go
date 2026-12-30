@@ -4,7 +4,6 @@
 package engine
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -261,19 +260,6 @@ func (r *Runner) bootstrapSecrets(first *target, token string) error {
 		r.printf("    secrets.store is external: %d secret(s) of the built-in store skipped (set them up in the external store)\n", skipped)
 	}
 	return nil
-}
-
-// redact removes item values from an error response. A longer value goes first, because a shorter
-// one can be a part of it.
-func redact(out string, items map[string]string) string {
-	values := slices.Collect(maps.Values(items))
-	slices.SortFunc(values, func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) })
-	for _, v := range values {
-		if len(v) >= 4 {
-			out = withoutValue(out, v)
-		}
-	}
-	return out
 }
 
 // withoutValue takes a value out of the answer of an API, as it is and as JSON has it: a key has

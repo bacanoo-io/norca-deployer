@@ -64,7 +64,7 @@ func TestRedactor_Encodings(t *testing.T) {
 func TestRedact_JSON(t *testing.T) {
 	key := "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2Vw\nBCIEIFq+<x>&\"y\"\n-----END PRIVATE KEY-----\n"
 	const token = `Qz<7wX"1`
-	items := map[string]string{"a": key, "b": "MC4CAQAwBQYDK2Vw", "c": token, "short": "abc"}
+	items := map[string]string{"a": key, "c": token}
 	body, err := json.Marshal(items)
 	if err != nil {
 		t.Fatal(err)
@@ -80,7 +80,7 @@ func TestRedact_JSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, text := range map[string]string{"as it is": key + token, "JSON": string(body), "JSON of Norca": plain.String(), "in JSON": string(inJSON)} {
-		got := redact("HTTP 500 "+text, items)
+		got := withoutValue(withoutValue("HTTP 500 "+text, key), token)
 		for _, part := range []string{"MC4C", "BCIE", "PRIVATE", "7wX"} {
 			if strings.Contains(got, part) {
 				t.Errorf("%s: %q has %q", name, got, part)
