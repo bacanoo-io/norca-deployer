@@ -241,6 +241,8 @@ If the disk has partitions, remove the signatures of each partition before those
 
 A copy of a disk, for example from a snapshot, has the same UUID as the disk itself. The `apply` does not mount any of them, because nobody can know which one has the newer data. Take the copy out of the node. If the file system is mounted already, it stays so, and `plan`, `apply` and `status` warn.
 
+The deployer asks `lsblk` for the UUIDs, which has them from udev. So it does not find a copy that udev has not noticed. After you attach or copy a disk, check it yourself with `blkid -p` and the name of the disk.
+
 ### A disk that was replaced
 
 If the disk of an entry broke and a new one is in its place, the records still name the file system of the old disk. The `apply` stops, because it cannot know whether the old disk only has a bad cable. If nobody needs the old disk any more, give the entry another name and the new `device`. The deployer then takes it for a new file system.
