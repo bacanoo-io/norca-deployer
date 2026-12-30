@@ -43,3 +43,6 @@ func SyncDir(dir string) error {
 
 // RemoveFile removes a file, also while another process reads it.
 func RemoveFile(path string) error { return os.Remove(path) }
+
+// ReadFile reads a file, also while another process replaces it.
+func ReadFile(path string) ([]byte, error) { return os.ReadFile(path) }

@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/bacanoo-io/norca-deployer/internal/state"
 )
 
 // How far the regions are in a rotation of the cluster CA. The next step waits for all of them.
@@ -69,7 +71,7 @@ func (f caRotationFiles) regionPath(region string) string {
 // the daemon to begin again.
 func (f caRotationFiles) readRegion(rot *caRotation, region string) (*caRegion, error) {
 	path := f.regionPath(region)
-	data, err := os.ReadFile(path)
+	data, err := state.ReadFile(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return nil, nil

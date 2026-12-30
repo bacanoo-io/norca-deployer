@@ -119,6 +119,57 @@ func TestMoveFile_WhileOthersRead(t *testing.T) {
 	}
 }
 
+// A run reads files that another one replaces, such as the progress of another region. Windows
+// refuses to open a file at the moment in which it is replaced.
+func TestReadFile_WhileItIsReplaced(t *testing.T) {
+	dir := t.TempDir()
+	to := filepath.Join(dir, "file")
+	if err := os.WriteFile(to, []byte("text"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		var err error
+		for i := 0; i < 200 && err == nil; i++ {
+			from := filepath.Join(dir, "new")
+			if err = os.WriteFile(from, []byte("text"), 0o600); err == nil {
+				err = MoveFile(from, to)
+			}
+		}
+		done <- err
+	}()
+	store := &Store{Dir: dir}
+	for {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+			return
+		default:
+		}
+		data, err := ReadFile(to)
+		secret, ok, secretErr := store.ReadSecret(to)
+		user, userErr := store.ReadUserFile(to)
+		if err := errors.Join(err, secretErr, userErr); err != nil || !ok || string(data) != "text" || secret != "text" || string(user) != "text" {
+			t.Errorf("%q, %q, %q, %v", data, secret, user, err)
+			<-done
+			return
+		}
+	}
+}
+
+// A file that is not there, or that is a directory, is told at once.
+func TestReadFile_Errors(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := ReadFile(filepath.Join(dir, "none")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("no file: %v", err)
+	}
+	if _, err := ReadFile(dir); err == nil {
+		t.Error("a directory is read")
+	}
+}
+
 // Not every directory can be flushed, and that is no reason to stop.
 func TestSyncDir(t *testing.T) {
 	if err := SyncDir(t.TempDir()); err != nil {

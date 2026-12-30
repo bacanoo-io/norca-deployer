@@ -103,7 +103,7 @@ func (s *Store) KnownHostsPath() string { return s.Path("known_hosts") }
 // one of OpenReadOnly), so that a master key made later protects every secret
 // and not only the ones written after it.
 func (s *Store) ReadSecret(path string) (string, bool, error) {
-	val, encrypted, ok, err := s.readSecret(path, os.ReadFile)
+	val, encrypted, ok, err := s.readSecret(path, ReadFile)
 	if err != nil || !ok || encrypted || s.vault == nil || s.readOnly {
 		return val, ok, err
 	}
@@ -129,7 +129,7 @@ func (s *Store) ReadUserSecret(path string) (string, bool, error) {
 // ReadUserFile reads a file that belongs to the user as it is. Like ReadUserSecret it notes
 // what the file had, for ChangedUserFiles.
 func (s *Store) ReadUserFile(path string) ([]byte, error) {
-	data, err := os.ReadFile(path)
+	data, err := ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -151,7 +151,7 @@ func (s *Store) ChangedUserFiles() []string {
 	defer s.mu.Unlock()
 	var changed []string
 	for path, old := range s.userFiles {
-		if data, err := os.ReadFile(path); err != nil || sha256.Sum256(data) != old {
+		if data, err := ReadFile(path); err != nil || sha256.Sum256(data) != old {
 			changed = append(changed, path)
 		}
 	}

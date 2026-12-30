@@ -679,7 +679,7 @@ func (f caRotationFiles) removeOwn(path string) error {
 
 // writeCert writes a certificate file that has not the same certificates already.
 func (f caRotationFiles) writeCert(path string, data []byte) error {
-	has, err := os.ReadFile(path)
+	has, err := state.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

@@ -46,16 +46,26 @@ func RemoveFile(path string) error {
 	return whileShared(path, func() error { return os.Remove(path) })
 }
 
-// sharedWait is how long a change of a file waits for the end of those who read it.
+// ReadFile reads a file, also while another process replaces it.
+func ReadFile(path string) (data []byte, err error) {
+	err = whileShared(path, func() error {
+		data, err = os.ReadFile(path)
+		return err
+	})
+	return data, err
+}
+
+// sharedWait is how long a change of a file waits for the end of those who read it, and a reader
+// for the end of a change.
 const sharedWait = 2 * time.Second
 
-// whileShared does a change of a file, and tries it again while another process has the file open.
-// Windows refuses the change then. It can be another run of the deployer, or a program that looks
-// at each new file. The error is that of a file without the rights for the change, so it can also
-// stay.
-func whileShared(path string, change func() error) error {
+// whileShared reads or changes a file, and tries it again while another process has the file open.
+// Windows refuses a change then, and it refuses to open a file that is replaced now. The other one
+// can be another run of the deployer, or a program that looks at each new file. The error is that
+// of a file without the rights, so it can also stay.
+func whileShared(path string, do func() error) error {
 	for end := time.Now().Add(sharedWait); ; time.Sleep(10 * time.Millisecond) {
-		err := change()
+		err := do()
 		if !errors.Is(err, windows.ERROR_ACCESS_DENIED) && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) || !time.Now().Before(end) {
 			return err
 		}
