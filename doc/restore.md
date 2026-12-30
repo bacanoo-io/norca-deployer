@@ -111,6 +111,14 @@ Git and the plan are newer than the backup. So nothing puts their state over the
 - The [workbook](workbook.md) of the plan is paused in the same way, under the name `workbook`.
 - Every `apply` for this region leaves out the [Rigger stack](rigger.md) of its plan until one runs with `--after-restore`. The mark for this is in the cluster, in the Variable `gitops/_rigger/after-restore` of the namespace `default`. So it also holds an `apply` from another directory, for example in CI. `plan` and `status` show it. It does not hold back `norca rigger stack apply` when a person runs it.
 
+If nobody can read this mark, for example because its root key is lost, every `apply` with a stack stops, also with `--after-restore`. Remove the mark with the command that the error shows:
+
+```sh
+norca var purge -region=eu -namespace=default gitops/_rigger/after-restore
+```
+
+The next `apply` from any directory then puts the stack of its plan over the restored releases. So look at `norca-deployer plan` first, and make sure that no other `apply` runs before that.
+
 Do these steps when the cluster runs as you expect:
 
 <!-- steps -->

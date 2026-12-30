@@ -580,6 +580,12 @@ func TestStatus_StackAfterRestore(t *testing.T) {
 	if got := of(); got != "" {
 		t.Errorf("without a mark: %s", got)
 	}
+	for _, answer := range []string{"< HTTP/1.1 500 Internal Server Error\nvariable error: decrypt: no such key \"37f2\" in keyring", `{"ModifyIndex":3,"Items":{"restore":"{"}}`} {
+		f.answers[path] = answer
+		if got := of(); !strings.Contains(got, "cannot be read") || !strings.Contains(got, "`norca var purge -region=") {
+			t.Errorf("a mark that nobody can read: %s", got)
+		}
+	}
 	f.answers[path] = `{"ModifyIndex":3,"Items":{"restore":"{\"backup\":\"b1\",\"backup_time\":\"2026-12-24T14:00:00Z\",\"started_at\":\"2026-12-30T09:15:00Z\"}"}}`
 	if got, want := of(), "warn Rigger stack: an apply leaves it out: the restore of 2026-12-30 09:15 UTC brought the releases of the backup b1 back"; !strings.HasPrefix(got, want) ||
 		!strings.Contains(got, "`norca-deployer apply --after-restore` applies it") {
