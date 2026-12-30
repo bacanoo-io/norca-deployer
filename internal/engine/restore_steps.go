@@ -261,25 +261,35 @@ func (s *restoreRun) seal(ctx context.Context) error {
 	}
 }
 
-// restored says whether the first server has the state of the backup already. A run can end
-// between that and its record.
-func (s *restoreRun) restored() (bool, error) {
+// restored says whether the first server has the state of the backup already, and whether our token
+// may restore it once more. A run can end between that and its record.
+func (s *restoreRun) restored() (past, allowed bool, err error) {
 	if s.token != "" {
 		known, err := s.askToken()
 		if err != nil {
-			return false, err
+			return false, false, err
 		}
 		if known == nil && s.begun < stepRestore {
-			return false, errOtherToken
+			return false, false, errOtherToken
 		}
 		// The state of the backup has the token with the accessor of the old cluster, or not at all.
-		return known == nil || known.AccessorID != s.st.Accessor, nil
+		return known == nil || known.AccessorID != s.st.Accessor, known != nil && known.Type == "management", nil
 	}
 	var jobs []struct{}
 	if _, err := s.get("/v1/jobs?namespace=*", false, &jobs); err != nil {
-		return false, fmt.Errorf("the jobs of the first server: %w", err)
+		return false, false, fmt.Errorf("the jobs of the first server: %w", err)
 	}
-	return len(jobs) > 0, nil // nobody could run one there
+	return len(jobs) > 0, true, nil // nobody could run one there
+}
+
+// notWhole are the warnings of the norca program that a part of the backup is not in the server.
+// Both parts need the keyring of the backup.
+var notWhole = []string{"The Consul KV was not restored", "The secret store of the backup could not be re-wrapped"}
+
+func (s *restoreRun) warn(warnings []string) {
+	for _, w := range warnings {
+		s.r.printf("    [WARN] %s\n", w)
+	}
 }
 
 // restore has the norca program of this machine write the backup into the first server.
@@ -288,7 +298,7 @@ func (s *restoreRun) restored() (bool, error) {
 // far it came.
 func (s *restoreRun) restore(context.Context) error {
 	r := s.r
-	past, err := s.restored()
+	past, allowed, err := s.restored()
 	if err != nil {
 		return err
 	}
@@ -296,13 +306,13 @@ func (s *restoreRun) restore(context.Context) error {
 	from.Path += "/" + backupFolder(s.st.Backup)
 	args := s.backupArgs(from)
 	if past {
-		// The key of the secret store comes after the state. The state is the same one again, and
-		// nobody could change it in between. Without a keyring in the backup there is no such key.
-		seal, _, err := s.askSeal()
-		if again := err == nil && seal.SecretCoreRecovery && s.backup.HasKeyring; !again {
+		if !allowed {
 			r.printf("    The first server has the state of the backup already\n")
-			return nil // the next step asks for the seal too, and explains it
+			return nil // the next step asks for the token too, and explains it
 		}
+		// The norca program writes other parts before and after the state, and nobody knows whether
+		// these are there. The state is the same one again, and nobody could change it in between.
+		r.printf("    The first server has the state of the backup already. The backup goes into it once more, to be sure of all its parts\n")
 		args = append(args, "-force")
 	}
 
@@ -313,7 +323,7 @@ func (s *restoreRun) restore(context.Context) error {
 		return fmt.Errorf("the API of the first server: %w", err)
 	}
 	defer stop()
-	out, err := r.tools.call(ctx, s.tool, s.access(local), args...)
+	out, warnings, err := r.tools.call(ctx, s.tool, s.access(local), args...)
 	for line := range strings.Lines(out) {
 		r.printf("    | %s\n", printable(strings.TrimRight(line, "\r\n"), ""))
 	}
@@ -325,7 +335,23 @@ func (s *restoreRun) restore(context.Context) error {
 			stop()
 		}
 	}
-	return err
+	s.warn(warnings)
+	if err != nil {
+		return err
+	}
+	missing := slices.IndexFunc(warnings, func(w string) bool {
+		return slices.ContainsFunc(notWhole, func(n string) bool { return strings.HasPrefix(w, n) })
+	})
+	again := missing >= 0 && s.backup.HasKeyring && !s.st.Repeated
+	s.st.Warnings, s.st.Repeated = warnings, s.st.Repeated || again
+	if err := r.store.SaveRestore(s.st); err != nil {
+		return err
+	}
+	if again {
+		return fmt.Errorf("the state of the backup is in the first server, but a part of the backup is not. %s\n"+
+			"The next run restores the backup once more. If this part fails again, the restore goes on without it", warnings[missing])
+	}
+	return nil
 }
 
 // access is how the norca program of this machine reaches the first server at a local address.

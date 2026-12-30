@@ -72,7 +72,7 @@ type RestoreOptions struct {
 type restoreTools struct {
 	find    func(ctx context.Context, flag string) (path string, err error)
 	version func(ctx context.Context, path string) (string, error)
-	call    func(ctx context.Context, path string, access toolAccess, args ...string) (stdout string, err error)
+	call    func(ctx context.Context, path string, access toolAccess, args ...string) (stdout string, warnings []string, err error)
 	forward func(ctx context.Context, conn connector.Connector, remote string) (local string, stop func(), err error)
 }
 

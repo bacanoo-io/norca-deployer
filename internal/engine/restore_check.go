@@ -506,7 +506,8 @@ func (s *restoreRun) fetch(ctx context.Context) (err error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, copyLimit)
 	defer cancel()
-	out, err := r.tools.call(ctx, s.tool, toolAccess{Region: region}, args...)
+	out, warnings, err := r.tools.call(ctx, s.tool, toolAccess{Region: region}, args...)
+	s.warn(warnings)
 	if err != nil {
 		err = fmt.Errorf("the backup cannot be copied from %s: %w", from, err)
 		if s.o.From == "" && ctx.Err() == nil {

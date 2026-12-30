@@ -103,7 +103,7 @@ const versionLimit = time.Minute
 func (r *Runner) toolVersion(ctx context.Context, path string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, versionLimit)
 	defer cancel()
-	out, err := r.runTool(ctx, path, toolAccess{noStore: true}, "version")
+	out, _, err := r.runTool(ctx, path, toolAccess{noStore: true}, "version")
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", path, err)
 	}
@@ -181,12 +181,12 @@ func (a *toolAccess) secrets() []string {
 var toolPatience = 90 * time.Second
 
 // runTool runs the norca program on this machine and returns its standard output. The standard
-// error is in the error. ctx is the gentle end, as in Apply: the program gets the interrupt and
+// error is in the error, and the lines of a program that succeeds are warnings. ctx is the gentle end, as in Apply: the program gets the interrupt and
 // cleans up. Runner.Abort ends it at once.
 //
 // The secrets are in the environment. A value that is one is refused as an argument, because
 // every user of the machine sees the arguments of a program.
-func (r *Runner) runTool(ctx context.Context, path string, access toolAccess, args ...string) (stdout string, err error) {
+func (r *Runner) runTool(ctx context.Context, path string, access toolAccess, args ...string) (stdout string, warnings []string, err error) {
 	words := args
 	if i := slices.IndexFunc(args, func(a string) bool { return strings.HasPrefix(a, "-") }); i >= 0 {
 		words = args[:i]
@@ -195,7 +195,7 @@ func (r *Runner) runTool(ctx context.Context, path string, access toolAccess, ar
 	secrets := access.secrets()
 	for _, s := range secrets {
 		if s != "" && strings.Contains(strings.Join(args, "\n"), s) {
-			return "", errors.New("a call of the norca program has a secret in its arguments")
+			return "", nil, errors.New("a call of the norca program has a secret in its arguments")
 		}
 	}
 
@@ -229,5 +229,13 @@ func (r *Runner) runTool(ctx context.Context, path string, access toolAccess, ar
 		err = fmt.Errorf("%s: %w", what, err)
 	}
 	red := newRedactor(secrets)
-	return red.known(stdout, true), red.err(err)
+	if err == nil {
+		// The text goes through as one, for a secret that goes over the end of a line.
+		for line := range strings.Lines(red.text(errOut.String())) {
+			if line = strings.TrimSpace(line); line != "" {
+				warnings = append(warnings, line)
+			}
+		}
+	}
+	return red.known(stdout, true), warnings, red.err(err)
 }

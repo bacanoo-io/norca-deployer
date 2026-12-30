@@ -156,6 +156,8 @@ Until the restore is over, no `apply` changes a server of the region:
 - An `apply` in the directory of the restore stops and names the step.
 - An `apply` from another directory finds the note of the restore on the first server. It stops before its first change. It shows since when the restore runs, and the commands that end it by hand. Run them in their order. The first two stop the agent and move its data directory away. Leave these two out only if the restore had reached step 10, because the server then has the state of the backup and other servers have joined it.
 
+The `norca` program goes on when it cannot restore the values of the Consul KV or the key of the secret store. The restore then stops once in step 7 and names the reason. The next run restores the backup once more. If the same part fails again, the restore goes on without it, and the report says how you restore the Consul KV by hand. All other warnings of this program are in the output and in the report, and do not stop the restore.
+
 If a webhook refuses the pause of a Binding object, the command stops in step 9 and names the object. This happens when the webhook is a job, because no client runs a job yet. Take the webhook out of the kind `gitops.norca.io/Binding` with `norca object-kind apply`, and run the restore again. Put the webhook back after the restore.
 
 If the backup has no keyring, the secret store stays closed after step 7. The command stops and shows the command with which the holders of the old shares open it. Run the restore again after that. For the rest, see [A backup without its root keys](#a-backup-without-its-root-keys).

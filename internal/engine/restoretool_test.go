@@ -58,6 +58,9 @@ func fakeNorca(does string) int {
 		fmt.Fprintf(os.Stderr, "Error: refused for %s with %s\n", os.Getenv("NORCA_TOKEN"),
 			strings.Join(storeLogin(), " and "))
 		return 2
+	case "warn":
+		fmt.Println("the answer")
+		fmt.Fprintf(os.Stderr, "The first warning, with %s\r\n\nThe second one: https://user:%s@example.com/x\x1b[2J\n", os.Getenv("NORCA_TOKEN"), "pass-of-a-login")
 	case "clean", "deaf", "done":
 		// It goes on for a while after an interrupt, as a copy does that removes its files.
 		interrupts := make(chan os.Signal, 1)
@@ -270,12 +273,12 @@ func TestRunTool_Environment(t *testing.T) {
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "s3-secret-value")
 	r := toolRunner(t, "")
 	exe := thisProgram(t, "env")
-	out, err := r.runTool(t.Context(), exe, toolAccess{}, "operator", "x")
+	out, _, err := r.runTool(t.Context(), exe, toolAccess{}, "operator", "x")
 	if err != nil || strings.Contains(out, "NORCA_") || !strings.Contains(out, "AWS_SECRET_ACCESS_KEY="+mark) || !strings.Contains(out, "args [operator x]") {
 		t.Errorf("without a cluster: %v\n%s", err, out)
 	}
 
-	out, err = r.runTool(t.Context(), exe, toolAccess{Addr: "https://127.0.0.1:1", Token: "our-token-value", Region: "eu", CACert: "/ca.pem",
+	out, _, err = r.runTool(t.Context(), exe, toolAccess{Addr: "https://127.0.0.1:1", Token: "our-token-value", Region: "eu", CACert: "/ca.pem",
 		ClientCert: "/c.pem", ClientKey: "/k.pem", ServerName: "server.eu.norca"}, "operator", "x")
 	if err != nil {
 		t.Fatal(err)
@@ -303,7 +306,7 @@ func TestRunTool_Secrets(t *testing.T) {
 	r := toolRunner(t, "")
 	exe := thisProgram(t, "fail")
 	acc := toolAccess{Token: "our-token-value"}
-	out, err := r.runTool(t.Context(), exe, acc, "operator", "backup", "-from", "s3://bucket")
+	out, _, err := r.runTool(t.Context(), exe, acc, "operator", "backup", "-from", "s3://bucket")
 	if err == nil || !strings.Contains(err.Error(), "norca operator backup: ") || !strings.Contains(err.Error(), "Error: refused for <not shown> with <not shown>"+strings.Repeat(" and <not shown>", len(names)-1)) {
 		t.Errorf("got %v", err)
 	}
@@ -319,10 +322,30 @@ func TestRunTool_Secrets(t *testing.T) {
 	// Everybody on the machine sees the arguments of a program.
 	t.Setenv(fakeNorcaEnv, "env")
 	for _, secret := range values {
-		out, err := r.runTool(t.Context(), exe, acc, "operator", "-token="+secret)
+		out, _, err := r.runTool(t.Context(), exe, acc, "operator", "-token="+secret)
 		if err == nil || out != "" || strings.Contains(err.Error(), secret) {
 			t.Errorf("a secret in an argument: %q, %v", out, err)
 		}
+	}
+}
+
+// A program that succeeds says on its standard error what did not work.
+func TestRunTool_Warnings(t *testing.T) {
+	r := toolRunner(t, "")
+	out, warnings, err := r.runTool(t.Context(), thisProgram(t, "warn"), toolAccess{Token: "our-token-value"}, "operator", "x")
+	if err != nil || strings.TrimSpace(out) != "the answer" || len(warnings) != 2 {
+		t.Fatalf("%q, %q, %v", out, warnings, err)
+	}
+	if warnings[0] != "The first warning, with "+notShown || !strings.HasPrefix(warnings[1], "The second one: ") {
+		t.Errorf("got %q", warnings)
+	}
+	for _, not := range []string{"our-token-value", "pass-of-a-login", "\x1b", "\r"} {
+		if strings.Contains(strings.Join(warnings, "\n"), not) {
+			t.Errorf("the warnings have %q: %q", not, warnings)
+		}
+	}
+	if _, warnings, _ := r.runTool(t.Context(), thisProgram(t, "fail"), toolAccess{}, "operator", "x"); warnings != nil {
+		t.Errorf("the text of an error is there twice: %q", warnings)
 	}
 }
 
@@ -371,7 +394,7 @@ func TestRunTool_Interrupt(t *testing.T) {
 				}
 			}()
 			start := time.Now()
-			_, err := r.runTool(ctx, exe, toolAccess{}, "operator", "backup")
+			_, _, err := r.runTool(ctx, exe, toolAccess{}, "operator", "backup")
 			if took := time.Since(start); took > 30*time.Second {
 				t.Errorf("it took %s", took)
 			}
@@ -391,7 +414,7 @@ func TestRunTool_Interrupt(t *testing.T) {
 		r := toolRunner(t, "")
 		ctx, end := context.WithCancel(t.Context())
 		end()
-		if _, err := r.runTool(ctx, thisProgram(t, "env"), toolAccess{}, "version"); !errors.Is(err, context.Canceled) {
+		if _, _, err := r.runTool(ctx, thisProgram(t, "env"), toolAccess{}, "version"); !errors.Is(err, context.Canceled) {
 			t.Errorf("got %v", err)
 		}
 	})

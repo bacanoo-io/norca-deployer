@@ -26,6 +26,7 @@ func (s *restoreRun) report() {
 			s.r.printf("    %s:\n      %s\n", what, strings.Join(list, "\n      "))
 		}
 	}
+	s.reportWarnings()
 	s.reportLostKeys()
 	line("These GitOps bindings are paused", s.st.Paused)
 	if sec := s.r.plan.Secrets; sec != nil {
@@ -36,6 +37,15 @@ func (s *restoreRun) report() {
 			}
 		}
 		line("The next apply writes the values of the plan over these, as they have overwrite", again)
+	}
+}
+
+// reportWarnings repeats what the norca program said in step 7, many lines above.
+func (s *restoreRun) reportWarnings() {
+	s.warn(s.st.Warnings)
+	if slices.ContainsFunc(s.st.Warnings, func(w string) bool { return strings.HasPrefix(w, notWhole[0]) }) && s.backup.HasKeyring {
+		s.r.printf("      List the keys of the Consul KV, and restore each one, with the same options for the age identity:\n"+
+			"        norca operator backup contents -type consul-kv %s\n        norca operator backup restore -consul-kv PATH:KEY %s\n", s.st.Backup, s.st.Backup)
 	}
 }
 

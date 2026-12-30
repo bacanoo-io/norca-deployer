@@ -36,6 +36,11 @@ type Restore struct {
 	Accessor string `json:"bootstrap_accessor,omitempty"`
 	// TokenSource says where the management token came from.
 	TokenSource string `json:"token_source,omitempty"`
+	// Warnings are those of the norca program when it restored the backup.
+	Warnings []string `json:"warnings,omitempty"`
+	// Repeated: the backup goes into the first server once more, because a part of it did not the
+	// first time. There is no third time for this reason.
+	Repeated bool `json:"repeated,omitempty"`
 	// Paused are the GitOps bindings that the restore paused, as its report names them.
 	Paused []string `json:"paused_bindings,omitempty"`
 }

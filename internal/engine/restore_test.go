@@ -116,6 +116,8 @@ type lostCluster struct {
 	facts  string
 	// failCall fails a call of the norca program after its work.
 	failCall func(args []string) error
+	// says are the warnings of a restore that succeeds.
+	says func() []string
 	// breakAt ends the run at a change: before it, or after it with the answer lost.
 	breakAt    int
 	breakAfter bool
@@ -460,47 +462,54 @@ func paused(t *testing.T, text string) string {
 }
 
 // call is the norca program of this machine.
-func (c *lostCluster) call(_ context.Context, _ string, access toolAccess, args ...string) (string, error) {
+func (c *lostCluster) call(_ context.Context, _ string, access toolAccess, args ...string) (string, []string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	line := strings.Join(args, " ")
 	c.calls, c.access = append(c.calls, line), append(c.access, access)
 	if i := slices.Index(args, "-copy-to"); i >= 0 {
 		if err := os.MkdirAll(args[i+1], 0o700); err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if len(c.agents) > 1 && c.lives == "" && len(c.events) == 0 {
 			c.bad("a server runs before the backup was checked")
 		}
 		if c.failCall != nil {
 			if err := c.failCall(args); err != nil {
-				return "", err
+				return "", nil, err
 			}
 		}
-		return c.facts, nil
+		return c.facts, []string{"What the copy says"}, nil
 	}
 	if c.agents[c.first] == "" {
-		return "", errors.New("connection refused")
+		return "", nil, errors.New("connection refused")
 	}
 	if c.restored && !slices.Contains(args, "-force") {
 		c.bad("the backup is restored twice")
 	}
+	if c.restored && c.unknownToken {
+		return "", nil, errors.New("Permission denied")
+	}
 	if c.silent {
-		return "", nil
+		return "", nil, nil
 	}
 	if !c.change("restore") {
-		return "", errors.New("connection reset")
+		return "", nil, errors.New("connection reset")
 	}
 	c.restored, c.accessor = true, oldAccessor
 	if c.failCall != nil {
 		if err := c.failCall(args); err != nil {
-			return "", err
+			return "", nil, err
 		}
 	}
 	if c.lost {
-		return "", errors.New("connection reset")
+		return "", nil, errors.New("connection reset")
 	}
-	return "Restored the state of the backup\n", nil
+	var says []string
+	if c.says != nil {
+		says = c.says()
+	}
+	return "Restored the state of the backup\n", says, nil
 }
 
 func (c *lostCluster) options() RestoreOptions {
@@ -1068,7 +1077,7 @@ func TestRestore_NoACL(t *testing.T) {
 	if _, err := os.Stat(record); err == nil {
 		t.Error("a record of the old cluster is still in force")
 	}
-	if res := c.restore(nil); res.err != nil || !strings.Contains(res.out, "has the state of the backup already") {
+	if res := c.restore(nil); res.err != nil || !strings.Contains(res.out, "has the state of the backup already. The backup goes into it once more") {
 		t.Fatalf("%v\n%s", res.err, res.out)
 	}
 	c.complete()
@@ -1478,7 +1487,7 @@ func TestRestore_ClosesAgain(t *testing.T) {
 		t.Fatal(res.err)
 	}
 	c.complete()
-	if want := []string{"stop 10.0.0.1", "close 10.0.0.1", "close 10.0.0.1", "start 10.0.0.1 alone", "pause ops/gitops/web/status", "hold the stack", "open 10.0.0.1"}; !slices.Equal(c.events[:7], want) {
+	if want := []string{"stop 10.0.0.1", "close 10.0.0.1", "close 10.0.0.1", "start 10.0.0.1 alone", "restore", "pause ops/gitops/web/status", "hold the stack", "open 10.0.0.1"}; !slices.Equal(c.events[:8], want) {
 		t.Errorf("events %q, want %q first", c.events, want)
 	}
 }
@@ -1659,11 +1668,11 @@ func TestRestore_NoKeyring(t *testing.T) {
 	calls := len(c.calls)
 	fails = false
 	res := c.restore(nil)
-	if asked != 2 {
+	if asked != 1 {
 		t.Errorf("the seal was asked %d times: nothing opens the store while the restore waits", asked)
 	}
-	if len(c.calls) != calls {
-		t.Errorf("the state was restored again: %q", c.calls[calls:])
+	if len(c.calls) != calls+1 || !strings.Contains(c.calls[calls], " -force") {
+		t.Errorf("a call that did not end is not done again: %q", c.calls[calls:])
 	}
 	if res.err == nil || !strings.Contains(res.err.Error(), "norca operator unseal -recover") || slices.Contains(c.events, "open 10.0.0.1") {
 		t.Fatalf("the store is closed: %v, %q", res.err, c.events)
@@ -1771,6 +1780,63 @@ func TestRestore_RootKeyStays(t *testing.T) {
 	if res := c.restore(nil); res.err == nil || !strings.Contains(res.err.Error(), "the first server made no new key") || !strings.Contains(res.err.Error(), "no leader") ||
 		slices.Contains(c.events, "open 10.0.0.1") {
 		t.Errorf("no new key: %v, events %q", res.err, c.events)
+	}
+}
+
+// The norca program goes on when a part of the backup fails, and says so only in a warning. The first
+// time the restore stops, because the next run can repair it. The report has the warnings again.
+func TestRestore_Warnings(t *testing.T) {
+	const kv, other = "The Consul KV was not restored: no responders", "Root keys not restored on s2.eu: timeout"
+	restores := func(c *lostCluster) int {
+		return len(slices.DeleteFunc(slices.Clone(c.events), func(e string) bool { return e != "restore" }))
+	}
+	report := func(out string) string { return out[strings.LastIndex(out, "Clients: "):] }
+
+	c := newLostCluster(t, restorePlan)
+	says := []string{other}
+	c.says = func() []string { return says }
+	res := c.restore(nil)
+	if res.err != nil || strings.Count(res.out, "[WARN] "+other) != 2 || !strings.Contains(report(res.out), other) || restores(c) != 1 {
+		t.Errorf("a warning: %v, restored %d times\n%s", res.err, restores(c), res.out)
+	}
+	if !strings.Contains(res.out, "[WARN] What the copy says") || strings.Contains(res.out, "backup contents") {
+		t.Errorf("the warnings:\n%s", res.out)
+	}
+	c.complete()
+
+	for _, w := range []string{kv, "The secret store of the backup could not be re-wrapped: timeout"} {
+		for _, heals := range []bool{true, false} {
+			c := newLostCluster(t, restorePlan)
+			says := []string{other, w}
+			c.says = func() []string { return says }
+			res := c.restore(nil)
+			if res.err == nil || !strings.Contains(res.err.Error(), w) || !strings.Contains(res.err.Error(), "step 7") || !strings.Contains(res.err.Error(), "The next run restores the backup once more") {
+				t.Fatalf("%s: the first run: %v", w, res.err)
+			}
+			if heals {
+				says = nil
+			}
+			res = c.restore(nil)
+			if res.err != nil || restores(c) != 2 || !strings.HasSuffix(c.calls[len(c.calls)-1], " -force") {
+				t.Fatalf("%s: the second run: %v, %q", w, res.err, c.calls)
+			}
+			c.complete()
+			if got := strings.Contains(report(res.out), w); got == heals {
+				t.Errorf("%s: repaired %t, the report:\n%s", w, heals, report(res.out))
+			}
+			if got := strings.Contains(report(res.out), "norca operator backup restore -consul-kv PATH:KEY "+restoredID); got != (w == kv && !heals) {
+				t.Errorf("%s: repaired %t, the way by hand is there: %t", w, heals, got)
+			}
+		}
+	}
+
+	// Without the keyring nobody can restore the Consul KV, so a second time does not help.
+	c = newLostCluster(t, restorePlan)
+	c.facts = strings.Replace(c.facts, `"HasKeyring": true`, `"HasKeyring": false`, 1)
+	c.says = func() []string { return []string{kv} }
+	res = c.restore(nil)
+	if res.err != nil || restores(c) != 1 || !strings.Contains(report(res.out), kv) || strings.Contains(res.out, "backup contents") {
+		t.Errorf("without a keyring: %v, restored %d times\n%s", res.err, restores(c), res.out)
 	}
 }
 
