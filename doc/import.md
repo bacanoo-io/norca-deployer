@@ -143,7 +143,9 @@ The data cannot go to another directory in this way, because the agent would sta
 
 If an earlier plan had the [`storage`](storage.md) block, its file systems are still on the nodes. `import` reads three things on each node: the record of the deployer, its lines in `/etc/fstab`, and what is mounted. If all of them say the same, the plan gets the entry, with the names of its nodes in `hosts`. If the disks of these nodes have different names, each node has its own in `storage_devices`. So the first `apply` finds the file systems as its own and changes nothing on the disks.
 
-If they do not say the same, for example because a file system is not mounted, `import` does not guess. The node is not taken over, and the message says what does not fit and what you can do. If the node is a server, the import ends. The same is true for a node that has another directory or type for an entry than the other nodes, because the plan has only one of each.
+If they do not say the same, for example because a file system is not mounted, `import` does not guess. The node is not taken over, and the message says what does not fit and what you can do. If the node is a server, the import ends.
+
+The plan has one directory and one type for all nodes of an entry. If some nodes have another one, they are not taken over either. The directory and the type of most servers count, and those of most clients only if no server has the entry.
 
 A file system that the deployer did not make is never an entry of the plan. If the data of an agent is on one, for example on a disk that somebody mounted by hand, the report names it under "What nobody looked at". No `apply` changes it. If you want the deployer to take care of it, write the entry [with `adopt: true`](storage.md#take-over-a-file-system) yourself.
 
