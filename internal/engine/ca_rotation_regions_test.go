@@ -404,7 +404,7 @@ func TestCAWait_Text(t *testing.T) {
 	list := state.New(c.plan, nil).Path("nodes-us.json")
 	for i, want := range [][]string{
 		{`"eu"`, "s1, vm-01", `"trust"`, "gone for good", "inventory.decommission", "unreachable: true"},
-		{`"us"`, "u1", `"trust"`, list, "move", "lose the cluster", `"drop"`, "another CA"},
+		{`"us"`, "u1", `"trust"`, list, "move", "the rotation does not reach nodes of it that still run", "another CA"},
 	} {
 		text := waits[i].text(c.rot.Step)
 		for _, w := range want {
