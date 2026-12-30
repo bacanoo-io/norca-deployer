@@ -130,14 +130,41 @@ func TestValidate_WindowsDirs(t *testing.T) {
 			}
 		})
 	}
-	// The rights are for Windows: the same layouts on Linux are as before.
+	// One directory in another one is right on Linux.
 	for _, paths := range []string{
 		`config_dir: /srv/norca, apps_dir: /srv/norca/apps, cni_config_dir: /srv/norca/cni`,
 		`data_dir: /srv/data, log_dir: /srv/data/alloc/logs`,
-		`config_dir: /usr/norca, tls_dir: /home`,
+		`config_dir: /usr/norca, tls_dir: /etc/ssl/norca, log_dir: /var/log/norca, bin_dir: /usr/bin, apps_dir: /srv/norca`,
+		`data_dir: /data, cni_bin_dir: /usr/lib/cni`,
 	} {
 		if _, err := Parse([]byte(windowsPathsPlan("linux", paths, "")), FormatYAML, t.TempDir()); err != nil {
 			t.Errorf("%s: %v", paths, err)
+		}
+	}
+	// The directories that get closed rights, or that purge_data deletes, are none of the system.
+	for _, tt := range []struct{ paths, want string }{
+		{"config_dir: /etc", "config_dir: /etc is /etc, a directory of the system"},
+		{"config_dir: /etc/", "config_dir: /etc/ is /etc,"},
+		{"config_dir: /usr/local/etc", "config_dir: /usr/local/etc is"},
+		{"config_dir: /etc/default", "config_dir: /etc/default is"},
+		{"log_dir: /var/log", "log_dir: /var/log is"},
+		{"log_dir: /var", "log_dir: /var is"},
+		{"tls_dir: /etc/ssl/certs", "tls_dir: /etc/ssl/certs is"},
+		{"tls_dir: /etc/ssl/private", "tls_dir: /etc/ssl/private is"},
+		{"tls_dir: /etc/pki/tls/certs", "tls_dir: /etc/pki/tls/certs is"},
+		{"data_dir: /opt", "data_dir: /opt is"},
+		{"data_dir: /", "data_dir: / is the root"},
+		{"data_dir: /var/lib", "data_dir: /var/lib is"},
+		{"data_dir: /proc/x", "data_dir: /proc/x is inside /proc"},
+		{"log_dir: logs", "log_dir: \"logs\" is no absolute path"},
+		{"log_dir: /var/log/norca/..", "has a .."},
+		{"bin_dir: /root", "bin_dir: /root is"},
+		{"bin_dir: /tmp", "bin_dir: /tmp is"},
+		{"cni_bin_dir: /", "cni_bin_dir: / is the root"},
+		{"cni_config_dir: /var/tmp", "cni_config_dir: /var/tmp is"},
+	} {
+		if _, err := Parse([]byte(windowsPathsPlan("linux", "", tt.paths)), FormatYAML, t.TempDir()); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: %v, want %q", tt.paths, err, tt.want)
 		}
 	}
 	// A plan without Windows nodes can have such paths for them too.
@@ -147,5 +174,35 @@ paths: {windows: {config_dir: 'D:\'}}
 inventory: {masters: [{host: 10.0.0.1}]}
 `), FormatYAML, t.TempDir()); err != nil {
 		t.Error(err)
+	}
+}
+
+// purge_data deletes whole directories. None of them can be one of the system.
+func TestCheckPurge(t *testing.T) {
+	p, err := Parse([]byte(windowsPathsPlan("linux", "", "")), FormatYAML, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		platform, want string
+		paths          PathConfig
+	}{
+		{"linux", "", PathConfig{}},
+		{"linux", "log_dir", PathConfig{LogDir: "/var/log"}},
+		{"linux", "data_dir", PathConfig{DataDir: "/"}},
+		{"linux", "apps_dir", PathConfig{AppsDir: "/opt"}},
+		{"windows", "", PathConfig{DataDir: `D:\n\data`, LogDir: `D:\n\log`, AppsDir: `D:\n\apps`}},
+		{"windows", "apps_dir", PathConfig{DataDir: `D:\n\data`, LogDir: `D:\n\log`, AppsDir: `D:\`}},
+	} {
+		d := &DecommissionNode{Platform: tt.platform, PathOverrides: &tt.paths, PurgeData: true}
+		if err := p.CheckPurge(d); (err == nil) != (tt.want == "") || err != nil && !strings.Contains(err.Error(), "deletes "+tt.want) {
+			t.Errorf("%+v: %v", tt.paths, err)
+		}
+		d.Unreachable = true
+		gone := p.CheckPurge(d)
+		d.Unreachable, d.PurgeData = false, false
+		if err := p.CheckPurge(d); gone != nil || err != nil {
+			t.Errorf("nothing is deleted: %v, %v", gone, err)
+		}
 	}
 }

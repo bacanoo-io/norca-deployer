@@ -118,7 +118,7 @@ func (p *DeploymentPlan) validateCluster() error {
 		}
 		// A node that leaves gets no rights any more.
 		if role != "decommission" {
-			if err := p.checkWindowsDirs(n); err != nil {
+			if err := p.checkDirs(n); err != nil {
 				return fmt.Errorf("%s: %w", what, err)
 			}
 			if err := p.checkWindowsVolumes(n); err != nil {

@@ -595,6 +595,10 @@ GitHub release.
 
 ### Fixed
 
+- A plan is refused when `config_dir`, `tls_dir`, `data_dir` or `log_dir` of a Linux node is the root or a directory of
+  the system, such as `/etc`, `/etc/ssl/certs` or `/var/log`. An `apply` closed such a directory for all users but root.
+  `bin_dir` and the CNI directories cannot be `/root` or `/tmp`. A decommission with `purge_data` stops before it
+  changes something when it would delete such a directory, on Linux and Windows.
 - A push of a version that was rejected, and a changed `Binding` at one, no longer hold up a sync request that waits
   for its run. They run nothing, so the sync runs in their place, and not only at the next poll.
 - A sync request of a `Binding` that could run only later, for example because the Git host was away, no longer takes

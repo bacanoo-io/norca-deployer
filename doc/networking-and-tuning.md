@@ -708,7 +708,9 @@ Set the paths for each platform in `paths.linux` / `paths.windows`, and for one 
 | `apps_dir` | `/opt/norca/apps` | `C:\norca\apps` |
 | `programs_dir` | `/opt/norca/programs` | `C:\norca-programs` |
 
-On Windows, `config_dir`, `tls_dir`, `data_dir` and `log_dir` get rights of their own, so they cannot be a directory of the system or the root of a drive. `apps_dir`, `programs_dir` and the CNI directories cannot be in `config_dir`, `tls_dir` or `log_dir`. If the plan has `config_dir: C:\ProgramData\norca`, it needs another `cni_config_dir` too, because the default is in it. See [the rights of the directories](windows.md#the-rights-of-the-directories).
+An `apply` gives `config_dir`, `tls_dir`, `data_dir` and `log_dir` rights of their own, which close them for other users. So none of them can be the root, or a directory of the system that others use too, such as `/etc`, `/var/log` or `/etc/ssl/certs`. A directory for Norca alone in one of these is right, such as `/var/log/norca`. `bin_dir` and the CNI directories get mode 0755, and they cannot be `/root` or `/tmp`. If one of the directories that `purge_data` deletes is one of the system, the decommission stops before it changes something.
+
+On Windows, `apps_dir`, `programs_dir` and the CNI directories cannot be in `config_dir`, `tls_dir` or `log_dir`. If the plan has `config_dir: C:\ProgramData\norca`, it needs another `cni_config_dir` too, because the default is in it. See [the rights of the directories](windows.md#the-rights-of-the-directories).
 
 ### The directory of the programs
 
