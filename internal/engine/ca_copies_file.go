@@ -34,6 +34,9 @@ type remoteFile struct {
 	open bool
 }
 
+// mark is the file that says that a restart is open since the last change of the file.
+func (f remoteFile) mark() string { return f.path + openSuffix }
+
 // remoteFiles are the files of a machine.
 type remoteFiles struct {
 	conn    connector.Connector
@@ -166,8 +169,9 @@ else
   chmod 0644 "$norca_new"
 fi`
 
-// replace writes a file, whole or not at all. opens says that a service has to restart then.
-func (m remoteFiles) replace(f remoteFile, content []byte, opens bool) error {
+// replace writes a file, whole or not at all. If a service has to restart then, mark is the file
+// that says so. It is there before the new file is.
+func (m remoteFiles) replace(f remoteFile, content []byte, mark string) error {
 	up := f.path + ".norca-" + callName()
 	if m.windows && f.there {
 		// The upload of a key must not have the rights of the directory. The copy writes into the
@@ -180,7 +184,7 @@ func (m remoteFiles) replace(f remoteFile, content []byte, opens bool) error {
 	err := m.conn.CopyFile(bytes.NewReader(content), up, 0o600)
 	if err == nil {
 		var out string
-		if out, err = connector.Change(m.conn, f.path+" is written", m.replaceCommand(f, up, opens)); err == nil {
+		if out, err = connector.Change(m.conn, f.path+" is written", m.replaceCommand(f, up, mark)); err == nil {
 			return nil
 		}
 		err = fmt.Errorf("%w (output: %s)", err, strings.TrimSpace(out))
@@ -188,11 +192,11 @@ func (m remoteFiles) replace(f remoteFile, content []byte, opens bool) error {
 	return errors.Join(fmt.Errorf("%s cannot be written: %w", f.path, err), m.remove(up))
 }
 
-func (m remoteFiles) replaceCommand(f remoteFile, up string, opens bool) string {
+func (m remoteFiles) replaceCommand(f remoteFile, up, mark string) string {
 	if m.windows {
 		cmd := windowsStops
-		if opens {
-			cmd += "New-Item -Force -ItemType File -Path " + m.quote(f.path+openSuffix) + " | Out-Null; "
+		if mark != "" {
+			cmd += "New-Item -Force -ItemType File -Path " + m.quote(mark) + " | Out-Null; "
 		}
 		if f.there { // it keeps the access list of the old file
 			return cmd + "[IO.File]::Replace(" + m.quote(up) + ", " + m.quote(f.path) + ", [NullString]::Value)"
@@ -200,8 +204,8 @@ func (m remoteFiles) replaceCommand(f remoteFile, up string, opens bool) string 
 		return cmd + "Move-Item -LiteralPath " + m.quote(up) + " -Destination " + m.quote(f.path)
 	}
 	cmd := "norca_file=" + m.quote(f.path) + "; norca_up=" + m.quote(up) + "; norca_new=\"$norca_up-new\"\n" + replacePosix
-	if opens { // others may write to the directory, so an old link is no place for it
-		cmd += "\nrm -f \"$norca_file" + openSuffix + "\"; ( set -C; : >\"$norca_file" + openSuffix + "\" )"
+	if mark != "" { // others may write to the directory, so an old link is no place for it
+		cmd += "\nnorca_mark=" + m.quote(mark) + "; rm -f \"$norca_mark\"; ( set -C; : >\"$norca_mark\" )"
 	}
 	return cmd + "\nmv -f \"$norca_new\" \"$norca_file\""
 }
@@ -219,4 +223,4 @@ func (m remoteFiles) remove(path string) error {
 }
 
 // restarted notes that the service has the file.
-func (m remoteFiles) restarted(f remoteFile) error { return m.remove(f.path + openSuffix) }
+func (m remoteFiles) restarted(f remoteFile) error { return m.remove(f.mark()) }

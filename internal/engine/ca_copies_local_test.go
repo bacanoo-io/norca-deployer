@@ -37,7 +37,7 @@ func TestLocalRemoteFiles(t *testing.T) {
 	if err != nil || f.there || f.path != path {
 		t.Fatalf("got %+v, %v", f, err)
 	}
-	if err := m.replace(f, []byte("old"), false); err != nil {
+	if err := m.replace(f, []byte("old"), ""); err != nil {
 		t.Fatal(err)
 	}
 	want(path, "old")
@@ -59,7 +59,7 @@ func TestLocalRemoteFiles(t *testing.T) {
 	if f, err = m.look(path); err != nil || !f.there || f.open {
 		t.Fatalf("got %+v, %v", f, err)
 	}
-	if err := errors.Join(m.keep(path), m.replace(f, []byte("new"), true)); err != nil {
+	if err := errors.Join(m.keep(path), m.replace(f, []byte("new"), f.mark())); err != nil {
 		t.Fatal(err)
 	}
 	want(path, "new")

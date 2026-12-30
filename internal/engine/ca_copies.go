@@ -33,7 +33,7 @@ const (
 	CACopyNew    CACopyState = "new"    // this run gave it the CA
 	CACopyBehind CACopyState = "behind" // it needs the CA
 	CACopyFailed CACopyState = "failed" // nobody could look, or give it the CA
-	CACopyLeft   CACopyState = "left"   // the run ended before its turn
+	CACopyLeft   CACopyState = "left"   // it needs the CA, and the run ended before its turn
 )
 
 // CACopy is a machine with what a run found or did there. The texts have no secret.
@@ -62,7 +62,7 @@ func (c *CACopy) String() string {
 	case CACopyBehind:
 		return c.Machine + " is behind: " + c.Detail
 	case CACopyLeft:
-		return c.Machine + " was not looked at any more"
+		return c.Machine + " was left out, and it still needs the CA"
 	default:
 		return c.Machine + ": " + c.Detail
 	}
@@ -101,7 +101,9 @@ type caCopy struct {
 	bundle caBundle
 	// lacks is what the machine needs, empty when it has all.
 	lacks []string
-	// sent: this run changed something there. kept is where the old file is.
+	// client is the agent of a client that somebody joined by hand.
+	client *joinedClient
+	// sent: this run changed something there. kept says where the old files are.
 	sent bool
 	kept string
 	left bool
@@ -289,14 +291,23 @@ func (r *Runner) serversHaveTheCA() error {
 func (r *Runner) whyOf(err error) string { return cut(r.redactor().text(err.Error()), maxText) }
 
 // openLimited connects a machine that need not be one that the deployer can set up: it does not
-// check the distribution. A machine that stops to answer holds the run up for the limit.
+// check the distribution. A machine that stops to answer holds the run up for the limit, if there
+// is one.
 func (r *Runner) openLimited(node *config.NodeConfig, limit time.Duration) (connector.Connector, *host.Facts, error) {
 	ctx := r.abortCtx()
-	conn, err := connector.Limited(ctx, r.connecting.add(node, limit), func() (connector.Connector, error) { return r.connect(node) })
+	var conn connector.Connector
+	var err error
+	if limit == 0 {
+		conn, err = r.connect(node)
+	} else {
+		conn, err = connector.Limited(ctx, r.connecting.add(node, limit), func() (connector.Connector, error) { return r.connect(node) })
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("connection error: %w", err)
 	}
-	conn = connector.Limit(ctx, conn, limit)
+	if limit != 0 {
+		conn = connector.Limit(ctx, conn, limit)
+	}
 	if r.reading != nil {
 		conn = connector.Preview(conn)
 	}
@@ -334,6 +345,9 @@ func (r *Runner) lookAtCopies(cs *caCopies, limit time.Duration) {
 
 func (r *Runner) lookAtCopy(cs *caCopies, c *caCopy) error {
 	c.lacks = nil
+	if c.Client {
+		return r.lookAtClient(cs, c)
+	}
 	if err := cs.lookAtFile(c); err != nil {
 		return err
 	}
@@ -382,25 +396,38 @@ func (cs *caCopies) lookAtFile(c *caCopy) (err error) {
 }
 
 // sendCopies goes through the machines one after the other: two of them can be a pair of which one
-// has to run.
+// has to run. The clients come last. When one does not come back, the others stay as they are.
 func (r *Runner) sendCopies(ctx context.Context, cs *caCopies) {
-	for _, c := range cs.list {
+	lost := false
+	list := slices.Clone(cs.list)
+	slices.SortStableFunc(list, func(a, b *caCopy) int {
 		switch {
-		case ctx.Err() != nil:
-			c.left = c.err == nil && len(c.lacks) > 0
-		case c.err == nil && len(c.lacks) > 0:
+		case a.Client == b.Client:
+			return 0
+		case b.Client:
+			return -1
+		}
+		return 1
+	})
+	for _, c := range list {
+		switch {
+		case c.err != nil || len(c.lacks) == 0:
+		case ctx.Err() != nil || lost && c.Client:
+			c.left = true
+		case c.Client:
+			c.err = r.sendClient(cs, c)
+			lost = errors.Is(c.err, errClientLost)
+		default:
 			c.err = r.sendFile(cs, c)
 		}
-		if !c.left {
-			state := r.stateOf(cs, c)
-			mark := "[OK]"
-			if !state.Fine() {
-				mark = "[WARN]"
-			}
-			r.printf("    %s %s\n", mark, state.String())
-			if state.Foreign != "" {
-				r.printf("         %s\n", state.Foreign)
-			}
+		state := r.stateOf(cs, c)
+		mark := "[OK]"
+		if !state.Fine() {
+			mark = "[WARN]"
+		}
+		r.printf("    %s %s\n", mark, state.String())
+		if state.Foreign != "" {
+			r.printf("         %s\n", state.Foreign)
 		}
 	}
 }
@@ -420,11 +447,15 @@ func (r *Runner) sendFile(cs *caCopies, c *caCopy) error {
 				return err
 			}
 		}
-		if err := c.files().replace(c.file, c.bundle.data, c.Restart != ""); err != nil {
+		mark := ""
+		if c.Restart != "" {
+			mark = c.file.mark()
+		}
+		if err := c.files().replace(c.file, c.bundle.data, mark); err != nil {
 			return err
 		}
 		if c.file.there {
-			c.kept = c.file.path + keptSuffix
+			c.kept = "The old file is " + c.file.path + keptSuffix
 		}
 		c.file.open = c.Restart != ""
 	}
@@ -452,10 +483,7 @@ func (r *Runner) stateOf(cs *caCopies, c *caCopy) CACopy {
 	case len(c.lacks) > 0:
 		s.State, s.Detail = CACopyBehind, strings.Join(c.lacks, ", and ")
 	case c.sent:
-		s.State = CACopyNew
-		if c.kept != "" {
-			s.Detail = "The old file is " + c.kept
-		}
+		s.State, s.Detail = CACopyNew, c.kept
 	}
 	return s
 }

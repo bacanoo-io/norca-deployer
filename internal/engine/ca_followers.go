@@ -391,10 +391,11 @@ func (r *Runner) followers(ctx context.Context, all []*target, token string, sin
 	if err := q.readStaying(res); err != nil {
 		return nil, err
 	}
+	// pki send-ca confirms machines of each kind: one that node scaling never replaces can be on the
+	// list of the plan.
 	for i := range res {
-		f, c := &res[i], r.caProgress.Confirmed
-		if f.Kind == kindOther && c != nil && c.Step == r.rotation.Step && c.Machines[f.ID] != "" {
-			f.Follows = true
+		if f := &res[i]; r.confirmed(f.ID) {
+			f.Follows, f.Unread = true, false
 		}
 	}
 	return res, nil

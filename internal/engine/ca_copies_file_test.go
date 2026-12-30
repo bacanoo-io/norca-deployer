@@ -91,7 +91,7 @@ func TestRemoteFiles_Replace(t *testing.T) {
 		if err != nil || !f.there || f.open || f.path != c.path(name) {
 			t.Fatalf("got %+v, %v", f, err)
 		}
-		if err := errors.Join(m.keep(f.path), m.replace(f, []byte("new\n"), true)); err != nil {
+		if err := errors.Join(m.keep(f.path), m.replace(f, []byte("new\n"), f.mark())); err != nil {
 			t.Fatal(err)
 		}
 		c.want(name, "new\n")
@@ -112,7 +112,7 @@ func TestRemoteFiles_Replace(t *testing.T) {
 			t.Fatalf("the restart is still open: %+v, %v", f, err)
 		}
 		// The next change keeps the file of before it.
-		if err := errors.Join(m.keep(f.path), m.replace(f, []byte("newer"), false)); err != nil {
+		if err := errors.Join(m.keep(f.path), m.replace(f, []byte("newer"), "")); err != nil {
 			t.Fatal(err)
 		}
 		c.want(name, "newer")
@@ -131,7 +131,7 @@ func TestRemoteFiles_New(t *testing.T) {
 		if err != nil || f.there {
 			t.Fatalf("got %+v, %v", f, err)
 		}
-		if err := m.replace(f, []byte("new"), false); err != nil {
+		if err := m.replace(f, []byte("new"), ""); err != nil {
 			t.Fatal(err)
 		}
 		c.want("ca.pem", "new")
@@ -180,7 +180,7 @@ func TestRemoteFiles_Link(t *testing.T) {
 		if err != nil || !f.there || !strings.HasSuffix(f.path, "/real/ca.pem") {
 			t.Fatalf("got %+v, %v", f, err)
 		}
-		if err := m.replace(f, []byte("new"), false); err != nil {
+		if err := m.replace(f, []byte("new"), ""); err != nil {
 			t.Fatal(err)
 		}
 		c.want("real/ca.pem", "new")
@@ -202,7 +202,7 @@ func TestRemoteFiles_Fails(t *testing.T) {
 		c := newShellConn(t, shell)
 		c.write("ca.pem", "old", 0o600)
 		m := remoteFiles{conn: failingCopy{c}}
-		if err := m.replace(remoteFile{path: c.path("ca.pem"), there: true}, []byte("new"), true); err == nil {
+		if err := m.replace(remoteFile{path: c.path("ca.pem"), there: true}, []byte("new"), c.path("ca.pem"+openSuffix)); err == nil {
 			t.Error("a copy that failed is no error")
 		}
 		c.want("ca.pem", "old")

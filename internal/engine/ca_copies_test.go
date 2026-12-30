@@ -34,6 +34,8 @@ type copyHost struct {
 
 const copiedCA = "/etc/prometheus/norca-ca.pem"
 
+var remoteMarkRe = regexp.MustCompile(`(?m)^norca_mark='([^']*)'`)
+
 var remoteFileRe = regexp.MustCompile(`^norca_file='([^']*)'(?:; norca_up='([^']*)')?`)
 
 func (h *copyHost) answer(cmd string) (string, error, bool) {
@@ -51,9 +53,9 @@ func (h *copyHost) answer(cmd string) (string, error, bool) {
 		return out, nil, true
 	case m != nil:
 		h.rename(m[2], m[1])
-		if strings.Contains(cmd, openSuffix) {
+		if mark := remoteMarkRe.FindStringSubmatch(cmd); mark != nil {
 			h.mu.Lock()
-			h.files[m[1]+openSuffix] = nil
+			h.files[mark[1]] = nil
 			h.mu.Unlock()
 		}
 		return "", nil, true

@@ -259,6 +259,8 @@ type target struct {
 	// connected.
 	facts   *host.Facts
 	drivers *platform.Drivers
+	// agent is what the agent of a client uses that somebody joined by hand, nil for a node.
+	agent *joinedAgent
 
 	changed bool // binary, certificates, configuration or service changed
 	// reasons are what changed, in words, for a plan.
@@ -360,7 +362,7 @@ func (t *target) needsClient() bool { return !t.isMaster || t.node.ClientSetting
 func (t *target) configFile() string { return joinPath(t.paths, t.paths.ConfigDir, "norca.hcl") }
 
 func (t *target) cli(r *Runner, token string) *remoteCLI {
-	return &remoteCLI{conn: t.conn, plan: r.plan, node: t.node, paths: t.paths, isMaster: t.isMaster, token: token}
+	return &remoteCLI{conn: t.conn, plan: r.plan, node: t.node, paths: t.paths, isMaster: t.isMaster, token: token, agent: t.agent}
 }
 
 // applyOnce goes through the whole plan. In a rotation of the cluster CA it does one step.
