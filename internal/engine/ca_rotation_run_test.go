@@ -150,6 +150,32 @@ func TestLoadPKI_RotationWarnsAboutTheCA(t *testing.T) {
 				t.Errorf("%s: the output is\n%s\nabout %q", step, out.String(), w)
 			}
 		}
+		if got := out.String(); strings.Contains(got, "rotate-ca") || strings.Contains(got, "finish the rotation") != (step != caIssue) {
+			t.Errorf("%s: what to do is in\n%s", step, got)
+		}
+	}
+}
+
+// A next CA that ends soon needs another rotation after this one.
+func TestLoadPKI_RotationToACAThatEndsSoon(t *testing.T) {
+	c := newRotationCase(t, nil, true)
+	cert, key := testCA(t, func(cert *x509.Certificate) { cert.NotAfter = time.Now().Add(100*24*time.Hour + time.Hour) })
+	var err error
+	if c.next, err = pki.ParseCA([]byte(cert), []byte(key)); err != nil {
+		t.Fatal(err)
+	}
+	c.rot = newCARotation(c.old, c.next, time.Now())
+	c.rot.Configured = true
+	writeFiles(t, c.plan.BaseDir(), map[string]string{nextCACert: cert, nextCAKey: key})
+	c.at(t, caIssue)
+	r := storeRunner(c.plan, nil)
+	var out strings.Builder
+	r.Out = &out
+	if err := r.loadPKI(); err != nil {
+		t.Fatal(err)
+	}
+	if want := "(in 100 days), and the node certificates end with it: finish the rotation that runs, and begin another one before that day"; !strings.Contains(out.String(), want) {
+		t.Errorf("the output is\n%s", out.String())
 	}
 }
 

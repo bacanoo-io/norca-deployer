@@ -347,10 +347,11 @@ func (r *Runner) checkClusterCA(ts []*target) error {
 		if configured {
 			source = "named by security.pki.ca_cert_path"
 		}
-		fmt.Fprintf(&b, "The CA of this apply is %s (%s, %s). The deployer has no CA rotation: agents restarted with "+
-			"certificates of this CA would not be trusted by the others.\n", caCert, describeCA(r.ca.Certificate), source)
+		fmt.Fprintf(&b, "The CA of this apply is %s (%s, %s). Agents restarted with certificates of this CA would not be "+
+			"trusted by the others.\n", caCert, describeCA(r.ca.Certificate), source)
 		b.WriteString("Do one of these:\n" +
-			" - use the CA of the cluster: security.pki.ca_cert_path and ca_key_path, or the certs/ of the directory that set up the cluster;\n" +
+			" - use the CA of the cluster: security.pki.ca_cert_path and ca_key_path, or the certs/ of the directory that set up the cluster. " +
+			"Then `norca-deployer pki rotate-ca` can replace it, one step in each apply;\n" +
 			" - decommission the nodes, or reset them (stop Norca and remove its configuration and data), to set up a new cluster with this CA.")
 	}
 	if r.rotation != nil {
@@ -518,7 +519,7 @@ func (r *Runner) issueLocalClientCert(c localClientCert) error {
 const leafYears = 3
 
 // caExpiryWarning is the remaining validity of the CA below which apply
-// warns: the deployer has no CA rotation, and every leaf ends with the CA.
+// warns: every leaf ends with the CA, and a rotation takes time.
 const caExpiryWarning = 180 * 24 * time.Hour
 
 // issueLeaf signs a node or local client certificate for leafYears, but
@@ -649,16 +650,23 @@ func (r *Runner) renewLeaf(read func(string) ([]byte, error), certPath, keyPath 
 
 // warnCAExpiry warns when the cluster CA ends within caExpiryWarning.
 func (r *Runner) warnCAExpiry(ca *pki.CertificateAuthority) {
-	r.warnExpiry(ca, "The CA", "the node certificates")
+	next := "`norca-deployer pki rotate-ca` replaces it, one step in each apply"
+	if r.caSet != nil {
+		next = "finish the rotation that runs"
+		if r.caSet.Step == caIssue || r.caSet.Step == caDrop {
+			next += ", and begin another one before that day"
+		}
+	}
+	r.warnExpiry(ca, "The CA", "the node certificates", next)
 }
 
 // warnExpiry warns when a CA ends within caExpiryWarning; leaves names the
-// certificates that end with it.
-func (r *Runner) warnExpiry(ca *pki.CertificateAuthority, name, leaves string) {
+// certificates that end with it, and next says what to do.
+func (r *Runner) warnExpiry(ca *pki.CertificateAuthority, name, leaves, next string) {
 	end := ca.Certificate.NotAfter
 	if left := time.Until(end); left < caExpiryWarning {
-		r.printf("    [WARN] %s expires on %s (in %d days); %s end with it and the deployer has no CA rotation\n",
-			name, end.Format(time.DateOnly), int(left.Hours()/24), leaves)
+		r.printf("    [WARN] %s expires on %s (in %d days), and %s end with it: %s\n",
+			name, end.Format(time.DateOnly), int(left.Hours()/24), leaves, next)
 	}
 }
 

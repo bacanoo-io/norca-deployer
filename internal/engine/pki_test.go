@@ -255,7 +255,7 @@ func TestCANearItsEnd(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	if !strings.Contains(out, "[WARN]") || !strings.Contains(out, "expires on") {
+	if !strings.Contains(out, "[WARN]") || !strings.Contains(out, "expires on") || !strings.Contains(out, "`norca-deployer pki rotate-ca` replaces it") {
 		t.Errorf("no warning about the end of the CA:\n%s", out)
 	}
 
@@ -644,11 +644,11 @@ func TestCheckClusterCA(t *testing.T) {
 		},
 		{
 			name: "the CA of an earlier apply differs", state: "earlier", node: "other",
-			want: []string{"set up with another CA", "no CA rotation", filepath.Join("certs", "norca-ca.pem"), "nothing was changed"},
+			want: []string{"set up with another CA", "norca-deployer pki rotate-ca", filepath.Join("certs", "norca-ca.pem"), "nothing was changed"},
 		},
 		{
 			name: "ca_cert_path names another CA", state: "configured", node: "other",
-			want: []string{"set up with another CA", "no CA rotation", "security.pki.ca_cert_path", "nothing was changed"},
+			want: []string{"set up with another CA", "norca-deployer pki rotate-ca", "security.pki.ca_cert_path", "nothing was changed"},
 		},
 		{
 			name: "the CA file cannot be read", state: "earlier", node: "same", failExists: true,

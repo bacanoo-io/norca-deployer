@@ -87,7 +87,7 @@ func (r *Runner) loadLibvirtCA() error {
 		}
 		r.libvirtCA = ca
 		r.printf("    Existing libvirt CA reused (%s)\n", caCert)
-		r.warnExpiry(ca, "The libvirt CA "+caCert, "the VM host certificates")
+		r.warnExpiry(ca, "The libvirt CA "+caCert, "the VM host certificates", "the deployer has no libvirt CA rotation")
 		return nil
 	}
 	r.newLibvirtCA = true
