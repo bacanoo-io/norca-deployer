@@ -27,6 +27,7 @@ import (
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
 	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -1012,6 +1013,7 @@ func TestRestore_OtherDataDir(t *testing.T) {
 	for name, tt := range map[string]struct {
 		config, state, want string
 	}{
+		"of its service":      {"", "/var/lib/norca/server/raft", "s2 has the state of a cluster in /var/lib/norca/server/raft"},
 		"the state":           {fmt.Sprintf(old, ""), "/var/lib/norca/server/raft", "s2 has the state of a cluster in /var/lib/norca/server/raft"},
 		"of the server alone": {fmt.Sprintf(old, "  data_dir = \"/srv/raft-data\"\n"), "/srv/raft-data/raft", "s2 has the state of a cluster in /srv/raft-data/raft"},
 		"not readable":        {"data_dir = {", "", "is no configuration that can be read"},
@@ -1022,7 +1024,11 @@ func TestRestore_OtherDataDir(t *testing.T) {
 				c.plan.Inventory.Masters[i].PathOverrides = &config.PathConfig{DataDir: "/data/norca"}
 			}
 			h := c.hosts["10.0.0.2"]
-			h.files[agentConfig] = []byte(tt.config)
+			if h.files[agentConfig] = []byte(tt.config); tt.config == "" {
+				delete(h.files, agentConfig)
+				h.files[service.UnitPath] = []byte("ExecStart=/usr/local/bin/norca agent -config=/srv/etc/\n")
+				h.files["/srv/etc/norca.hcl"] = []byte(fmt.Sprintf(old, ""))
+			}
 			h.dirs[tt.state] = true
 			res := c.restore(nil)
 			if res.err == nil || !strings.Contains(res.err.Error(), tt.want) || c.unfinished() != nil || len(c.events) > 0 {

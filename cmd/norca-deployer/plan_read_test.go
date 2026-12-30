@@ -878,6 +878,9 @@ func TestPlan_StackAndWarnings(t *testing.T) {
 		if strings.Contains(cmd, "'/v1/rigger/stack/check") {
 			return httpOK + `{"Results":[{"Namespace":"platform","Stack":"platform","Answer":"send","Reason":"values"}]}`, 0, true
 		}
+		if strings.Contains(cmd, "'/v1/var/gitops/_rigger/") { // no restore holds the stack back
+			return "< HTTP/1.1 404 Not Found\nvariable not found", 1, true
+		}
 		return httpOK + `{"Plan":{"stack":"platform","region":"eu","releases":[{"release":{"namespace":"platform","name":"cache"},"action":"upgrade","module":{"name":"redis","version":"0.4.1"}}],"outputs":[]}}`,
 			0, strings.Contains(cmd, "'/v1/rigger/stack/plan")
 	})
