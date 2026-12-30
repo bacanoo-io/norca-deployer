@@ -253,7 +253,7 @@ The address must be on the node. `apply` checks this for `migration_address` and
 
 - The address is not on the node: `node [<host>]: libvirt migration_address <address> is not an address of the node (nothing was changed)`.
 - The interface of `migration_interface` or `migration.interface` has no IPv4 address on the node: `node [<host>]: libvirt migration interface <interface> has no IPv4 address (nothing was changed)`.
-- The cluster address of the node is a name, and no other source gives an address. The error names the node: `libvirt migration needs an IP address, and the cluster address of the node is the name <name>: set its cluster_address or cluster_interface, libvirt.migration.interface, or migration_interface or migration_address in the node's libvirt block (nothing was changed)`.
+- The cluster address of the node is a name, and no other source gives an address. The error names the node: `libvirt migration needs an IP address, and the cluster address of the node is the name <name>: set its cluster_address, cluster_interface or cluster_network, libvirt.migration.interface, or migration_interface or migration_address in the node's libvirt block (nothing was changed)`.
 
 ### The libvirt CA
 
@@ -487,7 +487,7 @@ If no domains run, it stops the listener, deletes the files and restarts the dae
 - A plan has one block, which is one group of VM hosts. Migration works only within the region and the block.
 - There is no Ceph library and no Ceph test. The deployer only installs the packages (`rbd`). The tests check only that the packages are there and that the RBD pool type is supported (`virsh pool-capabilities`). A real RBD pool needs a Ceph cluster, which the test lab does not have yet.
 - The deployer does not uninstall libvirt. The packages and the daemon stay when you remove the block.
-- The libvirt CA has no rotation, and neither does the cluster CA.
+- The libvirt CA has no rotation. The [rotation of the cluster CA](ca-rotation.md) does not change it.
 - Windows is not supported, and arm64, Fedora and CentOS Stream are not tested.
 - We recommend that the VM hosts have the same versions of libvirt and QEMU. If they differ, the deployer only warns.
 

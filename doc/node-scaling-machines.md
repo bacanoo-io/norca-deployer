@@ -63,7 +63,7 @@ The [configuration reference](configuration.md#node_scaling) describes the keys.
 
 ### The address of a scaled machine
 
-An agent tells the servers an address of its machine. By default it is the first private one that it finds. On a machine with two networks that can be the wrong one. If the plan has the range of the cluster network, the agent takes the address in this range, whatever the name of the card is:
+An agent tells the servers an address of its machine. By default, this is the first private address that it finds. On a machine with two networks, that can be the wrong one. If the plan has the range of the cluster network, the agent takes the address in this range, whatever the name of the card is:
 
 ```yaml
 network:
@@ -74,16 +74,16 @@ node_scaling:
     install: boot
 ```
 
-`apply` writes the range into the agent configuration of the bootstrap Variable. Machines that are there already keep their configuration. The other keys of `network` for a card (`interface_prefix`, `interface_suffix`, `vpn`) do not reach a scaled machine.
+`apply` writes the range into the agent configuration of the bootstrap Variable. Machines that exist already keep their configuration. The other keys of `network` for a card (`interface_prefix`, `interface_suffix`, `vpn`) do not reach a scaled machine.
 
-There is one range for all scaled machines, so it must have the addresses of all machines that the operator makes, in each datacenter.
+There is one range for all scaled machines. So the machines that the operator makes must have their addresses in this range, in each datacenter.
 
-The deployer cannot ask a machine that does not exist yet, so the agent looks for the address when it starts:
+The deployer cannot ask a machine that does not exist yet, so the agent looks for the address when it starts. Two things can go wrong:
 
-- **No address is in the range,** for example because the private network comes up later: the agent stops with the message `this machine has no address in the network 10.8.0.0/16`, and its service starts it again after 5 seconds, until there is one. The message is in the journal of the service `norca`. The agent takes no other address.
-- **Addresses in the range are on more than one card:** the agent takes the first one in the order of the system. For a node of the inventory the deployer stops then. So choose a range that only one network of the machine has. The [bridges for containers](networking-and-tuning.md#the-address-of-a-node), such as `docker0`, do not count.
+- No address is in the range, for example because the private network comes up later. The agent takes no other address. It stops with the message `this machine has no address in the network 10.8.0.0/16`, and its service starts it again after 5 seconds, until there is an address in the range. The message is in the log of the service `norca`.
+- Addresses in the range are on more than one card. The agent then takes the first one in the order of the system. For a node of the inventory, the deployer stops in this case. So choose a range that only one network of the machine has. The [bridges for containers](networking-and-tuning.md#the-address-of-a-node), such as `docker0`, do not count.
 
-With `install: boot`, the script looks for the address too and writes into its log what it found: `the address of this machine in the cluster is 10.8.0.21 (enp7s0)`, or a warning with all addresses of the machine. A script for an image does not look, because another machine runs it.
+With `install: boot`, the script looks for the address too and writes into its log what it found. This is `the address of this machine in the cluster is 10.8.0.21 (enp7s0)`, or a warning with all addresses of the machine. A script for an image does not look, because the machine that builds the image is another one.
 
 ### Generate the script
 
@@ -311,6 +311,12 @@ The install script needs nothing more for this, no TPM tools and no package. The
 The node CA can sign only client certificates of its region, so a stolen key of the node CA cannot make a server. This protects the servers only while `security.verify_server_hostname` is on, which is the default.
 
 There is no revocation, so the validity of a node certificate (and of the node CA) limits what a stolen key is worth. A certificate of join mode lives 7 days by default, and it is renewed on the node.
+
+## When the cluster CA is replaced
+
+During a [rotation of the cluster CA](ca-rotation.md), each `apply` writes the CAs of its step into the bootstrap Variable. New machines have them from the start, and `ca.pem` then has two certificates for a time. A machine with `norca-join` gets them with its next certificate. A machine without `norca-join` keeps its files, so its node group has to replace it.
+
+The rotation waits for all these machines before it goes on. [Machines of node scaling](ca-rotation.md#machines-of-node-scaling) says how long this takes, how to have the machines replaced at once, and what to do with machines that the operator never replaces.
 
 ## A container node is not a machine
 

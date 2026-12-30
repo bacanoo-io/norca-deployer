@@ -79,7 +79,7 @@ secrets:
 
 By default, `apply` creates an entry only once. It writes the entry with check-and-set index 0. So it creates the secret or the Variable if it does not exist, and it never touches an existing one. The next `apply` does not reset a password that somebody rotated in the cluster.
 
-With `overwrite: true`, `apply` writes a new version of the secret or the Variable whenever the items in the plan changed since the last `apply`. The deployer keeps a digest of the written items in `.norca-deployer/secrets/`. Use this for values that the plan owns, such as certificates.
+With `overwrite: true`, `apply` writes a new version of the secret or the Variable whenever the items in the plan changed since the last `apply`. The deployer keeps a digest of the written items in `.norca-deployer/secrets/`. Use this for values that the plan owns, such as certificates. For example, an entry with `@certs/norca-ca.pem` then follows a [rotation of the cluster CA](ca-rotation.md).
 
 Secrets and Variables are regional, so the plan of each region writes its own. With ACLs, the writes use the management token. Without a token, `apply` skips the entries with a warning.
 

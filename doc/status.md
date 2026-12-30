@@ -114,7 +114,12 @@ If a hardware token waits for a touch and nobody touches it, the line says that 
 
 #### Addresses on network cards
 
-If the plan names a network card for the address of a node, `status` reads the address there. If the card is not there or has no IPv4 address, that is a `warn`. If two nodes have the same address, that is a `warn` too, and an `apply` stops there (see [The address of a node](networking-and-tuning.md#the-address-of-a-node)).
+If the address of a node is on a network card, `status` reads it there. The plan tells the card by its name or by the range of the network. These things are a `warn`:
+
+- The card is not there or has no IPv4 address.
+- The machine has no address in the range, or it has addresses in the range on more than one card.
+
+If two nodes have the same address, a line `addresses` is a `warn` too, and an `apply` stops there (see [The address of a node](networking-and-tuning.md#the-address-of-a-node)).
 
 ### Servers
 
@@ -152,6 +157,11 @@ These things are a `warn`:
 - The certificates of the CAs, and the client certificates beside the plan file.
 - The certificate of each node.
 - The certificates of the machines of the node scaling operator.
+
+During a [rotation of the cluster CA](ca-rotation.md), the line `rotation of the cluster CA` says at which step the rotation is and for what the next step waits. A step can wait for weeks, so this line is `ok`. In these cases it is not:
+
+- The files of the rotation cannot be read. The line is a `warn`.
+- The key of the old CA is lost, and the next CA does not sign yet. The line then gives the end of the certificate that ends first. It is a `warn` from 30 days before that end, and an `error` after it.
 
 Before a certificate ends, its line becomes a `warn`:
 
@@ -260,7 +270,7 @@ Each line has the keys `level`, `kind`, `name` and `detail`. The text in `detail
 | `version_plan`, `version_file`, `version_agent` | Of a node: the version in the plan, the version of the installed program and the version of the running agent |
 | `leader`, `voter`, `healthy`, `sealed` | Of a server |
 | `status`, `eligibility`, `id` | Of a client. `status` and `id` are also there for a backup |
-| `end` | The end of a certificate |
+| `end` | The end of a certificate. In the line of a rotation with a lost key, it is the end of the certificate that ends first |
 | `time` | The time of the last backup, or of the last renewal with `norca-join` |
 
 If `status` does not know a value, its key is missing. `kind` says what the line is about:
@@ -271,7 +281,7 @@ If `status` does not know a value, its key is missing. `kind` says what the line
 | `servers` | `acl_token`, `leader`, `peers`, `autopilot`, `server` |
 | `clients` | `client` |
 | `other_nodes` | `scaled_node`, `joined_node`, and `other_node` for a machine that can be either of them |
-| `certificates` | `cluster_ca`, `node_ca`, `libvirt_ca`, `link_root`, `node_certificate`, `local_certificate`, `scaled_certificate`, `join_record` |
+| `certificates` | `cluster_ca`, `ca_rotation` for a rotation of the cluster CA that runs, `node_ca`, `libvirt_ca`, `link_root`, `node_certificate`, `local_certificate`, `scaled_certificate`, `join_record` |
 | `backup` | `backup` |
 
 For example, this is the line of a certificate that ends soon:

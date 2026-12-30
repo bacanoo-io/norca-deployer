@@ -8,7 +8,7 @@ With `security.tls_enabled: true`, HTTP and RPC use TLS. RPC uses mutual TLS, so
 
 The deployer selects the CA in this order:
 
-1. Your own CA, which you name with `security.pki.ca_cert_path` and `ca_key_path`. Always set both, because one without the other is an error of the plan. If the deployer cannot load them, `apply` fails and does not create a second CA. If only the key file is missing, see "The CA key at rest" below.
+1. Your own CA, which you name with `security.pki.ca_cert_path` and `ca_key_path`. Always set both, because one without the other is an error of the plan. Each key takes the path of a file, not the content of the file. If the deployer cannot load them, `apply` fails and does not create a second CA. If only the key file is missing, see "The CA key at rest" below.
 2. `certs/norca-ca.pem` from an earlier `apply`.
 3. A new CA, which is valid for 10 years. The deployer writes it to `certs/`, the key with mode 0600.
 
@@ -22,6 +22,8 @@ An encrypted key without the master key is an error. The deployer does not gener
 
 If the key file is missing, `apply` warns and works with the certificate of the CA, as long as no certificate is due. If it must issue a certificate (for a new node, for other names, or because one ends soon), it stops before the first change on a node and names what needs the certificate and why. If the key file is missing and `apply` cannot read a certificate on a node, it also stops at this point, because it cannot tell whether a new one is needed.
 
+Put the key back, for example from a backup. If nobody has it anymore, [replace the CA without its key](ca-rotation.md#a-lost-key).
+
 ### Node certificates
 
 | Role | Common name | DNS SANs | IP SANs |
@@ -31,11 +33,21 @@ If the key file is missing, `apply` warns and works with the certificate of the 
 
 A master with `client_settings` also runs a client. It has one certificate for both, so its server certificate also has the name `client.<region>.norca`. The listener of the direct migration of allocation data between the clients (`network.ports.alloc_migrate`) accepts only a peer certificate with that name, and the name `*.<region>.norca` does not count. The certificate of a master that is only a server does not have the name. If the certificate of a master with a client does not have the name yet, the next `apply` issues it again, and the agent restarts.
 
-Node certificates are valid for 3 years, but never beyond the end of the CA that signs them. The deployer has no CA rotation. If the CA has less than 180 days left, `apply` warns.
+Node certificates are valid for 3 years, but never beyond the end of the CA that signs them. If the CA has less than 180 days left, `apply` warns, and it is time to [replace the CA](#replacing-the-cluster-ca).
 
 With `pki.generate_worker_pool_cert: true`, the deployer issues `certs/client-pool.pem` once, for clients that join without the deployer.
 
 With `security.verify_https_client: true`, the HTTP API requires a client certificate. The deployer then issues `certs/cli.pem` for operators.
+
+### Replacing the cluster CA
+
+You can replace the CA of a running cluster in three steps, without stopping the tasks. `norca-deployer pki rotate-ca` makes the next CA, and each `apply` after it does one step: the nodes trust both CAs, then the next CA signs, then the nodes trust only the next one. Do this in these cases:
+
+- The CA ends soon.
+- [Somebody stole its key](ca-rotation.md#a-stolen-key).
+- [Nobody has its key anymore](ca-rotation.md#a-lost-key).
+
+[Rotation of the cluster CA](ca-rotation.md) describes the steps, and what to do with machines that are not in the plan.
 
 ### The names that Norca checks
 
@@ -90,6 +102,8 @@ The command writes `certs/mesh-ca.pem`, `certs/mesh-ca-key.pem` (mode 0600) and 
 
 The intermediate has the SPIFFE ID `spiffe://<trust_domain>`. It is valid for 5 years. You can change this with `--years`, but the command refuses an intermediate that ends after the cluster CA. The intermediate allows one more CA level below it, for a signer of the other PKI, and you can change this with `--max-path-len`. The command replaces an existing intermediate only with `--force`.
 
+After a rotation of the cluster CA, nothing trusts an intermediate of the old CA. So [issue it again](ca-rotation.md#certificates-that-you-gave-away) during the rotation.
+
 ### Node CA for nodes that come up by themselves
 
 An operator that creates nodes (autoscaling) must give every new node a client certificate, but the key of the cluster CA must stay with the deployer. So issue a limited intermediate CA for one region to this operator:
@@ -131,6 +145,8 @@ If the chain of a client has a certificate with the public key of the listed one
 `apply` joins the files into `distrusted-ca.pem` in the TLS directory of every server and sets `distrusted_ca_file` in the `tls` block of the servers. The servers restart, which closes the connections of the nodes of that CA. Each file must hold at least one certificate.
 
 Then issue a new node CA (`--force`) for the operator, and replace the certificates of the nodes that stay. After the listed CA expires, remove the entry.
+
+The same key shuts out an old cluster CA after a [rotation because of a stolen key](ca-rotation.md#a-stolen-key). Add the old CA only after the rotation ended, because the agents need it until then.
 
 ## The libvirt CA per region
 
@@ -286,7 +302,8 @@ If there is a master key, the deployer also stores its own secrets encrypted:
 - The management token, and the bootstrap secret that it keeps before the token.
 - The list of installed nodes.
 - The generated values and NKey seeds.
-- The key of the generated CA, and the key of the generated [libvirt CA](#the-libvirt-ca-per-region).
+- The key of the generated CA, and during a [rotation](ca-rotation.md) the key of the next one.
+- The key of the generated [libvirt CA](#the-libvirt-ca-per-region).
 - The key of the link root of region links.
 
 If a master key appears later, the next `apply` encrypts the secrets that are still in plain text in place, and it reports each as "encrypted with the master key". Commands that change nothing, such as `plan`, leave them as they are.

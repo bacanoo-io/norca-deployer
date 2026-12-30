@@ -43,7 +43,7 @@ Each plan joins the servers of its own inventory (`retry_join`) and bootstraps t
 
 The nodes of all regions can be in one [inventory directory](inventory.md), next to the directories of the plans. Each plan then names it with `inventory.dir` and reads the files of its own region. You write what the nodes of all regions have in common only once. The regions are still clusters of their own, because the directory shares files and not state.
 
-Plans in one directory share the CA and the gossip key. That works, because the regions never talk to each other. But a stolen CA key or gossip key is then a key of every region.
+Plans in one directory share the CA and the gossip key. That works, because the regions never talk to each other. But a stolen CA key or gossip key is then a key of every region. If you [replace the CA](ca-rotation.md#several-regions-with-one-ca), you have to apply the plan of every region for each step.
 
 The management token belongs to one region also in a shared directory. Its default file has the name of the region (`.norca-deployer/management-token-<region>`), so the plans of several regions in one directory never read each other's token. If a plan sets `security.acl.management_token_output` itself, it needs a file of its own in each region.
 
