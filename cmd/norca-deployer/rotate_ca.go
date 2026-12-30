@@ -27,7 +27,8 @@ func newRotateCACmd() *cobra.Command {
 		Short: "Prepare, show or cancel a rotation of the cluster CA",
 		Long: "Prepares the rotation of the cluster CA. It makes the next CA in certs/ next to the plan and\n" +
 			"connects no node for that. The CA of today stays in use. The files of the next CA and the state\n" +
-			"of the rotation (ca-rotation.json) are only in this directory, so keep a backup of it.\n\n" +
+			"of the rotation (ca-rotation.json) are only in this directory, so keep a backup of it, and make\n" +
+			"a new one after each step.\n\n" +
 			"Each apply then does one step on all nodes, with a rolling restart of the agents:\n" +
 			"  trust  the nodes trust both CAs, and the old one signs\n" +
 			"  issue  the next CA signs\n" +
@@ -141,6 +142,7 @@ func changeRotation(cmd *cobra.Command, runner *engine.Runner, o engine.RotateCA
 		}
 		fmt.Fprintf(out, "[OK] The rotation of the cluster CA is at the step %q now, as on the nodes. Apply the plan of each region again.\n", res.Step)
 		printCARotation(out, res)
+		fmt.Fprintf(out, "  %s\n", engine.OldBackups)
 		return nil
 	}
 	res, err := runner.CancelCARotation(ctx, ask)
@@ -158,6 +160,7 @@ func changeRotation(cmd *cobra.Command, runner *engine.Runner, o engine.RotateCA
 		printCARotation(out, res)
 	}
 	printRetired(out, res)
+	fmt.Fprintf(out, "  %s\n", engine.OldBackups)
 	return nil
 }
 

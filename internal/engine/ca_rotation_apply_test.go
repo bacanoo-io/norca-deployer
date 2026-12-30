@@ -433,6 +433,21 @@ func TestApplyRotation_AnotherApplyRuns(t *testing.T) {
 	}
 }
 
+// Each change of the step makes the backups of the directory old ones, and the apply says so once.
+func TestApplyRotation_SaysThatBackupsAreOld(t *testing.T) {
+	c := newCACluster(t)
+	c.rotate(RotateCAOptions{})
+	for _, step := range []caStep{caTrust, caIssue, caDrop} {
+		if out := c.applied(); strings.Count(out, OldBackups) != 1 {
+			t.Errorf("%s: %s", step, out)
+		}
+	}
+	c.want("")
+	if out := c.applied(); strings.Contains(out, OldBackups) {
+		t.Errorf("no rotation: %s", out)
+	}
+}
+
 // A node that is away gets the step when it is back, and the next step waits for it.
 func TestApplyRotation_NodeAway(t *testing.T) {
 	const away = "10.0.0.12"

@@ -283,7 +283,7 @@ func (r *Runner) takeCAStep(ctx context.Context, to caStep) (last bool, err erro
 	if to == caEnded {
 		r.sayRotationEnded(was)
 	} else {
-		r.printf("    The rotation of the cluster CA goes from the step %q to %q\n", was.Step, to)
+		r.printf("    The rotation of the cluster CA goes from the step %q to %q\n    %s\n", was.Step, to, OldBackups)
 	}
 	return true, nil
 }

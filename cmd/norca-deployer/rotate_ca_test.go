@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/bacanoo-io/norca-deployer/internal/engine"
 	"github.com/bacanoo-io/norca-pki"
 )
 
@@ -121,7 +122,7 @@ func TestPkiRotateCA(t *testing.T) {
 	if code != exitOK || strings.Contains(stderr, "[y/N]") {
 		t.Fatalf("cancel: exit %d, %q", code, stderr)
 	}
-	wantText(t, "cancel", stdout, "[OK]", "cancelled", `next CA: "`+next+`", valid until `+end, "SHA-256 fingerprint", "are kept")
+	wantText(t, "cancel", stdout, engine.OldBackups, "[OK]", "cancelled", `next CA: "`+next+`", valid until `+end, "SHA-256 fingerprint", "are kept")
 	if _, err := os.Stat(nextKey); !os.IsNotExist(err) {
 		t.Errorf("the key of the next CA is still there: %v", err)
 	}
@@ -202,7 +203,7 @@ func TestPkiRotateCA_StepFromNodes(t *testing.T) {
 	if code != exitOK || strings.Contains(stderr, "[y/N]") {
 		t.Fatalf("exit %d, %q", code, stderr)
 	}
-	wantText(t, "stdout", stdout, `[OK]`, `at the step "drop" now`, "Apply the plan of each region again", "SHA-256 fingerprint")
+	wantText(t, "stdout", stdout, engine.OldBackups, `[OK]`, `at the step "drop" now`, "Apply the plan of each region again", "SHA-256 fingerprint")
 	if _, stdout, _ = run("--show"); !strings.Contains(stdout, `at the step "drop"`) {
 		t.Errorf("show: %q", stdout)
 	}

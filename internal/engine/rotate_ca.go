@@ -237,6 +237,10 @@ func (rot *caRotation) warnings(now time.Time) []string {
 var ErrNotAgreed = errors.New("--immediately cuts off every machine that is not in the plan, and nobody agreed to it: " +
 	"answer the question with yes, or give --yes")
 
+// OldBackups is the line after each change of the step: a directory of an earlier step does not fit
+// the nodes.
+const OldBackups = "The older backups of this directory do not fit the cluster any more. Make a new one when the command has ended."
+
 var (
 	errNoCARotation = errors.New("there is no rotation of the cluster CA")
 	errNoTLS        = errors.New("the cluster has no CA to rotate: security.tls_enabled is not set in the plan")
