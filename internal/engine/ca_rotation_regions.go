@@ -44,6 +44,9 @@ type caRegion struct {
 	// JoinsUntil is until when a machine with the CAs of the step before could still join, when an
 	// apply looked last. It is zero when none could any more.
 	JoinsUntil time.Time `json:"joins_until,omitzero"`
+	// FirstEnd is the certificate of the region that ends first, when the key is lost and nobody
+	// can renew it before the step issue.
+	FirstEnd *certEnd `json:"first_end,omitempty"`
 	// Renewed are the IDs of the machines that got a new certificate from norca-join after
 	// VariableAt. Each needs a request, so nobody asks for them again.
 	Renewed []string `json:"renewed,omitempty"`
@@ -198,12 +201,18 @@ type caWait struct {
 	// variable: the Variable of node scaling does not have the CAs of the step. machines: nobody
 	// saw yet that all machines outside the plan followed it.
 	variable, machines bool
-	// joinsUntil is that of the region.
+	// joinsUntil and firstEnd are those of the region.
 	joinsUntil time.Time
+	firstEnd   *certEnd
 	err        error
 }
 
 func (w caWait) open() bool { return w.err != nil || len(w.nodes) > 0 || w.variable || w.machines }
+
+// onlyMachines says that an immediate rotation does not wait for this region.
+func (w caWait) onlyMachines() bool {
+	return w.err == nil && len(w.nodes) == 0 && !w.variable
+}
 
 // waits are the regions that have not finished the step. The next one can begin when there is
 // none. A region that never took part counts, except after a cancel: its nodes do not have the
@@ -247,6 +256,9 @@ func (w *caWait) others(progress *caRegion, rot *caRotation) {
 	if w.machines {
 		w.joinsUntil = progress.JoinsUntil
 	}
+	if progress != nil && rot.LostKey && !rot.Step.nextSigns() {
+		w.firstEnd = progress.FirstEnd
+	}
 }
 
 // text says in one line for what the rotation waits.
@@ -268,6 +280,9 @@ func (w caWait) text(step caStep) string {
 				what += ". Machines that boot now can still join until " + w.joinsUntil.Format(minuteLayout)
 			}
 		}
+	}
+	if w.firstEnd != nil {
+		what += ". " + w.firstEnd.text()
 	}
 	if w.own && len(w.nodes) > 0 {
 		what += ". If one of these nodes is gone for good, put it into inventory.decommission with unreachable: true"

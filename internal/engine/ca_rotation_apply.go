@@ -215,6 +215,16 @@ func (r *Runner) caWaits(all []*target) ([]caWait, error) {
 	return waits, nil
 }
 
+// onlyMachinesMissing says that the step issue could begin in an immediate rotation, as no node of
+// any region waits.
+func (r *Runner) onlyMachinesMissing(all []*target) bool {
+	if r.rotation == nil || r.rotation.Step != caTrust || r.Selection != nil {
+		return false
+	}
+	waits, err := r.caWaits(all)
+	return err == nil && !slices.ContainsFunc(waits, func(w caWait) bool { return !w.onlyMachines() })
+}
+
 // readyFor is the reason why a step cannot begin although no node waits.
 func (r *Runner) readyFor(to caStep) error {
 	if to == caEnded {
@@ -348,7 +358,7 @@ func (r *Runner) endRotation(ctx context.Context, all []*target) error {
 	if r.caSet == nil {
 		return r.leaveRotation()
 	}
-	if err := r.lookAtMachines(ctx, all); err != nil {
+	if err := errors.Join(r.lookAtMachines(ctx, all), r.noteCertEnd()); err != nil {
 		return err
 	}
 	r.sayTurnedOff()
@@ -365,6 +375,9 @@ func (r *Runner) endRotation(ctx context.Context, all []*target) error {
 		for _, w := range waits {
 			if w.own { // this run says it in a line of its own
 				w.joinsUntil = time.Time{}
+			}
+			if w.own && r.Selection == nil { // this one too, but a limited run did not read all nodes
+				w.firstEnd = nil
 			}
 			r.printf("     - %s\n", w.text(step))
 		}
@@ -601,6 +614,7 @@ func (r *Runner) waitUnsealed(ctx context.Context, t *target) error {
 				said = true
 				r.printf("    [%s] is sealed. Waiting until it is unsealed (norca operator unseal), before the next server restarts...\n", t.node.Host)
 			}
+			r.sayCertEnded() // people can take long, and this wait has no end
 		case time.Now().After(deadline):
 			return fmt.Errorf("node [%s]: nobody can tell whether it is sealed: %w", t.node.Host, err)
 		}

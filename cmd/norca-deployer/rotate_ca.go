@@ -27,7 +27,7 @@ func newRotateCACmd() *cobra.Command {
 		Args:  usageArgs(cobra.NoArgs),
 		Short: "Prepare, show or cancel a rotation of the cluster CA",
 		Long: "Prepares the rotation of the cluster CA. It makes the next CA in certs/ next to the plan and\n" +
-			"connects no node for that. The CA of today stays in use. The files of the next CA and the state\n" +
+			"changes no node. The CA of today stays in use. The files of the next CA and the state\n" +
 			"of the rotation (ca-rotation.json) are only in this directory, so keep a backup of it, and make\n" +
 			"a new one after each step.\n\n" +
 			"Each apply then does one step on all nodes, with a rolling restart of the agents:\n" +
@@ -55,7 +55,10 @@ func newRotateCACmd() *cobra.Command {
 			"the next one at drop. This also counts for the step that --step-from-nodes finds.\n\n" +
 			"--lost-key is for a CA whose key nobody has any more. Nothing can be issued before the step issue\n" +
 			"then: no new node, and no certificate for a server with another address. An apply that needs one\n" +
-			"stops before the first change. --immediately is for a stolen key: one\n" +
+			"stops before the first change. A certificate that is still valid stays in use, so the step issue\n" +
+			"has to be done before the first one ends. The command reads that time from the nodes. plan, apply,\n" +
+			"status and --show name it too.\n\n" +
+			"--immediately is for a stolen key: one\n" +
 			"apply does all steps that are left, and it waits for no machine that is not in the plan. If an\n" +
 			"apply stops, the next one goes on in the same way. The command looks at the cluster, says which\n" +
 			"machines lose it, and asks. It works during a rotation too, from the present step on. There is\n" +

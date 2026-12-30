@@ -327,7 +327,9 @@ GitHub release.
   takes the longest `join.deadline` of the node groups and five minutes more. `apply`, `plan`, `status` and
   `pki rotate-ca --show` name the time. `status` has a line about the rotation (`ca_rotation`).
 - If nobody has the key of the cluster CA any more, `pki rotate-ca --lost-key` replaces the CA. In its first step no
-  certificate can be issued. An `apply` that needs one for a node stops before the first change and says what to do. The
+  certificate can be issued. An `apply` that needs one for a node stops before the first change and says what to do. A
+  certificate that is still valid stays in use until its end, also with less than 30 days left. The step `issue` has to be
+  done before that. The command, `plan`, `apply` and `status` name the certificate that ends first and the time. The
   client certificates next to the plan wait for the next step. The messages about the missing key name this command.
 - If the key of the cluster CA was stolen, `pki rotate-ca --immediately` has one `apply` do all steps of the rotation,
   with a rolling restart for each step. It waits for no machine outside the plan, and names those that lose the

@@ -4,12 +4,18 @@
 package engine
 
 import (
+	"crypto/ecdsa"
+	"crypto/tls"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/bacanoo-io/norca-pki"
+
+	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -66,6 +72,310 @@ func TestLostKey_LocalCertificates(t *testing.T) {
 	}
 	c.applied()
 	c.want("")
+}
+
+// ending issues a certificate of the CA of today again with another end.
+func (c *caCluster) ending(cert []byte, left time.Duration) []byte {
+	c.t.Helper()
+	pair, err := tls.LoadX509KeyPair(filepath.Join(c.plan.BaseDir(), "certs", "norca-ca.pem"), caKeyFile(c.plan))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return shortCert(c.t, &pki.CertificateAuthority{Certificate: pair.Leaf, PrivateKey: pair.PrivateKey.(*ecdsa.PrivateKey)}, cert, left)
+}
+
+const clientCert = "/etc/norca.d/tls/client.pem"
+
+// endsSoon gives the client c1 the certificate that ends first. Then the key of the CA is lost.
+func (c *caCluster) endsSoon(left time.Duration) (end string) {
+	c.t.Helper()
+	h := c.hosts["10.0.0.11"]
+	h.files[clientCert] = c.ending(h.files[clientCert], left)
+	c.loses()
+	return parseCertPEM(c.t, h.files[clientCert]).NotAfter.UTC().Format(minuteLayout)
+}
+
+// A certificate that is still valid stays, also with little time left. Each text names the node, the
+// end and what has to be done before.
+func TestLostKey_CertificateThatEndsSoon(t *testing.T) {
+	c := newCACluster(t)
+	end := c.endsSoon(20 * day)
+	want := "The certificate of the node c1 ends on " + end + `. The step "issue" of the rotation has to be done before that`
+	kept := string(c.hosts["10.0.0.11"].files[clientCert])
+
+	r, _ := c.newRun()
+	var before []string
+	if _, err := r.RotateCA(t.Context(), RotateCAOptions{LostKey: true}, time.Now(), func(found []string, question string) bool {
+		if before = found; question != "" || !newCARotationFiles(c.plan, state.New(c.plan, nil), false).none() {
+			t.Errorf("it asks %q, or the rotation is there already", question)
+		}
+		return false
+	}); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, strings.Join(before, "\n"), want)
+
+	for _, h := range c.hosts {
+		h.writes = 0
+	}
+	r, _ = c.newRun()
+	if _, err := c.previewWith(t, r); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, strings.Join(r.Notes().Warnings, "\n"), want)
+	if got := r.Notes().Refusals; len(got) > 0 {
+		t.Errorf("the plan refuses %+v", got)
+	}
+
+	out := c.applied()
+	if contains(t, out, "[WARN] "+want); strings.Count(out, end) != 1 {
+		t.Errorf("the end is there %d times:\n%s", strings.Count(out, end), out)
+	}
+	c.want(caTrust)
+	if string(c.hosts["10.0.0.11"].files[clientCert]) != kept {
+		t.Error("the certificate was changed")
+	}
+	c.applied()
+	c.want(caIssue)
+	if string(c.hosts["10.0.0.11"].files[clientCert]) == kept {
+		t.Error("the next CA did not issue the certificate")
+	}
+	if out := c.applied(); strings.Contains(out, end) {
+		t.Errorf("the end counts no more:\n%s", out)
+	}
+	c.want("")
+}
+
+// Only a certificate that ended stops the step, before the first change.
+func TestLostKey_CertificateThatEnded(t *testing.T) {
+	c := newCACluster(t)
+	end := c.endsSoon(-time.Hour)
+	asked, _, err := c.hurry(RotateCAOptions{LostKey: true}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, asked, "The certificate of the node c1 ended on "+end)
+	out, err := c.run()
+	if !errors.Is(err, errNoCAKey) || len(c.starts) > 0 {
+		t.Fatalf("%v, %q started\n%s", err, c.starts, out)
+	}
+	contains(t, err.Error(), "node [10.0.0.11]", "ended on", "only the key helps", "nothing was changed")
+	c.want(caPrepared)
+}
+
+// The machines outside the plan can take longer than the certificate. The apply and the other
+// regions say so, and an immediate rotation is the way on, also when the certificate has ended.
+func TestLostKey_MachinesTakeLonger(t *testing.T) {
+	c := newCACluster(t)
+	us := c.beside(caPlanUS)
+	key := []byte(readFile(t, caKeyFile(c.plan)))
+	end := c.endsSoon(20 * day)
+	c.machines.list = []*fakeMachine{byHand("extra")}
+	c.rotate(RotateCAOptions{LostKey: true})
+	const slow = "The certificate of the node c1 can end before these machines are ready. Then `norca-deployer pki rotate-ca --immediately` goes on"
+	for range 2 {
+		if out := c.applied(); strings.Count(out, end) != 1 || !strings.Contains(out, slow) {
+			t.Errorf("the end is there %d times:\n%s", strings.Count(out, end), out)
+		}
+		c.want(caTrust)
+	}
+	contains(t, us.applied(), `the region "eu" has not finished`, "The certificate of the node c1 ends on "+end)
+	res, err := ShowCARotation(c.plan, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, strings.Join(res.Waits, "\n"), "The certificate of the node c1 ends on "+end)
+
+	// The certificate has ended meanwhile.
+	h := c.hosts["10.0.0.11"]
+	if err := os.WriteFile(caKeyFile(c.plan), key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.files[clientCert] = c.ending(h.files[clientCert], -time.Hour)
+	c.loses()
+	_, err = c.run()
+	if !errors.Is(err, errNoCAKey) {
+		t.Fatalf("the certificate has ended: %v", err)
+	}
+	contains(t, err.Error(), "`norca-deployer pki rotate-ca --immediately`")
+	if _, _, err := c.hurry(RotateCAOptions{}, true); err != nil {
+		t.Fatal(err)
+	}
+	c.applied()
+	c.want(caIssue)
+	us.applied()
+	c.applied()
+	us.applied()
+	c.want("")
+}
+
+// A machine that is ready in time is no reason for a line, and one that nobody can tell is.
+func TestSaySlowMachines(t *testing.T) {
+	end := time.Now().Add(10 * day)
+	for name, tt := range map[string]struct {
+		end  *certEnd
+		m    *caMachines
+		want bool
+	}{
+		"in time":        {&certEnd{"x", end}, &caMachines{list: []follower{{Kind: kindScaled, Earliest: end.Add(-day)}}}, false},
+		"later":          {&certEnd{"x", end}, &caMachines{list: []follower{{Kind: kindScaled, Earliest: end.Add(day)}}}, true},
+		"they boot long": {&certEnd{"x", end}, &caMachines{joinsUntil: end.Add(day), list: []follower{{Kind: kindScaled, Earliest: end.Add(-day)}}}, true},
+		"nobody knows":   {&certEnd{"x", end}, &caMachines{list: []follower{{Kind: kindJoin, Unread: true}}}, true},
+		"protected":      {&certEnd{"x", end}, &caMachines{list: []follower{{Kind: kindScaled, Earliest: end.Add(-day), Protected: true}}}, true},
+		"no answer":      {&certEnd{"x", end}, &caMachines{err: errors.New("away")}, true},
+		"followed":       {&certEnd{"x", end}, &caMachines{list: []follower{{Kind: kindOther, Follows: true}}}, false},
+		"with the key":   {nil, &caMachines{list: []follower{{Kind: kindOther}}}, false},
+	} {
+		out := &strings.Builder{}
+		r := &Runner{Out: out, rotation: &caRotation{Step: caTrust}, caMachines: tt.m, firstCertEnd: tt.end}
+		r.sayMachines()
+		if got := strings.Contains(out.String(), "The certificate of x can end before"); got != tt.want {
+			t.Errorf("%s: %q", name, out)
+		}
+	}
+}
+
+// The progress of a region keeps the end after the step trust, and from then on it says nothing: the
+// next CA issues new certificates.
+func TestCAWait_FirstEnd(t *testing.T) {
+	progress := &caRegion{FirstEnd: &certEnd{"the node c1", time.Now().Add(day)}}
+	for step, want := range map[caStep]bool{caTrust: true, caIssue: false, caDrop: false} {
+		w := caWait{region: "eu", nodes: []string{"c1"}}
+		w.others(progress, &caRotation{Step: step, LostKey: true})
+		if got := strings.Contains(w.text(step), "The certificate of the node c1 ends on"); got != want {
+			t.Errorf("%s: %s", step, w.text(step))
+		}
+	}
+}
+
+// A limited apply reads some nodes only, so it leaves the end of the whole region where it is.
+func TestLostKey_LimitedApply(t *testing.T) {
+	c := newCACluster(t)
+	end := c.endsSoon(20 * day)
+	c.rotate(RotateCAOptions{LostKey: true})
+	c.down["10.0.0.12"] = true
+	if _, err := c.run(); err == nil {
+		t.Fatal("a node is away")
+	}
+	c.want(caTrust)
+	c.down["10.0.0.12"] = false
+	c.machines.list = []*fakeMachine{byHand("extra")}
+	c.applied()
+	contains(t, c.applied("c2"), "The certificate of the node c1 ends on "+end)
+	res, err := ShowCARotation(c.plan, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, strings.Join(res.Waits, "\n"), "The certificate of the node c1 ends on "+end)
+}
+
+// People can take days for an unseal. When the certificate ends meanwhile, the apply says it once.
+func TestWaitUnsealed_CertificateEnds(t *testing.T) {
+	quickPolls(t)
+	c := newCACluster(t)
+	c.to(caTrust)
+	c.plan.Keyring = &config.KeyringConfig{Seal: config.KeyringSealShares, Shares: 3, Threshold: 2}
+	r, _ := c.at(caTrust)
+	out := &strings.Builder{}
+	r.Out, r.caSet = out, &caSet{Step: caTrust}
+	r.firstCertEnd = &certEnd{"the node c1", time.Now().Add(time.Hour)}
+	tg, h := r.targets(c.plan.Inventory.Masters, true)[0], c.hosts["10.0.0.1"]
+	tg.conn = h
+	asked := 0
+	h.answer = func(string) (string, error, bool) {
+		switch asked++; asked {
+		case 3:
+			if strings.Contains(out.String(), "c1") {
+				t.Errorf("nothing has ended: %q", out)
+			}
+			r.firstCertEnd.At = time.Now().Add(-time.Minute)
+		case 6:
+			return answer200 + `{"Servers":[{"Sealed":false,"Initialized":true}]}`, nil, true
+		}
+		return answer200 + `{"Servers":[{"Sealed":true,"Initialized":true}]}`, nil, true
+	}
+	if err := r.waitUnsealed(t.Context(), tg); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(out.String(), "[WARN] The certificate of the node c1 ended on") != 1 {
+		t.Errorf("got %q", out)
+	}
+}
+
+// The lines name the first end, the others with little time, the node CA and the files of this
+// computer.
+func TestCertEndLines(t *testing.T) {
+	now := time.Now()
+	if got := certEndLines(nil); got != nil {
+		t.Errorf("got %q", got)
+	}
+	got := strings.Join(certEndLines([]certEnd{{"the node b", now.Add(20 * day)}, {"the node c", now.Add(90 * day)}, {"the node a", now.Add(10 * day)}}), "\n")
+	contains(t, got, "The certificate of the node a ends on", "have less than 30 days left too: the node b (")
+	if strings.Contains(got, "node c") {
+		t.Errorf("got %s", got)
+	}
+
+	c := newCACluster(t)
+	if _, err := IssueNodeCA(c.plan, NodeCAOptions{Days: 5}); err != nil {
+		t.Fatal(err)
+	}
+	c.plan.Security.VerifyHTTPSClient = true
+	c.applied()
+	c.plan.NodeScaling = &config.NodeScalingConfig{Enabled: true}
+	cli := filepath.Join(c.plan.BaseDir(), "certs", "cli.pem")
+	if err := os.WriteFile(cli, c.ending([]byte(readFile(t, cli)), 3*day), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c.loses()
+	c.down["10.0.0.12"] = true
+	r, _ := c.newRun()
+	said := ""
+	if _, err := r.RotateCA(t.Context(), RotateCAOptions{LostKey: true}, now, func(found []string, _ string) bool { said = strings.Join(found, "\n"); return true }); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, said, "The certificate of the node CA (node-ca-eu.pem) ends on", "The client certificate cli.pem on this computer ends on", "Nobody could read", ": c2")
+	c.down["10.0.0.12"] = false
+	contains(t, c.applied(), "The certificate of the node CA (node-ca-eu.pem) ends on", "[WARN] The client certificate cli.pem on this computer ends on")
+}
+
+// The status has the end in the line of the rotation, only while nobody can renew the certificate.
+func TestStatus_LostKey(t *testing.T) {
+	c := newCACluster(t)
+	end := c.endsSoon(20 * day)
+	c.rotate(RotateCAOptions{LostKey: true})
+	line := func() StatusLine {
+		r, _ := c.newRun()
+		s := &statusRun{Runner: r, now: time.Now()}
+		for _, n := range c.plan.Inventory.Clients {
+			cert := parseCertPEM(t, c.hosts[n.Host].files[clientCert])
+			s.clients = append(s.clients, &nodeState{target: &target{node: &n}, cert: cert})
+		}
+		res := s.caRotationLine()
+		if len(res) != 1 {
+			t.Fatalf("got %+v", res)
+		}
+		return res[0]
+	}
+	for _, step := range []caStep{caPrepared, caTrust} {
+		c.want(step)
+		got := line()
+		if contains(t, got.Detail, "The certificate of the node c1 ends on "+end); got.Level != string(LevelWarn) || got.End == nil {
+			t.Errorf("%s: got %+v", step, got)
+		}
+		if strings.Count(got.Detail, end) != 1 {
+			t.Errorf("%s: more than once: %s", step, got.Detail)
+		}
+		if step == caTrust {
+			c.machines.list = nil
+		} else {
+			c.machines.list = []*fakeMachine{byHand("extra")}
+		}
+		c.applied()
+	}
+	c.want(caIssue)
+	if got := line(); got.End != nil || got.Level != string(LevelOK) {
+		t.Errorf("the next CA signs: %+v", got)
+	}
 }
 
 // A server with another address needs a new certificate, and nobody can issue it in the first step.

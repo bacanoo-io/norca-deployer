@@ -92,6 +92,10 @@ type Runner struct {
 	// the CA has no key. Zero with the key. Read-only while the nodes are
 	// prepared in parallel.
 	certsCheckedAt time.Time
+	// firstCertEnd is the certificate that ends first, in a rotation that cannot issue another one.
+	// certEndSaid: the run said that it ended.
+	firstCertEnd *certEnd
+	certEndSaid  bool
 	// libvirtCA is the CA of the VM hosts' certificates of the region, set
 	// with migration on (loadLibvirtCA); newLibvirtCA: this apply made it,
 	// saveLibvirtCA writes it. A run that only reads makes none, as newCA.

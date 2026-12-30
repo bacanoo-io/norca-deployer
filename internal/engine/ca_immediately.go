@@ -148,7 +148,7 @@ func (r *Runner) agreeToHurry(ctx context.Context, files caRotationFiles, rot *c
 	if err != nil {
 		return err
 	}
-	m := r.machinesNow(ctx, rot, progress)
+	m, nodes, nodesErr := r.machinesNow(ctx, rot, progress)
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("interrupted (nothing was changed): %w", err)
 	}
@@ -182,6 +182,9 @@ func (r *Runner) agreeToHurry(ctx context.Context, files caRotationFiles, rot *c
 	if others := files.otherRegions(); others != "" {
 		add("The machines and the unseals of %s are not counted here", others)
 	}
+	if rot.LostKey && !rot.Step.nextSigns() {
+		found = append(found, r.lostKeyLines(nodes, nodesErr)...)
+	}
 	if order != "" {
 		add("A step needs all regions with this CA. Apply their plans in this order: %s", order)
 	}
@@ -208,8 +211,9 @@ func (r *Runner) hurryText() string {
 		"left (%s), unless one of them has to wait, and restarts all agents for each", r.rotation.Step, strings.Join(steps, ", "))
 }
 
-// machinesNow asks the cluster for the machines outside the plan, before an apply runs.
-func (r *Runner) machinesNow(ctx context.Context, rot *caRotation, progress *caRegion) *caMachines {
+// machinesNow asks the cluster for the machines outside the plan, before an apply runs. The nodes
+// that it asked come with them.
+func (r *Runner) machinesNow(ctx context.Context, rot *caRotation, progress *caRegion) (*caMachines, []*caNode, error) {
 	r.rotation, r.caProgress = rot, progress
 	m := &caMachines{}
 	nodes, err := r.askCANodes(ctx, rot, func(ctx context.Context, all []*target) {
@@ -227,7 +231,7 @@ func (r *Runner) machinesNow(ctx context.Context, rot *caRotation, progress *caR
 		}
 	})
 	if err != nil {
-		return &caMachines{err: err}
+		return &caMachines{err: err}, nil, err
 	}
 	if m.err != nil {
 		var silent []string
@@ -240,7 +244,7 @@ func (r *Runner) machinesNow(ctx context.Context, rot *caRotation, progress *caR
 			m.err = fmt.Errorf("%w: %s", m.err, fewNames(silent))
 		}
 	}
-	return m
+	return m, nodes, nil
 }
 
 // orderFromNow is orderOfApplies before the next apply. The region of the plan comes first.

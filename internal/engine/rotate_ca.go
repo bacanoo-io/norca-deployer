@@ -214,9 +214,18 @@ func (r *Runner) RotateCA(ctx context.Context, o RotateCAOptions, now time.Time,
 	if _, err := files.regionNames(); err != nil { // no step could end when a list cannot be read
 		return nil, err
 	}
-	if o.Immediately {
+	switch {
+	case o.Immediately:
 		if err := r.agreeToHurry(ctx, files, rot, ask, "Begin the rotation?"); err != nil {
 			return nil, err
+		}
+	case o.LostKey:
+		nodes, err := r.askCANodes(ctx, rot, nil)
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("interrupted (nothing was changed): %w", err)
+		}
+		if lines := r.lostKeyLines(nodes, err); len(lines) > 0 {
+			ask(lines, "")
 		}
 	}
 	if err := files.prepare(rot, next.KeyPEM); err != nil {

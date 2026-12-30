@@ -77,7 +77,17 @@ func (s *statusRun) caRotationLine() []StatusLine {
 		d.say(LevelOK, "it is about another CA than the one of this plan")
 	default:
 		d.say(LevelOK, "at the step %q", rot.Step)
+		end := s.certEndOf(files, rot)
+		if end != nil {
+			at := end.At.UTC()
+			d.End = &at
+			level, _ := s.endOf(at, certMinValidity)
+			d.say(level, "%s", end.text())
+		}
 		for _, w := range waits {
+			if w.own && end != nil {
+				w.firstEnd = nil
+			}
 			d.say(LevelOK, "the next step waits: %s", w.text(rot.Step))
 		}
 	}

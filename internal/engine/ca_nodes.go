@@ -404,6 +404,9 @@ func (r *Runner) askCANode(n *caNode, rot *caRotation) error {
 			return err
 		}
 		n.hasNextCert = cert != nil && cert.CheckSignatureFrom(rot.next) == nil
+		if cert != nil {
+			n.certEnd = cert.NotAfter
+		}
 	}
 	return connector.Answers(n.conn) // a connection that broke can look like a file that is not there
 }

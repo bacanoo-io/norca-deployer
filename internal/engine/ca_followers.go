@@ -596,6 +596,7 @@ func (r *Runner) sayMachines() {
 	if m.err != nil {
 		r.printf("    [WARN] The step after %q of the rotation of the cluster CA waits, as nobody can tell which machines run outside the plan: %v\n",
 			step, m.err)
+		r.saySlowMachines(time.Time{})
 		return
 	}
 	mark := ""
@@ -604,6 +605,9 @@ func (r *Runner) sayMachines() {
 	}
 	for _, line := range m.lines(step) {
 		r.printf("    %s%s\n", mark, line)
+	}
+	if !m.followed() {
+		r.saySlowMachines(m.readyAt())
 	}
 }
 
@@ -676,14 +680,26 @@ func (m *caMachines) lines(step caStep) []string {
 		add("Machines that boot now can still join until %s, with the CAs from before the step %q. The next step waits until then, "+
 			"and an apply after that time looks again", m.joinsUntil.Format(minuteLayout), step)
 	}
-	if len(other)+len(unread)+len(staying) == 0 && len(scaled)+len(behind) > 0 {
-		can := latest(slices.Concat(scaled, behind))
-		if can.Before(m.joinsUntil) {
-			can = m.joinsUntil
-		}
+	if can := m.readyAt(); !can.IsZero() && len(scaled)+len(behind) > 0 {
 		add("If nobody replaces a machine by hand, the next step can begin around %s", can.Format(minuteLayout))
 	}
 	return res
+}
+
+// readyAt is when all machines followed at the latest if nobody does anything, zero when one of
+// them needs a person or an apply.
+func (m *caMachines) readyAt() time.Time {
+	can := m.joinsUntil
+	for _, f := range m.list {
+		switch {
+		case f.Follows:
+		case f.Kind == kindOther || f.Unread || f.Protected || f.Unenforced:
+			return time.Time{}
+		case f.Earliest.After(can):
+			can = f.Earliest
+		}
+	}
+	return can
 }
 
 // minuteLayout is for times that a person waits for.

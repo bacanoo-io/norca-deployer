@@ -183,20 +183,21 @@ func (r *Runner) savePKI() error {
 }
 
 // withoutKey says that this step of a rotation cannot issue anything, as the key is lost.
-func (r *Runner) withoutKey() bool { return r.caSet != nil && r.caSet.Lost && r.caSet.NoKey }
+func (r *Runner) withoutKey() bool { return r.caSet.cannotIssue() }
 
 // checkCAKey refuses an apply that has to issue a certificate without the key
 // of the CA, and says why each one is needed. It runs after the probe of the
 // nodes and before the first change on any of them. A node that it lets pass
 // needs none later in this apply either (certsCheckedAt).
 func (r *Runner) checkCAKey(ts []*target) error {
-	r.certsCheckedAt = time.Time{}
+	r.certsCheckedAt, r.firstCertEnd = time.Time{}, nil
 	if r.ca == nil || r.ca.PrivateKey != nil || r.reading != nil && !r.reading.noCAKey {
 		return nil
 	}
 	// Without the monotonic clock, as the end of a certificate has none.
 	r.certsCheckedAt = time.Now().Round(0)
 	var due, unknown []string
+	var ends []certEnd
 	for _, t := range ts {
 		if t.conn == nil || t.err != nil || t.leftOut {
 			continue // not reached, or not of a limited run: this apply does not change it either
@@ -206,13 +207,18 @@ func (r *Runner) checkCAKey(ts []*target) error {
 			return err
 		}
 		certPath, keyPath := t.nodeCertPaths()
-		why, err := r.certDue(t.conn.ReadFile, certPath, keyPath, id)
+		why, err := r.certDue(t.notingEnd(certPath), certPath, keyPath, id)
 		switch {
 		case err != nil:
 			unknown = append(unknown, fmt.Sprintf("node [%s]: %v", t.node.Host, err))
 		case why != "":
 			due = append(due, fmt.Sprintf("node [%s]: %s", t.node.Host, why))
+		default:
+			ends = append(ends, nodeCertEnd(t.node, t.certEnd))
 		}
+	}
+	if r.withoutKey() {
+		r.sayCertEnds(ends)
 	}
 	for _, c := range r.localClientCerts() {
 		id, err := r.localClientIdentity(c)
@@ -244,12 +250,17 @@ func (r *Runner) checkCAKey(ts []*target) error {
 	}
 	caCert, caKey := r.signerPaths()
 	if r.withoutKey() {
+		more := ""
+		if r.onlyMachinesMissing(ts) {
+			more = ". The rotation waits only for machines outside the plan now. `norca-deployer pki rotate-ca --immediately` goes on to the " +
+				"step \"issue\" without them, and they lose the cluster"
+		}
 		return fmt.Errorf("%w, and a new certificate must be issued (nothing was changed):\n - %s\n"+
 			"The CA is %s, and its key %s is lost. Only the next CA can issue these certificates, from the step %q of the rotation on. "+
 			"The step %q has to end before that, and it keeps the certificates of today. So take a new node out of the plan, give a server "+
 			"its old addresses and names back, and apply again. After the step %q, change the plan as you want it. "+
-			"For a node whose certificate ended or ends soon, only the key helps: put it there if somebody finds it",
-			errNoCAKey, strings.Join(due, "\n - "), caCert, caKey, caIssue, caTrust, caIssue)
+			"For a node whose certificate ended, only the key helps: put it there if somebody finds it%s",
+			errNoCAKey, strings.Join(due, "\n - "), caCert, caKey, caIssue, caTrust, caIssue, more)
 	}
 	return fmt.Errorf("%w, and a new certificate must be issued (nothing was changed):\n - %s\n"+
 		"The CA is %s, and its key %s does not exist. Put the key there, for example from a backup, and apply again%s",
@@ -508,7 +519,13 @@ func (r *Runner) issueLeaf(id pki.Identity, holder string) (*pki.CertificateBund
 // After a checkCAKey without the key it is counted from the time of that check:
 // a certificate that passes the limit while the apply runs is good for weeks, so
 // it is no reason to stop in the middle.
+//
+// In a rotation with a lost key a certificate is kept until its end. Nobody can issue another one
+// before the next step, and the cluster needs the time until then.
 func (r *Runner) leafMinValidity() time.Duration {
+	if r.withoutKey() {
+		return 0
+	}
 	if at := r.certsCheckedAt; !at.IsZero() {
 		return min(certMinValidity, r.ca.Certificate.NotAfter.Sub(at)-time.Hour) - time.Since(at)
 	}
