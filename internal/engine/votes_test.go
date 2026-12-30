@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -399,33 +400,44 @@ func TestApply_NoLongerLost(t *testing.T) {
 }
 
 // All servers count as lost, and then only the one that is about to stop sees a leader: the question to the
-// others fails. It waits for them, and then asks for the votes.
+// others fails. It cannot stop before they answer again, and then the run asks for the votes.
 func TestApply_OnlyItselfSeesLeader(t *testing.T) {
-	c, f := firstCards(t, serversPlan(3))
-	stopAgent(c.hosts["10.0.0.3"])
-	f.slow, f.votes = 1000, func(*raftEntry) bool { return false }
-	noPatience(t, c)
-	if run := c.limitedApply(t, nil); run.err == nil || !slices.Equal(f.events, []string{"restart 10.0.0.3"}) {
-		t.Fatalf("err = %v, events %q", run.err, f.events)
-	}
-	f.slow, f.events = 0, nil
-	f.starting["10.0.0.1"], f.starting["10.0.0.3"] = 1, 0
-	silent := map[string]int{"10.0.0.2": 2, "10.0.0.3": 2} // the look for the lost ones, and the one for a leader
-	for host := range silent {
-		answerFirst(c.hosts[host], func(cmd string) (string, error, bool) {
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			if !strings.Contains(cmd, "/v1/agent/health") || silent[host] == 0 {
-				return "", nil, false
+	for _, tt := range []struct {
+		name  string
+		again bool // the others answer again
+		want  string
+	}{
+		{"they answer again", true, "server [10.0.0.1]: not enough voters without it after 1s: only 1 of the 2 voters of Raft would be left. Not among them: s3 (it has no vote)"},
+		{"they do not", false, "server [10.0.0.2] is not healthy (exit status 1): restarting [10.0.0.1] now could lose the quorum"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, f := firstCards(t, serversPlan(3))
+			stopAgent(c.hosts["10.0.0.3"])
+			f.slow, f.votes = 1000, func(*raftEntry) bool { return false }
+			noPatience(t, c)
+			if run := c.limitedApply(t, nil); run.err == nil || !slices.Equal(f.events, []string{"restart 10.0.0.3"}) {
+				t.Fatalf("err = %v, events %q", run.err, f.events)
 			}
-			silent[host]--
-			return "connection refused", errors.New("exit status 1"), true
+			f.slow, f.events, c.plan.Upgrade.HealthTimeout = 0, nil, 1
+			f.starting["10.0.0.1"], f.starting["10.0.0.3"] = 1, 0
+			var answer atomic.Bool
+			for _, host := range []string{"10.0.0.2", "10.0.0.3"} {
+				answerFirst(c.hosts[host], func(cmd string) (string, error, bool) {
+					return "connection refused", errors.New("exit status 1"), !answer.Load() && strings.Contains(cmd, "/v1/agent/health")
+				})
+			}
+			run := c.limitedApply(t, func(r *Runner) {
+				r.Out = lineReader(func(p []byte) (int, error) {
+					if strings.Contains(string(p), "[10.0.0.1] not restarted yet: server [10.0.0.2] is not healthy") {
+						answer.Store(tt.again)
+					}
+					return os.Stdout.Write(p)
+				})
+			})
+			if run.err == nil || !strings.HasPrefix(run.err.Error(), tt.want) || len(f.events) != 0 {
+				t.Errorf("err = %v\nwant  %s\nevents %q\n%s", run.err, tt.want, f.events, run.out)
+			}
 		})
-	}
-	run := c.limitedApply(t, nil)
-	const want = "server [10.0.0.1]: not enough voters without it after 0s: only 1 of the 2 voters of Raft would be left. Not among them: s3 (it has no vote)"
-	if run.err == nil || !strings.HasPrefix(run.err.Error(), want) || len(f.events) != 0 {
-		t.Errorf("err = %v\nwant  %s\nevents %q\n%s", run.err, want, f.events, run.out)
 	}
 }
 
@@ -452,10 +464,12 @@ func TestApply_AllServersMoved(t *testing.T) {
 		moved int
 		names string
 		limit []string
+		start bool // with the flag for a stopped cluster, which this one is not
 	}{
-		{"all", 3, "s1 (10.8.0.1, and 10.8.0.71 now), s2 (10.8.0.2, and 10.8.0.72 now), s3 (10.8.0.3, and 10.8.0.73 now)", nil},
-		{"most", 2, "s1 (10.8.0.1, and 10.8.0.71 now), s2 (10.8.0.2, and 10.8.0.72 now)", nil},
-		{"a limited run about one that did not", 2, "s1 (10.8.0.1, and 10.8.0.71 now), s2 (10.8.0.2, and 10.8.0.72 now)", []string{"s3"}},
+		{"all", 3, "s1 (10.8.0.1, and 10.8.0.71 now), s2 (10.8.0.2, and 10.8.0.72 now), s3 (10.8.0.3, and 10.8.0.73 now)", nil, false},
+		{"most", 2, "s1 (10.8.0.1, and 10.8.0.71 now), s2 (10.8.0.2, and 10.8.0.72 now)", nil, false},
+		{"with --start-stopped-cluster", 2, "s1 (10.8.0.1, and 10.8.0.71 now), s2 (10.8.0.2, and 10.8.0.72 now)", nil, true},
+		{"a limited run about one that did not", 2, "s1 (10.8.0.1, and 10.8.0.71 now), s2 (10.8.0.2, and 10.8.0.72 now)", []string{"s3"}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c, f := appliedRaftServers(t, serversPlan(3))
@@ -468,7 +482,7 @@ func TestApply_AllServersMoved(t *testing.T) {
 				"  The agents of these servers still have the addresses from before, so the others do not reach them: " + tt.names + ".\n" +
 				"  An apply does not repair that: give their network cards the old addresses back and apply again. " +
 				"Then change the address of one server at a time, with an apply after each"
-			run := c.limitedApply(t, nil, tt.limit...)
+			run := c.limitedApply(t, func(r *Runner) { r.StartStoppedCluster = tt.start }, tt.limit...)
 			if run.err == nil || run.err.Error() != want || len(f.events) != 0 {
 				t.Errorf("err = %v\nwant  %s\nevents %q", run.err, want, f.events)
 			}
@@ -478,6 +492,7 @@ func TestApply_AllServersMoved(t *testing.T) {
 				}
 			}
 			c.noLongerNew()
+			patience() // a plan does not wait
 			r := c.runner()
 			nodes, err := c.previewWith(t, r)
 			if err != nil {
@@ -492,7 +507,6 @@ func TestApply_AllServersMoved(t *testing.T) {
 				}
 			}
 
-			patience()
 			for i, host := range hosts[:tt.moved] {
 				f.move(host, fmt.Sprintf("10.8.0.%d", i+1))
 			}
@@ -524,6 +538,76 @@ func TestApply_MostServersMovedWithLeader(t *testing.T) {
 	f.restartsOnly(t, run, "10.0.0.1", "10.0.0.2", "10.0.0.3")
 	if strings.Count(run.out, says) != 1 {
 		t.Errorf("want once %q in\n%s", says, run.out)
+	}
+}
+
+// The voters that did not move have to be more than half. An observer has no vote.
+func TestMostMoved(t *testing.T) {
+	server := func(role string) *target {
+		return &target{isMaster: true, node: &config.NodeConfig{ServerSettings: &config.ServerSettings{Role: role}}}
+	}
+	for _, tt := range []struct {
+		name                     string
+		voters, moved, observers int
+		want                     bool
+	}{
+		{"one of three", 3, 1, 0, false}, {"two of three", 3, 2, 0, true}, {"two of five", 5, 2, 0, false},
+		{"one of two", 2, 1, 0, true}, {"two of four", 4, 2, 0, true}, {"none of two", 2, 0, 0, false},
+		{"two of three, and observers", 3, 2, 3, true}, {"the only voter", 1, 1, 2, false},
+	} {
+		var servers []*target
+		moved := map[*target]string{}
+		for i := range tt.voters {
+			servers = append(servers, server("voter"))
+			if i < tt.moved {
+				moved[servers[i]] = "10.8.0.1"
+			}
+		}
+		for range tt.observers {
+			servers = append(servers, server("observer"))
+		}
+		if got := mostMoved(servers, moved); got != tt.want {
+			t.Errorf("%s: %t", tt.name, got)
+		}
+	}
+}
+
+// Two of three cards have another address, and the last server does not answer. An apply that cannot connect to it
+// stops for that alone, and so does a plan. If only its agent does not answer, those of the others say enough.
+func TestApply_MostServersMovedOneSilent(t *testing.T) {
+	c, f := appliedRaftServers(t, serversPlan(3))
+	f.move("10.0.0.1", "10.8.0.71")
+	f.move("10.0.0.2", "10.8.0.72")
+	noPatience(t, c)
+	silent := true
+	answerFirst(c.hosts["10.0.0.3"], func(cmd string) (string, error, bool) {
+		return "connection refused", errors.New("exit status 1"), silent && strings.Contains(cmd, "'operator' 'api'")
+	})
+	if run := c.limitedApply(t, nil); run.err == nil || !strings.HasPrefix(run.err.Error(), mostMovedText) || len(f.events) != 0 {
+		t.Errorf("its agent: err = %v, events %q", run.err, f.events)
+	}
+	delete(c.hosts, "10.0.0.3")
+	c.noLongerNew()
+	r := c.runner()
+	if _, err := c.previewWith(t, r); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.Notes().Refusals; len(got) != 1 || strings.Contains(got[0].Reason, mostMovedText) {
+		t.Errorf("the plan refuses with %v", got)
+	}
+}
+
+// One of the two servers that moved does not run. It starts with its new address, and that can bring the leader
+// back, so the run does not stop before.
+func TestApply_MovedServerStarts(t *testing.T) {
+	c, f := appliedRaftServers(t, serversPlan(3))
+	f.move("10.0.0.1", "10.8.0.71")
+	f.move("10.0.0.2", "10.8.0.72")
+	stopAgent(c.hosts["10.0.0.2"])
+	noPatience(t, c)
+	run := c.limitedApply(t, nil)
+	if !strings.Contains(run.out, "[10.0.0.2] not running: starting it") || len(f.events) == 0 {
+		t.Errorf("err = %v, events %q", run.err, f.events)
 	}
 }
 
