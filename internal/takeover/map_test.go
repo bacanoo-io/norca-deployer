@@ -1363,6 +1363,32 @@ func TestMap_NodesThatAreLeftOut(t *testing.T) {
 	}
 }
 
+// A value that the deployer cannot write is a matter of its node alone.
+func TestMap_ValueThatCannotBeWritten(t *testing.T) {
+	odd := func(n Node) Node {
+		n.Config = append(n.Config, ConfigFile{Path: "/etc/norca.d/z.json", Data: []byte(`{"client": {"enabled": true, "meta": {"a": "hunter2 ${ y"}}}`)})
+		return n
+	}
+	c := &Cluster{Region: "eu", Nodes: []Node{aNode("s1", RoleServer, "10.0.0.11", aServer), odd(aNode("c1", RoleClient, "10.0.0.21", "")),
+		aNode("c2", RoleClient, "10.0.0.22", "client { enabled = true, gc_max_allocs = 7 }\n"), odd(aNode("c3", RoleClient, "10.0.0.23", ""))}}
+	p, rest, err := Map(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Inventory.Clients) != 1 || p.Inventory.Clients[0].Hostname != "c2" {
+		t.Errorf("%+v", p.Inventory.Clients)
+	}
+	sameLines(t, restOf(rest), []string{"c2 client.gc_max_allocs = 7 extra"})
+	for i, bad := range []bool{false, true, false, true} {
+		if n := c.Nodes[i]; strings.Contains(n.Error, "cannot be written") != bad || strings.Contains(n.Error, "hunter2") {
+			t.Errorf("%s: %q", n.Name, n.Error)
+		}
+	}
+	if _, _, err := Map(&Cluster{Region: "eu", Nodes: []Node{odd(aNode("s1", RoleServer, "10.0.0.11", aServer))}}); err == nil || !strings.Contains(err.Error(), "s1: ") {
+		t.Errorf("got %v", err)
+	}
+}
+
 // Each key of the table is one of the agent and one of the plan.
 func TestMappings(t *testing.T) {
 	for _, m := range mappings {

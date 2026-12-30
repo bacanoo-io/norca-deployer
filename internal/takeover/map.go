@@ -112,12 +112,30 @@ var agentDrivers = []string{"docker", "exec", "exec2", "java", "qemu"}
 // writes the configuration of each node from the plan and compares it with that of
 // today.
 //
-// A machine that was not read or that node scaling made is not in the plan. The values
-// of secrets are in the plan and in the rest in clear.
+// A machine that was not read or that node scaling made is not in the plan. A node with a
+// value that the deployer cannot write gets an Error and is not in the plan either. The
+// values of secrets are in the plan and in the rest in clear.
 func Map(c *Cluster) (*config.DeploymentPlan, []Rest, error) {
-	m := &mapper{cluster: c}
+	for {
+		m := &mapper{cluster: c}
+		p, rest, err := m.make()
+		if err != nil || !m.failed {
+			return p, rest, err
+		}
+		// Without that node the others can have something else together.
+	}
+}
+
+// make is Map for the nodes without an Error. failed says that there is one more with an
+// Error now, and that there is no plan yet.
+func (m *mapper) make() (*config.DeploymentPlan, []Rest, error) {
+	c := m.cluster
+	var errs []string
 	for i := range c.Nodes {
 		n := &c.Nodes[i]
+		if n.Error != "" && n.Role == RoleServer {
+			errs = append(errs, n.Name+": "+n.Error)
+		}
 		if n.Error != "" || n.Scaled {
 			continue
 		}
@@ -128,7 +146,7 @@ func Map(c *Cluster) (*config.DeploymentPlan, []Rest, error) {
 		m.nodes = append(m.nodes, &nodePlan{Node: n, tree: tree, leaves: leavesOf(tree), inExtra: map[string]bool{}, homeless: map[*yaml.Node]bool{}})
 	}
 	if !slices.ContainsFunc(m.nodes, func(n *nodePlan) bool { return n.Role == RoleServer }) {
-		return nil, nil, errors.New("no server was read, and a plan needs one")
+		return nil, nil, errors.New(strings.Join(append([]string{"no server was read, and a plan needs one"}, errs...), "\n"))
 	}
 
 	// A key without a place takes its whole block into the extra of the node, because
@@ -140,7 +158,7 @@ func Map(c *Cluster) (*config.DeploymentPlan, []Rest, error) {
 	for again := true; again; {
 		again = false
 		var err error
-		if made, err = m.render(m.plan()); err != nil {
+		if made, err = m.render(m.plan()); err != nil || m.failed {
 			return nil, nil, err
 		}
 		for i, n := range m.nodes {
@@ -159,7 +177,7 @@ func Map(c *Cluster) (*config.DeploymentPlan, []Rest, error) {
 	p := m.plan()
 	commonClients(p)
 	made, err := m.render(p)
-	if err != nil {
+	if err != nil || m.failed {
 		return nil, nil, err
 	}
 	var rest []Rest
@@ -172,6 +190,7 @@ func Map(c *Cluster) (*config.DeploymentPlan, []Rest, error) {
 type mapper struct {
 	cluster *Cluster
 	nodes   []*nodePlan
+	failed  bool
 }
 
 // nodePlan is a node on the way into the plan.
@@ -854,7 +873,8 @@ func copyOf(p *config.DeploymentPlan) (*config.DeploymentPlan, error) {
 	return res, nil
 }
 
-// render gives the configuration that an apply of the plan writes for each node.
+// render gives the configuration that an apply of the plan writes for each node. If it
+// cannot be read again, the node has an Error.
 func (m *mapper) render(p *config.DeploymentPlan) ([][]leaf, error) {
 	// The defaults go into a copy, as they do when the plan is loaded.
 	loaded, err := copyOf(p)
@@ -865,7 +885,7 @@ func (m *mapper) render(p *config.DeploymentPlan) ([][]leaf, error) {
 	res := make([][]leaf, len(m.nodes))
 	for i, n := range m.nodes {
 		if res[i], err = n.render(loaded, n.index); err != nil {
-			return nil, err
+			n.Error, m.failed = err.Error(), true
 		}
 	}
 	return res, nil
@@ -882,7 +902,7 @@ func (n *nodePlan) render(p *config.DeploymentPlan, index int) ([]leaf, error) {
 		engine.GenOptions{GossipKey: p.Security.GossipEncryptionKey})
 	tree, err := ParseAgentConfig([]ConfigFile{{Path: "the new configuration", Data: []byte(text)}})
 	if err != nil {
-		return nil, fmt.Errorf("the plan of %s: %w", n.Name, err)
+		return nil, fmt.Errorf("a value of its configuration cannot be written by the deployer: %w", err)
 	}
 	return leavesOf(tree), nil
 }
