@@ -32,9 +32,9 @@ var (
 )
 
 // Agents are the agents of Norca that run on a node, also those that no service of the deployer
-// started, each with the configuration that it has in its command line. The rest of the command
+// started: for each one the configurations that it has in its command line. The rest of the command
 // line can have a secret, so nobody gets it.
-func Agents(conn connector.Connector, windows bool) ([]string, error) {
+func Agents(conn connector.Connector, windows bool) ([][]string, error) {
 	question, query := askProcesses, connector.QueryStdout
 	if windows {
 		question, query = askProcessesWindows, connector.Query
@@ -46,13 +46,9 @@ func Agents(conn connector.Connector, windows bool) ([]string, error) {
 	if !strings.HasSuffix(strings.TrimSpace(out), "norca-end") {
 		return nil, fmt.Errorf("the processes of norca: the answer has no end")
 	}
-	var res []string
+	var res [][]string
 	for _, line := range agentLineRe.FindAllString(out, -1) {
-		agent := "a running agent"
-		if configs := configsIn(line); len(configs) > 0 {
-			agent += " with the configuration " + strings.Join(configs, ", ")
-		}
-		res = append(res, agent)
+		res = append(res, configsIn(line))
 	}
 	return res, nil
 }

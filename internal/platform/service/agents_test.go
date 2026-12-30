@@ -17,25 +17,24 @@ import (
 )
 
 func TestAgents(t *testing.T) {
-	const at = "a running agent with the configuration "
 	for name, tt := range map[string]struct {
 		windows bool
 		out     string
-		want    []string
+		want    [][]string
 	}{
 		"none":           {out: "norca-end\n"},
-		"one":            {out: "/usr/local/bin/norca agent -config=/etc/norca.d \nnorca-end\n", want: []string{at + "/etc/norca.d"}},
-		"by its name":    {out: "norca agent -dev \nnorca-end\n", want: []string{"a running agent"}},
-		"no arguments":   {out: "/opt/norca agent \nnorca-end\n", want: []string{"a running agent"}},
-		"two files":      {out: "/a/norca agent -config /a/x -encrypt=k -config=/a/y \nnorca-end\n", want: []string{at + "/a/x, /a/y"}},
+		"one":            {out: "/usr/local/bin/norca agent -config=/etc/norca.d \nnorca-end\n", want: [][]string{{"/etc/norca.d"}}},
+		"by its name":    {out: "norca agent -dev \nnorca-end\n", want: [][]string{nil}},
+		"no arguments":   {out: "/opt/norca agent \nnorca-end\n", want: [][]string{nil}},
+		"two files":      {out: "/a/norca agent -config /a/x -encrypt=k -config=/a/y \nnorca-end\n", want: [][]string{{"/a/x", "/a/y"}}},
 		"tasks":          {out: "/a/norca executor {} \n/a/norca logmon \n\n/a/norca agent-info \nnorca-end\n"},
-		"two agents":     {out: "/a/norca agent -config=/a \n/a/norca logmon \n/b/norca agent -config=/b \nnorca-end\n", want: []string{at + "/a", at + "/b"}},
-		"on Windows":     {windows: true, out: `"C:\Program Files\norca\bin\norca.exe" agent -config="C:\x y\norca.hcl"` + "\r\nnorca-end\r\n", want: []string{at + `C:\x y\norca.hcl`}},
+		"two agents":     {out: "/a/norca agent -config=/a \n/a/norca logmon \n/b/norca agent -config=/b \nnorca-end\n", want: [][]string{{"/a"}, {"/b"}}},
+		"on Windows":     {windows: true, out: `"C:\Program Files\norca\bin\norca.exe" agent -config="C:\x y\norca.hcl"` + "\r\nnorca-end\r\n", want: [][]string{{`C:\x y\norca.hcl`}}},
 		"Windows, tasks": {windows: true, out: `"C:\Program Files\norca\bin\norca.exe" executor {}` + "\r\nnorca-end\r\n"},
 	} {
 		conn := connector.NewFakeConnector()
 		conn.Responses[map[bool]string{false: "for norca_proc in", true: "Get-CimInstance"}[tt.windows]] = tt.out
-		if got, err := Agents(conn, tt.windows); err != nil || !slices.Equal(got, tt.want) {
+		if got, err := Agents(conn, tt.windows); err != nil || !slices.EqualFunc(got, tt.want, slices.Equal[[]string]) {
 			t.Errorf("%s: %q, %v, want %q", name, got, err, tt.want)
 		}
 	}

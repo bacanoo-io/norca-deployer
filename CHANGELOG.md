@@ -18,8 +18,8 @@ GitHub release.
 - Before a decommission changes anything for a node, it looks whether the machine is still this node. `apply` stops at
   a machine whose CA is another one than that of the plan, or whose `norca.hcl` has another `region` or `name`: it
   belongs to another cluster, or is another node by now. It also stops at a machine that has the service or a running
-  agent of Norca, but no `norca.hcl` in the directories of the node, and at one whose service runs with a configuration
-  in another directory: `path_overrides` in the entry names the right directories, also in an entry without a login. If
+  agent of Norca, but no `norca.hcl` in the directories of the node, and at one whose service or running agent uses a
+  configuration in another directory: `path_overrides` in the entry names the right directories, also in an entry without a login. If
   the old node is gone, `unreachable: true` takes it out of the cluster and leaves the machine alone. When a part of
   this cannot be compared, for example because `norca.hcl` or the service cannot be read, a warning says what is
   missing, and Norca is uninstalled. On a machine without Norca nothing is uninstalled: the node leaves the cluster,

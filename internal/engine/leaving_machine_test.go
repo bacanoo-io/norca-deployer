@@ -102,6 +102,8 @@ func TestDecommission_MachineWithAnotherOwner(t *testing.T) {
 		runsWith  = "the machine 10.9.0.2 has Norca, but not in the directories of the node w2: the service norca runs with "
 		instead   = ", and not with " + fakeHCL
 		noPath    = "the service norca does not say where its configuration is"
+		alsoRuns  = "the machine 10.9.0.2 has Norca, but not in the directories of the node w2: an agent runs with /srv/norca/etc" + instead
+		ourAgent  = "/usr/local/bin/norca agent -config=/etc/norca.d/norca.hcl \n"
 		agent     = "/srv/norca/bin/norca agent -config=/srv/norca/etc -encrypt=c2VjcmV0 \n"
 	)
 	for _, tt := range []struct {
@@ -143,7 +145,16 @@ func TestDecommission_MachineWithAnotherOwner(t *testing.T) {
 		{name: "only an agent", files: map[string]string{fakeHCL: "", leavingProgram: ""}, runs: agent, stops: notHere + "a running agent with the configuration /srv/norca/etc" + looked},
 		{name: "a service and an agent", files: map[string]string{fakeHCL: "", service.UnitPath: "x"}, runs: agent,
 			stops: notHere + "the service norca and a running agent with the configuration /srv/norca/etc" + looked},
-		{name: "our node with a service", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: agentHCL("global", "w2"), service.UnitPath: unitOf("-config=" + fakeHCL)}, runs: agent},
+		{name: "our node with a service", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: agentHCL("global", "w2"), service.UnitPath: unitOf("-config=" + fakeHCL)}, runs: ourAgent},
+		{name: "our node with a service, and another agent", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: agentHCL("global", "w2"), service.UnitPath: unitOf("-config=" + fakeHCL)},
+			runs: ourAgent + agent, stops: alsoRuns},
+		{name: "our node without a service, and another agent", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: agentHCL("global", "w2")}, runs: agent, stops: alsoRuns},
+		{name: "a configuration that cannot be read, and another agent", files: map[string]string{leavingCA: string(ours.CertPEM)}, noRead: fakeHCL, runs: agent, stops: alsoRuns},
+		{name: "our node without a service, and our agent", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: agentHCL("global", "w2")}, runs: "/usr/local/bin/norca agent -config /etc//norca.d/ \n"},
+		{name: "our node, and an agent without a configuration", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: agentHCL("global", "w2")}, runs: "/usr/local/bin/norca agent -dev \n",
+			unsure: "a running agent does not say where its configuration is"},
+		{name: "our node, no answer about the agents", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: agentHCL("global", "w2")}, runs: "no answer",
+			unsure: "the processes of norca: the answer has no end"},
 		{name: "a service with our directory", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: agentHCL("global", "w2"), service.UnitPath: unitOf("-config /etc//norca.d/")}},
 		{name: "a service with our configuration and one more", files: map[string]string{leavingCA: string(ours.CertPEM), fakeHCL: agentHCL("global", "w2"),
 			service.UnitPath: unitOf("-config=/srv/more.hcl -config=" + fakeHCL)}},
@@ -187,7 +198,7 @@ func TestDecommission_MachineWithAnotherOwner(t *testing.T) {
 			}
 			want := "decommission w2 (10.9.0.2): " + tt.stops
 			switch {
-			case strings.HasPrefix(tt.stops, notHere), strings.HasPrefix(tt.stops, runsWith):
+			case strings.HasPrefix(tt.stops, notHere), strings.HasPrefix(tt.stops, runsWith), tt.stops == alsoRuns:
 				want += " (nothing was changed for it)" + otherDirs
 			case tt.noRead == "":
 				want += " (nothing was changed for it)" + onlyIfGone
@@ -504,9 +515,6 @@ func TestPreview_InstallationThatBrokeOff(t *testing.T) {
 	for _, path := range []string{fakeHCL, leavingProgram, service.UnitPath} {
 		h.remove(path)
 	}
-	answerFirst(h, func(cmd string) (string, error, bool) {
-		return "norca-end\n", nil, strings.HasPrefix(cmd, "for norca_proc in /proc/")
-	})
 	_, left := leavingLines(t, c, c.runner())
 	if n := left["c2"]; n.Error != "" || !slices.ContainsFunc(n.Changes, func(ch PlanChange) bool { return ch.What == "/var/lib/norca-deployer" }) {
 		t.Errorf("the node: %+v", n)

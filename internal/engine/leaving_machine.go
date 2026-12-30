@@ -80,12 +80,15 @@ func (r *Runner) checkMachine(n *decomNode, d *config.DecommissionNode) error {
 			unsure = append(unsure, path+" does not have both its region and its name")
 		}
 	}
-	switch configs, ours, err := serviceConfigs(n); {
-	case err != nil:
-		unsure = append(unsure, err.Error())
-	case !ours:
-		return leftAlone(otherDirs+goneToo, "the machine %s has Norca, but not in the directories of the node %s: the service norca runs with %s, and not with %s",
-			d.Host, d.Hostname, strings.Join(configs, ", "), path)
+	for _, runs := range []func(*decomNode) (string, error){serviceElsewhere, agentElsewhere} {
+		other, err := runs(n)
+		if err != nil {
+			unsure = append(unsure, err.Error())
+		}
+		if other != "" {
+			return leftAlone(otherDirs+goneToo, "the machine %s has Norca, but not in the directories of the node %s: %s, and not with %s",
+				d.Host, d.Hostname, other, path)
+		}
 	}
 	n.unsure = unsure
 	if nameless(r.installed, d) == "" { // identify can still stop the other ones
@@ -108,30 +111,56 @@ func leftAlone(todo, format string, args ...any) error {
 	return fmt.Errorf("%w (nothing was changed for it)\n  %s", fmt.Errorf(format, args...), todo)
 }
 
-// serviceConfigs are the configurations with which the service of the machine runs the agent. ours
-// says that one of them is in the directory of the node, or that there is no service: an uninstall
-// that broke off can have removed it. The norca.hcl of the node can also be one that nobody uses.
-func serviceConfigs(n *decomNode) (configs []string, ours bool, err error) {
+// serviceElsewhere says with which configuration the service of the machine runs, "" when it is that
+// of the node or when there is no service: an uninstall that broke off can have removed it. The
+// norca.hcl of the node can also be one that nobody uses.
+func serviceElsewhere(n *decomNode) (string, error) {
 	if there, err := n.drivers.Service.IsInstalled(n.conn); err != nil || !there {
-		return nil, true, err
+		return "", err
 	}
-	if configs, err = n.drivers.Service.Configs(n.conn); err != nil {
-		return nil, false, err
+	configs, err := n.drivers.Service.Configs(n.conn)
+	if err != nil {
+		return "", err
 	}
+	switch ours, known := n.uses(configs); {
+	case ours:
+		return "", nil
+	case !known:
+		return "", errors.New("the service norca does not say where its configuration is")
+	}
+	return "the service norca runs with " + strings.Join(configs, ", "), nil
+}
+
+// agentElsewhere is serviceElsewhere for the agents that run. Somebody can have started one without
+// a service, and it uses the program and the tasks that an uninstall removes.
+func agentElsewhere(n *decomNode) (string, error) {
+	agents, err := service.Agents(n.conn, strings.EqualFold(n.paths.Platform, "windows"))
+	for _, configs := range agents {
+		switch ours, known := n.uses(configs); {
+		case ours:
+		case !known:
+			err = errors.New("a running agent does not say where its configuration is")
+		default:
+			return "an agent runs with " + strings.Join(configs, ", "), nil
+		}
+	}
+	return "", err
+}
+
+// uses says of the configurations of an agent whether one of them is in the directory of the node.
+// known is false when nobody can tell where they are.
+func (n *decomNode) uses(configs []string) (ours, known bool) {
 	windows := strings.EqualFold(n.paths.Platform, "windows")
 	dir := onePath(n.paths.ConfigDir, windows)
-	full := len(configs) > 0
+	known = len(configs) > 0
 	for _, c := range configs {
 		c = onePath(c, windows)
 		if c == dir || strings.HasPrefix(c, dir+"/") {
-			return configs, true, nil
+			return true, true
 		}
-		full = full && fullPathRe.MatchString(c)
+		known = known && fullPathRe.MatchString(c)
 	}
-	if !full {
-		return nil, false, errors.New("the service norca does not say where its configuration is")
-	}
-	return configs, false, nil
+	return false, known
 }
 
 // fullPathRe finds a path of onePath that does not depend on a variable or on a working directory.
@@ -154,9 +183,17 @@ func elsewhere(n *decomNode) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	found, err := service.Agents(n.conn, strings.EqualFold(n.paths.Platform, "windows"))
+	var found []string
 	if there {
-		found = append([]string{"the service norca"}, found...)
+		found = append(found, "the service norca")
+	}
+	agents, err := service.Agents(n.conn, strings.EqualFold(n.paths.Platform, "windows"))
+	for _, configs := range agents {
+		agent := "a running agent"
+		if len(configs) > 0 {
+			agent += " with the configuration " + strings.Join(configs, ", ")
+		}
+		found = append(found, agent)
 	}
 	return found, err
 }

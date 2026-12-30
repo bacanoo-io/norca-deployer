@@ -39,6 +39,8 @@ func leavingCluster(t *testing.T, more string, entries ...string) (*readCluster,
 		answerFirst(h, func(cmd string) (string, error, bool) {
 			switch {
 			case host == "10.0.0.1" || host == "10.0.0.4":
+			case strings.HasPrefix(cmd, "for norca_proc in /proc/"):
+				return "norca-end\n", nil, true
 			case strings.HasPrefix(cmd, "# preview: norca service removed\n"):
 				return "removed /etc/systemd/system/norca.service\nlog the norca service stops\n", nil, true
 			case strings.HasPrefix(cmd, "# preview: norca files removed\n"):
