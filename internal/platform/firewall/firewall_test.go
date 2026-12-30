@@ -417,7 +417,6 @@ func TestDefaultDenyNeedsThePolicyOfUFW(t *testing.T) {
 		// The outgoing policy opens only, so nothing is open that should not be.
 		{name: "the outgoing policy", refused: "ufw default allow outgoing", spec: deny},
 		{name: "without default_deny", active: true, refused: "ufw reload", spec: open},
-		{name: "a rule for the API", active: true, refused: "ufw allow 4646/tcp", spec: deny},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := refusing(ufwFake(tt.active, ""), tt.refused)
@@ -464,6 +463,43 @@ func TestDefaultDenyNeedsTheSSHRuleOfUFW(t *testing.T) {
 	extra := Spec{Ports: ports, Server: true, SSHPorts: []int{22}, Extra: []Extra{{Port: "22", Proto: "tcp"}}}
 	if res, err := Configure(refusing(ufwFake(true, ""), "ufw allow 22/tcp"), extra); err != nil || !strings.Contains(strings.Join(res.Warnings, "\n"), "ufw allow 22/tcp") {
 		t.Errorf("without default_deny: %+v, err %v", res, err)
+	}
+}
+
+// A server that denies what the cluster needs of it would be cut off. Nothing is denied before
+// these ports are open either.
+func TestDefaultDenyNeedsThePortsOfTheCluster(t *testing.T) {
+	s := Spec{Ports: ports, Server: true, DefaultDeny: true, ClusterCIDRs: []string{"10.8.0.0/24"},
+		Extra: []Extra{{Port: "9100", Proto: "tcp"}, {Port: "4647", Proto: "tcp", Sources: []string{"10.9.0.0/24"}}}}
+	for refused, needed := range map[string]bool{
+		"ufw allow 4646/tcp": true,
+		"ufw allow from 10.8.0.0/24 to any port 4647 proto tcp": true,
+		"ufw allow from 10.8.0.0/24 to any port 4648 proto tcp": true,
+		"ufw allow from 10.8.0.0/24 to any port 4648 proto udp": true,
+		"ufw allow 9100/tcp": false,
+		"ufw allow from 10.9.0.0/24 to any port 4647 proto tcp": false,
+	} {
+		for _, active := range []bool{true, false} {
+			for _, deny := range []bool{true, false} {
+				s.DefaultDeny = deny
+				c := refusing(ufwFake(active, ""), refused)
+				res, err := Configure(c, s)
+				if !needed || !deny {
+					if err != nil || active && !strings.Contains(strings.Join(res.Warnings, "\n"), refused) {
+						t.Errorf("%s, active %t, default_deny %t: %+v, err %v", refused, active, deny, res, err)
+					}
+					continue
+				}
+				if err == nil || !strings.HasPrefix(err.Error(), "default_deny: ") || !strings.Contains(err.Error(), refused) {
+					t.Errorf("%s, active %t: %+v, err %v", refused, active, res, err)
+				}
+				for _, cmd := range []string{"ufw default", "ufw --force enable", "ufw delete"} {
+					if got := c.CommandsWithPrefix(cmd); len(got) != 0 {
+						t.Errorf("%s, active %t: %q ran after the refused rule", refused, active, got)
+					}
+				}
+			}
+		}
 	}
 }
 

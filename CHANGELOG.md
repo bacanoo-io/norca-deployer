@@ -520,8 +520,9 @@ GitHub release.
   An `apply` with the master key encrypts a `link-root-next.key` in the clear in place. If you committed such a key,
   replace the root with `pki rotate-link-root --immediately` and a master key.
 - With `default_deny`, a ufw that refuses the policy or does not turn on is an error of the node, as with nftables. It
-  was a warning, and the node stayed open. A refused rule for an SSH port ends the firewall step before ufw denies
-  anything: ufw denied after it, and could lock the deployer out.
+  was a warning, and the node stayed open. A refused rule for a port of SSH, or for the HTTP, RPC or Serf port of a
+  server, ends the firewall step before ufw denies anything: ufw denied after it, and could lock the deployer out or
+  cut the server off from the cluster. A refused rule for another port is still a warning.
 - With `default_deny` and without `open_ephemeral_ports`, a client whose ufw or firewalld is on closes bridge mode too:
   only the sources of `extra_ports` reach the mapped ports of allocations, as on a node with nftables only. Before this,
   every source reached them. A workload in bridge mode that others use needs its port in `extra_ports` now, or

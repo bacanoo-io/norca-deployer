@@ -561,9 +561,11 @@ func ufwFamilySpec(printed, anySource string) string {
 // ufwEgress lets allocations in bridge mode reach the network.
 func ufwEgress(bridge string) string { return "route allow in on " + bridge }
 
-// opensSSH says whether a rule opens a port of SSH to every source.
-func (s Spec) opensSSH(r Rule) bool {
-	return r.Source == "" && r.Proto == "tcp" && slices.ContainsFunc(s.SSHPorts, func(p int) bool { return strconv.Itoa(p) == r.Port })
+// needed are the rules without which default_deny cuts the node off: from the administrator (SSH)
+// and, as a server, from the cluster.
+func (s Spec) needed() []Rule {
+	return Spec{DefaultDeny: true, SSHPorts: s.SSHPorts, Server: s.Server, Ports: Ports{HTTP: s.Ports.HTTP, RPC: s.Ports.RPC, Serf: s.Ports.Serf},
+		APICIDRs: s.APICIDRs, ClusterCIDRs: s.ClusterCIDRs}.Rules()
 }
 
 // configureUFW writes the rules of the spec, and with default_deny the policy. enable
@@ -616,9 +618,8 @@ func configureUFW(conn connector.Connector, s Spec, enable bool) (*Result, error
 		err := allow(ufwSpec(r), r.ID(), r.String(), ruleFamilies(r.Source))
 		switch {
 		case err == nil:
-		case s.DefaultDeny && s.opensSSH(r):
-			// With this port closed nobody could reach the node to repair it.
-			return res, fmt.Errorf("default_deny: a port of SSH was not opened, so ufw was not told to deny: %w", err)
+		case s.DefaultDeny && slices.Contains(s.needed(), r):
+			return res, fmt.Errorf("default_deny: a port that the node needs (SSH, HTTP, RPC, Serf) was not opened, so ufw was not told to deny: %w", err)
 		default:
 			res.Warnings = append(res.Warnings, err.Error())
 		}
