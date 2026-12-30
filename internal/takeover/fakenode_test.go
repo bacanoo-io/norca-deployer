@@ -57,6 +57,8 @@ type fakeNode struct {
 	cut bool
 	// service is the name of its service there, "" for norca.
 	service string
+	// dropIns are the lines about the files beside its unit.
+	dropIns string
 	// writes are all files that were written, and commands all that ran.
 	writes, commands []string
 	// asRoot are the programs that made a command one of root.
@@ -120,7 +122,7 @@ func (h *fakeNode) run(cmd string) (out string, status uint32, ok bool) {
 			}
 			b.WriteString("env PATH\nenv NORCA_LICENSE\nenv AWS_REGION\n")
 		}
-		return b.String() + "unit /etc/systemd/system/norca.service\nnorca-end\n", 0, true
+		return b.String() + "unit /etc/systemd/system/norca.service\n" + h.dropIns + "norca-end\n", 0, true
 	case strings.HasPrefix(cmd, "norca_path='"):
 		p := strings.TrimSuffix(strings.Split(cmd, "\n")[0][len("norca_path='"):], "'")
 		if _, ok := h.files[p]; ok {

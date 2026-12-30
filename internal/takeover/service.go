@@ -34,6 +34,11 @@ type Service struct {
 	// those that each service has. The agent and its libraries read many of them. Their
 	// values stay on the node.
 	Env []string
+	// DropIns are the files beside the unit that change it. An apply leaves them as they are,
+	// and so the variables that they set are not in Env.
+	DropIns []string
+	// startIn is the drop-in that sets the command of the service, "" without one.
+	startIn string
 	// dir is the directory that the agent runs in.
 	dir string
 }
@@ -71,7 +76,20 @@ done
 norca_unit=$(systemctl show -p FragmentPath norca 2>/dev/null | sed -n 's/^FragmentPath=//p')
 if [ -z "$norca_unit" ] && [ -f /etc/init.d/norca ]; then norca_unit=/etc/init.d/norca; fi
 echo "unit $norca_unit"
-echo norca-end`
+` + dropInsLinux + `echo norca-end`
+
+// dropInsLinux names the files that change the unit, and of their variables only the names.
+const dropInsLinux = `for norca_dropin in $(systemctl show -p DropInPaths norca 2>/dev/null | sed -n 's/^DropInPaths=//p'); do
+  [ -f "$norca_dropin" ] || continue
+  echo "drop-in $norca_dropin"
+  if grep -q '^[[:space:]]*ExecStart[[:space:]]*=' "$norca_dropin"; then echo "drop-in-start $norca_dropin"; fi
+  { sed -n 's/^[[:space:]]*Environment[[:space:]]*=//p' "$norca_dropin"
+    for norca_file in $(sed -n 's/^[[:space:]]*EnvironmentFile[[:space:]]*=[[:space:]]*-\{0,1\}//p' "$norca_dropin"); do
+      sed 's/^[[:space:]]*#.*//' "$norca_file" 2>/dev/null
+    done
+  } | tr " \t\"'" '\n\n\n\n' | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/drop-in-env \1/p'
+done
+`
 
 // windowsAgents asks a Windows machine the same. Nobody can read the variables of
 // a process there, so they are those of the service. Those of the machine stay there.
@@ -152,7 +170,8 @@ func parseAgents(out string) (*machineAgents, error) {
 		}
 		s, groups = Service{}, nil
 	}
-	unit := ""
+	unit, startIn := "", ""
+	var dropIns, dropInEnv []string
 	for line := range strings.Lines(out) {
 		key, value, _ := strings.Cut(strings.TrimRight(line, "\r\n"), " ")
 		switch key {
@@ -180,6 +199,12 @@ func parseAgents(out string) (*machineAgents, error) {
 		case "unit":
 			end()
 			unit = value
+		case "drop-in":
+			dropIns = append(dropIns, value)
+		case "drop-in-start":
+			startIn = value
+		case "drop-in-env":
+			dropInEnv = append(dropInEnv, value)
 		}
 	}
 	for i := range res.agents {
@@ -189,7 +214,8 @@ func parseAgents(out string) (*machineAgents, error) {
 			a.Name = "norca"
 		}
 		if a.Name == "norca" {
-			a.Unit = unit
+			a.Unit, a.DropIns, a.startIn = unit, dropIns, startIn
+			a.Env = slices.DeleteFunc(a.Env, func(name string) bool { return slices.Contains(dropInEnv, name) })
 		}
 	}
 	return res, nil

@@ -530,10 +530,13 @@ func TestReport_Special(t *testing.T) {
 		"place in a file": {func(w *writer) {
 			w.rest = []Rest{{Node: "s1", Key: "consul.token", Secret: true, Place: "consul.token_file"}}
 		}, "on s1. Its place is the file of `consul.token_file`, which can be encrypted\n"},
-		"no login":          {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "server.backup.destination.far.region"}} }, ""},
-		"no place":          {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "vault.token", Secret: true}} }, "on s1. The plan has no key for it\n"},
-		"the gossip key":    {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "server.encrypt", Secret: true}} }, "on s1. The plan has the key that the servers use\n"},
-		"variables":         {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "the variable A of the service"}} }, "drop-in of systemd"},
+		"no login":       {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "server.backup.destination.far.region"}} }, ""},
+		"no place":       {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "vault.token", Secret: true}} }, "on s1. The plan has no key for it\n"},
+		"the gossip key": {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "server.encrypt", Secret: true}} }, "on s1. The plan has the key that the servers use\n"},
+		"variables":      {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "the variable A of the service"}} }, "drop-in of systemd"},
+		"drop-ins": {func(w *writer) {
+			w.cluster.Nodes = []Node{{Name: "s1", Service: Service{DropIns: []string{"/a.conf", "/b.conf"}}}, {Name: "s2", Service: Service{DropIns: []string{"/a.conf"}}}, {Name: "s3", Error: "x", Service: Service{DropIns: []string{"/a.conf"}}}}
+		}, "stay, and win over the service of the deployer: `/a.conf` on s1, s2; `/b.conf` on s1"},
 		"added":             {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "x", Value: "1", Added: true}} }, "## Settings that an apply adds"},
 		"without a place":   {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "x", Value: "1"}} }, "## Settings without a place in the plan"},
 		"client of the API": {func(w *writer) { w.plan.Security.VerifyHTTPSClient, w.res.NoCAKey = true, "x" }, "begin the rotation of the CA before the first apply"},

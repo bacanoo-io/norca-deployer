@@ -486,6 +486,10 @@ func (r *run) fill(m *machine, address, platform string) error {
 		return fmt.Errorf("%d agents of Norca run on the machine, and a plan has one for each", len(agents.agents))
 	}
 	m.Service = agents.agents[0]
+	if in := m.Service.startIn; in != "" {
+		return fmt.Errorf("the drop-in %s sets ExecStart, which wins over the service of the deployer, and an apply would change nothing that the agent starts with. "+
+			"Put its command into the unit of the service, remove the drop-in and restart the agent", in)
+	}
 	paths, more, err := arguments(m.Service.Args, m.Service.dir)
 	if err != nil {
 		return err

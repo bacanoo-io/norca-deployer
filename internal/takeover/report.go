@@ -205,6 +205,7 @@ func (w *writer) report() string {
 	w.nodeScaling(r)
 
 	r.part("What nobody looked at")
+	w.dropIns(r)
 	r.item("libvirt on the hosts: the section `libvirt` of a plan")
 	r.item("programs that are no part of Norca: `programs`")
 	r.item("the rights on the directories of Windows nodes, which an apply sets")
@@ -217,6 +218,25 @@ func (w *writer) report() string {
 		}
 	}
 	return r.String()
+}
+
+// dropIns names the files that change the service beside its unit.
+func (w *writer) dropIns(r *reportWriter) {
+	var all []Rest
+	for _, n := range w.cluster.Nodes {
+		if n.Error == "" {
+			for _, file := range n.Service.DropIns {
+				all = append(all, Rest{Node: n.Name, Key: file})
+			}
+		}
+	}
+	var files []string
+	for _, s := range together(all) {
+		files = append(files, inCode(s.Key)+" on "+someNodes(s.nodes))
+	}
+	if len(files) > 0 {
+		r.item("the drop-ins of systemd, which stay, and win over the service of the deployer: %s", strings.Join(files, "; "))
+	}
 }
 
 // directories names the directories that the plan does not take from the nodes (nodePlan.share).

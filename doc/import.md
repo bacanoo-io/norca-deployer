@@ -23,6 +23,7 @@ You need:
 These clusters are refused, with a message that says why:
 
 - The service of an agent has another name than `norca`, or no service runs the agent. An `apply` would start a second agent beside it. Rename the service first.
+- A drop-in of systemd (`norca.service.d/*.conf`) of a server sets `ExecStart`. It wins over the service that an `apply` writes. A client with such a file is left out of the plan. All other drop-ins stay as they are, and `IMPORT.md` names them.
 - Two nodes have one name. Give each agent a name of its own.
 - A server cannot be read. A plan needs all servers.
 - The cluster runs without TLS, and you give a CA. An `apply` cannot turn on TLS on one node after the other.

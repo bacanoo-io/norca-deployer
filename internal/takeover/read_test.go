@@ -1101,3 +1101,49 @@ func TestArguments(t *testing.T) {
 		}
 	}
 }
+
+// The files beside the unit stay after an apply, and win over the new unit.
+func TestDropIns_InAShell(t *testing.T) {
+	real := t.TempDir()
+	dir := shelltest.Path(real)
+	files := map[string]string{
+		"env.conf":   "[Service]\nEnvironment=\"A=has B0=b\" 'C=c'\n Environment = D=d=E\n#Environment=OFF=1\nEnvironmentFile=-" + dir + "/va*\nEnvironmentFile=" + dir + "/none\n",
+		"start.conf": "[Service]\nExecStart=\nExecStart=/opt/norca agent\n",
+		"other.conf": "[Service]\nExecStartPre=/bin/true\n# ExecStart=x\nLimitNOFILE=5\n",
+		"vars":       "F=secret value\nexport=1\n# G=1\n",
+	}
+	for name, text := range files {
+		if err := os.WriteFile(filepath.Join(real, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bin := shelltest.Commands(t, map[string]string{"systemctl": `[ "$*" = "show -p DropInPaths norca" ] && echo "DropInPaths=` + dir + `/env.conf ` + dir + `/start.conf ` + dir + `/other.conf ` + dir + `/gone.conf"`})
+	if !strings.Contains(linuxAgents, dropInsLinux) {
+		t.Error("nobody asks for them")
+	}
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		out, err := shelltest.Run(t, shell, bin, dropInsLinux)
+		want := []string{"drop-in " + dir + "/env.conf", "drop-in-env A", "drop-in-env B0", "drop-in-env C", "drop-in-env D", "drop-in-env F", "drop-in-env export",
+			"drop-in " + dir + "/start.conf", "drop-in-start " + dir + "/start.conf", "drop-in " + dir + "/other.conf"}
+		if got := strings.Split(strings.TrimSpace(out), "\n"); err != nil || !slices.Equal(got, want) {
+			t.Errorf("%v: %q", err, got)
+		}
+	})
+}
+
+func TestRead_DropIns(t *testing.T) {
+	c := startCluster(t, 1, 2)
+	c.nodes[0].dropIns = "drop-in /etc/systemd/system/norca.service.d/a.conf\ndrop-in-env AWS_REGION\n"
+	c.nodes[1].dropIns = "drop-in /x/b.conf\ndrop-in-start /x/b.conf\n"
+	got := readCluster(t, c, c.options())
+	s := nodeNamed(t, got, "server-1").Service
+	if !slices.Equal(s.DropIns, []string{"/etc/systemd/system/norca.service.d/a.conf"}) || !slices.Equal(s.Env, []string{"NORCA_LICENSE"}) {
+		t.Errorf("%+v", s)
+	}
+	if n := nodeNamed(t, got, "client-1"); !strings.Contains(n.Error, "/x/b.conf sets ExecStart, which wins over the service of the deployer") {
+		t.Errorf("%+v", n)
+	}
+	if n := nodeNamed(t, got, "client-2"); n.Error != "" || n.Service.DropIns != nil || !slices.Equal(n.Service.Env, []string{"AWS_REGION", "NORCA_LICENSE"}) {
+		t.Errorf("%+v", n)
+	}
+}
