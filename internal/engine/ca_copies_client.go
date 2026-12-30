@@ -4,48 +4,21 @@
 package engine
 
 import (
-	"cmp"
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"net/http"
-	"path"
-	"strings"
+	"slices"
 	"time"
 
-	"github.com/hashicorp/hcl"
-
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/host"
 	"github.com/bacanoo-io/norca-deployer/internal/platform"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
-	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 	"github.com/bacanoo-io/norca-pki"
 )
 
 // A client that somebody joined by hand and that is on the list of the plan. It gets the CAs, a
 // certificate of its own as a client of the inventory has it, and a restart.
-
-// joinedAgent is what the agent of such a client uses.
-type joinedAgent struct {
-	ca, cert, key string
-	// dataDir and port are empty when nobody could find them.
-	dataDir string
-	port    int
-	// plain: the HTTP API has no TLS.
-	plain bool
-}
-
-func (a *joinedAgent) env(plan *config.DeploymentPlan) map[string]string {
-	scheme := "https"
-	if a.plain {
-		scheme = "http"
-	}
-	return map[string]string{
-		"NORCA_REGION": plan.Metadata.Region,
-		"NORCA_ADDR":   fmt.Sprintf("%s://127.0.0.1:%d", scheme, cmp.Or(a.port, plan.Network.Ports.HTTP)),
-		"NORCA_CACERT": a.ca, "NORCA_CLIENT_CERT": a.cert, "NORCA_CLIENT_KEY": a.key,
-	}
-}
 
 // joinedClient is such a client in a run.
 type joinedClient struct {
@@ -59,109 +32,14 @@ type joinedClient struct {
 	nodeID string
 }
 
-var (
-	errClientLost = errors.New("the agent did not come back")
-	errPathsOfIt  = errors.New("set path, cert_path and key_path of the client in the plan")
-)
-
-// readAgent reads the settings of an agent. It understands only values that are written out, as
-// the agent has no others.
-func readAgent(data []byte) (a *joinedAgent, err error) {
-	defer func() {
-		if recover() != nil { // the decoder does that for some texts
-			a, err = nil, errors.New("it is no configuration of an agent")
-		}
-	}()
-	var conf struct {
-		DataDir string `hcl:"data_dir"`
-		Ports   []struct {
-			HTTP int `hcl:"http"`
-		} `hcl:"ports"`
-		TLS []struct {
-			HTTP bool   `hcl:"http"`
-			CA   string `hcl:"ca_file"`
-			Cert string `hcl:"cert_file"`
-			Key  string `hcl:"key_file"`
-		} `hcl:"tls"`
-	}
-	if hcl.Unmarshal(data, &conf) != nil {
-		return nil, errors.New("it is no configuration of an agent") // the error could have a secret of the file
-	}
-	a = &joinedAgent{dataDir: conf.DataDir, plain: true}
-	for _, p := range conf.Ports {
-		a.port = cmp.Or(p.HTTP, a.port)
-	}
-	for _, t := range conf.TLS {
-		a.ca, a.cert, a.key = cmp.Or(t.CA, a.ca), cmp.Or(t.Cert, a.cert), cmp.Or(t.Key, a.key)
-		a.plain = a.plain && !t.HTTP
-	}
-	return a, nil
+// clientLost is the error of a client that has new files and does not run with them, or of one of
+// which nobody knows. back are the commands that put the old files in their places again.
+type clientLost struct {
+	error
+	back []string
 }
 
-// findAgent finds the files of the agent: those of the plan, or else those that its configuration
-// names, if that is one file.
-func findAgent(t *target, c *config.CACopyConfig) (*joinedAgent, error) {
-	agent, err := configuredAgent(t)
-	if c.Path != "" {
-		if err != nil {
-			agent = &joinedAgent{}
-		}
-		agent.ca, agent.cert, agent.key = c.Path, c.CertPath, c.KeyPath
-		return agent, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("its files cannot be found: %w: %w", err, errPathsOfIt)
-	}
-	whole := func(p string) bool { return strings.HasPrefix(p, "/") }
-	if t.isWindows() {
-		whole = func(p string) bool { return len(p) > 3 && p[1] == ':' }
-	}
-	if !whole(agent.ca) || !whole(agent.cert) || !whole(agent.key) {
-		return nil, fmt.Errorf("its files cannot be found: the configuration does not have whole paths in tls.ca_file, cert_file and key_file: %w", errPathsOfIt)
-	}
-	return agent, nil
-}
-
-func configuredAgent(t *target) (*joinedAgent, error) {
-	configs, err := t.drivers.Service.Configs(t.conn)
-	switch {
-	case err != nil:
-		return nil, err
-	case len(configs) != 1:
-		return nil, fmt.Errorf("the service %s has %d times -config, and not once", service.Name, len(configs))
-	}
-	data, err := t.conn.ReadFile(configs[0])
-	if err != nil {
-		return nil, fmt.Errorf("%s cannot be read as one file: %w", configs[0], err)
-	}
-	agent, err := readAgent(data)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", configs[0], err)
-	}
-	return agent, nil
-}
-
-// findProgram finds the norca program, which the wait after the restart needs.
-func findProgram(t *target) error {
-	name := "norca"
-	if t.isWindows() {
-		name = "norca.exe"
-	}
-	there, err := t.conn.FileExists(joinPath(t.paths, t.paths.BinDir, name))
-	if err != nil || there {
-		return err
-	}
-	if !t.isWindows() {
-		out, _ := connector.QueryStdout(t.conn, "command -v norca")
-		if found := strings.TrimSpace(out); strings.HasPrefix(found, "/") && path.Base(found) == name && !strings.Contains(found, "\n") {
-			paths := *t.paths
-			paths.BinDir = path.Dir(found)
-			t.paths = &paths
-			return nil
-		}
-	}
-	return fmt.Errorf("the program %s is not in %s, and without it nobody can tell whether the agent comes back (nothing was changed there)", name, t.paths.BinDir)
-}
+func (e *clientLost) Unwrap() error { return e.error }
 
 // lookAtClient compares what the agent of a client uses with what a client of the inventory has.
 func (r *Runner) lookAtClient(cs *caCopies, c *caCopy) error {
@@ -178,13 +56,16 @@ func (r *Runner) lookAtClient(cs *caCopies, c *caCopy) error {
 	if !there {
 		return fmt.Errorf("it has no service %s, so it is no client of the cluster (nothing was changed there)", service.Name)
 	}
-	if t.agent, err = findAgent(t, c.CACopyConfig); err != nil {
-		return err
+	if t.agent, err = r.findAgent(t, c.CACopyConfig); err == nil {
+		err = t.agent.samePlaces(c.files(), c.CACopyConfig)
+	}
+	if err != nil {
+		return fmt.Errorf("%w (nothing was changed there)", err)
 	}
 	if err := findProgram(t); err != nil {
 		return err
 	}
-	cl := &joinedClient{target: t}
+	cl := &joinedClient{target: t, nodeID: t.agent.nodeID(t)}
 	c.client, c.path = cl, t.agent.ca
 	if err := cs.lookAtFile(c); err != nil {
 		return err
@@ -200,6 +81,10 @@ func (r *Runner) lookAtClient(cs *caCopies, c *caCopy) error {
 			return fmt.Errorf("%s is not there, so it is no client of the cluster (nothing was changed there)", f.path)
 		}
 	}
+	if !cs.knows(&c.bundle) {
+		return errors.New("its CA file has no CA of this cluster that the directory of the plan knows, so it can be a client of another " +
+			"cluster (nothing was changed there). If it is one of this cluster, give it the CA file, a certificate and a restart by hand")
+	}
 	if cl.id, err = r.nodeIdentity(t); err != nil {
 		return err
 	}
@@ -210,15 +95,25 @@ func (r *Runner) lookAtClient(cs *caCopies, c *caCopy) error {
 	if cl.newCert = why != ""; cl.newCert {
 		c.lacks = append(c.lacks, "it needs a new certificate, as "+why)
 	}
-	cl.nodeID = clientIDOf(t)
 	switch {
 	case c.file.open:
 		c.lacks = append(c.lacks, "its agent did not come back yet after the last change")
-	case len(c.lacks) == 0 && cl.nodeID != "" && r.waitsForWord() && !r.confirmed(cl.nodeID):
+	case len(c.lacks) == 0 && r.waitsForWord() && r.unproven(cl) == "" && !r.confirmed(cl.nodeID):
 		// The files can be from a person, and nobody knows whether the agent has read them.
 		c.lacks = append(c.lacks, "the rotation of the cluster CA waits until its agent has restarted with its files")
 	}
 	return connector.Answers(c.conn)
+}
+
+// unproven is why nobody can prove that a client has the files of a step, "" when send-ca can.
+func (r *Runner) unproven(cl *joinedClient) string {
+	switch {
+	case cl.agent.unread != "":
+		return "nobody knows whether its agent uses the files of the plan (" + cut(r.redactor().text(cl.agent.unread), maxText/2) + ")"
+	case cl.nodeID == "":
+		return "the ID of the client cannot be read"
+	}
+	return ""
 }
 
 // clientCertDue is certDue for a client. Without the key of the CA, a certificate that the nodes
@@ -256,93 +151,89 @@ func trustedBy(cert *x509.Certificate, cas []*x509.Certificate) bool {
 	return false
 }
 
-// clientIDOf reads the ID that the agent has in the cluster.
-func clientIDOf(t *target) string {
-	paths := *t.paths
-	paths.DataDir = cmp.Or(t.agent.dataDir, paths.DataDir)
-	out, err := connector.QueryStdout(t.conn, askIDs(&paths))
-	if err != nil {
-		return ""
-	}
-	for _, m := range toldIDRe.FindAllStringSubmatch(out, -1) {
-		if strings.EqualFold(m[1], "client") {
-			return strings.ToLower(m[2])
-		}
-	}
-	return ""
-}
-
 // waitsForWord says that a step of the rotation waits until somebody says which machines have it.
 func (r *Runner) waitsForWord() bool {
 	return r.caSet != nil && r.rotation.Step.needsMachines() && r.caJoined && !r.rotation.hurries()
 }
 
-// confirmed says that the machine is one of those that followed the step by the word of a person or
-// of pki send-ca.
+// caSent is the note that pki send-ca saw a client run with the files of a step.
+type caSent struct {
+	Step caStep `json:"step"`
+	// Name is that of the entry in the plan.
+	Name string `json:"name"`
+}
+
+// has says whether the note is about a step. Who has the certificate of the next CA has both CAs.
+func (n caSent) has(step caStep) bool { return n.Step == step || n.Step == caIssue && step == caTrust }
+
+// confirmed says that the machine followed the step by the word of a person or of pki send-ca.
 func (r *Runner) confirmed(id string) bool {
-	c := r.caProgress.Confirmed
-	return c != nil && c.Step == r.rotation.Step && c.Machines[id] != ""
+	p, step := r.caProgress, r.rotation.Step
+	return p.Confirmed != nil && p.Confirmed.Step == step && p.Confirmed.Machines[id] != "" || p.Sent[id].has(step)
+}
+
+// wordNeeded says what a person has to do before the next step, because send-ca cannot note the
+// client. It is there again in each run, as long as the step waits.
+func (r *Runner) wordNeeded(c *caCopy) string {
+	if c.client == nil || r.caSet == nil || !r.rotation.Step.needsMachines() || r.rotation.hurries() || r.confirmed(c.client.nodeID) {
+		return ""
+	}
+	if why := r.unproven(c.client); why != "" {
+		return fmt.Sprintf("The rotation waits for it at the step %q, as %s. When its agent runs with these files, run apply with "+
+			"--ca-rotation-confirm %s", r.rotation.Step, why, r.rotation.Step)
+	}
+	return ""
 }
 
 // confirmClient notes that a client runs with the files of the step, so the next one does not wait
-// for it.
+// for it. The note stands beside the word of a person, which is about all machines.
 func (r *Runner) confirmClient(c *caCopy) error {
-	cl := c.client
-	if r.caSet == nil || !r.rotation.Step.needsMachines() || r.rotation.hurries() {
-		return nil
-	}
-	step := r.rotation.Step
-	if cl.nodeID == "" || !r.caJoined {
-		why := "the ID of the client cannot be read"
-		if !r.caJoined {
-			why = "no apply of this region has begun the step yet"
-		}
-		r.printf("    [WARN] The rotation does not know that %s has the step %q: %s. When all such machines have it, run apply with "+
-			"--ca-rotation-confirm %s\n", c, step, why, step)
-		return nil
-	}
-	if r.confirmed(cl.nodeID) {
+	if r.caSet == nil || !r.rotation.Step.needsMachines() || r.rotation.hurries() || r.unproven(c.client) != "" || r.confirmed(c.client.nodeID) {
 		return nil
 	}
 	p := r.caProgress
-	if p.Confirmed == nil || p.Confirmed.Step != step {
-		p.Confirmed = &caConfirmed{Step: step, Machines: map[string]string{}}
+	if p.Sent == nil {
+		p.Sent = map[string]caSent{}
 	}
-	p.Confirmed.Machines[cl.nodeID] = c.Name
+	p.Sent[c.client.nodeID] = caSent{r.rotation.Step, c.Name}
 	return r.caRotationFiles().writeRegion(r.plan.Metadata.Region, p)
 }
 
-// sendClient gives a client its files, restarts its agent and waits until it is ready.
+// sendClient gives a client its files, restarts its agent and waits until it has the cluster again.
 func (r *Runner) sendClient(cs *caCopies, c *caCopy) error {
-	// The look has a limit for each answer. A restart takes the time that it needs, as in an apply.
-	_ = c.conn.Close()
-	c.conn = nil
-	conn, facts, err := r.openLimited(c.node, 0)
-	if err != nil {
-		return err
-	}
-	c.conn, c.facts = conn, facts
-	if err := r.lookAtCopy(cs, c); err != nil || len(c.lacks) == 0 {
+	if err := r.openAgain(cs, c); err != nil || len(c.lacks) == 0 {
 		return err
 	}
 	cl, files, open := c.client, c.files(), c.file.open
+	var servers []string
 	if !open {
-		if _, _, err := cl.cli(r, "").api(reads, http.MethodGet, "/v1/agent/health?type=client", nil); err != nil {
-			return fmt.Errorf("its agent does not answer, so nobody could tell whether it comes back (nothing was changed there). "+
-				"Start it first: %w", err)
+		// Without these answers nobody could tell what the change did.
+		cli := cl.cli(r, "")
+		if err := cli.onlyClient(); err != nil {
+			return fmt.Errorf("%w (nothing was changed there)", err)
+		}
+		leader, err := cli.leader()
+		if err != nil {
+			return fmt.Errorf("it has no connection to the servers now, so nobody could tell whether it has one afterwards "+
+				"(nothing was changed there). Give it its files by hand: %w", err)
+		}
+		servers = []string{leader}
+		if peers, err := cli.peers(); err == nil {
+			servers = append(servers, peers...)
 		}
 	}
-	changes := !c.bundle.fits() || cl.newCert
 	var cert *pki.CertificateBundle
+	var err error
 	if cl.newCert {
 		if cert, err = r.issueLeaf(cl.id, "the client "+c.Name); err != nil {
 			return fmt.Errorf("%w%s", err, r.keyHint())
 		}
 	}
-	if changes {
+	if !c.bundle.fits() || cl.newCert {
 		if err := r.noteSent(&cs.clusterCAs); err != nil {
 			return err
 		}
+		files.clean(c.file.path, cl.cert.path, cl.key.path)
 		// While a restart is open, the kept files are those that the agent ran with last.
 		if !open {
 			if err := files.keep(c.file.path, cl.cert.path, cl.key.path); err != nil {
@@ -350,36 +241,21 @@ func (r *Runner) sendClient(cs *caCopies, c *caCopy) error {
 			}
 		}
 		open = true
+		if err := r.replaceFiles(c, cert); err != nil {
+			return &clientLost{fmt.Errorf("it can have only a part of the new files: %w", err), c.wayBack()}
+		}
 	}
+	if err := r.restartClient(cl, servers); err != nil {
+		lost := &clientLost{error: fmt.Errorf("the agent did not come back: %w", err)}
+		if open {
+			lost.back = c.wayBack()
+		}
+		return lost
+	}
+	c.sent = true
 	if open {
 		c.kept = fmt.Sprintf("The old files are beside the new ones, with %s at the end of their names", keptSuffix)
 	}
-	if !c.bundle.fits() {
-		if err := files.replace(c.file, c.bundle.data, c.file.mark()); err != nil {
-			return err
-		}
-	}
-	if cert != nil { // the key first, as for a node
-		if err := files.replace(cl.key, cert.KeyPEM, c.file.mark()); err != nil {
-			return err
-		}
-		if err := files.replace(cl.cert, cert.CertPEM, c.file.mark()); err != nil {
-			return err
-		}
-	}
-	err = cl.drivers.Service.Restart(cl.conn, cl.paths)
-	if err == nil {
-		err = r.waitHealthy(cl.target, 0)
-	}
-	if err != nil {
-		back := ""
-		if open {
-			back = fmt.Sprintf(". To go back, copy %s, %s and %s over the files without %s and restart the service %s",
-				c.file.path+keptSuffix, cl.cert.path+keptSuffix, cl.key.path+keptSuffix, keptSuffix, service.Name)
-		}
-		return fmt.Errorf("%w, and no other client was changed after it: %w%s", errClientLost, err, back)
-	}
-	c.sent = true
 	if err := r.confirmClient(c); err != nil {
 		return err
 	}
@@ -390,4 +266,76 @@ func (r *Runner) sendClient(cs *caCopies, c *caCopy) error {
 	}
 	c.lacks = nil
 	return nil
+}
+
+func (r *Runner) replaceFiles(c *caCopy, cert *pki.CertificateBundle) error {
+	files, mark := c.files(), c.file.mark()
+	if !c.bundle.fits() {
+		if err := files.replace(c.file, c.bundle.data, mark); err != nil {
+			return err
+		}
+	}
+	if cert == nil {
+		return nil
+	}
+	if err := files.replace(c.client.key, cert.KeyPEM, mark); err != nil { // the key first, as for a node
+		return err
+	}
+	return files.replace(c.client.cert, cert.CertPEM, mark)
+}
+
+// restartClient restarts the agent and waits for the proof that it runs with its new files: it
+// loaded the configuration that names them, and one of the servers of before answers it. servers is
+// empty when nobody could ask before.
+func (r *Runner) restartClient(cl *joinedClient, servers []string) error {
+	if err := cl.drivers.Service.Restart(cl.conn, cl.paths); err != nil {
+		return err
+	}
+	if err := r.waitHealthy(cl.target, 0); err != nil {
+		return err
+	}
+	cli := cl.cli(r, "")
+	if err := r.waitFor("connected to the servers", func() (bool, string) {
+		leader, err := cli.leader()
+		switch {
+		case err != nil:
+			return false, err.Error()
+		case len(servers) > 0 && !slices.Contains(servers, leader):
+			return false, "the leader " + leader + " was no server of its cluster before"
+		}
+		return true, ""
+	}); err != nil {
+		return err
+	}
+	if cl.agent.unread != "" {
+		return nil // it is not noted
+	}
+	running, err := service.RunningCommands(cl.conn, cl.isWindows())
+	if err != nil {
+		return err
+	}
+	if len(running) != 1 || !running[0].Equal(cl.agent.command) {
+		return errors.New("the agent that runs now has another configuration than its service had before")
+	}
+	return nil
+}
+
+// wayBack are the commands that bring back the files that the agent ran with last.
+func (c *caCopy) wayBack() []string {
+	quote, cp, restart, log := connector.ShellQuote, "cp %s %s", "systemctl restart "+service.Name, "journalctl -u "+service.Name+" -n 50"
+	switch c.facts.Init {
+	case host.InitOpenRC:
+		restart, log = "rc-service "+service.Name+" restart", "grep "+service.Name+" /var/log/messages"
+	case host.InitWindows:
+		quote, cp, restart, log = connector.PSQuote, "Copy-Item -Force -LiteralPath %s -Destination %s", "Restart-Service "+service.Name, ""
+	}
+	res := []string{"To go back to the files that it ran with, run these commands there as an administrator:"}
+	for _, p := range []string{c.file.path, c.client.cert.path, c.client.key.path} {
+		res = append(res, "  "+fmt.Sprintf(cp, quote(p+keptSuffix), quote(p)))
+	}
+	res = append(res, "  "+restart)
+	if log != "" {
+		res = append(res, "Why it does not run can be in its log: "+log)
+	}
+	return res
 }

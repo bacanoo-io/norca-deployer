@@ -64,7 +64,7 @@ func TestPkiSendCA_Usage(t *testing.T) {
 func TestPrintCACopies(t *testing.T) {
 	var b strings.Builder
 	printCACopies(&b, &engine.CACopies{CAs: []string{"one", "two"}, Step: "trust", Machines: []engine.CACopy{
-		{Machine: "a", State: engine.CACopyHas, Foreign: "2 others"}, {Machine: "b", State: engine.CACopyBehind, Detail: "it lacks one"},
+		{Machine: "a", State: engine.CACopyHas, Notes: []string{"2 others"}}, {Machine: "b", State: engine.CACopyBehind, Detail: "it lacks one"},
 	}})
 	want := "The nodes trust (step \"trust\" of the rotation):\n  one\n  two\n[OK] a has the CA\n     2 others\n[WARN] b is behind: it lacks one\n" +
 		"1 of 2 machines do not have the CA of the nodes. `norca-deployer pki send-ca` gives it to those that can be reached.\n"

@@ -6,6 +6,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/state"
@@ -44,6 +45,48 @@ func (r *Runner) copiesInRotation(ctx context.Context) (*CACopies, error) {
 	defer cs.close()
 	look.lookAtCopies(cs, statusLimit)
 	return look.reportCopies(cs), look.reading.ctx.Err()
+}
+
+// recheckNotes looks again at the clients that pki send-ca noted for the step, before the next one
+// can begin. One that has other files now, such as those of an older disk, would lose the cluster
+// with it. One that does not answer keeps its note.
+func (r *Runner) recheckNotes(ctx context.Context) error {
+	if !r.rotation.Step.needsMachines() {
+		return nil
+	}
+	noted := false
+	for _, n := range r.caProgress.Sent {
+		noted = noted || n.has(r.rotation.Step)
+	}
+	if !noted {
+		return nil
+	}
+	res, err := r.copiesInRotation(ctx)
+	if err != nil && ctx.Err() == nil {
+		r.printf("    [WARN] Nobody can tell whether the clients of security.pki.ca_copies still have the CAs of the step: %v\n", err)
+	}
+	if err != nil || !r.dropNotes(res) || r.reading != nil {
+		return ctx.Err()
+	}
+	return r.caRotationFiles().writeRegion(r.plan.Metadata.Region, r.caProgress)
+}
+
+// dropNotes takes the notes of the clients away that answered and are behind.
+func (r *Runner) dropNotes(res *CACopies) (changed bool) {
+	if res == nil {
+		return false
+	}
+	for id, n := range r.caProgress.Sent {
+		i := slices.IndexFunc(res.Machines, func(m CACopy) bool { return m.name == n.Name })
+		if i < 0 || !n.has(r.rotation.Step) || res.Machines[i].Fine() || !res.Machines[i].answered {
+			continue
+		}
+		delete(r.caProgress.Sent, id)
+		changed = true
+		r.printf("    [WARN] %s does not have the files of the step %q any more that `norca-deployer pki send-ca` gave it, so the next step waits for it again\n",
+			res.Machines[i].Machine, r.rotation.Step)
+	}
+	return changed
 }
 
 // sayCopies names who is behind, for apply and plan. It is no error of the run.

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/crypto"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -30,6 +31,10 @@ type copyHost struct {
 	broken bool
 	// calls is how many commands it got.
 	calls int
+	// cleaned is of how many files the last run removed the leftovers.
+	cleaned int
+	// links lead from a path to a file.
+	links map[string]string
 }
 
 const copiedCA = "/etc/prometheus/norca-ca.pem"
@@ -44,8 +49,12 @@ func (h *copyHost) answer(cmd string) (string, error, bool) {
 	switch {
 	case m != nil && m[2] == "":
 		out := "norca-is new\n"
+		if to := h.links[m[1]]; to != "" {
+			m[1] = to
+			out = "norca-at " + to + "\n" + out
+		}
 		if _, ok := h.file(m[1]); ok {
-			out = "norca-is file\n"
+			out = strings.Replace(out, "norca-is new", "norca-is file", 1)
 		}
 		if _, ok := h.file(m[1] + openSuffix); ok {
 			out += "norca-is open\n"
@@ -68,6 +77,9 @@ func (h *copyHost) answer(cmd string) (string, error, bool) {
 				h.mu.Unlock()
 			}
 		}
+		return "", nil, true
+	case strings.HasPrefix(cmd, "for norca_old in "):
+		h.cleaned = strings.Count(cmd, "for norca_old in ")
 		return "", nil, true
 	case strings.HasPrefix(cmd, "rm -f "):
 		h.remove(unquote(cmd)[2])
@@ -193,7 +205,7 @@ func TestSendCA(t *testing.T) {
 	if err != nil || states(res) != "behind behind" || len(res.Missing()) != 2 {
 		t.Fatalf("got %s, %v", states(res), err)
 	}
-	if !strings.Contains(res.Machines[1].Detail, "is not there yet") || !strings.Contains(res.Machines[0].Foreign, `"other Root CA"`) {
+	if !strings.Contains(res.Machines[1].Detail, "is not there yet") || len(res.Machines[0].Notes) != 1 || !strings.Contains(res.Machines[0].Notes[0], `"other Root CA"`) {
 		t.Errorf("got %+v", res.Machines)
 	}
 	if !maps.EqualFunc(before, old.files, slices.Equal) {
@@ -206,7 +218,7 @@ func TestSendCA(t *testing.T) {
 	}
 	old.wantCAs(t, copiedCA, other, c.now())
 	old.wantCAs(t, copiedCA+keptSuffix, other)
-	if !strings.HasPrefix(string(old.files[copiedCA]), note) || strings.Contains(out+res.Machines[0].Foreign, "somebody") {
+	if !strings.HasPrefix(string(old.files[copiedCA]), note) || strings.Contains(out, "somebody") {
 		t.Errorf("the text of the file is gone, or the output has it:\n%s", out)
 	}
 	fresh.wantCAs(t, copiedCA, c.now())
@@ -455,5 +467,36 @@ func TestShowCA_NoKey(t *testing.T) {
 	c.vault = nil
 	if res, err := c.show(); err != nil || states(res) != "behind" {
 		t.Errorf("got %s, %v", states(res), err)
+	}
+}
+
+// The look has a limit for each answer. A service takes the time that it needs for its restart.
+func TestSendCA_SlowRestart(t *testing.T) {
+	old := readLimit
+	readLimit = time.Second
+	t.Cleanup(func() { readLimit = old })
+	c := newCACluster(t)
+	h := c.copyTo("monitoring", "10.0.0.50")
+	h.before = func(cmd string) {
+		if strings.HasPrefix(cmd, "systemctl try-restart") {
+			time.Sleep(3 * readLimit / 2)
+		}
+	}
+	if res, _, err := c.send(); err != nil || states(res) != "new" {
+		t.Errorf("got %+v, %v", res, err)
+	}
+	if h.cleaned != 1 {
+		t.Errorf("leftovers of %d files were removed, want those of the CA file", h.cleaned)
+	}
+}
+
+// Everything that reads the file behind a link gets the CAs too, which can be the whole machine.
+func TestSendCA_NamesTheFileOfALink(t *testing.T) {
+	c := newCACluster(t)
+	h := c.copyTo("monitoring", "10.0.0.50")
+	h.links = map[string]string{copiedCA: "/etc/ssl/certs/all.crt"}
+	res, err := c.show()
+	if err != nil || len(res.Machines[0].Notes) != 1 || !strings.Contains(res.Machines[0].Notes[0], "is a link to /etc/ssl/certs/all.crt") {
+		t.Errorf("got %+v, %v", res, err)
 	}
 }

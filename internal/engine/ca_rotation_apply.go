@@ -43,7 +43,7 @@ func (r *Runner) planRotation(ctx context.Context, all []*target) error {
 	}
 	began, took := r.caSet.Step, false
 	if r.Selection == nil {
-		if err := errors.Join(r.syncProgress(all), r.lookAtMachines(ctx, all), r.confirmMachines()); err != nil {
+		if err := errors.Join(r.syncProgress(all), r.recheckNotes(ctx), r.lookAtMachines(ctx, all), r.confirmMachines()); err != nil {
 			return err
 		}
 	}
@@ -104,7 +104,7 @@ func (r *Runner) previewRotation(ctx context.Context, all []*target) error {
 }
 
 func (r *Runner) previewStep(ctx context.Context, all []*target) error {
-	if err := errors.Join(r.syncProgress(all), r.lookAtMachines(ctx, all)); err != nil {
+	if err := errors.Join(r.syncProgress(all), r.recheckNotes(ctx), r.lookAtMachines(ctx, all)); err != nil {
 		return err
 	}
 	r.sayTurnedOff()

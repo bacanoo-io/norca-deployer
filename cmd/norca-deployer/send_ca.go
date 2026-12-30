@@ -119,8 +119,8 @@ func printCACopies(out io.Writer, res *engine.CACopies) {
 			mark = "[WARN]"
 		}
 		fmt.Fprintf(out, "%s %s\n", mark, m)
-		if m.Foreign != "" {
-			fmt.Fprintf(out, "     %s\n", m.Foreign)
+		for _, line := range m.Lines() {
+			fmt.Fprintf(out, "     %s\n", line)
 		}
 	}
 	if missing := len(res.Missing()); missing > 0 {

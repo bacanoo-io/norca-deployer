@@ -172,6 +172,24 @@ func TestMergeBundle_Text(t *testing.T) {
 	}
 }
 
+// A client whose CA file has only others can be one of another cluster.
+func TestClusterCAs_Knows(t *testing.T) {
+	old, next, x := newTestCA(t, "old"), newTestCA(t, "next"), newTestCA(t, "x")
+	cas := clusterCAs{trusted: []*x509.Certificate{next.Certificate}, others: []*x509.Certificate{old.Certificate, next.Certificate}}
+	for _, tt := range []struct {
+		there []*pki.CertificateAuthority
+		want  bool
+	}{{nil, false}, {[]*pki.CertificateAuthority{x}, false}, {[]*pki.CertificateAuthority{x, old}, true}, {[]*pki.CertificateAuthority{next}, true}} {
+		var there []bundlePart
+		for _, ca := range tt.there {
+			there = append(there, bundlePart{ca.CertPEM, ca.Certificate})
+		}
+		if b := cas.mergeBundle(there); cas.knows(&b) != tt.want {
+			t.Errorf("%d CAs: got %t", len(there), !tt.want)
+		}
+	}
+}
+
 func TestForeignText(t *testing.T) {
 	cas := clusterCAs{trusted: []*x509.Certificate{newTestCA(t, "prod").Certificate}}
 	if got := cas.foreignText(nil); got != "" {

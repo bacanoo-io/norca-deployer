@@ -16,6 +16,7 @@ import (
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/shelltest"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 // shellConn is a machine whose commands run in a shell of this one, in a directory.
@@ -353,4 +354,36 @@ func TestRemoteFiles_WindowsLength(t *testing.T) {
 	if c.longest == 0 || c.longest >= 8191 {
 		t.Errorf("the longest command has %d characters, and cmd.exe takes 8191", c.longest)
 	}
+}
+
+// A -config is a file or a directory, and the agent takes the files of a directory by their names.
+func TestConfigFiles(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		c := newShellConn(t, shell)
+		dir := "it's $(touch x)"
+		for _, name := range []string{dir, dir + "/d.hcl", dir + "/none"} {
+			if err := os.Mkdir(filepath.Join(c.dir, name), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, name := range []string{"z.hcl", "b.json", ".a.hcl", ".#b.hcl", "c.txt", "d.hcl/x.hcl"} {
+			c.write(dir+"/"+name, "", 0o600)
+		}
+		machine := &target{conn: c, node: &config.NodeConfig{}}
+		for place, want := range map[string][]string{
+			dir:            {dir + "/.a.hcl", dir + "/b.json", dir + "/z.hcl"},
+			dir + "/c.txt": {dir + "/c.txt"},
+			dir + "/none":  nil,
+		} {
+			for i := range want {
+				want[i] = c.path(want[i])
+			}
+			if got, err := configFiles(machine, c.path(place)); err != nil || !slices.Equal(got, want) {
+				t.Errorf("%s: got %q, %v, want %q", place, got, err, want)
+			}
+		}
+		if got, err := configFiles(machine, c.path("lost.hcl")); err == nil || !strings.Contains(err.Error(), "is not there") {
+			t.Errorf("got %q, %v", got, err)
+		}
+	})
 }

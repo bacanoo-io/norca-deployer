@@ -12,12 +12,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/host"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 func TestLocalRemoteFiles(t *testing.T) {
@@ -96,5 +99,51 @@ func TestLocalRemoteFiles(t *testing.T) {
 	}
 	if err := service.RestartNamed(m.conn, host.InitWindows, "no such service"); err == nil {
 		t.Error("a service that is not there restarted")
+	}
+}
+
+func TestLocalRemoteFiles_Clean(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "it's a [dir]")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const id = "0123456789abcdef"
+	path, young, old := filepath.Join(dir, "$ca (1).pem"), ".norca-aaaaaaaaaaaaaaaa", time.Now().Add(-3*time.Hour)
+	for _, end := range []string{"", keptSuffix, ".norca-" + id, ".norca-" + id + "-new", keptSuffix + "-" + id, ".norca-" + id + "0", young} {
+		if err := os.WriteFile(path+end, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if end != young {
+			if err := os.Chtimes(path+end, old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	remoteFiles{conn: localWindows{connector.NewLocalConnector(t.Context())}, windows: true}.clean(filepath.Join(dir, "none"), path)
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 4 {
+		t.Errorf("the directory has %v, %v", entries, err)
+	}
+}
+
+func TestLocalConfigFiles(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "it's a [dir]")
+	if err := os.MkdirAll(filepath.Join(dir, "d.hcl"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"z.hcl", "b.json", ".#b.hcl", "c.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	machine := &target{conn: localWindows{connector.NewLocalConnector(t.Context())}, node: &config.NodeConfig{Platform: "windows"}}
+	for place, want := range map[string][]string{dir: {filepath.Join(dir, "b.json"), filepath.Join(dir, "z.hcl")},
+		filepath.Join(dir, "c.txt"): {filepath.Join(dir, "c.txt")}} {
+		if got, err := configFiles(machine, place); err != nil || !slices.Equal(got, want) {
+			t.Errorf("got %q, %v, want %q", got, err, want)
+		}
+	}
+	if got, err := configFiles(machine, filepath.Join(dir, "lost")); err == nil {
+		t.Errorf("got %q", got)
 	}
 }

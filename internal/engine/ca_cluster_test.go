@@ -75,6 +75,8 @@ type caCluster struct {
 	machines *fakeMachines
 	// flags, when set, gives the next runs their flags.
 	flags func(*Runner)
+	// loads, by host, says which CA file and certificate an agent loads that is no node of the plan.
+	loads map[string]func() (ca, cert string)
 	// follows: the machines of node scaling follow the Variable between two runs.
 	follows bool
 }
@@ -183,12 +185,16 @@ func (c *caCluster) started() bool {
 
 // start starts the agent of a host with the files that are there. The caller has mu.
 func (c *caCluster) start(host string, h *previewHost) {
-	trusted, _ := h.file(nodeCAFile)
 	name := "client.pem"
 	if c.isServer(host) {
 		name = "server.pem"
 	}
-	data, _ := h.file(strings.Replace(nodeCAFile, "ca.pem", name, 1))
+	caFile, certFile := nodeCAFile, strings.Replace(nodeCAFile, "ca.pem", name, 1)
+	if loads := c.loads[host]; loads != nil {
+		caFile, certFile = loads()
+	}
+	trusted, _ := h.file(caFile)
+	data, _ := h.file(certFile)
 	cert, err := parseCertificatePEM(data)
 	if err != nil {
 		c.t.Errorf("%s starts without a certificate: %v", host, err)

@@ -39,9 +39,26 @@ const (
 type CACopy struct {
 	Machine string
 	State   CACopyState
-	// Detail says what it lacks, or what went wrong. Foreign names the certificates that the
-	// deployer does not know.
-	Detail, Foreign string
+	// Detail says what it lacks, or what went wrong.
+	Detail string
+	// Notes are whole sentences about it that are no fault: certificates that the deployer does not
+	// know, and where the file is behind a link. Warnings are about what a person has to do.
+	Notes, Warnings []string
+	// Back are the lines that say how a client gets its old files back. Nobody shortens them.
+	Back []string
+
+	// name is that of the entry. answered: the machine could be asked, whatever it said.
+	name     string
+	answered bool
+}
+
+// Lines are what there is to say about the machine beside String.
+func (c *CACopy) Lines() []string {
+	res := slices.Clone(c.Notes)
+	for _, w := range c.Warnings {
+		res = append(res, "[WARN] "+w)
+	}
+	return append(res, c.Back...)
 }
 
 // Fine says that the machine has the CA now.
@@ -107,6 +124,8 @@ type caCopy struct {
 	kept string
 	left bool
 	err  error
+	// answered: the machine could be asked, whatever it said.
+	answered bool
 }
 
 func (c *caCopy) files() remoteFiles { return remoteFiles{c.conn, c.node.Platform == "windows"} }
@@ -337,6 +356,7 @@ func (r *Runner) lookAtCopies(cs *caCopies, limit time.Duration) {
 				return
 			}
 			c.err = r.lookAtCopy(cs, c)
+			c.answered = c.err == nil || connector.Answers(c.conn) == nil
 		})
 	}
 	wg.Wait()
@@ -415,7 +435,7 @@ func (r *Runner) sendCopies(ctx context.Context, cs *caCopies) {
 			c.left = true
 		case c.Client:
 			c.err = r.sendClient(cs, c)
-			lost = errors.Is(c.err, errClientLost)
+			_, lost = errors.AsType[*clientLost](c.err)
 		default:
 			c.err = r.sendFile(cs, c)
 		}
@@ -425,22 +445,36 @@ func (r *Runner) sendCopies(ctx context.Context, cs *caCopies) {
 			mark = "[WARN]"
 		}
 		r.printf("    %s %s\n", mark, state.String())
-		if state.Foreign != "" {
-			r.printf("         %s\n", state.Foreign)
+		for _, line := range state.Lines() {
+			r.printf("         %s\n", line)
 		}
 	}
 }
 
+// openAgain connects a machine again before its change and looks once more. The connection of the
+// look has a limit for each answer, and a restart takes the time that it needs. The others before it
+// can have taken minutes, and somebody may have changed the file.
+func (r *Runner) openAgain(cs *caCopies, c *caCopy) (err error) {
+	_ = c.conn.Close()
+	conn, facts, err := r.openLimited(c.node, 0)
+	if err != nil {
+		c.conn = nil
+		return err
+	}
+	c.conn, c.facts = conn, facts
+	return r.lookAtCopy(cs, c)
+}
+
 // sendFile writes the CA file of a machine and restarts its service.
 func (r *Runner) sendFile(cs *caCopies, c *caCopy) error {
-	// The others before it can have taken minutes, and somebody may have changed the file.
-	if err := r.lookAtCopy(cs, c); err != nil {
+	if err := r.openAgain(cs, c); err != nil {
 		return err
 	}
 	if !c.bundle.fits() {
 		if err := r.noteSent(&cs.clusterCAs); err != nil {
 			return err
 		}
+		c.files().clean(c.file.path)
 		if c.file.there {
 			if err := c.files().keep(c.file.path); err != nil {
 				return err
@@ -473,10 +507,22 @@ func (r *Runner) sendFile(cs *caCopies, c *caCopy) error {
 
 // stateOf is a machine for the user.
 func (r *Runner) stateOf(cs *caCopies, c *caCopy) CACopy {
-	s := CACopy{Machine: c.String(), State: CACopyHas, Foreign: cs.foreignText(c.bundle.foreign)}
+	s := CACopy{Machine: c.String(), State: CACopyHas, name: c.Name, answered: c.answered}
+	if text := cs.foreignText(c.bundle.foreign); text != "" {
+		s.Notes = append(s.Notes, text)
+	}
+	if c.file.path != "" && c.file.path != c.path {
+		s.Notes = append(s.Notes, fmt.Sprintf("%s is a link to %s, and everything that reads that file gets the CAs too", c.path, c.file.path))
+	}
+	if text := r.wordNeeded(c); text != "" {
+		s.Warnings = append(s.Warnings, text)
+	}
 	switch {
 	case c.err != nil:
 		s.State, s.Detail = CACopyFailed, r.whyOf(c.err)
+		if lost, ok := errors.AsType[*clientLost](c.err); ok {
+			s.Detail, s.Back = s.Detail+". No other client was changed after it", lost.back
+		}
 	case c.left:
 		s.State = CACopyLeft
 	case len(c.lacks) > 0:
