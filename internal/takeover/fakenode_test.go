@@ -53,6 +53,8 @@ type fakeNode struct {
 	api func(path, token string) (status int, body string)
 	// windows answers a command line of a machine with Windows, nil on another one.
 	windows func(line string) (string, uint32)
+	// cut leaves out the end of the answer about the data directory.
+	cut bool
 	// service is the name of its service there, "" for norca.
 	service string
 	// writes are all files that were written, and commands all that ran.
@@ -134,6 +136,19 @@ func (h *fakeNode) run(cmd string) (out string, status uint32, ok bool) {
 			return "norca-end\n", 0, true
 		}
 		return "directory\n" + b.String() + "norca-end\n", 0, true
+	case strings.HasPrefix(cmd, "norca_data='"):
+		dir := strings.TrimSuffix(strings.Split(cmd, "\n")[0][len("norca_data='"):], "'") + "/"
+		var b strings.Builder
+		for f := range h.files {
+			if name, ok := strings.CutPrefix(f, dir); ok {
+				name, _, _ = strings.Cut(name, "/")
+				b.WriteString("in " + name + "\n")
+			}
+		}
+		if h.cut {
+			return b.String(), 0, true
+		}
+		return b.String() + "norca-end\n", 0, true
 	case strings.HasPrefix(cmd, "norca_cni='"):
 		if strings.Contains(cmd, "'/opt/cni/bin'") {
 			return "CNI bridge plugin v1.6.2\nCNI protocol versions supported: 1.0.0\n", 0, true
@@ -285,6 +300,13 @@ server {
   bootstrap_expect = 1
 }
 `
+
+// windowsText is a configuration for a machine with Windows, whose data is in dataOfWindows.
+func windowsText(text string) string {
+	return strings.ReplaceAll(text, "/opt/norca", `C:\\Norca\\data`)
+}
+
+const dataOfWindows = "/C:/Norca/data"
 
 const clientConfig = `region = "eu"
 data_dir = "/opt/norca"

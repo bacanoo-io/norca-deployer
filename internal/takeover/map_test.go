@@ -126,8 +126,8 @@ var roundTrips = map[string]func(p *config.DeploymentPlan){
 	"windows": func(p *config.DeploymentPlan) {
 		p.Inventory.Masters[0].Platform, p.Inventory.Clients[0].Platform = "windows", "windows"
 		o := p.Inventory.Clients[0].PathOverrides
-		o.BinDir, o.ConfigDir, o.DataDir, o.LogDir = `D:\own\bin`, `D:\own\config`, `D:\own\data`, `D:\own\log`
-		o.TLSDir, o.CNIBinDir, o.CNIConfigDir, o.AppsDir = `D:\own\tls`, `D:\own\cni`, `D:\own\cniconf`, `D:\own\apps`
+		o.BinDir, o.ConfigDir, o.DataDir, o.LogDir = `D:\own\norca\bin`, `D:\own\norca\config`, `D:\own\norca\data`, `D:\own\norca\log`
+		o.TLSDir, o.CNIBinDir, o.CNIConfigDir, o.AppsDir = `D:\own\norca\tls`, `D:\own\norca\cni`, `D:\own\norca\cniconf`, `D:\own\norca\apps`
 	},
 	"no bind address": func(p *config.DeploymentPlan) { p.Network.BindAddress = "" },
 	"standby":         func(p *config.DeploymentPlan) { p.Inventory.Masters[0].ServerSettings.Role = config.ServerRoleStandby },
@@ -238,10 +238,10 @@ func fullPlan(t *testing.T) *config.DeploymentPlan {
 	p.Release.Version = "v1.2.3"
 	p.CNI.Version = "v1.6.2"
 	linux, windows := p.Paths.Linux, p.Paths.Windows
-	linux.BinDir, linux.ConfigDir, linux.DataDir, linux.LogDir, linux.TLSDir = "/a/bin", "/a/config", "/a/data", "/a/log", "/a/tls"
-	linux.CNIBinDir, linux.CNIConfigDir, linux.AppsDir = "/a/cni", "/a/cniconf", "/a/apps"
-	windows.BinDir, windows.ConfigDir, windows.DataDir, windows.LogDir, windows.TLSDir = `C:\a b\bin`, `C:\a b\config`, `C:\a b\data`, `C:\a b\log`, `C:\a b\tls`
-	windows.CNIBinDir, windows.CNIConfigDir, windows.AppsDir = `C:\a b\cni`, `C:\a b\cniconf`, `C:\a b\apps`
+	linux.BinDir, linux.ConfigDir, linux.DataDir, linux.LogDir, linux.TLSDir = "/a/norca/bin", "/a/norca/config", "/a/norca/data", "/a/norca/log", "/a/norca/tls"
+	linux.CNIBinDir, linux.CNIConfigDir, linux.AppsDir = "/a/norca/cni", "/a/norca/cniconf", "/a/norca/apps"
+	windows.BinDir, windows.ConfigDir, windows.DataDir, windows.LogDir, windows.TLSDir = `C:\a b\norca\bin`, `C:\a b\norca\config`, `C:\a b\norca\data`, `C:\a b\norca\log`, `C:\a b\norca\tls`
+	windows.CNIBinDir, windows.CNIConfigDir, windows.AppsDir = `C:\a b\norca\cni`, `C:\a b\norca\cniconf`, `C:\a b\norca\apps`
 	for i, node := range []*config.NodeConfig{&p.Inventory.Masters[0], &p.Inventory.Clients[0]} {
 		node.Host, node.ClusterAddress = fmt.Sprintf("192.0.2.%d", i+1), fmt.Sprintf("10.8.0.%d", i+1)
 		node.Platform, node.Arch = "linux", "arm64"
@@ -256,8 +256,8 @@ func fullPlan(t *testing.T) *config.DeploymentPlan {
 		node.PathOverrides = nil
 	}
 	p.Inventory.Masters[0].ClientSettings.DrainOnShutdown = nil // a master may not have it
-	p.Inventory.Clients[0].PathOverrides = &config.PathConfig{BinDir: "/own/bin", ConfigDir: "/own/config", DataDir: "/own/data", LogDir: "/own/log",
-		TLSDir: "/own/tls", CNIBinDir: "/own/cni", CNIConfigDir: "/own/cniconf", AppsDir: "/own/apps", ProgramsDir: "/own/programs"}
+	p.Inventory.Clients[0].PathOverrides = &config.PathConfig{BinDir: "/own/norca/bin", ConfigDir: "/own/norca/config", DataDir: "/own/norca/data", LogDir: "/own/norca/log",
+		TLSDir: "/own/norca/tls", CNIBinDir: "/own/norca/cni", CNIConfigDir: "/own/norca/cniconf", AppsDir: "/own/norca/apps", ProgramsDir: "/own/norca/programs"}
 	return p
 }
 
@@ -476,6 +476,9 @@ func restOf(rest []Rest) []string {
 		if r.Added {
 			mark = "+"
 		}
+		if r.To != "" {
+			r.Value += " > " + r.To
+		}
 		res = append(res, strings.TrimSpace(fmt.Sprintf("%s %s%s = %s %s", r.Node, mark, r.Key, r.Value, r.Kept)))
 	}
 	return res
@@ -600,7 +603,7 @@ func TestMap_AlwaysWritten(t *testing.T) {
 	c := func(i int, text string) Node {
 		return aNode(fmt.Sprintf("c%d", i), RoleClient, fmt.Sprintf("10.0.0.2%d", i), "client {\n enabled = true\n"+text+"\n}\n")
 	}
-	own := "cni_path = \"/a/cni\"\ncni_config_dir = \"/a/conf\""
+	own := "cni_path = \"/a/cni\"\ncni_config_dir = \"/a/cni/conf\""
 	p, rest := mapNodes(t, aNode("s1", RoleServer, "10.0.0.11", "log_file = \"/var/log/norca/norca.log\"\n"+aServer), c(1, own), c(2, own), c(3, ""))
 	sameLines(t, restOf(rest), []string{"s1 log_file = /var/log/norca/norca.log"})
 	if l, o := p.Paths.Linux, p.Inventory.Clients[2].PathOverrides; l.CNIBinDir != "/a/cni" || o == nil || o.CNIBinDir != "/opt/cni/bin" || o.CNIConfigDir != "/opt/cni/config" {
@@ -628,10 +631,10 @@ func TestMap_Joins(t *testing.T) {
 // The settings of a client that are more than another name.
 func TestMap_ClientSettings(t *testing.T) {
 	const listed = `options { "driver.allowlist" = "docker" }` + "\n"
-	const native = `host_volume "native-apps-bin" { path = "/n/bin" }
-host_volume "native-apps-work" { path = "/n/work" }
-host_volume "native-apps-data" { path = "/n/data" }
-host_volume "native-apps-config" { path = "/n/config", read_only = true }
+	const native = `host_volume "native-apps-bin" { path = "/norca/bin" }
+host_volume "native-apps-work" { path = "/norca/work" }
+host_volume "native-apps-data" { path = "/norca/data" }
+host_volume "native-apps-config" { path = "/norca/config", read_only = true }
 `
 	for name, tt := range map[string]struct{ text, want string }{
 		"the old names":            {`options { "driver.whitelist" = "docker,docker" }`, "drivers: [docker]"},
@@ -644,12 +647,12 @@ host_volume "native-apps-config" { path = "/n/config", read_only = true }
 		"a port":                   {listed + "alloc_migrate { port = 5555 }", "drivers: [docker]"},
 		"drains":                   {listed + "drain_on_shutdown { }", "drivers: [docker]\ndrain_on_shutdown: {}"},
 		"native apps":              {listed + native, "drivers: [docker]\nnative_app_volumes:\n    enable_defaults: true"},
-		"native apps elsewhere": {listed + strings.Replace(native, "/n/work", "/m/work", 1), "drivers: [docker]\ncustom_host_volumes:\n" +
-			"    - name: native-apps-bin\n      path: /n/bin\n    - name: native-apps-work\n      path: /m/work\n" +
-			"    - name: native-apps-data\n      path: /n/data\n    - name: native-apps-config\n      path: /n/config\n      read_only: true"},
+		"native apps elsewhere": {listed + strings.Replace(native, "/norca/work", "/norca2/work", 1), "drivers: [docker]\ncustom_host_volumes:\n" +
+			"    - name: native-apps-bin\n      path: /norca/bin\n    - name: native-apps-work\n      path: /norca2/work\n" +
+			"    - name: native-apps-data\n      path: /norca/data\n    - name: native-apps-config\n      path: /norca/config\n      read_only: true"},
 		"native apps that write": {listed + strings.Replace(native, ", read_only = true", "", 1), "drivers: [docker]\ncustom_host_volumes:\n" +
-			"    - name: native-apps-bin\n      path: /n/bin\n    - name: native-apps-work\n      path: /n/work\n" +
-			"    - name: native-apps-data\n      path: /n/data\n    - name: native-apps-config\n      path: /n/config"},
+			"    - name: native-apps-bin\n      path: /norca/bin\n    - name: native-apps-work\n      path: /norca/work\n" +
+			"    - name: native-apps-data\n      path: /norca/data\n    - name: native-apps-config\n      path: /norca/config"},
 		"a volume with a new key": {listed + "host_volume \"a\" { path = \"/a\" }\nhost_volume \"b\" {\n path = \"/b\"\n quota = 5\n}",
 			"drivers: [docker]\ncustom_host_volumes:\n    - name: a\n      path: /a\nextra: |-\n    host_volume \"b\" {\n      path = \"/b\"\n      \"quota\" = 5\n    }"},
 	} {
@@ -781,11 +784,11 @@ func TestMap_TwoGossipKeys(t *testing.T) {
 // Paths that are relative are of the directory in which the service runs.
 func TestMap_RelativePaths(t *testing.T) {
 	n := aNode("s1", RoleServer, "10.0.0.11", aServer)
-	n.Service.dir, n.Service.Program = "/srv/norca", "/norca"
+	n.Service.dir = "/srv/norca"
 	n.Config[0].Data = []byte(strings.Replace(string(n.Config[0].Data), "/var/lib/norca", "data", 1))
 	p, rest := mapNodes(t, n)
 	sameLines(t, restOf(rest), nil)
-	if l := p.Paths.Linux; l.DataDir != "/srv/norca/data" || l.BinDir != "/" {
+	if l := p.Paths.Linux; l.DataDir != "/srv/norca/data" {
 		t.Errorf("%+v", l)
 	}
 }
@@ -1113,17 +1116,17 @@ func TestMap_FilesOfTheOperator(t *testing.T) {
 // Another directory is one of the node, or of the plan when most nodes have it.
 func TestMap_OtherDirectories(t *testing.T) {
 	dir := func(name, address, data, file string) Node {
-		n := aNode(name, RoleClient, address, "client { enabled = true }\ntls {\n http = true\n rpc = true\n ca_file = \"/pki/ca.pem\"\n cert_file = \""+file+"\"\n key_file = \"/pki/client-key.pem\"\n}\n")
+		n := aNode(name, RoleClient, address, "client { enabled = true }\ntls {\n http = true\n rpc = true\n ca_file = \"/norca/pki/ca.pem\"\n cert_file = \""+file+"\"\n key_file = \"/norca/pki/client-key.pem\"\n}\n")
 		n.Config[0].Data = []byte(strings.Replace(string(n.Config[0].Data), "/var/lib/norca", data, 1))
 		return n
 	}
-	s := aNode("s1", RoleServer, "10.0.0.11", aServer+"tls {\n http = true\n rpc = true\n ca_file = \"/pki/ca.pem\"\n cert_file = \"/pki/server.pem\"\n key_file = \"/pki/server-key.pem\"\n verify_server_hostname = true\n}\n")
-	odd := dir("c3", "10.0.0.23", "/big", "/pki/mine.pem")
+	s := aNode("s1", RoleServer, "10.0.0.11", aServer+"tls {\n http = true\n rpc = true\n ca_file = \"/norca/pki/ca.pem\"\n cert_file = \"/norca/pki/server.pem\"\n key_file = \"/norca/pki/server-key.pem\"\n verify_server_hostname = true\n}\n")
+	odd := dir("c3", "10.0.0.23", "/big", "/norca/pki/mine.pem")
 	odd.Service.Program = "/opt/norca/norca"
-	p, rest := mapNodes(t, s, dir("c1", "10.0.0.21", "/data", "/pki/client.pem"), dir("c2", "10.0.0.22", "/data", "/pki/client.pem"), odd)
+	p, rest := mapNodes(t, s, dir("c1", "10.0.0.21", "/data", "/norca/pki/client.pem"), dir("c2", "10.0.0.22", "/data", "/norca/pki/client.pem"), odd)
 	sameLines(t, restOf(rest), []string{"c1 +tls.verify_server_hostname = true", "c2 +tls.verify_server_hostname = true",
-		"c3 tls.cert_file = /pki/mine.pem", "c3 +tls.verify_server_hostname = true"})
-	if l := p.Paths.Linux; l.DataDir != "/data" || l.TLSDir != "/pki" || l.BinDir != "/usr/local/bin" {
+		"c3 tls.cert_file = /norca/pki/mine.pem", "c3 +tls.verify_server_hostname = true"})
+	if l := p.Paths.Linux; l.DataDir != "/data" || l.TLSDir != "/norca/pki" || l.BinDir != "/usr/local/bin" {
 		t.Errorf("paths: %+v", l)
 	}
 	if o := p.Inventory.Masters[0].PathOverrides; o == nil || *o != (config.PathConfig{DataDir: "/var/lib/norca"}) {
@@ -1140,15 +1143,113 @@ func TestMap_OtherDirectories(t *testing.T) {
 	}
 }
 
+// A directory that is not known as that of Norca alone does not go into the plan: an apply would
+// close it for the others that use it, and purge_data would delete it.
+func TestMap_SharedDirectories(t *testing.T) {
+	tls := func(dir string) string {
+		return "tls {\n http = true\n rpc = true\n ca_file = \"" + dir + "/ca.pem\"\n cert_file = \"" + dir + "/client.pem\"\n key_file = \"" + dir + "/client-key.pem\"\n verify_server_hostname = true\n}\n"
+	}
+	const rotated = "log_rotate_bytes = 104857600\nlog_rotate_max_files = 10\n"
+	server := aNode("s1", RoleServer, "10.0.0.11", aServer+strings.ReplaceAll(tls("/etc/norca.d/tls"), "client", "server"))
+	for name, test := range map[string]struct {
+		text   string // of the client
+		change func(n *Node)
+		want   []string
+		paths  config.PathConfig // that the node has as its own
+	}{
+		"the configuration": {tls("/etc/norca.d/tls"), func(n *Node) { n.Config[0].Path = "/etc/norca.hcl" }, []string{"c1 config_dir = /etc > /etc/norca.d"}, config.PathConfig{}},
+		"another name":      {tls("/etc/norca.d/tls"), func(n *Node) { n.Config[0].Path = "/etc/cluster/a.hcl" }, []string{"c1 config_dir = /etc/cluster > /etc/norca.d"}, config.PathConfig{}},
+		"the log": {"log_file = \"/var/log/norca.log\"\n" + rotated + tls("/etc/norca.d/tls"), nil,
+			[]string{"c1 log_dir = /var/log > /var/log/norca"}, config.PathConfig{}},
+		"the certificates": {tls("/etc/ssl/certs"), nil, []string{"c1 tls_dir = /etc/ssl/certs > /etc/norca.d/tls"}, config.PathConfig{}},
+		"another file": {strings.Replace(tls("/etc/ssl/certs"), "ca.pem", "our-ca.pem", 1), nil,
+			[]string{"c1 tls.ca_file = /etc/ssl/certs/our-ca.pem", "c1 tls_dir = /etc/ssl/certs > /etc/norca.d/tls"}, config.PathConfig{}},
+		"in data_dir":       {tls("/data/tls"), func(n *Node) { n.setData("/data") }, nil, config.PathConfig{DataDir: "/data", TLSDir: "/data/tls"}},
+		"only beside it":    {tls("/data2/tls"), func(n *Node) { n.setData("/data") }, []string{"c1 tls_dir = /data2/tls > /etc/norca.d/tls"}, config.PathConfig{DataDir: "/data"}},
+		"in one of its own": {tls("/srv/norca-eu/pki"), nil, nil, config.PathConfig{TLSDir: "/srv/norca-eu/pki"}},
+		"another program":   {tls("/srv/norcal"), nil, []string{"c1 tls_dir = /srv/norcal > /etc/norca.d/tls"}, config.PathConfig{}},
+		"the program": {tls("/etc/norca.d/tls"), func(n *Node) { n.Service.Program = "/root/norca" },
+			[]string{"c1 bin_dir = /root > /usr/local/bin"}, config.PathConfig{}},
+		"a usual place of programs": {tls("/etc/norca.d/tls"), func(n *Node) { n.Service.Program = "/usr/bin/norca" }, nil, config.PathConfig{BinDir: "/usr/bin"}},
+		"the networks": {tls("/etc/norca.d/tls") + "client {\n enabled = true\n cni_path = \"/usr/lib/cni:/x\"\n cni_config_dir = \"/etc/networks\"\n}\n", nil,
+			[]string{"c1 client.cni_path = /usr/lib/cni:/x", "c1 cni_config_dir = /etc/networks > /opt/cni/config"}, config.PathConfig{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			text := test.text
+			if !strings.Contains(text, "client {") {
+				text += "client { enabled = true }\n"
+			}
+			n, server := aNode("c1", RoleClient, "10.0.0.21", text), server
+			if strings.Contains(text, "log_file") {
+				server = aNode("s1", RoleServer, "10.0.0.11", "log_file = \"/var/log/norca/norca.log\"\n"+rotated+aServer+strings.ReplaceAll(tls("/etc/norca.d/tls"), "client", "server"))
+			}
+			if test.change != nil {
+				test.change(&n)
+			}
+			p, rest := mapNodes(t, server, n)
+			sameLines(t, restOf(rest), test.want)
+			o := cmp.Or(p.Inventory.Clients[0].PathOverrides, &config.PathConfig{})
+			if *o != test.paths {
+				t.Errorf("the node has %+v", *o)
+			}
+		})
+	}
+}
+
+// The letters of a path are no difference on Windows, and nothing in the directory of the system
+// is one of Norca.
+func TestMap_SharedDirectoriesOfWindows(t *testing.T) {
+	n := aNode("w1", RoleClient, "10.0.0.31", "client { enabled = true }\ntls {\n http = true\n rpc = true\n ca_file = \"d:/DATA/tls/ca.pem\"\n"+
+		" cert_file = \"d:/DATA/tls/client.pem\"\n key_file = \"d:/DATA/tls/client-key.pem\"\n verify_server_hostname = true\n}\n")
+	n.setData(`D:\\data`)
+	n.Platform, n.Facts, n.Service.Program, n.Service.User = "windows", host.Windows("amd64"), `D:\tools\norca.exe`, "LocalSystem"
+	n.Config[0].Path = `C:\Windows\norca\norca.hcl`
+	s := aNode("s1", RoleServer, "10.0.0.11", aServer+"tls {\n http = true\n rpc = true\n ca_file = \"/etc/norca.d/tls/ca.pem\"\n"+
+		" cert_file = \"/etc/norca.d/tls/server.pem\"\n key_file = \"/etc/norca.d/tls/server-key.pem\"\n verify_server_hostname = true\n}\n")
+	p, rest := mapNodes(t, s, n)
+	if want := `w1 config_dir = C:\Windows\norca > C:\ProgramData\norca\config`; !slices.Contains(restOf(rest), want) {
+		t.Errorf("got %q", restOf(rest))
+	}
+	if w := p.Paths.Windows; w.TLSDir != "d:/DATA/tls" || w.DataDir != `D:\data` || w.BinDir != `D:\tools` {
+		t.Errorf("%+v", w)
+	}
+}
+
+func (n *Node) setData(dir string) {
+	n.Config[0].Data = []byte(strings.Replace(string(n.Config[0].Data), "/var/lib/norca", dir, 1))
+}
+
+// The volumes of the applications have one directory, which the plan can delete with purge_data.
+func TestMap_SharedAppsDir(t *testing.T) {
+	volumes := func(dir string) string {
+		text := "client {\n enabled = true\n"
+		for _, name := range []string{"bin", "work", "config", "data"} {
+			text += fmt.Sprintf(" host_volume \"native-apps-%s\" {\n path = %q\n read_only = %t\n }\n", name, dir+"/"+name, name == "config")
+		}
+		return text + "}\n"
+	}
+	p, rest := mapNodes(t, aNode("s1", RoleServer, "10.0.0.11", aServer), aNode("c1", RoleClient, "10.0.0.21", volumes("/srv/norca/apps")),
+		aNode("c2", RoleClient, "10.0.0.22", volumes("/srv/apps")))
+	sameLines(t, restOf(rest), nil)
+	p.SetDefaults()
+	c1, c2 := p.Inventory.Clients[0], p.Inventory.Clients[1]
+	if cs := c1.ClientSettings; cs.NativeAppVolumes == nil || len(cs.CustomHostVolumes) > 0 {
+		t.Errorf("c1: %+v", cs)
+	}
+	if cs := c2.ClientSettings; cs.NativeAppVolumes != nil || len(cs.CustomHostVolumes) != 4 {
+		t.Errorf("c2: %+v", cs)
+	}
+}
+
 func TestMap_WindowsPaths(t *testing.T) {
-	n := aNode("w1", RoleClient, "10.0.0.31", "log_file = \"D:\\\\log\\\\norca.log\"\nlog_rotate_bytes = 104857600\nlog_rotate_max_files = 10\nclient {\n enabled = true\n cni_path = \"D:\\\\cni\"\n}\n")
+	n := aNode("w1", RoleClient, "10.0.0.31", "log_file = \"D:\\\\norca\\\\log\\\\norca.log\"\nlog_rotate_bytes = 104857600\nlog_rotate_max_files = 10\nclient {\n enabled = true\n cni_path = \"D:\\\\cni\"\n}\n")
 	n.Platform, n.Facts = "windows", host.Windows("amd64")
 	n.Service.Program, n.Service.User, n.Service.dir = `D:\norca\norca.exe`, "LocalSystem", `C:\Windows\System32`
-	n.Config[0].Path = `D:\conf\norca.hcl`
+	n.Config[0].Path = `D:\norca\conf\norca.hcl`
 	s := aNode("s1", RoleServer, "10.0.0.11", "log_file = \"/var/log/norca/norca.log\"\nlog_rotate_bytes = 104857600\nlog_rotate_max_files = 10\n"+aServer)
 	p, rest := mapNodes(t, s, n)
 	sameLines(t, restOf(rest), []string{`w1 +client.cni_config_dir = C:\ProgramData\norca\cni\config`})
-	if w := p.Paths.Windows; w == nil || w.BinDir != `D:\norca` || w.ConfigDir != `D:\conf` || w.LogDir != `D:\log` || w.CNIBinDir != `D:\cni` {
+	if w := p.Paths.Windows; w == nil || w.BinDir != `D:\norca` || w.ConfigDir != `D:\norca\conf` || w.LogDir != `D:\norca\log` || w.CNIBinDir != `D:\cni` {
 		t.Errorf("paths: %+v", w)
 	}
 	if !p.Tuning.SetupLogrotate || p.Paths.Linux.LogDir != "/var/log/norca" {
@@ -1254,7 +1355,7 @@ func TestMap_EachHasAnother(t *testing.T) {
 // is the stricter one or the newer one. Most nodes are clients, which often do not have
 // these keys.
 func TestMap_ServersDecide(t *testing.T) {
-	const checks = "acl { enabled = true }\ntls { http = true, rpc = true, verify_server_hostname = true, verify_https_client = true, ca_file = \"/p/ca.pem\", cert_file = \"/p/server.pem\", key_file = \"/p/server-key.pem\" }\n"
+	const checks = "acl { enabled = true }\ntls { http = true, rpc = true, verify_server_hostname = true, verify_https_client = true, ca_file = \"/norca-p/ca.pem\", cert_file = \"/norca-p/server.pem\", key_file = \"/norca-p/server-key.pem\" }\n"
 	server := func(i int, text, version string) Node {
 		n := aNode(fmt.Sprintf("s%d", i), RoleServer, fmt.Sprintf("10.0.0.%d", i), text+strings.Replace(aServer, "= 1", "= 3", 1))
 		n.Version = version
@@ -1313,7 +1414,7 @@ func TestMap_Parts(t *testing.T) {
 	c := aNode("c1", RoleClient, "10.0.0.21", "client {\n enabled = true\n min_dynamic_port = 21000\n cni_path = \"/a/cni:/b/cni\"\n}\n")
 	c.Config = []ConfigFile{{Path: argumentsFile, Data: c.Config[0].Data}}
 	w := aNode("w1", RoleClient, "10.0.0.22", "client {\n enabled = true\n max_dynamic_port = 31000\n cni_path = \"D:\\\\a;D:\\\\b\"\n}\n")
-	w.Platform = "windows"
+	w.Platform, w.Config[0].Path = "windows", `C:\norca\norca.hcl`
 	for _, tt := range []struct {
 		n    Node
 		want config.PortRange
@@ -1327,11 +1428,11 @@ func TestMap_Parts(t *testing.T) {
 		if d := p.Network.DynamicPorts; d == nil || *d != tt.want {
 			t.Errorf("%s: dynamic ports %+v", tt.n.Name, d)
 		}
-		paths := p.Paths.Linux
+		paths, dir := p.Paths.Linux, "/etc/norca.d"
 		if tt.n.Platform == "windows" {
-			paths = p.Paths.Windows
+			paths, dir = p.Paths.Windows, `C:\norca`
 		}
-		if paths.CNIBinDir != tt.cni || paths.ConfigDir != "/etc/norca.d" {
+		if paths.CNIBinDir != tt.cni || paths.ConfigDir != dir {
 			t.Errorf("%s: %+v", tt.n.Name, paths)
 		}
 	}
@@ -1382,15 +1483,15 @@ func TestMap_Consul(t *testing.T) {
 // What the service of a node has, and the one of an apply would not.
 func TestMap_Service(t *testing.T) {
 	n := aNode("s1", RoleServer, "10.0.0.11", aServer)
-	n.Service.User, n.Service.Program, n.Service.Env = "norca", "/opt/n/norca-1.2", []string{"NORCA_LICENSE", "NORCA_TOKEN"}
+	n.Service.User, n.Service.Program, n.Service.Env = "norca", "/opt/norca-1.2/norca-1.2", []string{"NORCA_LICENSE", "NORCA_TOKEN"}
 	n.Config = append(n.Config, ConfigFile{Path: argumentsFile, Data: []byte(`{"the argument -vault-namespace": "x"}`)})
 	p, rest := mapNodes(t, n)
-	sameLines(t, restOf(rest), []string{"s1 the argument -vault-namespace = x", "s1 the user of the service = norca", "s1 the program = /opt/n/norca-1.2",
+	sameLines(t, restOf(rest), []string{"s1 the argument -vault-namespace = x", "s1 the user of the service = norca", "s1 the program = /opt/norca-1.2/norca-1.2",
 		"s1 the variable NORCA_LICENSE of the service =", "s1 the variable NORCA_TOKEN of the service ="})
 	if r := rest[0]; r.File != argumentsFile {
 		t.Errorf("place: %+v", r)
 	}
-	if p.Paths.Linux.BinDir != "/opt/n" {
+	if p.Paths.Linux.BinDir != "/opt/norca-1.2" {
 		t.Errorf("bin_dir %q", p.Paths.Linux.BinDir)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"fmt"
 	"net"
+	"path"
 	"reflect"
 	"regexp"
 	"slices"
@@ -32,6 +33,8 @@ type Rest struct {
 	Line int
 	// Secret says that nobody may show Value.
 	Secret bool
+	// To is the directory of the plan that the node gets in place of Value.
+	To string
 	// Kept is "extra" when the plan has it in an extra, and "" when an apply of the
 	// plan removes it or puts another value in its place.
 	Kept string
@@ -53,6 +56,8 @@ func (r Rest) String() string {
 		text += ", which the node does not have"
 	case r.File != "":
 		text += fmt.Sprintf(" in %s, line %d", r.File, r.Line)
+	case r.To != "":
+		text += ", which becomes " + r.To
 	}
 	if r.Kept != "" {
 		text += ", kept in " + r.Kept
@@ -383,7 +388,9 @@ func (n *nodePlan) sameEffect(l leaf, v *yaml.Node, now func(path string) *yaml.
 	case "bind_addr":
 		return v == nil && old.Value == n.ClusterAddress // which is in addresses then
 	case "data_dir", "log_file", "tls.ca_file", "tls.cert_file", "tls.key_file":
-		return v != nil && v.Value == n.full(old.Value)
+		return v != nil && (v.Value == n.full(old.Value) || n.moved(old.Value, v.Value))
+	case "client.cni_path", "client.cni_config_dir":
+		return v != nil && n.moved(old.Value, v.Value)
 	case "server.encrypt":
 		return v != nil && v.Value == n.GossipKey // the agent does not look at the other one
 	case "log_level":
@@ -555,6 +562,13 @@ func (n *nodePlan) rest(p *config.DeploymentPlan, made []leaf) []Rest {
 			res = append(res, Rest{Node: n.Name, Key: key, Value: value})
 		}
 	}
+	paths := p.PathsOf(n.entry)
+	for _, d := range [][2]string{{"config_dir", paths.ConfigDir}, {"tls_dir", paths.TLSDir}, {"log_dir", paths.LogDir},
+		{"bin_dir", paths.BinDir}, {"cni_bin_dir", paths.CNIBinDir}, {"cni_config_dir", paths.CNIConfigDir}} {
+		if old := n.shared[d[0]]; old != "" {
+			res = append(res, Rest{Node: n.Name, Key: d[0], Value: old, To: d[1]})
+		}
+	}
 	s := n.Service
 	version, limit := n.own.Release.Version, strconv.Itoa(s.FileLimit)
 	if s.FileLimit == 0 {
@@ -565,7 +579,7 @@ func (n *nodePlan) rest(p *config.DeploymentPlan, made []leaf) []Rest {
 	add("the version of the program", n.Version, version != "" && version != p.Release.Version)
 	add("the limit of open files", limit, n.Platform != "windows" && s.FileLimit != p.Tuning.FileDescriptorLimit)
 	add("the user of the service", s.User, s.User != "" && s.User != "root" && !strings.EqualFold(s.User, "LocalSystem"))
-	add("the program", s.Program, s.Program != joinDir(n.paths.BinDir, "norca") && s.Program != joinDir(n.paths.BinDir, "norca.exe"))
+	add("the program", s.Program, !slices.Contains([]string{"norca", "norca.exe"}, path.Base(strings.ReplaceAll(s.Program, `\`, "/"))))
 	for _, name := range s.Env {
 		add("the variable "+name+" of the service", "", true)
 	}

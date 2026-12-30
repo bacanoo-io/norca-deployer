@@ -490,6 +490,9 @@ func (r *run) fill(m *machine, address, platform string) error {
 	if m.tree, err = ParseAgentConfig(m.Config); err != nil {
 		return err
 	}
+	if err := m.checkData(); err != nil {
+		return err
+	}
 	m.Name = agents.host
 	if n := child(m.tree, "name"); n != nil && n.Value != "" {
 		m.Name = n.Value
@@ -507,6 +510,65 @@ func (r *run) fill(m *machine, address, platform string) error {
 		m.CNI, err = m.cniVersion()
 	}
 	return err
+}
+
+// checkData refuses a data directory that is not one of Norca alone. An apply closes it for all
+// other users, and purge_data deletes it. It cannot get another place in the plan, as the other
+// directories do: the agent would start there without its state.
+func (m *machine) checkData() error {
+	n := child(m.tree, "data_dir")
+	if n == nil || n.Value == "" {
+		return nil // the agent does not start so
+	}
+	dir := m.inDir(n.Value)
+	const help = "An apply would close this directory for all others. Stop the agent, move its data into a directory of its own, and import the cluster again"
+	if err := config.CheckOwnDir(dir, m.windows); err != nil {
+		return fmt.Errorf("data_dir: %w. %s", err, help)
+	}
+	if hasName(dir, ownNameRe) {
+		return nil
+	}
+	question, query := dataNamesLinux(dir), connector.QueryStdout
+	if m.windows {
+		question, query = dataNamesWindows(dir), connector.Query
+	}
+	out, err := query(m.conn, question)
+	if err != nil {
+		return fmt.Errorf("data_dir: %w", err)
+	}
+	lines := strings.Split(strings.TrimRight(strings.ReplaceAll(out, "\r\n", "\n"), "\n"), "\n")
+	if lines[len(lines)-1] != answerEnd {
+		return errors.New("data_dir: the answer of the machine has no end")
+	}
+	known := []string{joinDir(dir, "server"), joinDir(dir, "client"), joinDir(dir, "alloc"), joinDir(dir, "plugins"), joinDir(dir, "lost+found"), m.Service.Program}
+	known = append(known, scalarsOf(m.tree)...)
+	for _, f := range m.Config {
+		known = append(known, f.Path)
+	}
+	var others []string
+	for _, l := range lines[:len(lines)-1] {
+		name := strings.TrimPrefix(l, "in ")
+		if !slices.ContainsFunc(known, func(p string) bool { return p != "" && isIn(m.inDir(p), joinDir(dir, name)) }) {
+			others = append(others, name)
+		}
+	}
+	slices.Sort(others)
+	if len(others) > 0 {
+		return fmt.Errorf("data_dir %s also has %s, which are not known as those of Norca. %s", dir, someNodes(others), help)
+	}
+	return nil
+}
+
+// scalarsOf are the single values of a value.
+func scalarsOf(n *yaml.Node) []string {
+	if n.Kind == yaml.ScalarNode {
+		return []string{n.Value}
+	}
+	var res []string
+	for _, c := range n.Content {
+		res = append(res, scalarsOf(c)...)
+	}
+	return res
 }
 
 // gossipKey finds the key that a server uses for the gossip. The agent makes its key ring

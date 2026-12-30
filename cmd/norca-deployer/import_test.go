@@ -44,11 +44,13 @@ type lostCluster struct {
 	out      string
 	releases string // the answer of the servers
 	gone     string // a server that they name and that is not there
+	// config is the file of the agents, and service more lines about their service.
+	config, service string
 }
 
 func newLostCluster(t *testing.T, head string, servers, clients int, extra map[string]string) *lostCluster {
 	t.Helper()
-	c := &lostCluster{fakeCluster: newFakeServers(t, head, servers, clients, extra), releases: "[]"}
+	c := &lostCluster{fakeCluster: newFakeServers(t, head, servers, clients, extra), releases: "[]", config: nodeHCL}
 	c.apply()
 	t.Setenv("NORCA_DEPLOYER_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32)))
 
@@ -119,8 +121,8 @@ func (c *lostCluster) answer(name string, server bool, cmd string) (string, uint
 	}
 	switch {
 	case strings.HasPrefix(cmd, `echo "host $(uname -n)"`):
-		return "host " + name + "\nprocess 77\nprogram /usr/local/bin/norca\ndir /\nuser root\nfiles 65536\ncgroup 0::/system.slice/norca.service\n" +
-			"arg /usr/local/bin/norca\narg agent\narg -config=" + nodeHCL + "\nunit " + unitOf + "\nnorca-end\n", 0, true
+		return "host " + name + "\nprocess 77\nprogram /usr/local/bin/norca\ndir /\nuser root\nfiles 65536\n" + c.service + "cgroup 0::/system.slice/norca.service\n" +
+			"arg /usr/local/bin/norca\narg agent\narg -config=" + c.config + "\nunit " + unitOf + "\nnorca-end\n", 0, true
 	case strings.HasPrefix(cmd, "if [ -e '") && strings.Contains(cmd, "; then cat -- "):
 		return h.content(quoted("if [ -e '")), 0, true
 	case strings.HasPrefix(cmd, "norca_path='"):
@@ -284,6 +286,50 @@ func TestImport_LostState(t *testing.T) {
 		if strings.Contains(w, "/etc/") || strings.Contains(w, "/usr/") {
 			t.Errorf("the apply wrote %s", w)
 		}
+	}
+}
+
+// A cluster that was made by hand has its files in directories of the system. An apply after the
+// import moves them to directories of their own, and those of the system stay as they are.
+func TestImport_DirectoriesOfTheSystem(t *testing.T) {
+	c := newLostCluster(t, importHead, 1, 1, nil)
+	c.config = "/etc/norca.hcl"
+	shared := []string{"/etc", "/etc/ssl/certs", "/var/log"}
+	for name, h := range c.nodes {
+		h.put(c.config, "log_file = \"/var/log/norca.log\"\n"+strings.ReplaceAll(h.content(nodeHCL), "/etc/norca.d/tls/", "/etc/ssl/certs/"))
+		role := map[byte]string{'s': "server", 'c': "client"}[name[0]]
+		for _, f := range []string{"ca.pem", role + ".pem", role + "-key.pem"} {
+			h.put("/etc/ssl/certs/"+f, h.content("/etc/norca.d/tls/"+f))
+		}
+		h.mu.Lock()
+		for _, d := range shared {
+			h.files[d] = &fakeFile{nil, os.ModeDir | 0o755}
+		}
+		h.mu.Unlock()
+	}
+	if code, stdout, stderr := c.run("--ca-key", c.caFile("norca-ca-key.pem")); code != exitOK || stderr != "" {
+		t.Fatalf("exit code %d, stderr %q\n%s", code, stderr, stdout)
+	}
+	for _, line := range []string{"- `config_dir`: `/etc` becomes `/etc/norca.d` on s1, c1\n", "- `tls_dir`: `/etc/ssl/certs` becomes `/etc/norca.d/tls` on s1, c1\n",
+		"- `log_dir`: `/var/log` becomes `/var/log/norca` on s1, c1\n"} {
+		if key, _, _ := strings.Cut(line, ":"); !strings.Contains(c.report(), line) || strings.Count(c.report(), key) != 1 {
+			t.Errorf("the report does not have %q:\n%s", line, c.report())
+		}
+	}
+	if code, stdout, stderr := execute(t, "apply", "-c", filepath.Join(c.out, "cluster.hcl")); code != exitOK {
+		t.Errorf("apply: exit code %d, stderr %q\n%s", code, stderr, stdout)
+	}
+	for name, h := range c.nodes {
+		if !strings.Contains(h.content(nodeHCL), `"/var/log/norca/norca.log"`) {
+			t.Errorf("%s: %s", name, h.content(nodeHCL))
+		}
+		h.mu.Lock()
+		for _, d := range shared {
+			if m := h.files[d].mode.Perm(); m != 0o755 {
+				t.Errorf("%s: %s has the mode %o", name, d, m)
+			}
+		}
+		h.mu.Unlock()
 	}
 }
 

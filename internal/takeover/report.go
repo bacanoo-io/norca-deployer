@@ -163,7 +163,9 @@ func (w *writer) report() string {
 	r.part("What an apply would change")
 	w.differences(r)
 
-	gone := func(r Rest) bool { return !r.Added && r.Kept == "" }
+	w.directories(r)
+
+	gone := func(r Rest) bool { return !r.Added && r.Kept == "" && r.To == "" }
 	w.settings(r, "Secrets that are not in the plan",
 		"The deployer cannot keep these values encrypted in the plan, or their names only look like those of secrets. An apply removes them from the nodes. "+
 			"If a node needs one, write it into the plan before the first apply.",
@@ -200,6 +202,22 @@ func (w *writer) report() string {
 		}
 	}
 	return r.String()
+}
+
+// directories names the directories that the plan does not take from the nodes (nodePlan.share).
+func (w *writer) directories(r *reportWriter) {
+	moved := some(w.rest, func(r Rest) bool { return r.To != "" })
+	if len(moved) == 0 {
+		return
+	}
+	r.part("Directories that change")
+	r.text("Other programs can use these directories too, as far as an import can see. An apply would close them for all users but root, or `purge_data` would delete them. " +
+		"So the plan has other directories, and an apply writes the program, the configuration and the certificates there. It moves and deletes nothing. " +
+		"Before the first apply, copy what the nodes still need, for example the network files and the plugins of CNI. " +
+		"After it, delete the old files of Norca by hand: some of them have secrets.\n")
+	for _, s := range together(moved) {
+		r.item("%s: %s becomes %s on %s", inCode(s.Key), inCode(s.Value), inCode(s.To), someNodes(s.nodes))
+	}
 }
 
 func (w *writer) settings(r *reportWriter, title, text string, rest []Rest) {

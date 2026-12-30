@@ -452,6 +452,21 @@ fi
 echo norca-end`
 }
 
+// dataNamesLinux asks for the names of all that is in a directory.
+func dataNamesLinux(p string) string {
+	return "norca_data=" + connector.ShellQuote(p) + `
+for norca_file in "$norca_data"/* "$norca_data"/.[!.]*; do
+  if [ -e "$norca_file" ] || [ -L "$norca_file" ]; then echo "in ${norca_file##*/}"; fi
+done
+echo norca-end`
+}
+
+func dataNamesWindows(p string) string {
+	return "$norca_data = " + connector.PSQuote(p) + `
+if (Test-Path -LiteralPath $norca_data) { Get-ChildItem -Force -LiteralPath $norca_data | ForEach-Object { "in $($_.Name)" } }
+'norca-end'`
+}
+
 func listWindows(p string) string {
 	return "$p = " + connector.PSQuote(p) + `
 if (Test-Path -PathType Container -LiteralPath $p) { 'directory'; Get-ChildItem -File -Force -LiteralPath $p | ForEach-Object { "in $($_.Name)" } }

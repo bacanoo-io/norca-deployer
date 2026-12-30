@@ -257,6 +257,55 @@ func TestRead_ClientOfAnotherCluster(t *testing.T) {
 	}
 }
 
+// The data directory goes into the plan as it is: with another one, the agent would start without
+// its state. So it has to be one of Norca alone.
+func TestRead_DataDir(t *testing.T) {
+	for name, tt := range map[string]struct {
+		dir, more, want string
+		files           []string
+	}{
+		"of the system":       {"/var/lib", "", "data_dir: /var/lib is /var/lib, a directory of the system", nil},
+		"only the agent":      {"/data", "", "", []string{"client/state.db", "alloc/1/x", "plugins/p", "lost+found/x"}},
+		"another program":     {"/data", "", "/data also has pg, www, which are not known as those of Norca", []string{"pg/x", "www/y"}},
+		"what the agent uses": {"/data", "log_file = \"/data/logs/norca.log\"\n", "", []string{"logs/norca.log"}},
+		"named Norca":         {"/data/norca", "", "", []string{"notes.txt"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := startCluster(t, 1, 1)
+			h := c.nodes[1]
+			h.files["/etc/norca.d/norca.hcl"] = "name = \"client-1\"\n" + tt.more + strings.Replace(clientConfig, "/opt/norca", tt.dir, 1)
+			h.files[tt.dir+"/client/client-id"] = "n-0001"
+			for _, f := range tt.files {
+				h.files[tt.dir+"/"+f] = "x"
+			}
+			n := nodeNamed(t, readCluster(t, c, c.options()), "client-1")
+			if (n.Error == "") != (tt.want == "") || !strings.Contains(n.Error, tt.want) {
+				t.Errorf("got %q", n.Error)
+			}
+			h.cut = true
+			if n := nodeNamed(t, readCluster(t, c, c.options()), "client-1"); tt.dir == "/data" && !strings.Contains(n.Error, "the answer of the machine has no end") {
+				t.Errorf("a cut answer: %q", n.Error)
+			}
+		})
+	}
+}
+
+func TestDataNames_InAShell(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "my data")
+	for _, f := range []string{"client/x", ".hidden", "a b"} {
+		writeFile(t, filepath.Join(dir, f), "")
+	}
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		out, err := shelltest.Run(t, shell, "", dataNamesLinux(shelltest.Path(dir)))
+		if err != nil || out != "in a b\nin client\nin .hidden\nnorca-end\n" {
+			t.Errorf("%q, %v", out, err)
+		}
+		if out, err := shelltest.Run(t, shell, "", dataNamesLinux(shelltest.Path(dir)+"/client/none")); err != nil || out != "norca-end\n" {
+			t.Errorf("%q, %v", out, err)
+		}
+	})
+}
+
 // A cloned machine has the name of the first one. Nobody can say which one a plan means.
 func TestRead_TwoNodesWithOneName(t *testing.T) {
 	c := startCluster(t, 1, 2)
@@ -608,8 +657,8 @@ func TestRead_Windows(t *testing.T) {
 	c.token = "the-token"
 	h := c.nodes[0]
 	h.makeWindows(t, "WIN1")
-	h.files = map[string]string{"/C:/ProgramData/Norca/config/norca.hcl": "name = \"server-1\"\r\n" + strings.ReplaceAll(serverConfig, "\n", "\r\n"),
-		"/opt/norca/server/node-id": "s-1"}
+	h.files = map[string]string{"/C:/ProgramData/Norca/config/norca.hcl": "name = \"server-1\"\r\n" + strings.ReplaceAll(windowsText(serverConfig), "\n", "\r\n"),
+		dataOfWindows + "/server/node-id": "s-1"}
 	got, err := Read(t.Context(), c.options(), c.connect)
 	if err != nil {
 		t.Fatal(err)
@@ -881,7 +930,7 @@ func TestRead_PlatformOfAClient(t *testing.T) {
 	c := startCluster(t, 1, 2)
 	h := c.nodes[1]
 	h.makeWindows(t, "client-1")
-	h.files["/C:/ProgramData/Norca/config/norca.hcl"] = "name = \"client-1\"\n" + clientConfig
+	h.files["/C:/ProgramData/Norca/config/norca.hcl"], h.files[dataOfWindows+"/client/client-id"] = "name = \"client-1\"\n"+windowsText(clientConfig), "n-0001"
 	got := readCluster(t, c, c.options())
 	if w, l := nodeNamed(t, got, "client-1"), nodeNamed(t, got, "client-2"); w.Error != "" || w.Platform != "windows" || l.Platform != "linux" || c.opened != 3 {
 		t.Errorf("%d logins, %+v %+v", c.opened, w, l)
@@ -899,7 +948,7 @@ func TestRead_WindowsNames(t *testing.T) {
 	c := startCluster(t, 1, 1)
 	h := c.nodes[1]
 	h.makeWindows(t, "Client-1")
-	h.files["/C:/ProgramData/Norca/config/norca.hcl"] = clientConfig
+	h.files["/C:/ProgramData/Norca/config/norca.hcl"], h.files[dataOfWindows+"/client/client-id"] = windowsText(clientConfig), "n-0001"
 	h.service = "Norca"
 	if n := nodeNamed(t, readCluster(t, c, c.options()), "client-1"); n.Error != "" || n.Platform != "windows" || n.Service.Name != "norca" {
 		t.Errorf("%+v", n)
@@ -929,7 +978,7 @@ func TestWindowsAgents_InPowerShell(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("no Windows")
 	}
-	for name, script := range map[string]string{"agents": windowsAgents, "a path": listWindows(t.TempDir())} {
+	for name, script := range map[string]string{"agents": windowsAgents, "a path": listWindows(t.TempDir()), "data": dataNamesWindows(t.TempDir())} {
 		out, err := exec.CommandContext(t.Context(), "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference = 'Stop'; "+script).CombinedOutput()
 		if err != nil || !strings.HasSuffix(strings.TrimSpace(string(out)), "norca-end") {
 			t.Fatalf("%s: %v: %s", name, err, out)

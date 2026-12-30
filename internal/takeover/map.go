@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -214,7 +216,10 @@ type nodePlan struct {
 	own   *config.DeploymentPlan
 	entry *config.NodeConfig
 	paths config.PathConfig
-	index int // of the entry in its list
+	// shared are the directories of the node that are not in paths, by their key: they are
+	// not known as those of Norca alone.
+	shared map[string]string
+	index  int // of the entry in its list
 	// drivers are those that the node runs, but for raw_exec.
 	drivers []string
 	// driversKnown says that these are all of them. Without a list in its configuration
@@ -242,7 +247,7 @@ func (n *nodePlan) isClient() bool {
 func (n *nodePlan) fill(c *Cluster) {
 	n.own = &config.DeploymentPlan{}
 	n.entry = &config.NodeConfig{Host: n.Address, Platform: n.Platform, Arch: n.Facts.Arch, Connection: c.Connection}
-	n.paths = config.PathConfig{}
+	n.paths, n.shared = config.PathConfig{}, map[string]string{}
 	if n.ClusterAddress != n.Address {
 		n.entry.ClusterAddress = n.ClusterAddress
 	}
@@ -437,14 +442,16 @@ func (n *nodePlan) security() {
 	}
 }
 
-// directories finds the directories of a node. One that stays empty is not known.
+// directories finds the directories of a node. One that stays empty is not known, or not known
+// as one of Norca alone.
 func (n *nodePlan) directories() {
 	p := &n.paths
+	defer n.share()
 	p.BinDir = dirOf(n.Service.Program)
 	if len(n.Config) > 0 { // the arguments have no directory
 		p.ConfigDir = dirOf(n.Config[0].Path)
 	}
-	p.DataDir = n.full(n.value("data_dir"))
+	p.DataDir = n.full(n.value("data_dir")) // Read looked at it
 	p.LogDir = dirOf(n.full(n.value("log_file")))
 	n.own.Tuning.SetupLogrotate = p.LogDir != ""
 	if n.own.Security.TLSEnabled {
@@ -462,6 +469,72 @@ func (n *nodePlan) directories() {
 		}
 		p.CNIBinDir, _, _ = strings.Cut(p.CNIBinDir, separator)
 	}
+}
+
+// share takes the directories out of the paths that others can use too. An apply closes the
+// directories of the configuration, the certificates and the logs, and purge_data deletes that of
+// the logs. Those of programs and of CNI are for all, and get mode 0755.
+func (n *nodePlan) share() {
+	p := &n.paths
+	windows := n.Platform == "windows"
+	for _, d := range []struct {
+		key    string
+		dir    *string
+		shared bool
+	}{
+		{"config_dir", &p.ConfigDir, !n.isOwn(p.ConfigDir)}, {"tls_dir", &p.TLSDir, !n.isOwn(p.TLSDir)}, {"log_dir", &p.LogDir, !n.isOwn(p.LogDir)},
+		{"bin_dir", &p.BinDir, !windows && !n.isOwn(p.BinDir) && !slices.Contains(programDirs, p.BinDir)},
+		{"cni_bin_dir", &p.CNIBinDir, !windows && !n.isOwn(p.CNIBinDir) && !hasName(p.CNIBinDir, cniNameRe)},
+		{"cni_config_dir", &p.CNIConfigDir, !windows && !n.isOwn(p.CNIConfigDir) && !hasName(p.CNIConfigDir, cniNameRe)},
+	} {
+		if *d.dir != "" && d.shared {
+			n.shared[d.key], *d.dir = *d.dir, ""
+		}
+	}
+}
+
+// programDirs are the usual directories of programs, which all may read.
+var programDirs = []string{"/usr/local/bin", "/usr/local/sbin", "/usr/bin", "/usr/sbin", "/bin", "/sbin", "/opt/bin"}
+
+var (
+	ownNameRe = regexp.MustCompile(`(?i)^norca($|[^a-z])`)
+	cniNameRe = regexp.MustCompile(`(?i)^cni($|[^a-z])`)
+)
+
+// hasName says that a directory of a path has a name.
+func hasName(p string, name *regexp.Regexp) bool {
+	return slices.ContainsFunc(strings.FieldsFunc(p, func(c rune) bool { return c == '/' || c == '\\' }), name.MatchString)
+}
+
+// isOwn says that a directory is known as one of Norca alone: it or one above it has the name
+// Norca, or is data_dir. No list can have all directories that others use too, so what is not
+// known is not taken.
+func (n *nodePlan) isOwn(dir string) bool {
+	if config.CheckOwnDir(dir, n.Platform == "windows") != nil {
+		return false
+	}
+	return hasName(dir, ownNameRe) || isIn(dir, n.paths.DataDir)
+}
+
+// isIn says that a path of a node is a directory or in it.
+func isIn(p, dir string) bool {
+	if isWindowsPath(p) {
+		p, dir = strings.ToLower(strings.ReplaceAll(p, `\`, "/")), strings.ToLower(strings.ReplaceAll(dir, `\`, "/"))
+	}
+	p, dir = path.Clean(p), strings.TrimSuffix(path.Clean(dir), "/")
+	return p == dir || strings.HasPrefix(p, dir+"/")
+}
+
+// moved says that a file of the agent goes to another directory with its name. The rest names
+// the directory.
+func (n *nodePlan) moved(old, now string) bool {
+	old = n.full(old)
+	for _, dir := range n.shared {
+		if old == dir || dirOf(old) == dir && old[len(dir):] == now[min(len(now), len(dirOf(now))):] {
+			return true
+		}
+	}
+	return false
 }
 
 // full is a path of the agent with the directory that its service runs in.
@@ -558,8 +631,8 @@ func (n *nodePlan) nativeVolumes(cs *config.ClientSettings) {
 			found[v.Name] = true
 		}
 	}
-	if len(found) != 4 {
-		return
+	if len(found) != 4 || !n.isOwn(dir) {
+		return // purge_data deletes the directory of the applications, and no other volume
 	}
 	cs.NativeAppVolumes = &config.NativeAppVolumes{EnableDefaults: true}
 	cs.CustomHostVolumes = slices.DeleteFunc(cs.CustomHostVolumes, func(v config.HostVolumeConfig) bool { return found[v.Name] })
