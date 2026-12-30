@@ -242,13 +242,13 @@ func mostMoved(masters []*target, moved map[*target]string) bool {
 	return voters > 1 && stay*2 <= voters
 }
 
-const mostMovedText = "most servers have another address on their network card than their agents, and no server sees a leader"
+const mostMovedText = "most servers have another address on their network card than their agents"
 
-// mostMovedError stops a run when most servers moved and there is no leader. until is what the run did not
-// do until now.
-func mostMovedError(masters []*target, moved map[*target]string, until string) error {
-	return fmt.Errorf("%s%s.\n  %s.\n"+
-		"  An apply does not repair that: %s", mostMovedText, until, movedServers(masters, moved), addressesBack)
+// mostMovedError stops a run when most servers moved and there is no leader. seen is what the servers
+// say about that, and until is what the run did not do until now.
+func mostMovedError(masters []*target, moved map[*target]string, seen, until string) error {
+	return fmt.Errorf("%s, and %s%s.\n  %s.\n"+
+		"  An apply does not repair that: %s", mostMovedText, seen, until, movedServers(masters, moved), addressesBack)
 }
 
 // checkMovedServers stops a run about servers before its first change when the addresses of most of
@@ -289,10 +289,10 @@ func (r *Runner) checkMovedServers(ctx context.Context, all []*target) error {
 		case !answered:
 			return nil // nobody knows it yet. waitVoters asks again
 		case r.reading != nil || time.Now().After(deadline):
-			return mostMovedError(servers, moved, " (nothing was changed)")
+			return mostMovedError(servers, moved, noServerSeesLeader, " (nothing was changed)")
 		case !said:
 			said = true
-			r.printf("    Not going on yet: %s\n", mostMovedText)
+			r.printf("    Not going on yet: %s, and %s\n", mostMovedText, noServerSeesLeader)
 		}
 		if err := sleep(ctx, healthPollInterval); err != nil {
 			return interrupted(ctx, "the first change")

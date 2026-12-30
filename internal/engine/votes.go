@@ -268,27 +268,36 @@ func removePeers(gone []raftServer) string {
 	return ".\n  If the machine is gone for good, take it out of Raft first: " + strings.Join(calls, ", ")
 }
 
+// noServerSeesLeader is what a run saw when servers answered, and none of them has a leader.
+const noServerSeesLeader = "no server sees a leader"
+
 // seesLeader is another server than t that can be asked for the votes, nil when no one sees a leader.
+// Then seen says whether the servers answered that, or why they could not be asked.
 // It looks at the lost servers again: during an election none sees a leader, so one of them can count
 // as lost only by that. One that sees a leader now is no longer lost, but it can miss its vote.
-func (r *Runner) seesLeader(t *target, masters []*target, lost map[*target]string, unsure map[*target]bool) *target {
+func (r *Runner) seesLeader(t *target, masters []*target, lost map[*target]string, unsure map[*target]bool) (_ *target, seen string) {
 	for _, o := range masters {
 		if _, away := lost[o]; !away {
 			continue
 		}
-		if ok, _ := o.cli(r, "").healthy(0); ok {
+		switch ok, reason := o.cli(r, "").healthy(0); {
+		case ok:
 			delete(lost, o)
 			if isVoter(o.node) {
 				unsure[o] = true
 			}
+		case reason == seesNoLeader:
+			seen = noServerSeesLeader
+		case seen == "":
+			seen = fmt.Sprintf("no server says whether it sees a leader (%s: %s)", config.NodeKey(o.node), strings.TrimSpace(reason))
 		}
 	}
 	for _, o := range masters {
 		if _, away := lost[o]; o != t && !away {
-			return o
+			return o, ""
 		}
 	}
-	return nil
+	return nil, seen
 }
 
 // waitVoters waits before the stop of t until enough voters are left without it. With one or two
@@ -304,13 +313,13 @@ func (r *Runner) waitVoters(ctx context.Context, t *target, masters []*target, l
 		return nil
 	}
 	token, unread := r.voteToken()
-	waited, nobody := false, false
+	waited, nobody, away := false, "", len(lost)
 	var gone []raftServer
 	err := r.waitUntil(ctx, voteTimeout, "enough voters without it", func() (bool, string) {
 		reason := ""
-		o := r.seesLeader(t, masters, lost, unsure)
-		if nobody = o == nil; nobody {
-			reason = "no server sees a leader"
+		var o *target
+		if o, nobody = r.seesLeader(t, masters, lost, unsure); o == nil {
+			reason = nobody
 		} else if unread == "" {
 			cli := o.cli(r, token)
 			servers, status, err := raftConfiguration(cli)
@@ -332,11 +341,21 @@ func (r *Runner) waitVoters(ctx context.Context, t *target, masters []*target, l
 		}
 		return reason == "", reason
 	})
-	if nobody && ctx.Err() == nil {
-		if mostMoved(masters, lost) {
-			return fmt.Errorf("server [%s]: %w", t.node.Host, mostMovedError(masters, lost, ""))
+	if nobody != "" && ctx.Err() == nil {
+		after := r.timeout(voteTimeout).Seconds()
+		switch {
+		case len(lost) < away: // t sees a leader itself, so it counts, and the others have to be back
+			if err := r.othersHealthy(ctx, t, masters, lost); err != nil {
+				return err
+			}
+			return r.waitVoters(ctx, t, masters, lost, unsure)
+		case mostMoved(masters, lost):
+			return fmt.Errorf("server [%s]: %w", t.node.Host, mostMovedError(masters, lost, nobody, ""))
+		case nobody == noServerSeesLeader:
+			r.printf("    [%s] %s after %.0fs, so its restart costs none\n", t.node.Host, nobody, after)
+		default:
+			r.printf("    [%s] %s after %.0fs: it restarts all the same, as its new files can be the repair\n", t.node.Host, nobody, after)
 		}
-		r.printf("    [%s] no server sees a leader after %.0fs, so its restart costs none\n", t.node.Host, r.timeout(voteTimeout).Seconds())
 		return nil
 	}
 	if err != nil {
@@ -360,10 +379,11 @@ func (r *Runner) waitVoters(ctx context.Context, t *target, masters []*target, l
 			clear(unsure)
 		}
 	}
-	if !waited {
+	if !waited && len(lost) == away {
 		return nil
 	}
-	return r.othersHealthy(ctx, t, masters, lost) // time went by since the first look
+	// Time went by since the first look, or a server that counted as lost is a part of the quorum again.
+	return r.othersHealthy(ctx, t, masters, lost)
 }
 
 // unsureVoters are the voters that can miss their vote although they are healthy: autopilot took

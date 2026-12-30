@@ -92,7 +92,7 @@ With `cluster_network` it shows the card that has the address: `10.8.0.11 (enp7s
 
 **The addresses of servers must stay the same.** All nodes have the addresses of all servers in their files. If a server has another address than before, `plan` and `apply` warn. The next `apply` writes the new address into these files, and all agents restart. Until then the other nodes look for the server at its old address. An `apply --limit` gives only the selected nodes the new address, and the warning says so. Run `apply` without `--limit` afterwards. So give a server a fixed address on its card, and not one that DHCP can change.
 
-If you have to change the addresses of servers, change them **one server at a time, with an `apply` after each**. That `apply` restarts the server with the new address first and waits until it votes again (see [Server restarts](how-apply-works.md#3-server-restarts)). If the addresses of most servers changed together, the cluster has no leader, and `apply` stops before it restarts a server. It names the servers and their old addresses. Then:
+If you have to change the addresses of servers, change them **one server at a time, with an `apply` after each**. That `apply` restarts the server with the new address first and waits until it votes again (see [Server restarts](how-apply-works.md#3-server-restarts)). If the addresses of most servers changed together, the cluster has no leader, and `apply` stops before its first change. It names the servers and their old addresses. Then:
 
 1. Give the network cards the old addresses back.
 2. Run `apply`. The agents still have these addresses, so the servers find each other again.

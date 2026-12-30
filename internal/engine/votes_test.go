@@ -326,6 +326,106 @@ func TestApply_AllCountAsLost(t *testing.T) {
 	}
 }
 
+// The files of all servers have other addresses since an apply that did not come to its end, so all count
+// as lost as long as none sees a leader. The run goes on, as its files can be the repair, and says what
+// it saw: that the servers have no leader, or that it could not ask them.
+func TestApply_NoLeaderOrNoAnswer(t *testing.T) {
+	for _, tt := range []struct {
+		name, waits, says string
+		answers           func(host string) bool // whether the agent of a host answers
+	}{
+		{"no leader", "no server sees a leader", "no server sees a leader after 0s, so its restart costs none", func(string) bool { return true }},
+		{"no answer", "no server says whether it sees a leader (s1: exit status 1)",
+			"no server says whether it sees a leader (s1: exit status 1) after 0s: it restarts all the same, as its new files can be the repair", func(string) bool { return false }},
+		{"one answer", "no server sees a leader", "no server sees a leader after 0s, so its restart costs none", func(host string) bool { return host == "10.0.0.3" }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, f := firstCards(t, serversPlan(3))
+			stopAgent(c.hosts["10.0.0.3"])
+			f.slow, f.votes = 1000, func(*raftEntry) bool { return false }
+			noPatience(t, c)
+			if run := c.limitedApply(t, nil); run.err == nil || !slices.Equal(f.events, []string{"restart 10.0.0.3"}) {
+				t.Fatalf("err = %v, events %q", run.err, f.events)
+			}
+			f.events = nil
+			for _, m := range c.plan.Inventory.Masters {
+				f.starting[m.Host] = 1000
+				answerFirst(c.hosts[m.Host], func(cmd string) (string, error, bool) {
+					return "connection refused", errors.New("exit status 1"), !tt.answers(m.Host) && strings.Contains(cmd, "'operator' 'api'")
+				})
+			}
+			run := c.limitedApply(t, nil)
+			if run.err == nil || len(f.events) != 1 || !strings.HasPrefix(f.events[0], "restart 10.0.0.1") {
+				t.Errorf("err = %v, events %q", run.err, f.events)
+			}
+			has(t, "the output", run.out, []string{"    [10.0.0.1] not restarted yet: " + tt.waits + "\n", "    [10.0.0.1] " + tt.says + "\n"}, nil)
+		})
+	}
+}
+
+// Without a token only the health of the servers tells whether one may stop. An election is on at the first
+// look, so s1 counts as lost for that moment, as s2, which nobody reaches. Then s1 is a part of the quorum
+// again, and cannot stop before s2 is back.
+func TestApply_NoLongerLost(t *testing.T) {
+	c, f := appliedRaftServers(t, strings.Replace(serversPlan(3), "tls_enabled: true", "tls_enabled: true, acl: {enabled: true}", 1))
+	c.storeToken(t, "")
+	shortVoteUnread(t)
+	f.token = "the-management-token"
+	f.move("10.0.0.1", "10.8.0.71")
+	f.slow = 1000
+	patience := noPatience(t, c)
+	if run := c.limitedApply(t, nil, "s1"); run.err == nil || !slices.Equal(f.events, []string{"restart 10.0.0.1"}) {
+		t.Fatalf("err = %v, events %q", run.err, f.events)
+	}
+	patience()
+	f.slow, f.events = 0, nil
+	for _, e := range f.entries {
+		e.voter = true
+	}
+	f.votes = func(e *raftEntry) bool { return time.Since(e.since) > 30*time.Millisecond }
+	f.move("10.0.0.2", "10.8.0.72")
+	f.starting["10.0.0.1"] = 1
+	c.plan.Upgrade.HealthTimeout = 0
+	run := c.limitedApply(t, nil, "s1", "s2")
+	const want = "server [10.0.0.2] is not healthy (no leader elected yet): restarting [10.0.0.1] now could lose the quorum; bring it back first\n"
+	if run.err == nil || !strings.HasPrefix(run.err.Error(), want) || len(f.events) != 0 {
+		t.Errorf("err = %v\nwant  %s\nevents %q", run.err, want, f.events)
+	}
+	patience()
+	f.restartsOnly(t, c.limitedApply(t, nil, "s1", "s2"), "10.0.0.2", "10.0.0.1")
+}
+
+// All servers count as lost, and then only the one that is about to stop sees a leader: the question to the
+// others fails. It waits for them, and then asks for the votes.
+func TestApply_OnlyItselfSeesLeader(t *testing.T) {
+	c, f := firstCards(t, serversPlan(3))
+	stopAgent(c.hosts["10.0.0.3"])
+	f.slow, f.votes = 1000, func(*raftEntry) bool { return false }
+	noPatience(t, c)
+	if run := c.limitedApply(t, nil); run.err == nil || !slices.Equal(f.events, []string{"restart 10.0.0.3"}) {
+		t.Fatalf("err = %v, events %q", run.err, f.events)
+	}
+	f.slow, f.events = 0, nil
+	f.starting["10.0.0.1"], f.starting["10.0.0.3"] = 1, 0
+	silent := map[string]int{"10.0.0.2": 2, "10.0.0.3": 2} // the look for the lost ones, and the one for a leader
+	for host := range silent {
+		answerFirst(c.hosts[host], func(cmd string) (string, error, bool) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if !strings.Contains(cmd, "/v1/agent/health") || silent[host] == 0 {
+				return "", nil, false
+			}
+			silent[host]--
+			return "connection refused", errors.New("exit status 1"), true
+		})
+	}
+	run := c.limitedApply(t, nil)
+	const want = "server [10.0.0.1]: not enough voters without it after 0s: only 1 of the 2 voters of Raft would be left. Not among them: s3 (it has no vote)"
+	if run.err == nil || !strings.HasPrefix(run.err.Error(), want) || len(f.events) != 0 {
+		t.Errorf("err = %v\nwant  %s\nevents %q\n%s", run.err, want, f.events, run.out)
+	}
+}
+
 // The cards of all servers have other addresses, or those of most. No server reaches another one, and the
 // restart of one does not change that. An apply stops before its first change and says the way back, and
 // a plan says so too. The way back works to its end.
