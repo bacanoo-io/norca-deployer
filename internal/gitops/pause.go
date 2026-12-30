@@ -45,6 +45,15 @@ func (v *VariableStore) List(ctx context.Context) ([]config.GitOpsBinding, error
 	return res, nil
 }
 
+// NoSuchKey is in the answer of a server that cannot read a Variable because its root key is lost.
+const NoSuchKey = "no such key"
+
+// keyLost says whether the root key of a Variable is lost. Any other error can end by itself, and
+// the status is still there.
+func keyLost(err error) bool {
+	return StatusOf(err) >= http.StatusInternalServerError && strings.Contains(err.Error(), NoSuchKey)
+}
+
 // PauseAll pauses each binding until gitops resume. One that only gitops resume runs again
 // already keeps its reason. If unreadable is true, the servers lost the key of the Variables: a
 // status that they cannot read is replaced by an empty one with the pause.
@@ -56,7 +65,7 @@ func PauseAll(ctx context.Context, store *VariableStore, bindings []config.GitOp
 				st.Pause(reason)
 			}
 		})
-		if unreadable && StatusOf(err) >= http.StatusInternalServerError {
+		if unreadable && keyLost(err) {
 			st := &BindingStatus{Binding: b.Name, Updated: time.Now()}
 			st.Pause(reason)
 			if resetErr := store.reset(ctx, b, st); resetErr != nil {

@@ -402,7 +402,7 @@ func (c *lostCluster) stored(method, target, body string) (int, string) {
 		case !ok:
 			return http.StatusNotFound, "variable not found"
 		case st == "":
-			return http.StatusInternalServerError, "no key to read the variable"
+			return http.StatusInternalServerError, `variable error: decrypt: no such key "37f2" in keyring`
 		}
 		return http.StatusOK, `{"ModifyIndex":9,"Items":{"status":` + strconv.Quote(st) + `}}`
 	case isVar:
@@ -2054,6 +2054,39 @@ func TestRestore_PolicyRefuses(t *testing.T) {
 	}
 }
 
+// The backup lacks a key, and a status cannot be read for another reason. It stays as it is: it
+// has the last good commit, and the commits that somebody rejected.
+func TestRestore_StatusOfABusyServer(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	c.rootKeys, c.lostKeys = []string{"37f2", "1a1a"}, []string{"37f2"}
+	c.facts = strings.Replace(c.facts, `"MissingKeys": []`, `"MissingKeys": [{"KeyID":"37f2","NeededFor":"3 variables"}]`, 1)
+	const path = "gitops/web/status"
+	before, asked := c.statuses["ops/"+path], false
+	c.more = func(_, cmd string) (string, error, bool) {
+		m := apiCallRe.FindStringSubmatch(cmd)
+		if m == nil || !strings.Contains(m[2], "/v1/var/"+path) {
+			return "", nil, false
+		}
+		if m[1] == "PUT" {
+			t.Error("the status was written")
+		}
+		asked = true
+		return "< HTTP/1.1 500 Internal Server Error\nrpc error: No cluster leader", errors.New("exit status 1"), true
+	}
+	if res := c.restore(nil); res.err == nil || !strings.Contains(res.err.Error(), "No cluster leader") || !asked || c.statuses["ops/"+path] != before {
+		t.Errorf("%v, asked %t", res.err, asked)
+	}
+}
+
+// The shares of the new server are made by people. The restore waits for them, and says what to
+// do.
+func TestRestore_SealShares(t *testing.T) {
+	c := newLostCluster(t, strings.Replace(restorePlan, "backup:\n", "keyring: {seal: shares}\nbackup:\n", 1))
+	asked := 0
+	c.seal = func() string {
+		asked++
+		switch {
+		case asked < 3:
 			return `{"Servers":[{"Sealed":true}]}`
 		case asked < 5:
 			return `{"Config":{"Rewrap":{"ID":"x"}},"Servers":[{"Sealed":false,"Initialized":true}]}`
