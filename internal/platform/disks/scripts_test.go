@@ -123,7 +123,9 @@ esac`,
 	"udevadm":    `exit 0`,
 	"restorecon": `echo "restorecon $*" >>$dir/calls`,
 	"sleep":      `exit 0`,
-	"timeout": `shift
+	// The one of busybox leaves a process for a second, with all files that are open.
+	"timeout": `if (: <&8) 2>/dev/null || (: <&9) 2>/dev/null; then echo "$*" >>$dir/keeps-the-lock; fi
+shift
 if [ -e $dir/timeout.rc ] && [ "$1" = "$(cat $dir/timeout.rc)" ]; then cat $dir/timeout.part 2>/dev/null; exit 124; fi
 exec "$@"`,
 }
@@ -422,6 +424,9 @@ func TestFormatCommand(t *testing.T) {
 		out, err := n.format(n.entry())
 		if err != nil || !strings.Contains(out, "log "+n.entry().Device+" formatted as xfs (UUID "+uuidA+")") {
 			t.Fatalf("%v\n%s", err, out)
+		}
+		if n.has("keeps-the-lock") {
+			t.Errorf("these have the lock after the script:\n%s", n.read("keeps-the-lock"))
 		}
 		calls := strings.Split(strings.TrimSpace(n.read("calls")), "\n")
 		disk := n.posix + "/dev/sdb"

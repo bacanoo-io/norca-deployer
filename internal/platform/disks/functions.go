@@ -33,8 +33,10 @@ func (r roots) vars() string {
 
 // functions are the POSIX sh functions of the probe and of the scripts that
 // change a disk: the check right before a format is the text of the first one.
-const functions = `# limited runs a command that only reads, for at most a minute.
-limited() { timeout 60 "$@"; }
+const functions = `# limited runs a command that only reads, for at most a minute. The timeout of busybox
+# leaves a process behind for up to a second. It must not keep the locks of the script,
+# or the next apply says that a format still runs.
+limited() { timeout 60 "$@" 8<&- 9<&-; }
 
 is_block() { [ -b "$1" ]; }
 
