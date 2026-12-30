@@ -108,6 +108,10 @@ type Node struct {
 	Scaled bool
 	// Error is why the machine was not read, "" when it was.
 	Error string
+
+	// ownClientID is the ID of the client on the machine, also when the cluster has the
+	// client as another node.
+	ownClientID string
 }
 
 // RefusedError is a cluster that cannot be taken over as it is.
@@ -137,8 +141,9 @@ func Read(ctx context.Context, o Options, connect Connect) (*Cluster, error) {
 	r.options.Limit = cmp.Or(o.Limit, DefaultLimit)
 	c := &Cluster{Connection: o.Connection, Bastions: o.Bastions}
 
-	// The servers that the operator gave, by their address.
-	given := map[string]*machine{}
+	// The servers that the operator gave, in the order of the options.
+	var given []*machine
+	var first *machine // that gave the lists
 	var lists *lists
 	var errs []error
 	for _, s := range o.Servers {
@@ -147,10 +152,11 @@ func Read(ctx context.Context, o Options, connect Connect) (*Cluster, error) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		given[s] = m
+		given = append(given, m)
 		if m.Error == "" && lists == nil {
 			var err error
 			if lists, err = r.lists(m); err == nil {
+				first = m
 				continue
 			}
 			if _, ok := errors.AsType[*RefusedError](err); ok || ctx.Err() != nil {
@@ -166,7 +172,7 @@ func Read(ctx context.Context, o Options, connect Connect) (*Cluster, error) {
 	}
 	c.Region, c.Releases, c.Bindings, c.Notes = lists.region, lists.releases, lists.bindings, lists.notes
 	c.Nodes = lists.nodes
-	if err := r.foreign(c, given); err != nil {
+	if err := c.foreign(given, first); err != nil {
 		return nil, err
 	}
 	for _, name := range slices.Sorted(maps.Keys(o.Nodes)) {
@@ -191,54 +197,107 @@ func Read(ctx context.Context, o Options, connect Connect) (*Cluster, error) {
 				m = r.read(n.Address, n.Platform)
 				defer m.close()
 			}
-			n.take(m)
+			n.take(m, c.Region)
 		})
 	}
 	wg.Wait()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	c.oneName()
 	c.look()
 	return c, c.refused()
 }
 
-// givenOf is the machine of a node that was read already.
-func givenOf(given map[string]*machine, n *Node) *machine {
+// givenOf is the machine of a server that was read already.
+func givenOf(given []*machine, n *Node) *machine {
 	for _, m := range given {
-		if m.Error == "" && m.Name == n.Name && (m.Address == n.Address || n.Role == RoleServer) {
+		if m.Error == "" && m.ServerID != "" && m.ServerID == n.ServerID {
 			return m
 		}
 	}
 	return nil
 }
 
-// take gives a node what its machine has.
-func (n *Node) take(m *machine) {
-	switch {
+// take gives a node what its machine has. The address can lead to another machine, for
+// example behind a gateway, and also to one of another cluster. Names are the same in
+// many clusters, so the IDs decide.
+func (n *Node) take(m *machine, region string) {
+	missing := n.ServerID != "" && m.ServerID == "" || n.ClientID != "" && m.ClientID == ""
+	switch own := regionOf(m.tree); {
 	case m.Error != "":
 		n.Error = m.Error
 	case m.Name != n.Name:
-		// The address leads to another machine, for example behind a gateway.
 		n.Error = fmt.Sprintf("the machine at %s runs the agent %s, and not this one", m.Address, m.Name)
+	case own != region:
+		n.Error = fmt.Sprintf("the agent %s at %s is one of the region %s, and not of %s", m.Name, m.Address, own, region)
+	case missing:
+		n.Error = fmt.Sprintf("the agent %s at %s does not say its ID (%s), so nobody knows if it is the one of this cluster", m.Name, m.Address, m.idFiles())
+	case n.ServerID != "" && n.ServerID != m.ServerID, n.ClientID != "" && n.ClientID != m.ClientID, n.ServerID == "" && n.ClientID == "":
+		n.Error = fmt.Sprintf("the agent %s at %s has another ID than %s has in the cluster. It is one of another cluster, or a new one", m.Name, m.Address, n.Name)
 	default:
 		n.Address, n.Platform, n.Facts, n.Service, n.Config, n.CA, n.CNI = m.Address, m.Platform, m.Facts, m.Service, m.Config, m.CA, m.CNI
+		n.ownClientID = m.ClientID
 	}
 }
 
-// foreign refuses servers of the options that are not in the cluster of the first
-// one.
-func (r *run) foreign(c *Cluster, given map[string]*machine) error {
+// foreign refuses servers of the options that are not in the cluster of the first one.
+func (c *Cluster) foreign(given []*machine, first *machine) error {
 	var reasons []string
-	for _, s := range r.options.Servers {
-		m := given[s]
-		if m.Error == "" && !slices.ContainsFunc(c.Nodes, func(n Node) bool { return n.Role == RoleServer && n.Name == m.Name }) {
-			reasons = append(reasons, fmt.Sprintf("the server %s (%s) is not in the region %s of the other servers. A plan is one region: import each one alone", s, m.Name, c.Region))
+	for _, m := range given {
+		if m.Error != "" || slices.ContainsFunc(c.Nodes, func(n Node) bool { return n.ServerID != "" && n.ServerID == m.ServerID }) {
+			continue
 		}
+		reason := fmt.Sprintf("the server %s (%s) is not in the cluster of the server %s", m.Address, m.Name, first.Address)
+		switch {
+		case m.ServerID == "":
+			reason = fmt.Sprintf("the server %s (%s) does not say its ID (%s), so nobody knows if it is one of this cluster", m.Address, m.Name, m.idFiles())
+		case slices.ContainsFunc(c.Nodes, func(n Node) bool { return n.Role == RoleServer && n.Name == m.Name }):
+			reason += ", which has another one with this name"
+		}
+		reasons = append(reasons, reason+". A plan is one region: import each one alone")
 	}
 	if len(reasons) > 0 {
 		return &RefusedError{reasons}
 	}
 	return nil
+}
+
+// oneName looks for nodes with one name. A server and a client can be one machine that
+// tells the others two addresses: its own ID of the client says so. For the others nobody
+// can say which one a plan means, so all of them get an error.
+func (c *Cluster) oneName() {
+	byName := map[string][]*Node{}
+	joined := map[*Node]bool{}
+	for i := range c.Nodes {
+		n := &c.Nodes[i]
+		if s := byName[n.Name]; len(s) > 0 && s[0].Role == RoleServer && s[0].ClientID == "" && s[0].ownClientID != "" && s[0].ownClientID == n.ClientID {
+			s[0].ClientID, s[0].NodePool, s[0].Scaled = n.ClientID, n.NodePool, n.Scaled
+			joined[n] = true
+			continue
+		}
+		byName[n.Name] = append(byName[n.Name], n)
+	}
+	for _, same := range byName {
+		for i, n := range same {
+			var others []string
+			for j, o := range same {
+				if j != i {
+					others = append(others, fmt.Sprintf("the %s at %s with the ID %s", o.Role, o.ClusterAddress, cmp.Or(o.ServerID, o.ClientID)))
+				}
+			}
+			if len(others) > 0 {
+				n.Error = fmt.Sprintf("the cluster has another node with this name: %s. Give each agent a name of its own", strings.Join(others, ", "))
+			}
+		}
+	}
+	var nodes []Node
+	for i := range c.Nodes {
+		if !joined[&c.Nodes[i]] {
+			nodes = append(nodes, c.Nodes[i])
+		}
+	}
+	c.Nodes = nodes
 }
 
 // refused is what an apply would do harm to.
@@ -403,6 +462,7 @@ func (r *run) fill(m *machine, address, platform string) error {
 	if n := child(m.tree, "name"); n != nil && n.Value != "" {
 		m.Name = n.Value
 	}
+	m.ServerID, m.ClientID = m.ids()
 	if n := child(child(m.tree, "tls"), "ca_file"); n != nil && n.Value != "" {
 		data, err := m.conn.ReadFile(m.inDir(n.Value))
 		if err != nil {
@@ -414,6 +474,44 @@ func (r *run) fill(m *machine, address, platform string) error {
 		m.CNI, err = m.cniVersion()
 	}
 	return err
+}
+
+// idPaths are the files in which the agent keeps the IDs of its server and its client, ""
+// for one that it does not run.
+func (m *machine) idPaths() (server, client string) {
+	data := child(m.tree, "data_dir")
+	if data != nil && isTrue(child(child(m.tree, "server"), "enabled")) {
+		server = joinDir(joinDir(m.inDir(data.Value), "server"), "node-id")
+	}
+	if c := child(m.tree, "client"); isTrue(child(c, "enabled")) {
+		if state := child(c, "state_dir"); state != nil && state.Value != "" {
+			client = joinDir(m.inDir(state.Value), "client-id")
+		} else if data != nil {
+			client = joinDir(joinDir(m.inDir(data.Value), "client"), "client-id")
+		}
+	}
+	return server, client
+}
+
+func (m *machine) idFiles() string {
+	server, client := m.idPaths()
+	return strings.Trim(server+", "+client, ", ")
+}
+
+// ids are the IDs of the agent, "" for one that cannot be read.
+func (m *machine) ids() (server, client string) {
+	read := func(p string) string {
+		if p == "" {
+			return ""
+		}
+		data, err := m.conn.ReadFile(p)
+		if err != nil {
+			return ""
+		}
+		return strings.ToLower(strings.TrimSpace(string(data)))
+	}
+	server, client = m.idPaths()
+	return read(server), read(client)
 }
 
 // inDir is a path of the configuration, which counts from the directory of the
@@ -582,18 +680,14 @@ func (r *run) nodeLists(a *api, l *lists) error {
 	for _, n := range scaled {
 		ofScaling[n.ID] = true
 	}
-	// A node that was made again has its old entry for a while.
-	clients := map[string]clientEntry{}
-	for _, n := range all {
-		if old, ok := clients[n.Name]; !ok || newer(n, old) {
-			clients[n.Name] = n
+	for _, e := range current(all) {
+		n := servers[e.Name]
+		if n != nil && e.Status == "down" {
+			// The machine was a client before. If the server is up, its client is too.
+			continue
 		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(clients)) {
-		e := clients[name]
-		n := servers[name]
-		if n == nil {
-			l.nodes = append(l.nodes, Node{Name: name, Address: e.Address, ClusterAddress: e.Address, Role: RoleClient,
+		if n == nil || n.ClientID != "" || e.Address != n.Address {
+			l.nodes = append(l.nodes, Node{Name: e.Name, Address: e.Address, ClusterAddress: e.Address, Role: RoleClient,
 				Datacenter: e.Datacenter, Version: e.Attributes["norca.version"]})
 			n = &l.nodes[len(l.nodes)-1]
 		}
@@ -616,11 +710,24 @@ func platformOf(kernel string) string {
 	return ""
 }
 
-func newer(a, b clientEntry) bool {
-	if down := b.Status == "down"; down != (a.Status == "down") {
-		return down
+// current are the entries of the node list that count, by name and ID. A node that was made
+// again has its old entry for a while, which is down. When all of a name are down, it is
+// the last one that changed.
+func current(all []clientEntry) []clientEntry {
+	byName := map[string][]clientEntry{}
+	for _, n := range all {
+		byName[n.Name] = append(byName[n.Name], n)
 	}
-	return a.ModifyIndex > b.ModifyIndex
+	var res []clientEntry
+	for _, name := range slices.Sorted(maps.Keys(byName)) {
+		same := byName[name]
+		up := slices.DeleteFunc(slices.Clone(same), func(e clientEntry) bool { return e.Status == "down" })
+		if len(up) == 0 {
+			up = []clientEntry{slices.MaxFunc(same, func(a, b clientEntry) int { return cmp.Compare(a.ModifyIndex, b.ModifyIndex) })}
+		}
+		res = append(res, up...)
+	}
+	return res
 }
 
 // clientList reads the node list, a page at a time. The servers sort it by the ID.

@@ -203,13 +203,122 @@ func TestRead_ServersOfTwoClusters(t *testing.T) {
 	c := startCluster(t, 1, 0)
 	stranger := startNode(t, 60)
 	stranger.api = c.answer
-	stranger.files["/etc/norca.d/norca.hcl"] = "name = \"stranger\"\n" + serverConfig
 	all := &fakeCluster{nodes: []*fakeNode{c.nodes[0], stranger}}
 	o := c.options()
 	o.Servers = append(o.Servers, stranger.Host)
-	_, err := Read(t.Context(), o, all.connect)
-	if _, ok := errors.AsType[*RefusedError](err); !ok || !strings.Contains(err.Error(), stranger.Host) {
-		t.Fatalf("got %v", err)
+	// The name alone says nothing: most clusters have a server-1.
+	for _, tt := range []struct{ name, id, want string }{
+		{"stranger", "s-9", "(stranger) is not in the cluster of the server " + c.nodes[0].Host},
+		{"server-1", "s-9", "(server-1) is not in the cluster of the server " + c.nodes[0].Host + ", which has another one with this name"},
+		{"server-1", "", "does not say its ID"},
+	} {
+		stranger.files = map[string]string{"/etc/norca.d/norca.hcl": "name = \"" + tt.name + "\"\n" + serverConfig}
+		if tt.id != "" {
+			stranger.files["/opt/norca/server/node-id"] = tt.id
+		}
+		_, err := Read(t.Context(), o, all.connect)
+		if _, ok := errors.AsType[*RefusedError](err); !ok || !strings.Contains(err.Error(), stranger.Host) || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s %s: got %v", tt.name, tt.id, err)
+		}
+	}
+}
+
+// A given address that leads to a machine of another cluster, whose agent has the name of
+// one here.
+func TestRead_ClientOfAnotherCluster(t *testing.T) {
+	c := startCluster(t, 1, 1)
+	h := c.nodes[1]
+	for _, tt := range []struct{ path, text, want string }{
+		{"/opt/norca/client/client-id", "n-7777", "has another ID than client-1 has in the cluster"},
+		{"/opt/norca/client/client-id", "", "does not say its ID"},
+		{"/etc/norca.d/norca.hcl", "name = \"client-1\"\n" + strings.Replace(clientConfig, `"eu"`, `"us"`, 1), "is one of the region us"},
+	} {
+		was := h.files[tt.path]
+		h.files[tt.path] = tt.text
+		n := nodeNamed(t, readCluster(t, c, c.options()), "client-1")
+		if !strings.Contains(n.Error, tt.want) || len(n.Config) > 0 {
+			t.Errorf("%q: %+v", tt.want, n)
+		}
+		h.files[tt.path] = was
+	}
+	// The directory of the client can be another one.
+	h.files["/etc/norca.d/norca.hcl"] = "name = \"client-1\"\n" + strings.Replace(clientConfig, "client {", "client {\n  state_dir = \"state\"", 1)
+	h.files["/state/client-id"], h.files["/opt/norca/client/client-id"] = "N-0001", "n-7777"
+	if n := nodeNamed(t, readCluster(t, c, c.options()), "client-1"); n.Error != "" {
+		t.Error(n.Error)
+	}
+}
+
+// A cloned machine has the name of the first one. Nobody can say which one a plan means.
+func TestRead_TwoNodesWithOneName(t *testing.T) {
+	c := startCluster(t, 1, 2)
+	was := c.nodes[0].api
+	c.nodes[0].api = func(p, token string) (int, string) {
+		status, body := was(p, token)
+		return status, strings.ReplaceAll(body, "client-2", "client-1")
+	}
+	c.nodes[2].files["/etc/norca.d/norca.hcl"] = "name = \"client-1\"\n" + clientConfig
+	got := readCluster(t, c, c.options())
+	if len(got.Nodes) != 3 {
+		t.Fatalf("%+v", got.Nodes)
+	}
+	for i, other := range []string{"", "n-0002", "n-0001"} {
+		n := got.Nodes[i]
+		if want := "the client at 127.0.0.1"; other != "" && (!strings.Contains(n.Error, want) || !strings.Contains(n.Error, other)) || other == "" && n.Error != "" {
+			t.Errorf("%s %s: %q", n.Name, n.ClientID, n.Error)
+		}
+	}
+}
+
+// A server and a client can be one machine, also when they tell the others two addresses.
+func TestRead_ServerAndClientWithOneName(t *testing.T) {
+	for _, same := range []bool{true, false} {
+		c := startCluster(t, 1, 1)
+		was := c.nodes[0].api
+		c.nodes[0].api = func(p, token string) (int, string) {
+			status, body := was(p, token)
+			return status, strings.ReplaceAll(body, "client-1", "server-1")
+		}
+		c.nodes[1].files["/etc/norca.d/norca.hcl"] = "name = \"server-1\"\n" + clientConfig
+		if same {
+			for _, h := range c.nodes {
+				h.files["/etc/norca.d/norca.hcl"] = "name = \"server-1\"\n" + serverConfig + "client {\n enabled = true\n}\n"
+				h.files["/opt/norca/client/client-id"], h.files["/opt/norca/server/node-id"] = "n-0001", "s-1"
+			}
+		}
+		if !same { // each of the two has a client of its own
+			c.nodes[0].files["/etc/norca.d/norca.hcl"] = "name = \"server-1\"\n" + serverConfig + "client {\n enabled = true\n}\n"
+			c.nodes[0].files["/opt/norca/client/client-id"] = "n-0055"
+		}
+		got := readCluster(t, c, c.options())
+		if n := got.Nodes[0]; same && (len(got.Nodes) != 1 || n.Error != "" || n.Role != RoleServer || n.ClientID != "n-0001" || n.NodePool != "default") {
+			t.Errorf("one machine: %+v", got.Nodes)
+		}
+		if !same && (len(got.Nodes) != 2 || !strings.Contains(got.Nodes[0].Error, "the client at 127.0.0.12") || !strings.Contains(got.Nodes[1].Error, "the server at 127.0.0.11")) {
+			t.Errorf("two machines: %+v", got.Nodes)
+		}
+	}
+}
+
+// Two agents on the address of a server cannot both be its client.
+func TestRead_TwoClientsOfAServer(t *testing.T) {
+	c := startCluster(t, 1, 0)
+	for _, id := range []string{"n-0001", "n-0002"} {
+		c.more = append(c.more, map[string]any{"ID": id, "Name": "server-1", "Address": c.nodes[0].Host, "Status": "ready"})
+	}
+	if got := readCluster(t, c, c.options()); len(got.Nodes) != 2 || got.Nodes[0].Error == "" || got.Nodes[1].Error == "" {
+		t.Errorf("%+v", got.Nodes)
+	}
+}
+
+// A server that was a client before has an old entry, which is down.
+func TestRead_OldEntryOfAServer(t *testing.T) {
+	c := startCluster(t, 1, 0)
+	for _, address := range []string{"127.0.0.99", c.nodes[0].Host} {
+		c.more = []map[string]any{{"ID": "n-0009", "Name": "server-1", "Address": address, "Status": "down"}}
+		if got := readCluster(t, c, c.options()); len(got.Nodes) != 1 || got.Nodes[0].Error != "" || got.Nodes[0].ClientID != "" {
+			t.Errorf("%s: %+v", address, got.Nodes)
+		}
 	}
 }
 
@@ -218,7 +327,8 @@ func TestRead_NextServer(t *testing.T) {
 	c := startCluster(t, 2, 0)
 	o := c.options()
 	o.Servers = []string{"127.0.0.99", c.nodes[1].Host}
-	if got := readCluster(t, c, o); len(got.Nodes) != 2 || got.Nodes[0].Error != "" {
+	got := readCluster(t, c, o)
+	if len(got.Nodes) != 2 || got.Nodes[0].Error != "" {
 		t.Errorf("%+v", got.Nodes)
 	}
 	o.Servers = []string{"127.0.0.98", "127.0.0.99"}
@@ -234,6 +344,7 @@ func TestRead_AddressOfTheOperator(t *testing.T) {
 	c := startCluster(t, 1, 1)
 	c.more = []map[string]any{{"ID": "n-0009", "Name": "client-9", "Address": "10.9.9.9", "Status": "ready"}}
 	c.nodes[1].files["/etc/norca.d/norca.hcl"] = "name = \"client-9\"\n" + clientConfig
+	c.nodes[1].files["/opt/norca/client/client-id"] = "n-0009"
 	o := c.options()
 	o.Nodes = map[string]string{"client-9": c.nodes[1].Host}
 	got := readCluster(t, c, o)
@@ -318,6 +429,9 @@ func TestRead_ConnectionChangesNothing(t *testing.T) {
 func TestRead_ServerWithAClient(t *testing.T) {
 	c := startCluster(t, 1, 0)
 	c.more = []map[string]any{{"ID": "n-0001", "Name": "server-1", "Address": c.nodes[0].Host, "Status": "ready", "NodePool": "infra"}}
+	h := c.nodes[0]
+	h.files["/etc/norca.d/norca.hcl"] += "client {\n enabled = true\n}\n"
+	h.files["/opt/norca/client/client-id"] = "n-0001"
 	got := readCluster(t, c, c.options())
 	if n := nodeNamed(t, got, "server-1"); len(got.Nodes) != 1 || n.Role != RoleServer || n.ServerID != "s-1" || n.ClientID != "n-0001" || n.NodePool != "infra" {
 		t.Errorf("%+v", got.Nodes)
@@ -340,7 +454,8 @@ func TestRead_FilesOfTheAgent(t *testing.T) {
 	h := c.nodes[1]
 	h.args = []string{"/usr/local/bin/norca", "agent", "-config", "/etc/norca.d", "--config=more.hcl", "-node=client-1",
 		"-client", "-meta", "rack=r1", "-servers=10.0.0.1,10.0.0.2", "-log-json=false", "-vault-namespace=x"}
-	h.files = map[string]string{"/etc/norca.d/b.hcl": clientConfig, "/etc/norca.d/a.json": "{}", "/etc/norca.d/readme.txt": "x", "/more.hcl": "log_level = \"WARN\"\n"}
+	h.files = map[string]string{"/etc/norca.d/b.hcl": clientConfig, "/etc/norca.d/a.json": "{}", "/etc/norca.d/readme.txt": "x", "/more.hcl": "log_level = \"WARN\"\n",
+		"/opt/norca/client/client-id": "n-0001"}
 	n := nodeNamed(t, readCluster(t, c, c.options()), "client-1")
 	if n.Error != "" {
 		t.Fatal(n.Error)
@@ -464,7 +579,8 @@ func TestRead_Windows(t *testing.T) {
 	c.token = "the-token"
 	h := c.nodes[0]
 	h.makeWindows(t, "WIN1")
-	h.files = map[string]string{"/C:/ProgramData/Norca/config/norca.hcl": "name = \"server-1\"\r\n" + strings.ReplaceAll(serverConfig, "\n", "\r\n")}
+	h.files = map[string]string{"/C:/ProgramData/Norca/config/norca.hcl": "name = \"server-1\"\r\n" + strings.ReplaceAll(serverConfig, "\n", "\r\n"),
+		"/opt/norca/server/node-id": "s-1"}
 	got, err := Read(t.Context(), c.options(), c.connect)
 	if err != nil {
 		t.Fatal(err)
@@ -473,7 +589,7 @@ func TestRead_Windows(t *testing.T) {
 	if n.Error != "" || n.Platform != "windows" || n.Facts.Arch != "amd64" || len(n.Config) != 1 || n.Service.Name != "norca" {
 		t.Errorf("%+v", n)
 	}
-	if len(h.files) != 1 || len(h.writes) != 1 || !strings.HasSuffix(h.writes[0], "/token") {
+	if len(h.files) != 2 || len(h.writes) != 1 || !strings.HasSuffix(h.writes[0], "/token") {
 		t.Fatalf("files %v, written %v", h.files, h.writes)
 	}
 	for _, cmd := range h.commands {

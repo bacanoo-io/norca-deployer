@@ -301,6 +301,7 @@ func startCluster(t *testing.T, servers, clients int) *fakeCluster {
 			text = serverConfig
 		}
 		h.files["/etc/norca.d/norca.hcl"] = "name = \"" + name + "\"\n" + text
+		h.files["/opt/norca/server/node-id"], h.files["/opt/norca/client/client-id"] = c.id(i)+"\n", c.id(i)
 		c.nodes = append(c.nodes, h)
 	}
 	return c
@@ -311,6 +312,14 @@ func (c *fakeCluster) name(i int) string {
 		return "server-" + strconv.Itoa(i+1)
 	}
 	return "client-" + strconv.Itoa(i-c.servers+1)
+}
+
+// id is the ID of a machine, which its agent keeps in a file.
+func (c *fakeCluster) id(i int) string {
+	if i < c.servers {
+		return "s-" + strconv.Itoa(i+1)
+	}
+	return fmt.Sprintf("n-%04d", i-c.servers+1)
 }
 
 func (c *fakeCluster) answer(p, token string) (int, string) {
@@ -338,13 +347,13 @@ func (c *fakeCluster) answer(p, token string) (int, string) {
 		var list []map[string]any
 		for i, h := range c.nodes[:c.servers] {
 			list = append(list, map[string]any{"Name": c.name(i) + ".eu", "Addr": h.Host, "Status": "alive",
-				"Tags": map[string]string{"region": "eu", "dc": "dc1", "norca_vsn": "1.2.3", "id": "s-" + strconv.Itoa(i+1)}})
+				"Tags": map[string]string{"region": "eu", "dc": "dc1", "norca_vsn": "1.2.3", "id": c.id(i)}})
 		}
 		return text(map[string]any{"Members": append(list, c.members...)})
 	case "/v1/nodes":
 		var list []map[string]any
 		for i, h := range c.nodes[c.servers:] {
-			list = append(list, map[string]any{"ID": fmt.Sprintf("n-%04d", i+1), "Name": c.name(i + c.servers), "Address": h.Host,
+			list = append(list, map[string]any{"ID": c.id(i + c.servers), "Name": c.name(i + c.servers), "Address": h.Host,
 				"Status": "ready", "Datacenter": "dc1", "NodePool": "default", "ModifyIndex": 5,
 				"Attributes": map[string]string{"norca.version": "1.2.3", "kernel.name": "linux"}})
 		}
