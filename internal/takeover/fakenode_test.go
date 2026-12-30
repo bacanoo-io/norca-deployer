@@ -17,6 +17,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,6 +42,9 @@ type fakeNode struct {
 
 	mu    sync.Mutex
 	files map[string]string
+	// links lead from a path to another one, and nobody can read the directories of closed.
+	links  map[string]string
+	closed []string
 	// args are the arguments of the agent, nil when none runs. cgroup is where its
 	// process is.
 	args   []string
@@ -53,7 +57,7 @@ type fakeNode struct {
 	api func(path, token string) (status int, body string)
 	// windows answers a command line of a machine with Windows, nil on another one.
 	windows func(line string) (string, uint32)
-	// cut leaves out the end of the answer about the data directory.
+	// cut leaves out the end of the answer about the directories.
 	cut bool
 	// service is the name of its service there, "" for norca.
 	service string
@@ -67,7 +71,7 @@ type fakeNode struct {
 
 func startNode(t *testing.T, n int) *fakeNode {
 	t.Helper()
-	h := &fakeNode{agents: 1, files: map[string]string{}, probe: debianProbe, cgroup: "0::/system.slice/norca.service",
+	h := &fakeNode{agents: 1, files: map[string]string{}, links: map[string]string{}, probe: debianProbe, cgroup: "0::/system.slice/norca.service",
 		args: []string{"/usr/local/bin/norca", "agent", "-config=/etc/norca.d/norca.hcl"}}
 	h.Server = sshtest.Start(t, sshtest.Options{
 		Host: fmt.Sprintf("127.0.0.%d", n),
@@ -94,6 +98,69 @@ func startNode(t *testing.T, n int) *fakeNode {
 		Files: &sftp.Handlers{FileGet: h, FilePut: h, FileCmd: h, FileList: h},
 	})
 	return h
+}
+
+// dirs answers the question about directories.
+func (h *fakeNode) dirs(cmd string) string {
+	var b strings.Builder
+	for _, m := range regexp.MustCompile(`(?m)^norca_dir (names|place) '(.*)'$`).FindAllStringSubmatch(cmd, -1) {
+		a := h.dir(m[2], m[1] == "names")
+		b.WriteString("directory\n")
+		if a.real != "" {
+			b.WriteString("real " + a.real + "\n")
+		}
+		for _, e := range a.names {
+			b.WriteString(map[bool]string{true: "dir ", false: "file "}[e.dir] + e.name + "\n")
+		}
+		if a.listed {
+			b.WriteString("listed\n")
+		}
+	}
+	return b.String() + "norca-end\n"
+}
+
+// realOf is a path without links.
+func (h *fakeNode) realOf(p string) string {
+	for again := true; again; {
+		again = false
+		for from, to := range h.links {
+			if isIn(p, from) {
+				p, again = to+p[len(from):], true
+			}
+		}
+	}
+	return p
+}
+
+// dir is what the machine says of a directory. The files of Windows have the paths of SFTP.
+func (h *fakeNode) dir(p string, names bool) *dirAnswer {
+	inFiles := func(p string) string {
+		if isWindowsPath(p) {
+			return "/" + strings.ReplaceAll(p, `\`, "/")
+		}
+		return p
+	}
+	real := h.realOf(p)
+	if slices.ContainsFunc(h.closed, func(d string) bool { return isIn(real, d) }) {
+		return &dirAnswer{}
+	}
+	a := &dirAnswer{real: real, listed: true}
+	add := func(p string, dir bool) {
+		at := inFiles(real) + "/"
+		if in := strings.HasPrefix(p, at) || isWindowsPath(real) && len(p) > len(at) && strings.EqualFold(p[:len(at)], at); in && names {
+			name, _, more := strings.Cut(p[len(at):], "/")
+			if e := (dirEntry{name, dir || more}); !slices.Contains(a.names, e) {
+				a.names = append(a.names, e)
+			}
+		}
+	}
+	for f := range h.files {
+		add(f, false)
+	}
+	for f := range h.links {
+		add(f, false)
+	}
+	return a
 }
 
 const debianProbe = "ID=debian\nVERSION_ID=\"12\"\n--\nx86_64\n--\nsystemd\n/run/systemd/system\n--\napt-get\nsudo\nbash\nsystemctl\n--\n--\ncgroup2\n--\n0\n"
@@ -138,19 +205,12 @@ func (h *fakeNode) run(cmd string) (out string, status uint32, ok bool) {
 			return "norca-end\n", 0, true
 		}
 		return "directory\n" + b.String() + "norca-end\n", 0, true
-	case strings.HasPrefix(cmd, "norca_data='"):
-		dir := strings.TrimSuffix(strings.Split(cmd, "\n")[0][len("norca_data='"):], "'") + "/"
-		var b strings.Builder
-		for f := range h.files {
-			if name, ok := strings.CutPrefix(f, dir); ok {
-				name, _, _ = strings.Cut(name, "/")
-				b.WriteString("in " + name + "\n")
-			}
-		}
+	case strings.HasPrefix(cmd, "norca_dir() {"):
+		out := h.dirs(cmd)
 		if h.cut {
-			return b.String(), 0, true
+			out = strings.TrimSuffix(out, "norca-end\n")
 		}
-		return b.String() + "norca-end\n", 0, true
+		return out, 0, true
 	case strings.HasPrefix(cmd, "norca_cni='"):
 		if strings.Contains(cmd, "'/opt/cni/bin'") {
 			return "CNI bridge plugin v1.6.2\nCNI protocol versions supported: 1.0.0\n", 0, true
@@ -201,7 +261,7 @@ func (h *fakeNode) left() []string {
 func (h *fakeNode) Fileread(r *sftp.Request) (io.ReaderAt, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	text, ok := h.files[r.Filepath]
+	text, ok := h.files[h.realOf(r.Filepath)]
 	if !ok {
 		return nil, os.ErrNotExist
 	}
@@ -473,6 +533,9 @@ func (h *fakeNode) makeWindows(t *testing.T, name string) {
 	t.Helper()
 	h.windows = func(line string) (string, uint32) {
 		encoded, ok := strings.CutPrefix(line, "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ")
+		if len(line) > 8191 {
+			t.Errorf("a command line with %d characters", len(line))
+		}
 		if !ok {
 			return "'sh' is not recognized as an internal or external command,\r\n", 1
 		}
@@ -498,6 +561,8 @@ func (h *fakeNode) makeWindows(t *testing.T, name string) {
 				t.Error(err)
 			}
 			return `{"Host":"` + name + `","Env":[],"Agents":[{"Line":` + string(line) + `,"Program":"C:\\Norca\\norca.exe","Service":"` + cmp.Or(h.service, "norca") + `","User":"LocalSystem"}]}` + "\r\nnorca-end\r\n", 0
+		case strings.Contains(cmd, "function norca_dir("):
+			return h.dirs(cmd), 0
 		case strings.Contains(cmd, listWindows(file)):
 			return "file\r\nnorca-end\r\n", 0
 		case strings.Contains(cmd, "secure_dir "):

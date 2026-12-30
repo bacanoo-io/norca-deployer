@@ -124,11 +124,18 @@ If an `apply` refuses the plan as it is, `import` writes the directory all the s
 
 ### Directories that change
 
-An `apply` sets the owner and the rights of the directories in the plan, so the plan has only directories of Norca alone. A directory is one of Norca if it is in `data_dir`, or if it or a directory above it has the name `norca`, alone or as the first word, such as `norca.d`. For all others, such as `/etc` or `/var/log`, the plan has the default of the deployer. The report has a line for each with the old and the new directory.
+An `apply` sets the owner and the rights of the directories in the plan, so the plan has only directories of Norca alone. The name of a directory says nothing about that. `import` asks each node what is in the directory, and takes it only if everything there is known:
+
+- The files that the agent and the deployer write, such as `server`, `client`, `alloc` and `plugins` in `data_dir`, and the log files.
+- The configuration files and the files that the configuration names, such as the certificates.
+
+A directory of the system, the home of a user, a directory with a host volume and a directory that `import` cannot read are not taken. If a path leads over a link, the directory at its end decides. In place of the others, the plan has the default of the deployer. The report has a line for each with the old directory, the new one and the reason. The directories of programs that all users can read, such as `/usr/local/bin` or `/opt/cni/bin`, stay as they are.
+
+If the directory is the default of the deployer and has other files too, it stays in the plan, and the report names a few of the files. If others need them, move them before the first `apply`. If the default is a link to a directory of others, the node is not taken over.
 
 An `apply` moves and deletes no files. Copy what the nodes still need to the new directory before the first `apply`, for example the network files of CNI. After it, delete the old files of Norca, because some of them have secrets.
 
-If `data_dir` itself is a directory with other files, the node is not taken over, and the message says so.
+The data cannot go to another directory in this way, because the agent would start there without its state. So if `data_dir` itself has other files, the node is not taken over, and the message names a few of them. Move them to another place and run the import again. Or stop the agent, move its data into a directory of its own, set `data_dir` and start the agent. Then run the import again.
 
 ### Names in the certificates
 

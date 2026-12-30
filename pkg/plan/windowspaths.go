@@ -43,6 +43,9 @@ func CheckOwnDir(dir string, windows bool) error {
 		}
 		// A directory in C:\ProgramData or /etc is the usual place. Nothing in these is.
 		if rel := relation(parts, other); rel == relIs || rel == relInside && slices.Contains([]string{`C:\Windows`, "/dev", "/proc", "/sys"}, s) {
+			if dir == s {
+				return fmt.Errorf("%s is a directory of the system", dir)
+			}
 			return fmt.Errorf("%s %s %s, a directory of the system", dir, rel, s)
 		}
 	}
@@ -96,7 +99,7 @@ func CheckProgramsOf(dir string) error {
 	}
 	for _, s := range closedLinuxDirs {
 		if other, err := pathParts(s, false); err != nil || relation(parts, other) == relIs {
-			return cmp.Or(err, fmt.Errorf("%s is %s, a directory of the system", dir, s))
+			return cmp.Or(err, fmt.Errorf("%s is a directory of the system", dir))
 		}
 	}
 	return nil

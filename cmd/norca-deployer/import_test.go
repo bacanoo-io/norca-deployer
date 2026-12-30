@@ -133,6 +133,8 @@ func (c *lostCluster) answer(name string, server bool, cmd string) (string, uint
 			return "file\nnorca-end\n", 0, true
 		}
 		return "norca-end\n", 0, true
+	case strings.HasPrefix(cmd, "norca_dir() {"):
+		return h.dirs(cmd), 0, true
 	case strings.HasPrefix(cmd, "norca_cni='"):
 		return "", 0, true
 	case strings.HasPrefix(cmd, "umask 077; mktemp -d "):
@@ -145,6 +147,28 @@ func (c *lostCluster) answer(name string, server bool, cmd string) (string, uint
 		return c.api(u), 0, true
 	}
 	return "", 0, false
+}
+
+// dirs says what is in the directories that import asks for. The node has no links.
+func (h *fakeNode) dirs(cmd string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var b strings.Builder
+	for _, m := range regexp.MustCompile(`(?m)^norca_dir (names|place) '(.*)'$`).FindAllStringSubmatch(cmd, -1) {
+		b.WriteString("directory\nreal " + m[2] + "\n")
+		kinds := map[string]string{}
+		for f, file := range h.files {
+			if rest, ok := strings.CutPrefix(f, m[2]+"/"); ok && m[1] == "names" {
+				name, _, more := strings.Cut(rest, "/")
+				kinds[name] = map[bool]string{true: "dir", false: "file"}[more || file.mode.IsDir()]
+			}
+		}
+		for name, kind := range kinds {
+			b.WriteString(kind + " " + name + "\n")
+		}
+		b.WriteString("listed\n")
+	}
+	return b.String() + "norca-end\n"
 }
 
 func (c *lostCluster) api(u *url.URL) string {
@@ -313,8 +337,8 @@ func TestImport_DirectoriesOfTheSystem(t *testing.T) {
 	if code, stdout, stderr := c.run("--ca-key", c.caFile("norca-ca-key.pem")); code != exitOK || stderr != "" {
 		t.Fatalf("exit code %d, stderr %q\n%s", code, stderr, stdout)
 	}
-	for _, line := range []string{"- `config_dir`: `/etc` becomes `/etc/norca.d` on s1, c1\n", "- `tls_dir`: `/etc/ssl/certs` becomes `/etc/norca.d/tls` on s1, c1\n",
-		"- `log_dir`: `/var/log` becomes `/var/log/norca` on s1, c1\n"} {
+	for _, line := range []string{"- `config_dir`: `/etc` becomes `/etc/norca.d` on s1, c1, because /etc is a directory of the system\n", "- `tls_dir`: `/etc/ssl/certs` becomes `/etc/norca.d/tls` on s1, c1, because /etc/ssl/certs is a directory of the system\n",
+		"- `log_dir`: `/var/log` becomes `/var/log/norca` on s1, c1, because /var/log is a directory of the system\n"} {
 		if key, _, _ := strings.Cut(line, ":"); !strings.Contains(c.report(), line) || strings.Count(c.report(), key) != 1 {
 			t.Errorf("the report does not have %q:\n%s", line, c.report())
 		}

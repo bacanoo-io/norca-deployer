@@ -145,7 +145,7 @@ func TestValidate_WindowsDirs(t *testing.T) {
 	}
 	// The directories that get closed rights, or that purge_data deletes, are none of the system.
 	for _, tt := range []struct{ paths, want string }{
-		{"config_dir: /etc", "config_dir: /etc is /etc, a directory of the system"},
+		{"config_dir: /etc", "config_dir: /etc is a directory of the system"},
 		{"config_dir: /etc/", "config_dir: /etc/ is /etc,"},
 		{"config_dir: /usr/local/etc", "config_dir: /usr/local/etc is"},
 		{"config_dir: /etc/default", "config_dir: /etc/default is"},

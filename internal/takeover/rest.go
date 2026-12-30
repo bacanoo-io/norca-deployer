@@ -35,8 +35,9 @@ type Rest struct {
 	Secret bool
 	// Place is the key of the plan where the operator can write a secret, "" without one.
 	Place string
-	// To is the directory of the plan that the node gets in place of Value.
-	To string
+	// To is the directory of the plan that the node gets in place of Value, and Why the reason. It
+	// is Value itself for one that stays, but that the operator has to know of.
+	To, Why string
 	// Kept is "extra" when the plan has it in an extra, and "" when an apply of the
 	// plan removes it or puts another value in its place.
 	Kept string
@@ -58,7 +59,7 @@ func (r Rest) String() string {
 		text += ", which the node does not have"
 	case r.File != "":
 		text += fmt.Sprintf(" in %s, line %d", r.File, r.Line)
-	case r.To != "":
+	case r.To != "" && r.To != r.Value:
 		text += ", which becomes " + r.To
 	}
 	if r.Kept != "" {
@@ -631,12 +632,20 @@ func (n *nodePlan) rest(p *config.DeploymentPlan, made []leaf) []Rest {
 		}
 	}
 	paths := p.PathsOf(n.entry)
-	for _, d := range [][2]string{{"config_dir", paths.ConfigDir}, {"tls_dir", paths.TLSDir}, {"log_dir", paths.LogDir},
-		{"bin_dir", paths.BinDir}, {"cni_bin_dir", paths.CNIBinDir}, {"cni_config_dir", paths.CNIConfigDir}} {
-		if old := n.shared[d[0]]; old != "" {
-			res = append(res, Rest{Node: n.Name, Key: d[0], Value: old, To: d[1]})
+	stays := func(key, dir string) {
+		if dir != "" && n.dirs.isLink(dir) {
+			res = append(res, Rest{Node: n.Name, Key: key, Value: dir, To: dir, Why: dir + " leads to " + n.dirs.realOf(dir) + " by a link"})
 		}
 	}
+	stays("data_dir", n.paths.DataDir)
+	for _, rule := range dirRules {
+		if old := n.shared[rule.key]; old != "" {
+			res = append(res, Rest{Node: n.Name, Key: rule.key, Value: old, To: *rule.of(&paths), Why: n.refused(rule, old)})
+		} else if rule.usual == nil {
+			stays(rule.key, *rule.of(&n.paths))
+		}
+	}
+	stays("apps_dir", n.paths.AppsDir)
 	s := n.Service
 	version, limit := n.own.Release.Version, strconv.Itoa(s.FileLimit)
 	if s.FileLimit == 0 {

@@ -138,6 +138,8 @@ type Node struct {
 	ownClientID string
 	// notes are what the operator has to know of the machine.
 	notes []string
+	// dirs knows the directories of the machine. nil says that nobody asked.
+	dirs *ownDirs
 }
 
 // RefusedError is a cluster that cannot be taken over as it is.
@@ -269,7 +271,7 @@ func (n *Node) take(m *machine, region string) {
 		n.Error = fmt.Sprintf("the agent %s at %s has another ID than %s has in the cluster. It is one of another cluster, or a new one", m.Name, m.Address, n.Name)
 	default:
 		n.Address, n.Platform, n.Facts, n.Service, n.Config, n.CA, n.CNI = m.Address, m.Platform, m.Facts, m.Service, m.Config, m.CA, m.CNI
-		n.GossipKey, n.Cert, n.notes = m.GossipKey, m.Cert, m.notes
+		n.GossipKey, n.Cert, n.notes, n.dirs = m.GossipKey, m.Cert, m.notes, m.dirs
 		n.ownClientID = m.ClientID
 	}
 }
@@ -507,7 +509,7 @@ func (r *run) fill(m *machine, address, platform string) error {
 	if m.tree, err = ParseAgentConfig(m.Config); err != nil {
 		return err
 	}
-	if err := m.checkData(); err != nil {
+	if err := m.askDirs(); err != nil {
 		return err
 	}
 	m.Name = agents.host
@@ -541,51 +543,64 @@ func (r *run) fill(m *machine, address, platform string) error {
 	return err
 }
 
-// checkData refuses a data directory that is not one of Norca alone. An apply closes it for all
-// other users, and purge_data deletes it. It cannot get another place in the plan, as the other
-// directories do: the agent would start there without its state.
-func (m *machine) checkData() error {
-	n := child(m.tree, "data_dir")
-	if n == nil || n.Value == "" {
+// askDirs asks what is in the directories of the agent, and in those that an apply gives the node
+// instead. It refuses a data directory that is not one of Norca alone: this one cannot get another
+// place in the plan, because the agent would start there without its state.
+func (m *machine) askDirs() error {
+	m.dirs = dirsOf(&m.Node, m.tree)
+	if err := m.dirs.askAll(m.dirsToAsk(m.tree), m.askOnce); err != nil {
+		return fmt.Errorf("the directories of the agent: %w", err)
+	}
+	data := agentDirs(&m.Node, m.tree).DataDir
+	if data == "" {
 		return nil // the agent does not start so
 	}
-	dir := m.inDir(n.Value)
-	const help = "An apply would close this directory for all others. Stop the agent, move its data into a directory of its own, and import the cluster again"
-	if err := config.CheckOwnDir(dir, m.windows); err != nil {
-		return fmt.Errorf("data_dir: %w. %s", err, help)
+	if why := m.dirs.notOwn(data); why != "" {
+		return fmt.Errorf("data_dir: %s. An apply would close this directory for all others. Move what is not of Norca to another place. "+
+			"Or stop the agent, move its data into a directory of its own, set data_dir and start the agent. Then import the cluster again", why)
 	}
-	if hasName(dir, ownNameRe) {
-		return nil
-	}
-	question, query := dataNamesLinux(dir), connector.QueryStdout
+	return nil
+}
+
+// askOnce asks the machine about directories. A command line of Windows is short, so the question goes
+// there in parts when it is a long one.
+func (m *machine) askOnce(list, places []string) ([]*dirAnswer, error) {
+	question, query := dirsLinux(list, places), connector.QueryStdout
 	if m.windows {
-		question, query = dataNamesWindows(dir), connector.Query
+		question, query = dirsWindows(list, places), connector.Query
+		if len(list)+len(places) > 1 && len(connector.PowerShellCommand(question)) > longestWindowsLine {
+			half := func(paths []string) int { return (len(paths) + 1) / 2 }
+			first, err := m.askOnce(list[:half(list)], places[:len(places)/2])
+			if err != nil {
+				return nil, err
+			}
+			second, err := m.askOnce(list[half(list):], places[len(places)/2:])
+			if err != nil {
+				return nil, err
+			}
+			// The answers for the list come before those for the places.
+			return slices.Concat(first[:half(list)], second[:len(list)/2], first[half(list):], second[len(list)/2:]), nil
+		}
 	}
 	out, err := query(m.conn, question)
 	if err != nil {
-		return fmt.Errorf("data_dir: %w", err)
+		return nil, err
 	}
-	lines := strings.Split(strings.TrimRight(strings.ReplaceAll(out, "\r\n", "\n"), "\n"), "\n")
-	if lines[len(lines)-1] != answerEnd {
-		return errors.New("data_dir: the answer of the machine has no end")
+	return parseDirs(out, len(list)+len(places))
+}
+
+// longestWindowsLine is a little less than the 8191 characters that cmd.exe takes.
+const longestWindowsLine = 8000
+
+// dirsToAsk are the directories of a node that a plan can have for it.
+func (n *Node) dirsToAsk(tree *yaml.Node) []string {
+	at := agentDirs(n, tree)
+	usual := usualDirs(n.Platform == "windows")
+	res := []string{at.DataDir, at.AppsDir}
+	for _, rule := range dirRules {
+		res = append(res, *rule.of(&at), *rule.of(usual))
 	}
-	known := []string{joinDir(dir, "server"), joinDir(dir, "client"), joinDir(dir, "alloc"), joinDir(dir, "plugins"), joinDir(dir, "lost+found"), m.Service.Program}
-	known = append(known, scalarsOf(m.tree)...)
-	for _, f := range m.Config {
-		known = append(known, f.Path)
-	}
-	var others []string
-	for _, l := range lines[:len(lines)-1] {
-		name := strings.TrimPrefix(l, "in ")
-		if !slices.ContainsFunc(known, func(p string) bool { return p != "" && isIn(m.inDir(p), joinDir(dir, name)) }) {
-			others = append(others, name)
-		}
-	}
-	slices.Sort(others)
-	if len(others) > 0 {
-		return fmt.Errorf("data_dir %s also has %s, which are not known as those of Norca. %s", dir, someNodes(others), help)
-	}
-	return nil
+	return res
 }
 
 // scalarsOf are the single values of a value.
@@ -672,12 +687,7 @@ func (m *machine) ids() (server, client string) {
 
 // inDir is a path of the configuration, which counts from the directory of the
 // agent.
-func (m *machine) inDir(p string) string {
-	if strings.HasPrefix(p, "/") || isWindowsPath(p) {
-		return p
-	}
-	return joinDir(m.Service.dir, p)
-}
+func (m *machine) inDir(p string) string { return fullPath(m.Service.dir, p) }
 
 // files are the files of an argument -config.
 func (m *machine) files(p string) ([]ConfigFile, error) {

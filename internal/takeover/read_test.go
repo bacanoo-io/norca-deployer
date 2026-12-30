@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -260,51 +261,203 @@ func TestRead_ClientOfAnotherCluster(t *testing.T) {
 
 // The data directory goes into the plan as it is: with another one, the agent would start without
 // its state. So it has to be one of Norca alone.
+// The data directory cannot get another place in the plan, so a node whose own has other files too is not taken over.
 func TestRead_DataDir(t *testing.T) {
 	for name, tt := range map[string]struct {
-		dir, more, want string
+		dir, more, want string // want is "" for a directory of Norca alone
 		files           []string
+		links           map[string]string
+		closed          []string
 	}{
-		"of the system":       {"/var/lib", "", "data_dir: /var/lib is /var/lib, a directory of the system", nil},
-		"only the agent":      {"/data", "", "", []string{"client/state.db", "alloc/1/x", "plugins/p", "lost+found/x"}},
-		"another program":     {"/data", "", "/data also has pg, www, which are not known as those of Norca", []string{"pg/x", "www/y"}},
-		"what the agent uses": {"/data", "log_file = \"/data/logs/norca.log\"\n", "", []string{"logs/norca.log"}},
-		"named Norca":         {"/data/norca", "", "", []string{"notes.txt"}},
+		"of the system":       {dir: "/var/lib", want: "data_dir: /var/lib is a directory of the system"},
+		"only the agent":      {dir: "/data", files: []string{"client/state.db", "alloc/1/x", "plugins/p", "lost+found/x"}},
+		"another program":     {dir: "/data", want: "/data also has pg, www, which are not known as those of Norca", files: []string{"pg/x", "www/y"}},
+		"what the agent uses": {dir: "/data", more: "log_file = \"/data/logs/norca.log\"\n", files: []string{"logs/norca.log", "logs/norca-1735500000000000000.log", "logs/norca.log.2.gz"}},
+		"a file of another log": {dir: "/data", more: "log_file = \"/data/logs/norca.log\"\n", want: "/data also has logs/norca-web.log, which is not known as one of Norca",
+			files: []string{"logs/norca-web.log"}},
+		"beside a file of the agent": {dir: "/data", more: "tls { ca_file = \"/data/company/pki/ca.pem\" }\n", want: "/data also has company/payroll.xls, company/pki/x.key, which",
+			files: []string{"company/payroll.xls", "company/pki/ca.pem", "company/pki/x.key"}},
+		"a host volume":               {dir: "/data", more: volumeAt("/data/shared/pg"), want: "/data has the host volume /data/shared/pg", files: []string{"shared/pg/base"}},
+		"a host volume of the agent":  {dir: "/data", more: volumeAt("/data/alloc"), want: "/data has the host volume /data/alloc"},
+		"a host volume behind a link": {dir: "/data", more: volumeAt("/mnt/v"), want: "/data has the host volume /mnt/v", links: map[string]string{"/mnt/v": "/data/client"}},
+		"a host volume beside it":     {dir: "/data", more: volumeAt("/data2/pg")},
+		"the home of a user":          {dir: "/home/norca", want: "/home/norca is the home of a user", files: []string{".ssh/authorized_keys"}},
+		"the name of Norca":           {dir: "/mnt/norca-nas/shared", want: "/mnt/norca-nas/shared also has photos, which", files: []string{"photos/x"}},
+		"a name with a line break":    {dir: "/data", want: "/data also has a, b, which", files: []string{"a\nb"}},
+		"a name with odd signs":       {dir: "/data", want: `/data also has "\x1b[2J` + "`" + `x", which`, files: []string{"\x1b[2J`x"}},
+		"a link":                      {dir: "/var/lib/norca", links: map[string]string{"/var/lib/norca": "/data"}},
+		"a link to others": {dir: "/var/lib/norca", want: "data_dir: /var/lib/norca leads to /data by a link, and /data also has thesis.doc, which",
+			files: []string{"thesis.doc"}, links: map[string]string{"/var/lib/norca": "/data"}},
+		"a link to the system": {dir: "/srv/d", want: "/srv/d leads to /var/lib by a link, and /var/lib is a directory of the system", links: map[string]string{"/srv/d": "/var/lib"}},
+		"a link in it":         {dir: "/data", want: "/data also has photos, which", links: map[string]string{"/data/photos": "/srv/photos"}},
+		"a file by another way": {dir: "/data", more: "tls { ca_file = \"/etc/x/ca.pem\" }\n", files: []string{"pki/ca.pem"},
+			links: map[string]string{"/etc/x": "/data/pki"}},
+		"nobody can read it":       {dir: "/data", want: "the machine does not say what is in /data", closed: []string{"/data"}},
+		"nobody can read all":      {dir: "/data", more: "log_file = \"/data/logs/norca.log\"\n", want: "the machine does not say what is in /data", files: []string{"logs/norca.log"}, closed: []string{"/data/logs"}},
+		"what the agent has alone": {dir: "/data", files: []string{"client/x", "alloc/x"}, closed: []string{"/data/alloc"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := startCluster(t, 1, 1)
 			h := c.nodes[1]
-			h.files["/etc/norca.d/norca.hcl"] = "name = \"client-1\"\n" + tt.more + strings.Replace(clientConfig, "/opt/norca", tt.dir, 1)
-			h.files[tt.dir+"/client/client-id"] = "n-0001"
+			h.links, h.closed = tt.links, tt.closed
+			text := strings.Replace(clientConfig, "/opt/norca", tt.dir, 1)
+			if strings.HasPrefix(tt.more, " host_volume") {
+				text = strings.Replace(text, "client {\n", "client {\n"+tt.more, 1)
+			} else {
+				text = tt.more + text
+			}
+			h.files["/etc/norca.d/norca.hcl"] = "name = \"client-1\"\n" + text
+			h.files[h.realOf(tt.dir+"/client/client-id")] = "n-0001"
 			for _, f := range tt.files {
-				h.files[tt.dir+"/"+f] = "x"
+				h.files[h.realOf(tt.dir+"/"+f)] = "x"
 			}
 			n := nodeNamed(t, readCluster(t, c, c.options()), "client-1")
 			if (n.Error == "") != (tt.want == "") || !strings.Contains(n.Error, tt.want) {
 				t.Errorf("got %q", n.Error)
 			}
+			if tt.want != "" && !strings.HasPrefix(n.Error, "data_dir: ") {
+				t.Errorf("got %q", n.Error)
+			}
 			h.cut = true
-			if n := nodeNamed(t, readCluster(t, c, c.options()), "client-1"); tt.dir == "/data" && !strings.Contains(n.Error, "the answer of the machine has no end") {
+			if n := nodeNamed(t, readCluster(t, c, c.options()), "client-1"); !strings.Contains(n.Error, "the answer of the machine has no end") {
 				t.Errorf("a cut answer: %q", n.Error)
 			}
 		})
 	}
 }
 
-func TestDataNames_InAShell(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "my data")
-	for _, f := range []string{"client/x", ".hidden", "a b"} {
-		writeFile(t, filepath.Join(dir, f), "")
+func volumeAt(p string) string { return " host_volume \"pg\" {\n path = \"" + p + "\"\n }\n" }
+
+func TestParseDirs(t *testing.T) {
+	got, err := parseDirs("directory\r\nreal C:\\a\r\ndir x y\r\nlink l\r\nfile f\r\nlisted\r\ndirectory\r\nnorca-end\r\n", 2)
+	if want := []*dirAnswer{{real: `C:\a`, listed: true, names: []dirEntry{{"x y", true}, {"l", false}, {"f", false}}}, {}}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("%+v, %v", got, err)
+	}
+	for text, want := range map[string]string{
+		"directory\nreal /a\nlisted\n":         "no end",
+		"":                                     "no end",
+		"motd\ndirectory\nlisted\nnorca-end\n": "another answer",
+		"directory\nlisted\nnorca-end\n":       "answers for 1 directories, and not for 2",
+		"directory\nreal /a\nfile a\ndirectory\nlisted\ndirectory\nlisted\nnorca-end": "answers for 3",
+	} {
+		if got, err := parseDirs(text, 2); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %+v, %v", text, got, err)
+		}
+	}
+	// Nobody can hide a name behind another one with a line break.
+	got, err = parseDirs("directory\nreal /a\nfile ca.pem\nlisted\nreal /b\nx\nlisted\nnorca-end\n", 1)
+	if err != nil || got[0].real != "/a" || len(got[0].names) != 3 {
+		t.Errorf("%+v, %v", got[0], err)
+	}
+}
+
+func TestDirs_InAShell(t *testing.T) {
+	root := t.TempDir()
+	for _, f := range []string{"a b/client/x", "a b/.hidden", "a b/..two", "a b/it's", "a b/*", "file"} {
+		if runtime.GOOS != "windows" || !strings.Contains(f, "*") {
+			writeFile(t, filepath.Join(root, f), "")
+		}
+	}
+	names := []dirEntry{{"..two", false}, {".hidden", false}, {"client", true}, {"it's", false}}
+	makeLink(t, filepath.Join(root, "a b"), filepath.Join(root, "link"))
+	makeLink(t, filepath.Join(root, "none"), filepath.Join(root, "a b", "gone"))
+	names = append(names, dirEntry{"gone", false})
+	if runtime.GOOS != "windows" {
+		names = append(names, dirEntry{"*", false})
+	}
+	closed := filepath.Join(root, "closed")
+	if err := os.Mkdir(closed, 0o311); err != nil { // open to go through, and nobody can list it
+		t.Fatal(err)
 	}
 	shelltest.Each(t, func(t *testing.T, shell []string) {
-		out, err := shelltest.Run(t, shell, "", dataNamesLinux(shelltest.Path(dir)))
-		if err != nil || out != "in a b\nin client\nin .hidden\nnorca-end\n" {
-			t.Errorf("%q, %v", out, err)
+		at := shelltest.Path(root)
+		out, err := shelltest.Run(t, shell, "", "cd "+connector.ShellQuote(at)+" && pwd -P")
+		if err != nil {
+			t.Fatal(err)
 		}
-		if out, err := shelltest.Run(t, shell, "", dataNamesLinux(shelltest.Path(dir)+"/client/none")); err != nil || out != "norca-end\n" {
-			t.Errorf("%q, %v", out, err)
+		real := strings.TrimSpace(out)
+		ask := func(list, places []string) []*dirAnswer {
+			out, err := shelltest.Run(t, shell, "", dirsLinux(list, places))
+			if err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+			res, err := parseDirs(out, len(list)+len(places))
+			if err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+			return res
+		}
+		got := ask([]string{at + "/a b", at + "/none/x", at + "/file", at + "/file/x", at + "/a b/client/"}, []string{at + "/a b", "/", "/norca-none"})
+		sortNames := func(names []dirEntry) []dirEntry {
+			return slices.SortedFunc(slices.Values(names), func(a, b dirEntry) int { return strings.Compare(a.name, b.name) })
+		}
+		for i, want := range []dirAnswer{{real: real + "/a b", names: names, listed: true}, {real: real + "/none/x", listed: true}, {}, {},
+			{real: real + "/a b/client", names: []dirEntry{{"x", false}}, listed: true},
+			{real: real + "/a b", listed: true}, {real: "/", listed: true}, {real: "/norca-none", listed: true}} {
+			if a := got[i]; a.real != want.real || a.listed != want.listed || !slices.Equal(sortNames(a.names), sortNames(want.names)) {
+				t.Errorf("%d: %+v, want %+v", i, *a, want)
+			}
+		}
+		if runtime.GOOS != "windows" && os.Getuid() != 0 {
+			if got := ask([]string{at + "/closed"}, nil); got[0].listed {
+				t.Errorf("%+v", got[0])
+			}
+		}
+		got = ask([]string{at + "/link", at + "/link/client", at + "/link/none", at + "/a b/gone"}, nil)
+		if got[0].real != real+"/a b" || got[1].real != real+"/a b/client" || got[2].real != real+"/a b/none" || !got[2].listed || got[3].real != "" || got[3].listed {
+			t.Errorf("%+v %+v %+v %+v", got[0], got[1], got[2], got[3])
 		}
 	})
+}
+
+// makeLink makes a link that needs no rights: on Windows a junction, which its shells take for a link too.
+func makeLink(t *testing.T, to, link string) {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		if err := os.Symlink(to, link); err != nil {
+			t.Fatal(err)
+		}
+	} else if out, err := exec.CommandContext(t.Context(), "cmd.exe", "/c", "mklink", "/J", link, to).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+}
+
+func TestDirs_InPowerShell(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("no Windows")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{`a b\client\x`, `a b\it's`} {
+		writeFile(t, filepath.Join(root, f), "")
+	}
+	makeLink(t, root+`\a b`, root+`\link`)
+	makeLink(t, root+`\no`, root+`\gone`)
+	circle := t.TempDir()
+	makeLink(t, circle+`\b`, circle+`\a`)
+	makeLink(t, circle+`\a`, circle+`\b`)
+	list := []string{root + `\a b`, strings.ReplaceAll(root, `\`, "/") + "/link", root + `\link\none`, root, root + `\gone`, circle + `\a\x`}
+	out, err := exec.CommandContext(t.Context(), "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference = 'Stop'; "+
+		dirsWindows(list, []string{root + `\link\client`})).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	got, err := parseDirs(string(out), len(list)+1)
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	in := []dirEntry{{"client", true}, {"it's", false}}
+	for i, want := range []dirAnswer{{real: `\a b`, names: in, listed: true}, {real: `\a b`, names: in, listed: true}, {real: `\a b\none`, listed: true},
+		{names: []dirEntry{{"a b", true}, {"gone", false}, {"link", false}}, listed: true}, {real: `\no`, listed: true}, {}, {real: `\a b\client`, listed: true}} {
+		if want.listed {
+			want.real = root + want.real
+		}
+		if a := got[i]; !strings.EqualFold(a.real, want.real) || a.listed != want.listed || !slices.Equal(a.names, want.names) {
+			t.Errorf("%d: %+v, want %+v", i, *a, want)
+		}
+	}
 }
 
 // A cloned machine has the name of the first one. Nobody can say which one a plan means.
@@ -747,6 +900,31 @@ func TestRead_Windows(t *testing.T) {
 	}
 }
 
+// A command line of Windows is short, and a node can have many directories.
+func TestRead_WindowsWithManyPaths(t *testing.T) {
+	c := startCluster(t, 1, 0)
+	h := c.nodes[0]
+	h.makeWindows(t, "WIN1")
+	var volumes strings.Builder
+	for i := range 40 {
+		fmt.Fprintf(&volumes, " host_volume \"v%d\" {\n path = \"D:\\\\the volumes of the jobs\\\\volume number %d\"\n }\n", i, i)
+	}
+	h.files = map[string]string{"/C:/ProgramData/Norca/config/norca.hcl": "name = \"server-1\"\n" + windowsText(serverConfig) + "client {\n enabled = true\n" + volumes.String() + "}\n",
+		dataOfWindows + "/server/node-id": "s-1"}
+	n := nodeNamed(t, readCluster(t, c, c.options()), "server-1")
+	if n.Error != "" || len(n.dirs.volumes) != 40 {
+		t.Fatalf("%q, %d volumes", n.Error, len(n.dirs.volumes))
+	}
+	for p, a := range n.dirs.answers {
+		if n.dirs.key(a.real) != p || !a.listed {
+			t.Errorf("the answer for %s is %+v", p, a)
+		}
+	}
+	if a := n.dirs.answers["c:/norca/data"]; a == nil || !slices.Equal(a.names, []dirEntry{{"server", true}}) {
+		t.Errorf("%+v", a)
+	}
+}
+
 // Another login than root becomes root for all but the first question.
 func TestRead_Become(t *testing.T) {
 	c := startCluster(t, 1, 0)
@@ -1044,7 +1222,7 @@ func TestWindowsAgents_InPowerShell(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("no Windows")
 	}
-	for name, script := range map[string]string{"agents": windowsAgents, "a path": listWindows(t.TempDir()), "data": dataNamesWindows(t.TempDir())} {
+	for name, script := range map[string]string{"agents": windowsAgents, "a path": listWindows(t.TempDir()), "directories": dirsWindows([]string{t.TempDir()}, []string{`C:\\none`})} {
 		out, err := exec.CommandContext(t.Context(), "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference = 'Stop'; "+script).CombinedOutput()
 		if err != nil || !strings.HasSuffix(strings.TrimSpace(string(out)), "norca-end") {
 			t.Fatalf("%s: %v: %s", name, err, out)

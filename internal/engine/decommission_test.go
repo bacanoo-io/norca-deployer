@@ -413,7 +413,7 @@ func TestDecommission_NoPurgeOfTheSystem(t *testing.T) {
 		inst := installedWith(map[string]string{"s1": "master", "w2": "client"})
 		inst.Nodes["w2"].Node.PathOverrides = &config.PathConfig{LogDir: "/var/log"}
 		_, _, err := resolveDecommission(planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: "w2", PurgeData: purge}), inst)
-		if (err != nil) != purge || purge && !strings.Contains(err.Error(), "purge_data deletes log_dir, but /var/log is /var/log, a directory of the system") {
+		if (err != nil) != purge || purge && !strings.Contains(err.Error(), "purge_data deletes log_dir, but /var/log is a directory of the system") {
 			t.Errorf("purge_data %t: %v", purge, err)
 		}
 	}

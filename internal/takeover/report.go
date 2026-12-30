@@ -79,13 +79,13 @@ type sameRest struct {
 // secrets with one key are one line, as nobody sees that they differ.
 func together(rest []Rest) []*sameRest {
 	type line struct {
-		key, value, place string
-		secret            bool
+		key, value, place, to, why string
+		secret                     bool
 	}
 	var res []*sameRest
 	at := map[line]*sameRest{}
 	for _, r := range rest {
-		l := line{r.Key, r.Value, r.Place, r.Secret}
+		l := line{r.Key, r.Value, r.Place, r.To, r.Why, r.Secret}
 		if r.Secret {
 			l.value = ""
 		}
@@ -240,19 +240,29 @@ func (w *writer) dropIns(r *reportWriter) {
 	}
 }
 
-// directories names the directories that the plan does not take from the nodes (nodePlan.share).
+// directories names the directories that the plan does not take from the nodes (nodePlan.directories),
+// and those that it takes with something that the operator has to know.
 func (w *writer) directories(r *reportWriter) {
-	moved := some(w.rest, func(r Rest) bool { return r.To != "" })
+	if stay := some(w.rest, func(r Rest) bool { return r.To != "" && r.To == r.Value }); len(stay) > 0 {
+		r.part("Directories to look at")
+		r.text("The plan has these directories, and an apply sets their owner and their rights, also at the end of a link. Only root can open them then, but for the directories of programs and of CNI. " +
+			"If others need a file that is in one of them, move it before the first apply. " +
+			"A decommission with `purge_data` deletes the directories of the data, the logs and the applications with all that is in them.\n")
+		for _, s := range together(stay) {
+			r.item("%s: %s on %s", inCode(s.Key), s.Why, someNodes(s.nodes))
+		}
+	}
+	moved := some(w.rest, func(r Rest) bool { return r.To != "" && r.To != r.Value })
 	if len(moved) == 0 {
 		return
 	}
 	r.part("Directories that change")
-	r.text("Other programs can use these directories too, as far as an import can see. An apply would close them for all users but root, or `purge_data` would delete them. " +
+	r.text("An import takes a directory only when it knows everything in it as something of Norca. An apply would close the others for all users but root, or `purge_data` would delete them. " +
 		"So the plan has other directories, and an apply writes the program, the configuration and the certificates there. It moves and deletes nothing. " +
 		"Before the first apply, copy what the nodes still need, for example the network files and the plugins of CNI. " +
 		"After it, delete the old files of Norca by hand: some of them have secrets.\n")
 	for _, s := range together(moved) {
-		r.item("%s: %s becomes %s on %s", inCode(s.Key), inCode(s.Value), inCode(s.To), someNodes(s.nodes))
+		r.item("%s: %s becomes %s on %s, because %s", inCode(s.Key), inCode(s.Value), inCode(s.To), someNodes(s.nodes), s.Why)
 	}
 }
 
