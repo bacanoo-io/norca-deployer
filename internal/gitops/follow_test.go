@@ -907,6 +907,11 @@ func TestFollow_ABranchThatNoLongerCounts(t *testing.T) {
 				b.Forgejo.Branch, b.Webhook.FilterBranches = "production", []string{"production"}
 			}
 		},
+		"filters of tags too": func(*testing.T, *follower) func(*config.GitOpsBinding) {
+			return func(b *config.GitOpsBinding) {
+				b.Forgejo.Branch, b.Webhook.FilterBranches, b.Webhook.FilterTags = "production", []string{"production"}, []string{"v*"}
+			}
+		},
 		"another repository": func(t *testing.T, f *follower) func(*config.GitOpsBinding) {
 			t.Helper()
 			return func(b *config.GitOpsBinding) { b.Forgejo.URL, b.Forgejo.Branch = f.repo.copy(t), "production" }
