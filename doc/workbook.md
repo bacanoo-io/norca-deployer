@@ -1039,7 +1039,7 @@ The other drifted releases of the binding are rolled back, as "The drift of a bi
 
 ### A commit that is not applied
 
-The checks before the first apply hold for the whole workbook. If a file is invalid, if a version is outside `requires`, or if a guard blocks a stack, the run applies nothing. The commit is not retried until there is a new one.
+The checks before the first apply hold for the whole workbook. If a file is invalid, if a version is outside `requires`, or if a guard blocks a stack, the run applies nothing. The commit is not retried by itself. A new commit runs, or the same one after `gitops resume`.
 
 The policy of a binding has `prune` and `prune_data`, but no key for the deletes of jobs. So a commit that removes the file of a job blocks the whole run. A person must apply this commit with `workbook apply --prune --prune-jobs`. If the servers are on mixed versions, the run is retried later.
 

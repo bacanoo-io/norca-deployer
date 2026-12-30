@@ -82,6 +82,8 @@ The ACL token of a run needs these rights:
 - For `sync_registries`, object `write` on `rigger.norca.io/Registry`. For a [published stack](#a-published-stack), object `read` on it. If a registry has an `authSecret`, both also need `read` on the Variable of this secret. A stack from a repository needs no right on the registries for its modules, because the deployer sends the modules in the package.
 - If the binding only plans (`mode = "plan-only"`), object `read` on `rigger.norca.io/Release` instead of `write`, and the right to read what the plan compares. This is `read-job` for jobs, `read` on the paths of Variables, and `read-secret` for the secrets and generated values of the stack (see the [permissions of Rigger](https://bacanoo-io.github.io/norca-doc/docs/rigger/permissions/#what-each-operation-needs)). Such a token cannot apply.
 - If the binding has no `verify` block, and it applies or a webhook or the poll runs it, the run also asks `GET /v1/rigger/info`. This needs object `read` on `rigger.norca.io/Release` in the namespace.
+- For a binding of the plan, `read` on the path of the Variable `gitops/<binding>/status` in the namespace of the binding. The daemon also needs `write` on it, because it keeps the [status](#status-retries-and-pause) there. Without the right to read it, `gitops run` prints a warning and runs the binding, but it does not know whether the binding is paused or which tag it follows.
+- If a deployment of the binding waits for an [approval](#approval), object `read` on `rigger.norca.io/Release` tells the run whether a person rejected the deployment. Without an answer, the run prints a warning, and only what the status says counts.
 
 ### The operation and the end of a run
 
@@ -242,27 +244,47 @@ Other Norca servers evaluate the modules and stacks of Rigger in a child process
 
 The daemon keeps the status of each binding in the cluster, in the Variable `gitops/<binding>/status` of the namespace of the binding. So a restarted daemon, or a daemon on another machine, goes on where the last one stopped. The token of the daemon needs `read` and `write` on the path of this Variable.
 
+`apply` and `gitops run` read this status too, before they run a binding of the plan. So they do not run what the daemon holds back either (see [On apply](#on-apply)). They write nothing into it.
+
 The status holds the phase, the last commit that was seen, applied and good, the last operation, the last error and the number of failures in a row. The phase is `InSync`, `OutOfSync` (after a plan-only run with changes), `Applying`, `Failed`, `Degraded` or `AwaitingApproval`.
 
 ### The poll
 
 Beside the webhook, the daemon asks the Git host for the head of the branch or tag of the binding every `poll_interval`, with a jitter. It asks as `git ls-remote` does, with the credentials of the binding. If the head is not the good commit, the poll starts a run, as a push does. In this way the daemon catches up with a webhook that was lost. This is so only for the tag or branch that the poll follows. If the webhook of a new tag, or of another branch that a filter lets in, is lost, the poll does not find it. Deliver the webhook again from the Git host.
 
-The `filter_tags` or `filter_branches` of a binding can deploy another tag or branch than the one that the binding names. From this push on, the binding follows the pushed tag or branch, which the status names as `followedRef`. The poll, the retry of a failed run, the change window and `gitops rollback` all use it. So the poll never puts the head of the branch of the binding in place of a tag that the webhook deployed. A push to the branch of the binding, or `gitops sync`, makes this branch the polled one again.
-
-The filters do not replace the `branch` of the binding. A binding that has only `filter_tags` still follows its `branch` (by default `main`). Before the webhook deployed the first tag, the poll applies the head of this branch, and every push to it is applied. If only released versions may reach the cluster, set `branch` to a branch that has only released commits, or name the version with `ref`.
-
 `--no-poll` turns the polls off for the whole daemon.
+
+### The tag or branch that a binding follows
+
+The `filter_tags` or `filter_branches` of a binding can deploy another tag or branch than the one that the binding names. From this push on, the binding follows the pushed tag or branch, which the status names as `followedRef` and `gitops status` shows in the row `Follows:`. The poll, the retry of a failed run, the change window, `gitops rollback`, `apply` and `gitops run` all use it. So the poll never puts the head of the branch of the binding in place of a tag that the webhook deployed. A push to the branch of the binding, or `gitops sync`, makes the binding follow this branch again.
+
+The filters do not replace the `branch` of the binding. A binding that has only `filter_tags` still follows its `branch` (by default `main`). Before the first tag is pushed, the poll applies the head of this branch, and every push to it is applied. If only released versions may reach the cluster, set `branch` to a branch that has only released commits, or name the version with `ref`.
+
+The choice of a push is in the status before the run starts, and it stays there also if the run fails or waits for the change window. The daemon tries to write it before it answers the webhook, for which it waits up to 3 seconds. If the servers do not answer, the daemon tries again every 30 seconds. If several daemons run the same bindings, the latest push or `gitops sync` decides. So keep the clocks of their machines in step, and give all of them the same plan.
+
+If you change the filters or the repository of a binding later, its tag or branch may no longer count, because the filters do not let it in or because it is from the other repository:
+
+- In place of a branch, the binding follows the branch of the plan again. The same is true for a tag if the binding has no `filter_tags` left.
+- If the binding still has `filter_tags`, the tag stays, but the binding runs nothing by itself, because nobody released the head of the branch. `gitops status` gives the reason. A push that the filters let in ends this, and so does `gitops sync`.
 
 ### Retries and the phase Degraded
 
-A run is retried if its failure can pass by itself: the servers or the Git host cannot be reached, the answer is a 5xx or a 429, or there is a time-out. The first retry comes after 1 minute at the earliest, and this wait doubles up to 30 minutes. The poll starts the retry, so it comes with the first poll after the wait. With `poll_interval = "off"` or `--no-poll`, nothing is retried before the next push or `gitops sync`. A new tag whose run failed is retried too. The binding does not go back to the version before by itself. A stack that the servers refuse, a failed operation and a failed signature check wait for a new commit.
+A run is retried if its failure can pass by itself: the servers or the Git host cannot be reached, the answer is a 5xx or a 429, or there is a time-out. The first retry comes after 1 minute at the earliest, and this wait doubles up to 30 minutes. The poll starts the retry, so it comes with the first poll after the wait. With `poll_interval = "off"` or `--no-poll`, nothing is retried before the next push or `gitops sync`. A new tag whose run failed is retried too. The binding does not go back to the version before by itself.
 
-After `max_failures` failed runs of a commit in a row, the binding is `Degraded`. The daemon still watches the binding, but it stops retrying that commit. A new commit runs, and so does `gitops sync`.
+If a run ends before it knows its commit, for example because the Git host does not answer or a secret is missing, this says nothing about the version. Such a run is retried in the same way, whatever the reason is, and it does not make the binding `Degraded`.
+
+A stack that the servers refuse, a failed operation and a failed signature check are not retried. After `max_failures` failed runs of a commit in a row, the binding is `Degraded`, and that commit is not retried either. In both cases the daemon still watches the binding, and one of these ends the wait:
+
+- A new commit runs. If somebody sets the branch back to the last good commit, this commit runs too.
+- `gitops resume` clears the failures. The failed commit then runs at the next poll, or at the next push if the polls are off.
+- If you change what the binding deploys, the commit runs again. This is its repository, its `subpath`, its values or its target. Restart the daemon after such a change, because it reads the plan when it starts.
+- `gitops sync` runs the binding at once, but at the branch or `ref` of the plan. If the binding follows a tag that somebody pushed, this can be a version that nobody released. In that case, use `gitops resume`.
 
 ### Pause
 
-`gitops pause` stops the runs of a binding in the daemon, also those of pushes and polls. The daemon still watches the binding. The pause holds until `gitops resume`, also if `gitops rollback` paused the binding before.
+`gitops pause` stops the runs of a binding: those of pushes and polls, and also `gitops sync`, `apply` and `gitops run`. The daemon still watches the binding. If somebody pushes a tag during the pause and the filters let it in, the binding runs this tag after the pause.
+
+The pause holds until `gitops resume`, also if a `gitops rollback` comes before or after it. The pause of `gitops destroy` holds in the same way. Only the pause of a `gitops rollback` alone ends with the next commit.
 
 ### Approval
 
@@ -275,8 +297,12 @@ If a release cannot be read after its apply, it is read once more. If this fails
 The poll and the drift check look at the releases again:
 
 - If their deployments succeeded, the binding is `InSync`, and the commit is its good commit.
-- If a deployment was rejected (`Rejected:`), the binding is `OutOfSync`. The same is true if a newer version of the job replaced the deployment, approved or not (`Ready` `False` / `Superseded`, `Replaced:`). The commit is not run again by itself, because a run would submit the same version for approval again. A new commit or `gitops sync` submits it.
+- If a deployment was rejected (`Rejected:`), the binding is `OutOfSync`. The same is true if a newer version of the job replaced the deployment, approved or not (`Ready` `False` / `Superseded`, `Replaced:`). The commit is not run again by itself, because a run would submit the same version for approval again. A new commit runs.
 - If a deployment fails after the approval, the run fails, as it does after a failed apply.
+
+A rejected version stays rejected for `apply`, for `gitops run` and after `gitops resume` too. To submit it again, run `gitops run --force`. If the binding follows its own branch, `gitops sync` does it too. If a newer version replaced the deployment and nobody rejected it, `apply` and `gitops run` submit the commit again, because a person starts them.
+
+A rejection counts only for what the binding deployed at that time. If you change the repository, the `subpath`, the values or the target of the binding, the commit is another version, and it runs again.
 
 No drift is healed while the deployments wait, after a rejection, or while the binding is `Failed` because a deployment failed after the approval. In these cases a heal would submit the version again. The tests of `policy.test` skip a release that waits.
 
@@ -294,15 +320,17 @@ If a stack must not go ahead of an approval, put it into a later commit, and pus
 
 ### The change window
 
-With `policy.window`, the daemon applies a binding only inside the window. `apply` and `gitops run` do not look at the window (see [On apply](#on-apply)). A run outside the window only plans, and the status says when the window opens (`Window:` in `gitops status`). When the window opens, a run applies the head of the tag or branch that the binding follows. If `filter_tags` or `filter_branches` let in a push before the window, this is the tag or branch of the last such push.
+With `policy.window`, a binding is applied only inside the window. Outside of it, a run of the daemon only plans, and the status says when the window opens (`Window:` in `gitops status`). `apply` leaves the binding out, and `gitops run` refuses to run it (see [On apply](#on-apply)). A binding that only plans does not wait for the window.
 
-`gitops sync` applies outside the window too, because a person asked for it. Drift is not healed outside the window. The first drift check inside the window heals it.
+When the window opens, a run of the daemon applies the head of the tag or branch that the binding follows. If `filter_tags` or `filter_branches` let in a push before the window, this is the tag or branch of the last such push. This run does not apply a rejected version, or one that failed and is not retried.
+
+`gitops sync` and `gitops run --force` apply outside the window too, because a person asked for it. Drift is not healed outside the window. The first drift check inside the window heals it.
 
 A window is one or more spans, separated by `;`. Each span has the form `DAYS HH:MM-HH:MM [ZONE]`:
 
 - `DAYS` is `*`, or days and ranges (`Mon-Fri`, `Sat,Sun`, `Fri-Mon`).
 - If the end of a span is not after its start, the span runs over midnight and belongs to the day on which it starts. `24:00` ends a day.
-- The zone is an IANA name (`UTC`, `Europe/Budapest`). Without a zone, the span is in the local time of the daemon.
+- The zone is an IANA name (`UTC`, `Europe/Budapest`). Without a zone, the span is in the local time of the machine that asks: that of the daemon, or the computer on which you run `apply` or `gitops run`. These can differ, so we recommend that you name the zone.
 
 ### The freeze file
 
@@ -325,11 +353,13 @@ Fields that the autoscaler owns are no drift. The token needs `read` on the rele
 ```shell
 norca-deployer gitops pause platform --reason "database migration"   # writes the status in the cluster
 norca-deployer gitops resume platform                                 # also clears the failures of a Degraded binding
-norca-deployer gitops sync platform                                   # the running daemon runs it now
+norca-deployer gitops sync platform                                   # the running daemon runs its branch or ref now
 norca-deployer gitops status                                          # the configuration and the status of each binding
 ```
 
 `gitops pause`, `resume` and `status` talk to the cluster (`--server`, `NORCA_ADDR`, `NORCA_TOKEN`). `gitops sync` talks to the daemon (`--addr`, `POST /v1/gitops/sync/<binding>`, with the token of the daemon API).
+
+`gitops resume` starts no run. It says what runs the binding next, for example the next poll, or that nothing runs it by itself.
 
 A binding with a `workbook {}` block applies a whole workbook of `norca-deployer workbook` instead of one stack. See [Platform workbook](workbook.md#a-workbook-binding-of-the-gitops-daemon).
 
@@ -418,7 +448,7 @@ If the destroy fails, the object stays paused. `gitops resume --object` lets the
 
 `gitops rollback <binding>` applies the last good commit of the binding, or the commit that you give with `--commit C`. If a later commit failed (an apply or a test), the last good commit is the last applied one. Otherwise it is the one that was applied before the last.
 
-The rollback checks the signature of this commit as a run does. It pauses the binding until the tag or branch that the binding follows gets another commit, or until another tag is pushed that `filter_tags` lets in. So the next poll does not apply the head again. `gitops resume` ends the pause at once.
+The rollback checks the signature of this commit as a run does. It pauses the binding until the tag or branch that the binding follows gets another commit, or until another tag is pushed that `filter_tags` lets in. So neither the next poll nor an `apply` puts the head there again. `gitops resume` ends the pause at once. If the binding was paused before by `gitops pause` or `gitops destroy`, only `gitops resume` ends its pause.
 
 If the run of a binding only plans (the mode is `plan-only`, or the commit has a freeze file), the binding is not rolled back. The command fails and leaves the status alone.
 
@@ -439,7 +469,7 @@ binding "platform" {
 ```
 
 - `public_keys` are armored PGP public keys, inline or with `!file:`. Only PGP signatures count. A commit that is signed with an SSH key or an X.509 certificate is refused.
-- A branch or commit needs a signed commit. A tag needs a signed annotated tag that points at its commit, or a signed commit. The rule for a tag is also the rule for a `ref` that names a tag, by its name or by its full name (`refs/tags/v1`). It holds on every path (the poll, the webhook, `gitops sync`, a heal and a rollback). A rollback and a heal also accept a commit that a signed tag of `filter_tags` points at.
+- A branch or commit needs a signed commit. A tag needs a signed annotated tag that points at its commit, or a signed commit. The rule for a tag is also the rule for a `ref` that names a tag, by its name or by its full name (`refs/tags/v1`). It holds on every path (the poll, the webhook, `gitops sync`, a heal and a rollback). A rollback, a heal and `gitops run --commit` also accept a commit that a signed tag of `filter_tags` points at. A signed tag counts only under the name that is inside the tag. So a person who can push, but who has no key, cannot give an old signed tag a new name.
 - Only the fetched commit is checked, and not its history. So an unsigned ancestor is accepted.
 - An archive has no signatures, so a binding with a `verify` block always clones the repository. This takes longer and needs more memory.
 - If the check fails, the run stops. This is so in `apply`, in `gitops run` and in the daemon, where the logs show the failure. If the check succeeds, the logs show it with the phase `VERIFY`.
@@ -451,7 +481,16 @@ binding "platform" {
 
 `apply` runs every stack binding after the stack of the plan. It skips a workbook binding and says so, because only `gitops daemon` and `gitops run` can apply one. For a stack binding, it fetches the stack of the binding, and the servers plan it. If the stack is not in sync, it is applied, or with `plan-only` its plan is shown. `apply` does this through the CLI of the first server, which must run Linux.
 
-`apply` and `gitops run` do not read the status of a binding. So they also apply a binding that is paused, rolled back or destroyed, and they apply outside the change window. They take the head of the `branch` of the binding, also if the webhook deployed a tag. Only a [freeze file](#the-freeze-file) or `mode = "plan-only"` stops them. Commit a freeze file before you run `apply` during an incident.
+Before `apply` runs a binding, it reads the [status](#status-retries-and-pause) of the binding. So it takes the head of the [tag or branch that the binding follows](#the-tag-or-branch-that-a-binding-follows), and not always the branch of the plan. In these cases it leaves the binding out, gives the reason, and goes on with the next one:
+
+- The binding is [paused](#pause), also by `gitops destroy`. After a `gitops rollback`, the binding is left out until there is a new commit.
+- It is outside its [change window](#the-change-window).
+- A person [rejected](#approval) a deployment of the version.
+- The filters or the repository of the binding changed, and its tag [no longer counts](#the-tag-or-branch-that-a-binding-follows).
+
+`apply` has no flag to run such a binding. Use `gitops run --force`. A [freeze file](#the-freeze-file) counts in both: the binding is only planned.
+
+If somebody deleted the tag on the Git host, `apply` stops at the binding and names the tag. `gitops sync` makes the binding follow the branch of the plan again.
 
 ## gitops run
 
@@ -463,11 +502,20 @@ norca-deployer gitops run \
   --namespace platform --var replicas=5
 ```
 
-Without `--url`, the command runs a binding of the plan (`--binding`, by default the first), and the flags override the binding.
+Without `--url`, the command runs a binding of the plan (`--binding`, by default the first), and the flags override the binding. It runs the binding at the [tag or branch that it follows](#the-tag-or-branch-that-a-binding-follows), unless you name another one with `--branch`, `--tag`, `--ref` or `--commit`.
+
+For the reasons for which [`apply`](#on-apply) leaves a binding out, this command does not run it either. It names each reason and ends with the exit code `3`. To run the binding anyway, add `--force`:
+
+- `--force` runs the binding once. It does not end a pause, so the daemon still runs nothing.
+- A [freeze file](#the-freeze-file), the mode `plan-only` and `prune` count also with `--force`.
+- If you name the version yourself, for example with `--tag`, it does not matter which tag the binding follows. The other reasons still count.
+- `--mode plan-only` needs no `--force`, because such a run changes nothing.
+
+A repository of `--url` has no status, so nothing holds its run back.
 
 If you give `--url` and no `--provider`, the provider comes from the host of the URL: `github.com` is `github`, a host with `gitlab` or `gitea` in its name is that one, and any other host is `forgejo`.
 
-`--tag`, `--ref` and `--commit` select other revisions. `--ssh-key-file`, `--known-hosts-file`, `--ca-cert`, `--insecure-skip-tls-verify` and `--api-url` match the keys of the repository block, which "Configuration" on this page describes.
+`--ssh-key-file`, `--known-hosts-file`, `--ca-cert`, `--insecure-skip-tls-verify` and `--api-url` match the keys of the repository block, which "Configuration" on this page describes.
 
 - `--mode apply` or `--mode plan-only`, `--prune` and `--full` are the [policy](#policy) of the run. A run that applies needs `--verify-key-file` or the `verify` block of its binding, unless the servers evaluate stacks in a process of their own ([unsigned stacks](#unsigned-stacks)).
 - `--var name=value` gives a variable of the stack as text. The servers convert it to the type of the variable.
@@ -491,6 +539,8 @@ If the plan of the binding has `security.region_links`, the run first looks afte
 A plan-only run (`--mode plan-only`, or a binding whose policy is plan-only) only reports an intermediate and the steps of a rotation that are due. It writes, requests and installs nothing.
 
 An error of this step stops the run before the binding. For this step, the token needs `operator:read`, and also `operator:write` if an intermediate is installed. If the root key is encrypted, the step needs the master key, but only to sign. If the root key is in the clear, the run warns about it.
+
+The switch to the next root of a rotation needs the master key too if the key of this root is encrypted. Without it, the region stays on its present root, a warning names the last day of this root, and the run goes on.
 
 A run with `--url` reads no plan and does not do this step.
 
@@ -520,7 +570,7 @@ Each binding has its own `secret_key`, and the provider of the signature must fi
 
 Pushes within `debounce_duration` (5s) become one run of the latest push. A push during a run waits for the end of the run. Runs of one stack directory go one after the other.
 
-If several triggers come within one `debounce_duration`, the run keeps the one that weighs most. `gitops sync` weighs more than a push or the opening of a change window. These two weigh more than a poll, and a heal weighs least. So a push after `gitops sync` stays a sync. A heal does not replace a run that waits, because this run applies the stack and heals too.
+If several triggers come within one `debounce_duration`, they become one run too. `gitops sync` counts first, then a push, then the opening of the change window, then a poll, and a heal comes last. So a push of the branch of the plan after `gitops sync` becomes a part of the sync. But if the push chooses another tag or branch, it runs after the sync, and the binding then follows it.
 
 ### The commit of a run
 
@@ -604,7 +654,7 @@ The check needs more than the bindings do:
 
 - A login to the nodes and to their [bastions](configuration.md#bastions) that works without a person.
 - The master key, if the plan or the files of `apply` are encrypted with it.
-- The directories `.norca-deployer/` and `certs/` beside the plan file. The key of the CA is not needed.
+- The directories `.norca-deployer/` and `certs/` beside the plan file. The key of the CA is not needed. If the daemon runs on another machine than `apply`, copy `certs/` there again after each step of a [rotation of the cluster CA](ca-rotation.md), and restart the daemon.
 
 The best login for a daemon is a key file. An [SSH agent](configuration.md#ssh-agent-and-certificates) usually ends with the session of its user, and a token can want a touch. A certificate ends after some hours, so another tool must renew it in time. If the agent is gone or a certificate ended, the nodes that need it count as not reached, and the log gives the reason. The other nodes are compared as usual.
 
@@ -650,7 +700,7 @@ The daemon does not notice a change of a program, a module or a script during a 
 
 #### Addresses, time and memory
 
-If the address of a node is on a [network card](networking-and-tuning.md#the-address-of-a-node), each check reads it again. For a node that does not answer, the address of an earlier check or of its last `apply` counts.
+If the deployer finds the address of a node by its [network card or a range](networking-and-tuning.md#the-address-of-a-node), each check reads it again. For a node that does not answer, the address of an earlier check or of its last `apply` counts.
 
 A check looks at 5 nodes at a time. A node that does not answer takes 15 to 30 seconds, and one that hangs takes about 3 minutes.
 
@@ -664,7 +714,7 @@ The daemon posts an outgoing webhook for these events:
 
 - `applied`: a binding is applied, or deployments that waited for an approval succeeded.
 - `failed`: a run failed, or a deployment failed after its approval.
-- `degraded`: a binding turned `Degraded`. It failed `max_failures` times and waits for a new commit or `gitops sync`.
+- `degraded`: a binding turned `Degraded`. It failed `max_failures` times and waits for a new commit or `gitops resume`.
 - `drifted`: the drift of the releases of a binding changed. The event is not sent at every check.
 - `healed`: a drift is healed.
 - `image-updated`, `image-failed`: a [pending image update](#pending-image-updates) is applied, or it failed.

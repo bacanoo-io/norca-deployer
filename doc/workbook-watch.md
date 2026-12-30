@@ -92,10 +92,10 @@ The watcher stops on `SIGINT` or `SIGTERM` (Ctrl+C). A running operation of the 
 
 The watcher does the following, and all of it comes from the GitOps daemon:
 
-- It polls the head of the branch and takes pushes.
+- It polls the head of the branch and takes pushes. If the `webhook` block lets in tags or other branches, the watcher then [follows the one that was pushed](gitops.md#the-tag-or-branch-that-a-binding-follows), and `workbook status --addr` shows it (`Follows:`).
 - It runs one run at a time, and merges the pushes that arrive during a run into the next run.
 - It retries transient failures, with waits from 1 to 30 minutes. It does not retry a rejected or invalid commit.
-- After `max_failures` failed runs it is `Degraded`, until a new commit, `workbook resume` or `workbook sync`.
+- After `max_failures` failed runs of a commit it is `Degraded`, until a new commit, `workbook resume` or `workbook sync`. `workbook resume` runs the failed commit again, and `workbook sync` runs the branch or `ref` of the binding.
 - It checks the drift every `drift_interval`.
 - It keeps its status in the cluster, in the Variable `gitops/<binding>/status` of the namespace `default`. So a restarted watcher does not apply an unchanged commit again.
 
@@ -152,7 +152,7 @@ These commands talk to the watcher:
 | Command | What it does |
 | --- | --- |
 | `workbook status --addr :9096` | Shows the state of the running watcher. With `--format json`, it prints the answer of `/v1/workbook/status` |
-| `workbook sync [--addr :9096]` | Starts a run now |
+| `workbook sync [--addr :9096]` | Starts a run of the branch or `ref` of the binding now |
 | `workbook pause [--addr A] [--reason R]`, `workbook resume [--addr A]` | Go through the running watcher. Without `--addr`, they change the status of the binding in the cluster, for a watcher that is down (`--config` names the startup configuration) |
 
 ## Keeping it running

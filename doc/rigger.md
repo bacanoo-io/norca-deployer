@@ -246,7 +246,7 @@ The masters come first, then the clients. The nodes of `decommission` are not in
 - Every node needs a name of its own. The deployer refuses two nodes with one hostname, also if the names differ only in upper and lower case.
 - The value goes to the servers with the package, among the values of the stack and after those of the files of `values`. The deployer writes nothing of it to the machine of the operator. If a `.norca-deployer/deployer-nodes.vars.hcl` of an earlier deployer is there, the deployer deletes it.
 - The value changes when the inventory changes. At the next `apply`, Rigger upgrades the releases whose values changed with it.
-- If the address of a node is on a network card, `address` is the one that the deployer read there. For a client that does not answer, it is the address of the last `apply`. If nobody knows the address, `address` is the `host` of the node, which can be a name or the address of SSH, and the `apply` warns and names the node. If the node has a `cluster_address`, this does not happen.
+- If the deployer finds the address of a node by its network card or by its range, `address` is the one that it read on the machine. For a client that does not answer, it is the address of the last `apply`. If nobody knows the address, `address` is the `host` of the node, which can be a name or the address of SSH, and the `apply` warns and names the node. If the node has a `cluster_address`, this does not happen.
 - The stacks of GitOps bindings do not get the variable, because the daemon applies them from their repositories.
 
 ## The directory of the stack

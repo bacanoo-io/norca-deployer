@@ -18,6 +18,7 @@ The deployer supports Windows nodes as clients, typically for native `.exe` work
 | Binary update | A running `norca.exe` cannot be overwritten. So the deployer stages the new binary as `norca.exe.new` and swaps it in while the service is stopped. A staged binary restarts the agent in the same `apply` |
 | Service | The deployer creates the service `norca` with `New-Service`. It has a quoted `ImagePath` (for paths with spaces), starts automatically and restarts on failure |
 | `cluster_interface` | The alias of the network adapter, as `Get-NetAdapter` shows it. It can have spaces: `Ethernet 2` |
+| `cluster_network` | The range of the network in place of the alias, as on Linux. Use it if the adapters have other names on each machine |
 | Firewall | The deployer does not configure it. Open the ports in Windows Firewall yourself (see [Networking and tuning](networking-and-tuning.md#firewall) for the ports) |
 | Tuning | `tuning.windows_long_paths: true` sets `LongPathsEnabled = 1` and the execution policy `RemoteSigned` |
 | Paths | Windows nodes have defaults of their own under `C:\Program Files\norca` and `C:\ProgramData\norca` (see [Networking and tuning](networking-and-tuning.md)) |

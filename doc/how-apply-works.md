@@ -24,7 +24,7 @@ On the machine of the operator, the deployer does the following:
 - It loads the CA, or creates it (see [Security](security.md)).
 - It checks each login with an [SSH agent or a certificate](configuration.md#ssh-agent-and-certificates). If, for example, the agent does not answer or a certificate ended, the run stops before the deployer connects to a machine.
 - It connects to every node and finds out what the node is: the family of its operating system, its package manager, its init system, and how commands get root (`sudo` or `doas`). For each node it prints a `Host:` line. If a server cannot be reached, or if the deployer cannot work with it, the run stops before anything changes. If it is a client, the deployer reports it and goes on without it, and the run ends with an error.
-- If the plan names a network card for the address of a node in the cluster, it reads the address from this card. The run stops here if the card of `cluster_interface` is not there or has no IPv4 address. It also stops here if two nodes have the same address (see [The address of a node](networking-and-tuning.md#the-address-of-a-node)).
+- If the plan names a network card or a range for the address of a node in the cluster, it reads the address from the machine. The run stops here if the card of `cluster_interface` is not there or has no IPv4 address, or if the machine does not have exactly one address in the range of `cluster_network`. It also stops here if two nodes have the same address (see [The address of a node](networking-and-tuning.md#the-address-of-a-node)).
 - It checks the plan against the nodes: the block of `host_packages` for the package manager of each node, the package of `release.source: host-package`, and the interpreter of the scripts. If the plan does not fit a node, the run stops before anything changes.
 - It compares the CA of the nodes with its own (see "Lost state" under [Local state](#local-state)).
 - It looks whether the servers of an installed cluster all stopped. If so, the run stops here (see [A cluster whose servers all stopped](#a-cluster-whose-servers-all-stopped)).
@@ -76,6 +76,8 @@ If no server agent runs yet, the cluster is new, and all servers start at once. 
 
 If no server agent runs but an earlier `apply` installed servers of the plan, the cluster is not new but stopped. `apply` then stops before its first change (see [A cluster whose servers all stopped](#a-cluster-whose-servers-all-stopped)).
 
+If the servers of a first installation run but never had a leader, there is no cluster yet either. This happens, for example, when the plan had wrong addresses. After you corrected the plan, `apply` stops these agents and starts all of them at once again.
+
 #### An existing cluster
 
 In a cluster that runs, `apply` first starts each server whose agent does not run, such as a server that you added to the plan. This server joins the servers that run. Then `apply` restarts only the servers that changed, one at a time. After each restart it waits until:
@@ -86,17 +88,21 @@ In a cluster that runs, `apply` first starts each server whose agent does not ru
 
 Before `apply` restarts a server, every other server of the plan must answer its health check and see a leader. The number of the Raft peers cannot show a stopped server, because such a server stays in the Raft configuration.
 
-If the plan has three or more voters, `apply` also reads who has a vote before it stops a server. The voters that stay must be more than half of all voters. If they are not, `apply` waits for `upgrade.health_timeout` seconds, and for at least 60 seconds. If there are still too few, the run stops, and the remaining servers are not restarted. The error names the servers that have no vote. If one of them is gone for good, take it out with `norca operator raft remove-peer`.
+If the plan has three or more voters, `apply` also reads who has a vote before it stops a server. The voters that stay must be more than half of all voters. If they are not, `apply` waits for `upgrade.health_timeout` seconds, and for at least 60 seconds. If there are still too few, the run stops, and the remaining servers are not restarted. The error names the servers that have no vote. A server that no longer exists can still be in Raft. It counts among all voters, but not among those that stay. If it is gone for good, take it out of Raft with the command in the error (`norca operator raft remove-peer -peer-id=<ID>`).
+
+If you make a voter of a standby or an observer, the server gets its vote only after its restart. So `apply` restarts it before the servers that already vote. If `--limit` leaves such a server out and its vote is needed, the run stops and names it. Select it too.
 
 If a server is not healthy within `upgrade.health_timeout` seconds, the rollout stops, and `apply` does not restart the remaining servers. This holds for the server that was restarted and for each other one. So a restart never takes away the quorum that is left when a server is stopped. A cluster of one or two servers has no failure tolerance, so its restart is an outage either way.
 
 #### A server with another address on its network card
 
-If a server has another address on its network card than before (see [The address of a node](networking-and-tuning.md#the-address-of-a-node)), `apply` restarts it before the others, wherever it stands in the plan. The others do not reach it until then.
+If a server has another address on its network card, or in its range, than before (see [The address of a node](networking-and-tuning.md#the-address-of-a-node)), `apply` restarts it before the others, wherever it stands in the plan. The others do not reach it until then.
 
 After the restart, the other servers must first give up the old address. Then the server is in Raft without a vote, and autopilot gives it the vote again. This takes two to three minutes. The cluster can lose fewer servers until then, so `apply` waits for the vote before it stops the next server. It waits up to five minutes until the server is healthy, and up to five minutes for the vote, also if `upgrade.health_timeout` is shorter. If the vote does not come, the run stops, and the next `apply` begins with this server again.
 
-`apply` does the same if the address of a server changes in the plan, but then the server keeps its place in the order.
+If something still answers for the server at its old address, the others do not give this address up. `apply` then keeps the agent stopped until they do, for two minutes at most (see [When a server still answers at its old address](networking-and-tuning.md#when-a-server-still-answers-at-its-old-address)). If the `apply` ends in this time, the agent stays stopped. The next `apply` starts it first.
+
+`apply` does the same if the address of a server changes in the plan. Such a server restarts after those that the others do not reach, and before the rest.
 
 `apply` reads the votes with the stored management token. If the servers do not accept a token, `apply` waits until the new address is in Raft, prints a warning, and waits 25 seconds more.
 
@@ -132,7 +138,7 @@ With ACLs, these tasks need the management token. There is none in two cases: `a
 - It creates each namespace that is missing: `norca-system`, which is the namespace of the operator modules, and those of `namespaces`. If a namespace of `namespaces` exists already, it gets the description and the meta of the plan and keeps its other settings. `apply` deletes no namespace (see [Namespaces](secrets-and-policies.md#namespaces)).
 - It writes the secrets and Variables of `secrets.bootstrap` (see [Bootstrap secrets and ACL policies](secrets-and-policies.md)). With `node_scaling.enabled`, it also writes the Variables of the node scaling operator.
 - It packs the stack of the `rigger` section. Once the servers answer, it sends the package to them through the CLI of the first server. The servers evaluate and apply the stack (see [Rigger stacks](rigger.md)).
-- It fetches the stack of each enabled GitOps binding into memory, and the servers plan the stack. If a stack is not in sync, it is applied. With `plan-only`, its plan is shown instead (see [GitOps](gitops.md)).
+- It fetches the stack of each enabled GitOps binding into memory, and the servers plan the stack. If a stack is not in sync, it is applied. With `plan-only`, its plan is shown instead. `apply` leaves out a binding that is paused, that is outside its change window or whose version was rejected, and gives the reason (see [GitOps](gitops.md#on-apply)).
 - It applies the workbook that the `workbook` block of the plan names (see [Platform workbook](workbook.md)).
 
 With `apply --adopt`, the Rigger stack and the workbook of the plan take over what belongs to another owner or to no release. This holds only for that `apply`.
@@ -152,7 +158,8 @@ With `ca: AUTO_GENERATE`, `apply` also does the steps of a rotation of the link 
 | Norca binary (new `release.version` or a different local file) | Yes |
 | A certificate that is issued again, for example because of new SANs, another SPIFFE ID or a missing key, or because it ends within 30 days ([When a node certificate is issued again](security.md#when-a-node-certificate-is-issued-again)) | Yes |
 | `norca.hcl` content (any setting that ends up in the agent config) | Yes |
-| The address on the network card of a node, if the plan names the card ([The address of a node](networking-and-tuning.md#the-address-of-a-node)) | Yes |
+| The address of a node on its network card, if the plan names the card or a range ([The address of a node](networking-and-tuning.md#the-address-of-a-node)) | Yes |
+| A step of a [rotation of the cluster CA](ca-rotation.md) | Every agent, rolling, once in each step |
 | systemd unit or Windows service definition | Yes |
 | The files of the admission webhooks, the key that signs the backups, or the files of `security.pki.distrusted_ca_files` | Yes (servers) |
 | Host packages, scripts, CNI plugins, firewall, sysctl | No |
@@ -213,7 +220,7 @@ A sign stands before each change:
 
 In the lines of a file, `-` is the line that the node has now, and `+` is the line that an `apply` writes. A file shows at most 40 such lines, and `--full` shows all of them.
 
-If the address of a node is on a network card, the part `Addresses in the cluster` before the nodes shows what `plan` read there. If a node has another address than before, its line has both addresses:
+If the deployer finds the address of a node by its network card or by a range, the part `Addresses in the cluster` before the nodes shows what `plan` read there. If a node has another address than before, its line has both addresses:
 
 ```text
 Addresses in the cluster:
@@ -227,7 +234,7 @@ The line of a node says whether its agent restarts. If the agent does not run no
 
 The part `Cluster` has what the [last stage](#5-post-cluster-tasks-through-the-first-server) of an `apply` will change. For the Rigger stack it gives the plan that the servers make, and they store nothing for it. If a [decommission](adding-and-removing-nodes.md) removes a node, the node has the sign `-` there (see [Nodes that leave](#nodes-that-leave)). The client certificates beside the plan file (`certs/client-pool.pem` and `certs/cli.pem`) are in this part too.
 
-What each `apply` does again on the nodes, such as loading the kernel modules, is in one line below the nodes and does not count as a change. In the cluster, the things that each `apply` does again are the GitOps bindings, the workbook and the registries of `sync_registries`. To see what a binding or a workbook changes, use `norca-deployer gitops run --mode plan-only` or `norca-deployer workbook plan`.
+What each `apply` does again on the nodes, such as loading the kernel modules, is in one line below the nodes and does not count as a change. In the cluster, the things that each `apply` does again are the GitOps bindings, the workbook and the registries of `sync_registries`. The line of a binding also says if the binding follows a tag or branch that somebody pushed, or why an `apply` leaves it out now. To see what a binding or a workbook changes, use `norca-deployer gitops run --mode plan-only` or `norca-deployer workbook plan`.
 
 `plan` never shows a secret. It says that the content of a file differs, or it names the setting, as in `differs too, but is not shown: client.meta.db_password`. For the same reason, the first part of the output has only the names of the `meta` keys and not their values.
 
@@ -252,7 +259,10 @@ With `--full` the files and directories follow below the line, and `-o json` alw
 
 If `plan` cannot reach such a node, the line has the sign `!`, and with `--detailed-exitcode` the exit code is `3`. An `apply` stops at this node too. By then, the nodes of the plan are done, and so are the decommissions before it. The `apply` changes nothing for this node, and it does not get to the rest of the changes in the cluster. Clients leave before servers.
 
-If the machine is a node of another cluster, or another node of this one, the line has the sign `!` too (see [A machine that has another owner now](adding-and-removing-nodes.md#a-machine-that-has-another-owner-now)).
+The line has the sign `!` too in these cases:
+
+- The machine is a node of another cluster, or another node of this one, or it has Norca in other directories than the node (see [A machine that has another owner now](adding-and-removing-nodes.md#a-machine-that-has-another-owner-now)).
+- Nobody can tell which node of the cluster leaves (see [Which node of the cluster leaves](adding-and-removing-nodes.md#which-node-of-the-cluster-leaves)).
 
 If the machine is gone for good, set `unreachable: true` on its entry. `plan` then does not connect to it, and the `apply` only takes it out of the cluster.
 
@@ -276,7 +286,8 @@ A token that is not a management token needs these rights:
 - the right to read the namespaces of the plan,
 - the right to list the secrets and Variables of `secrets.bootstrap`,
 - `node:read`, if `inventory.decommission` has an entry with `unreachable: true`,
-- for the Rigger stack, the rights of a [binding that only plans](gitops.md#only-the-stacks-that-changed).
+- for the Rigger stack, the rights of a [binding that only plans](gitops.md#only-the-stacks-that-changed),
+- for the GitOps bindings, the right to read the Variables `gitops/<binding>/status`. If a deployment of a binding waits for an approval, also the right to read its releases.
 
 With `--limit` it needs only `agent:read`, for the release of the servers.
 
@@ -347,7 +358,7 @@ The document has these keys, beside those of the plan file:
 | Key | Content |
 | --- | --- |
 | `nodes[]` | One entry for each node: `key`, `host`, `role`, `status`, `restart` and `starts` with the `reason`, `changes[]`, and an `error` for a node that was not reached or not compared |
-| `nodes[].address`, `address_from`, `address_before` | Only for a node whose address is on a network card: the address, the card or the reason for another address, and the address that the node had before if that was another one. `plan --offline` has only `address_from`, for example `wg0, read at apply` or `10.8.0.0/16, read at apply` |
+| `nodes[].address`, `address_from`, `address_before` | Only for a node whose address the deployer finds by a network card or a range: the address, the card or the reason for another address, and the address that the node had before if that was another one. `plan --offline` has only `address_from`, for example `wg0, read at apply` or `10.8.0.0/16, read at apply` |
 | `nodes[].changes[]` | `kind` (`create`, `update`, `delete`, `mode`, `run` or `unknown`), `what`, `detail` and `diff[]`. `every_time` marks what each `apply` does again, and `secret` marks a difference that is not shown. For a node that leaves, the first change is the node itself (`delete`, or `refused` if an `apply` stops there), and the others are what goes from its machine |
 | `cluster_changes[]` | `kind`, `name` and `detail` of each object. The kind `refused` marks an object at which an `apply` stops |
 | `refusals[]` | The reasons for which an `apply` stops |
@@ -410,6 +421,8 @@ The run does not connect to a client that you did not select, with one exception
 
 The last stage does not run. So a limited `apply` changes nothing in the cluster: no ACLs, namespaces, secrets, Rigger stack or GitOps bindings. It also decommissions no node. The flag `--adopt` is about that stage and does not go with `--limit`.
 
+During a [rotation of the cluster CA](ca-rotation.md), a limited `apply` gives the selected nodes the certificates of the present step. It never begins the next step.
+
 At its end the run names what is left:
 
 ```text
@@ -459,7 +472,7 @@ If a server does not answer, the run stops in these cases:
 - You select a server. A server that also runs a client counts as a server.
 - Half or more of the servers in the plan do not answer. In a plan with one or two servers, one is enough.
 - No server that answers knows a leader.
-- The address of the server is on a network card, and no `apply` recorded it yet. Set `cluster_address` then.
+- The deployer finds the address of the server by a network card or a range, and no `apply` recorded it yet. Set `cluster_address` then.
 
 A server that answers with an error always stops the run, for example if its host key changed or if it refuses the login. Another machine can have its address then.
 
@@ -509,7 +522,7 @@ If a first installation stopped, the next `apply` goes on with it. Its standbys 
 
 | Path | Content |
 | --- | --- |
-| `certs/norca-ca.pem`, `certs/norca-ca-key.pem` | The CA of the cluster and its key, generated on the first run |
+| `certs/norca-ca.pem`, `certs/norca-ca-key.pem` | The CA of the cluster and its key, generated on the first run. A rotation of the CA has [more files](ca-rotation.md#the-files-of-a-rotation) in `certs/` |
 | `certs/client-pool.pem` | The reusable client certificate (`pki.generate_worker_pool_cert`) |
 | `certs/cli.pem` | The certificate of the operator (`security.verify_https_client`) |
 | `.norca-deployer/gossip.key` | The gossip key (`AUTO_GENERATE`) |
@@ -534,7 +547,7 @@ So `apply` compares the `ca.pem` in the TLS directory of each node with its own 
 - Set `security.pki.ca_cert_path` and `ca_key_path` to the CA of the cluster, and `security.gossip_encryption_key` to its gossip key.
 - To set up a new cluster, decommission the nodes, or remove Norca from them.
 
-The same check stops an `apply` whose `ca_cert_path` names another CA than the cluster has, because the deployer does not rotate the CA of a running cluster.
+The same check stops an `apply` whose `ca_cert_path` names another CA than the cluster has. To give a running cluster another CA, use `pki rotate-ca` (see [A CA of your own](ca-rotation.md#a-ca-of-your-own)).
 
 If the CA is there and only `.norca-deployer/` is lost, `apply` stops too, when the plan has `AUTO_GENERATE` for the gossip key and a server has one. Restore the directory from a backup, or set `security.gossip_encryption_key` to the value of `encrypt` in the `norca.hcl` of a server. `secret encrypt` encrypts it for the plan. The list of installed nodes and the management token are in this directory too, so the backup is the better way.
 
@@ -564,11 +577,12 @@ Fix the cause and run `apply` again. It skips what was already done. If the fail
 If you press Ctrl-C once, or send SIGTERM, `apply` finishes the step in progress and stops:
 
 - If a server or a client is being restarted, `apply` finishes the restart and checks that the node is healthy. It does not start the next server, the next batch of clients or the last stage.
+- If `apply` still waits for the other servers before it stops the next one, the wait ends, and that server is not restarted.
 - In the last stage, `apply` finishes the step in progress (the ACL bootstrap, the secrets, the Rigger stack, ...) and starts no other.
 - `apply` skips the nodes that were not started yet.
 
 The exit code is `130`. To continue, run `apply` again. It skips what was done, and restarts the nodes that were changed but not restarted.
 
-If you press Ctrl-C a second time, `apply` cuts what is in progress at once. It closes the SSH sessions and local commands, and it ends downloads and the wait for a node to become healthy. A command that already started on a node may run to its end there.
+If you press Ctrl-C a second time, `apply` cuts what is in progress at once. It closes the SSH sessions and local commands, and it ends downloads and the wait for a node to become healthy. A command that already started on a node may run to its end there. If `apply` keeps an agent stopped at that moment because of [its old address](#a-server-with-another-address-on-its-network-card), the agent stays stopped until the next `apply`, so run `apply` again soon.
 
 If the terminal closes, for example because your connection to the machine of the operator breaks, `apply` ends at once and does not finish the step in progress. Run `apply` again then. On such a connection, start `apply` in a program that keeps the terminal, for example `tmux`.

@@ -9,12 +9,14 @@ This page describes the addresses and ports of the nodes, the firewall rules, th
 | `node.host` | The SSH address of the node |
 | `node.cluster_address` | The address that the other nodes use, for example a VPN address. See [The address of a node](#the-address-of-a-node) |
 | `node.cluster_interface` | The network card with that address, in place of the address, for example `wg0` |
-| `network.bind_address` | The listen address of HTTP, RPC and Serf. If it is empty (the default), each node listens only on its address in the cluster. HTTP also listens on `127.0.0.1`, which the calls of the deployer on the node use, unless the address is a wildcard (`0.0.0.0`, `::`) or `127.0.0.1`. If the plan names the network card of a node, Serf listens only at the address of the card |
+| `node.cluster_network` | The range of the network with that address, in place of the address, for example `10.8.0.0/16` |
+| `network.cluster_network` | The same range for all nodes, and for the machines of the node scaling operator |
+| `network.bind_address` | The listen address of HTTP, RPC and Serf. If it is empty (the default), each node listens only on its address in the cluster. HTTP also listens on `127.0.0.1`, which the calls of the deployer on the node use, unless the address is a wildcard (`0.0.0.0`, `::`) or `127.0.0.1`. With a wildcard and a network card or a range in the plan, Serf listens only at the address of the card |
 | `network.ports` | `http` 4646, `rpc` 4647, `serf` 4648 |
 
-If `bind_address` is not set, the agent gets an `addresses` block. RPC and Serf then listen on the address of the node in the cluster. HTTP listens on that address and on `127.0.0.1`, which the local CLI and the deployer use. Nothing listens on other interfaces, such as a public one. In this case, the address must be an IP address, or it must be on a network card that the plan names. `validate` reports a DNS name.
+If `bind_address` is not set, the agent gets an `addresses` block. RPC and Serf then listen on the address of the node in the cluster. HTTP listens on that address and on `127.0.0.1`, which the local CLI and the deployer use. Nothing listens on other interfaces, such as a public one. In this case, the address must be an IP address, or the plan must tell its network card, by the name or by the range. `validate` reports a DNS name.
 
-With `bind_address: 0.0.0.0`, the agent listens on every interface, and only the firewall decides who can connect. There is one exception. If the plan names the network card of a node, Serf listens only at the address of that card, because the other servers must notice when the old address of a server is gone.
+With `bind_address: 0.0.0.0`, the agent listens on every interface, and only the firewall decides who can connect. There is one exception. If the plan tells the network card of a node, by its name or by a range, Serf listens only at the address of that card, because the other servers must notice when the old address of a server is gone. If `apply` does not find the card, because a script of the plan makes it later, Serf listens on every interface until the next `apply`.
 
 To join the cluster, every server lists all servers of the plan on the Serf port. The clients list the servers on the RPC port.
 
@@ -24,16 +26,16 @@ To join the cluster, every server lists all servers of the plan on the Serf port
 
 Often the deployer reaches a machine on one address, and the other nodes reach it on another one, for example in a VPN. The second one is on a network card of the machine, and the deployer can read it there. The plan tells which one it is, by the range of the network or by the name of the card.
 
-**The provider gives the card its name:** `ens5` on one machine and `enp7s0` on the next. Then the range of the private network is what you know. One line is enough for all machines:
+If the provider gives the cards their names, a card can be `ens5` on one machine and `enp7s0` on the next. Then the range of the private network is what you know. One line is enough for all machines:
 
 ```yaml
 network:
   cluster_network: 10.8.0.0/16
 ```
 
-The address of a node is the one of the machine that is in this range, whatever the name of its card is. If one node is in another network, it has its own `cluster_network`.
+The address of a node is then the one of the machine that is in this range, whatever the name of its card is. If one node is in another network, give this node its own `cluster_network`.
 
-**You give the card its name,** for example `wg0` for WireGuard. Then name the card:
+If you give the card its name yourself, for example `wg0` for WireGuard, name the card:
 
 ```hcl
 # inventory/us-east/defaults.hcl
@@ -55,7 +57,29 @@ The first of these that a node has is its address in the cluster:
 3. `network.cluster_network` for all nodes. Or `network.interface_prefix`, `network.interface_suffix` or `network.vpn` with `enabled: true`: they select the first card whose name fits, for example `wg0` for the prefix `wg`.
 4. `host`.
 
+One place in the plan can tell the card in only one way. The deployer refuses these:
+
+- a node with both `cluster_interface` and `cluster_network`,
+- a file of defaults with both keys, also if they are in two of its blocks,
+- a plan with `network.cluster_network` beside one of the other keys of `network` for the card.
+
+A more specific place replaces the way of a more general one. For example, a node with its own `cluster_interface` takes that card, also if the defaults have `cluster_network`.
+
 A card can have several addresses. The deployer takes the first IPv4 address in the order of the system. Addresses in `127.0.0.0/8` and `169.254.0.0/16` do not count.
+
+#### The range of cluster_network
+
+`cluster_network` is one IPv4 range. The deployer refuses an IPv6 range. It also refuses an address with a prefix, such as `10.8.0.11/16`, and the message has the right range. The network of the card itself can be larger or smaller than the range.
+
+The bridges for containers do not count, because their addresses lead to no other machine. The deployer and the agent leave out these cards:
+
+- `docker0` and `docker_gwbridge`,
+- `br-` with twelve hexadecimal digits, which are the networks of Docker,
+- `nomad`, which is the default name of the bridge that a Norca client makes.
+
+All other cards count, also a bridge with another name, such as `virbr0`. If `cluster_interface` names a card, the deployer always uses it, whatever its name is.
+
+#### Where the address is used
 
 All these places take the same address:
 
@@ -82,7 +106,8 @@ With `cluster_network` it shows the card that has the address: `10.8.0.11 (enp7s
 ### When there is no address to use
 
 - The card of `cluster_interface` is not there, or it has no IPv4 address. The run stops before its first change. The message names the cards that the machine has, with their addresses. So the card must exist before the first `apply`, and a script of the plan cannot make it. If a script makes the card, use `cluster_address`.
-- No card fits the keys of `network`. The run goes on with the `host` of the node and warns. If a script of the plan makes the card, the next `apply` finds it. That `apply` changes the lists of the servers on all nodes, and the agents restart again. `cluster_address` avoids that. In one case the run stops: the node is a server whose `host` is a name, and the plan has `hosts.servers`, because `/etc/hosts` needs an IP address.
+- No address of a machine is in `cluster_network`, or more than one of its cards has an address there. The run stops before its first change, also with `network.cluster_network`. The message names the cards of the machine with their addresses. So the network must exist before the first `apply`. If a script of the plan makes the card, for example for a tunnel, use `cluster_address` or one of the other keys of `network`. If two cards have addresses in the range, write a smaller range or `cluster_interface`. An agent that starts by itself does not stop in this case: it takes the first of these cards in the order of the system.
+- No card fits `interface_prefix`, `interface_suffix` or `vpn` of `network`. The run goes on with the `host` of the node and warns. If a script of the plan makes the card, the next `apply` finds it. That `apply` changes the lists of the servers on all nodes, and the agents restart again. `cluster_address` avoids that. In one case the run stops: the node is a server whose `host` is a name, and the plan has `hosts.servers`, because `/etc/hosts` needs an IP address.
 - Two nodes have the same address. The run stops and names both. This finds a wrong name such as `docker0`, which has the same address on most machines.
 - The deployer cannot read the cards of a machine, for example because `ip` is missing. If the machine is a server, the run stops before its first change. If it is a client, the run leaves it out with an error.
 - A client does not answer. The address of its last `apply` counts, from the [list of installed nodes](adding-and-removing-nodes.md#the-list-of-installed-nodes). If the list has none, the run leaves out the firewall rules for this client, and the Rigger stack gets its `host`. The run warns about both.
@@ -95,45 +120,77 @@ If a server has another address than before, `plan` and `apply` warn. The next `
 
 If you have to change the addresses of servers, change them one server at a time, with an `apply` after each. That `apply` restarts the server with the new address first, and waits until it votes again (see [Server restarts](how-apply-works.md#3-server-restarts)).
 
-If the addresses of most servers changed together, the cluster has no leader, and `apply` stops before it restarts a server. It names the servers and their old addresses. Then:
+If the addresses of most servers changed together, the cluster has no leader, and `apply` stops before its first change. It names the servers with their old and their new addresses. Then:
 
 1. Give the network cards the old addresses back. If the plan tells the addresses itself, with `cluster_address` or `host`, put the old ones into the plan too.
 2. Run `apply`. The agents still have these addresses, so the servers find each other again.
 3. Change the address of one server, run `apply`, and go on with the next one.
 
-### A new address with a wildcard listen address
+`plan` shows this stop too, but it looks for a leader only once. `apply` waits up to a minute, because an election can be on.
 
-If the plan does not name a network card and `bind_address` is `0.0.0.0` or `::`, you cannot change the address of a running server in one step. The server still answers at its old address, so the other servers keep that address, and a later restart can cost the cluster its leader. `apply` stops before it changes anything, and `plan` shows this too. To change the address, do these steps:
+#### A cluster with two servers
 
-1. Take `bind_address` out of the plan.
-2. Set the new address and run `apply`.
-3. Put `bind_address` back and run `apply` again.
+With two servers, the cluster loses its leader as soon as one of them has another address, so the steps above do not help. Do this instead:
 
-In step 2, each server listens only at its own address, so the machine must have this address itself. If it does not, for example behind NAT, `bind_address` can be a template that finds the address of the machine, such as `{{ GetPrivateIP }}`.
+1. Give the machine of one server the new address beside the old one.
+2. Write the new address into `cluster_address` of this server, and run `apply`.
+3. Take the old address away from the machine.
+
+Or add a third server first.
+
+#### A first installation with wrong addresses
+
+If a first installation had wrong addresses, the servers do not reach each other, so they never have a leader. There are no old addresses to go back to. Correct the plan and run `apply` again.
+
+If all servers run and say that they belong to no cluster, `apply` stops their agents and starts all of them together as a new cluster. `plan` says so in a warning.
+
+If one of the servers cannot say that, for example because its agent does not run, `apply` stops before its first change and names the agents that you have to stop by hand. With `--limit` it stops too. After that, run `apply` without `--limit`.
+
+### When a server still answers at its old address
+
+If the address of a server changes, the other servers must first give up the old one. As long as something answers for the server at its old address, they keep that address. This is so in two cases:
+
+- The agents listen on every interface, that is, with `bind_address: 0.0.0.0` and without a network card or a range in the plan.
+- The old address still leads to the machine, as behind NAT.
+
+`apply` finds this out. It stops the agent of the server, waits until the other servers see it as failed, and starts it with its new address. With three servers this takes about 40 seconds, and with six or more servers up to 70 seconds. After two minutes, `apply` starts the agent in any case. It never does this with two servers at the same time.
+
+While the agent is stopped:
+
+- A cluster with one or two voters has no leader.
+- If the server also runs a client, Norca can move its allocations to other nodes.
+
+`apply` needs a management token that the servers accept to see what they know. Without it, the agent stays stopped for the whole two minutes.
 
 ### When the address of a running agent changes
 
-An agent reads its own card only when it starts. Until then, it tells the others its old address. So `apply` restarts the agent of a node if its card has another address now than when the agent last started. The reason in `plan` is `the address on its network card changed`. Clients restart in batches, as after any other change, and `apply` changes the firewall rules of the other nodes too.
+An agent reads its own card only when it starts. Until its next start, it tells the others the address from its last start. So `apply` restarts the agent of a node if its card has another address now than when the agent last started. The reason in `plan` is `the address on its network card changed`. Clients restart in batches, as after any other change, and `apply` changes the firewall rules of the other nodes too.
 
 The [list of installed nodes](adding-and-removing-nodes.md#the-list-of-installed-nodes) has the address with which each agent last started. Two cases follow from that:
 
 - If the agent started by itself since then, for example with its machine, it has the new address already. The next `apply` does not know that and restarts it once more.
 - If the list has no such address, for example because an older version of the deployer wrote it, nothing restarts for the address. The next `apply` writes it into the list.
 
+After a restart of the machine, the card can have another name. With `cluster_network` the agent finds its address all the same, and this is no change for the deployer either.
+
+If the agent starts and finds no address, what happens depends on the key:
+
+- With `cluster_network`, the agent stops with the message `this machine has no address in the network 10.8.0.0/16`. Its service starts it again until there is an address.
+- With `cluster_interface`, it does the same with the message `this machine has no address on the network card wg0`.
+- With `interface_prefix`, `interface_suffix` or `vpn` of `network`, nothing stops the agent. A client can then tell the others a wrong address, until it starts again with the card.
+
 ### The addresses on scaled machines
 
-The machines of the [node scaling operator](node-scaling-machines.md) are not in the inventory. They use the keys of `network` and not `cluster_interface`.
+The machines of the [node scaling operator](node-scaling-machines.md) are not in the inventory. `network.cluster_network` counts for them too, and their agent looks for its address in this range (see [The address of a scaled machine](node-scaling-machines.md#the-address-of-a-scaled-machine)). The keys of a node and the other keys of `network` for the card do not reach them.
 
-With `hosts.servers`, their install script has the addresses of the servers from the last `apply`. If no `apply` on this machine has read the address of a server, `node-scaling install-script` stops for `cluster_interface`. For the keys of `network`, it writes the `host` of the server and warns on stderr.
+With `hosts.servers`, their install script has the addresses of the servers from the last `apply`. If no `apply` on this machine has read the address of a server, `node-scaling install-script` stops for `cluster_interface` and `cluster_network`. For the other keys of `network`, it writes the `host` of the server and warns on stderr.
 
 ### The address and the firewall
 
 The firewall can shut a node out. With `tuning.firewall.default_deny`, the servers accept other nodes only from `cluster_cidrs`. If the address that `apply` or `plan` finds on a network card is in none of these ranges, both name the node and its address in a warning. The run goes on. So look at `plan` before the first `apply`.
 
 > [!NOTE]
-> If the plan has `network.interface_prefix`, `interface_suffix` or `network.vpn`, look at `norca-deployer plan` first, because such a plan changes with this version. If it shows an address that you do not want, set `cluster_address`.
->
-> Before, only the agent itself took the address of the card, and the other places took `cluster_address` or `host`. Now all of them take the same one. `cluster_address` counts more than these keys, also for the agent. The template in the file of the agent is another one too, so the agents restart once at the next `apply`.
+> If the plan has `network.interface_prefix`, `interface_suffix` or `network.vpn`, look at `norca-deployer plan` before the first `apply` with a new version of the deployer. If it shows an address that you do not want, set `cluster_address`, which counts more than these keys.
 
 ## Firewall
 
@@ -303,7 +360,8 @@ firewalld has no comments, so the deployer records the ports and rich rules that
 - Most firewall problems are warnings and do not stop the node. These problems stop it:
   - With `default_deny`, the node has no `nft`, no ufw and no running firewalld.
   - With `default_deny`, `nft` refuses the table of the nftables backend.
-  - With `default_deny`, ufw refuses the policy, cannot be turned on, or refuses the rule for an SSH port. The step then ends before ufw denies anything.
+  - With `default_deny`, ufw refuses the policy or cannot be turned on.
+  - With `default_deny`, ufw refuses the rule for SSH, or for the HTTP, RPC or Serf port of a server. The step then ends before ufw denies anything.
   - With the nftables backend, the deployer cannot write the file of the table or its boot unit or service.
 
 ## Kernel tuning (Linux)
@@ -381,7 +439,7 @@ The deployer checks these rules:
 - An `address` is an IPv4 or IPv6 address.
 - Every name is a host name (letters, digits, hyphens, dots).
 - A name is on one line only, the hostnames of the servers included. Case does not matter.
-- With `servers`, every master needs a `hostname`, and its address must be an IP address. A master whose `host` is a name needs `cluster_address` or `cluster_interface` (see [The address of a node](#the-address-of-a-node)).
+- With `servers`, every master needs a `hostname`, and its address must be an IP address. A master whose `host` is a name needs `cluster_address`, or a network card or a range in the plan (see [The address of a node](#the-address-of-a-node)).
 
 The section is meant for a few names. Every change of it is written on every node, a machine of the node scaling operator is not in the inventory, and the C library reads the file line by line at every lookup. For the names of many nodes, use DNS. With Consul, this is `<node>.node.consul` through [the consul domain](#dns-of-the-hosts-the-consul-domain).
 

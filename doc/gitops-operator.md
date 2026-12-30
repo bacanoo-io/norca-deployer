@@ -360,13 +360,22 @@ norca-deployer workbook resume --object norca-system/platform --config norca-wor
 
 `pause` sets `spec.paused` and `spec.pause_reason`. The Binding goes to `Paused`, and neither a push nor a poll runs it.
 
-`resume` ends the pause and also clears the failures, so a Binding that stopped at `max_failures` runs again. If you change the spec while the Binding is paused, for example its values or its policy, the Binding runs when the pause ends. It then runs the tag or branch that it follows. Only a sync request goes back to the branch of the spec.
+`resume` ends the pause and also clears the failures, so a Binding that stopped at `max_failures` runs again. If you change the spec while the Binding is paused, for example its values or its policy, the Binding runs when the pause ends. It then runs the [tag or branch that it follows](gitops.md#the-tag-or-branch-that-a-binding-follows). Only a sync request goes back to the branch of the spec. If a person rejected a deployment of the commit and the change leaves alone what the Binding deploys, the commit does not run again.
 
-`sync` sets a new `spec.sync_request`, so that the operator runs the Binding once. A paused Binding does not run on this request, so `resume` it first.
+`sync` sets a new `spec.sync_request`, so that the operator runs the Binding once, at the branch or `ref` of the spec. A paused Binding does not run on this request, so `resume` it first.
 
-A sync request stays pending until a run ended it. The operator records the request in the status (`syncRequestPending`) before it starts a run, and every run of the Binding carries it. This includes the retry of a run that failed and is retried (because servers could not be reached), the run of a new leader, and the run of a restarted operator. If the operator cannot record a request, it starts no run and makes the reconcile again. If a request is pending while only a heal runs, the request gets a run of its own after the heal.
+A sync request stays pending until a run ended it. The operator records the request in the status (`syncRequestPending`) before it starts a run. If the operator cannot record a request, it starts no run and makes the reconcile again.
 
-If a run succeeded, the request is served (`syncRequestServed`). If a run failed and is not retried, the request is served too, for example because the servers refuse the plan or because the Binding became `Degraded`. In this case, correct the cause and ask again. A pause also ends the pending request.
+A run that applies the branch or `ref` of the spec carries the request. This can also be the retry of a run that failed, the run of a new leader, or the run of a restarted operator. If something else comes first, for example the push of a tag, the sync runs before it. After the sync, the Binding still follows a tag that was pushed later than the request. If a request is pending while only a heal runs, the request gets a run of its own after the heal.
+
+These events end a request, which is then served (`syncRequestServed`):
+
+- A run that carries it succeeded.
+- A run that carries it failed at its commit and is not retried. For example, the servers refuse the plan, a signature is missing, or the Binding became `Degraded`. Correct the cause and ask again.
+- The repository did not have the branch or `ref` for `max_failures` runs in a row. `lastError` says this. With `max_failures = 0`, the request waits until the branch is there.
+- Somebody paused the Binding.
+
+If the Git host, the secrets or the servers cannot be read, the request stays pending.
 
 You can take a pending request back: remove `sync_request` from the spec, or set it back to the served value. The operator then drops the request from the status. The request is not served, and the retries and later runs do not carry it. A run that already started with the request does not stop.
 
@@ -407,9 +416,9 @@ The object has these conditions:
 
 - `Ready` is true in the phase `InSync`.
 - `Progressing` is true while the Binding applies, or while a failed run is retried.
-- `Degraded` is true when the operator stopped retrying. The cause is one of these: a spec that it cannot use (also a repository on its node without `-allow-file-urls`), a stack Binding without a token, or `max_failures` failed runs in a row.
+- `Degraded` is true when the operator stopped retrying. The cause is one of these: a spec that it cannot use (also a repository on its node without `-allow-file-urls`), a stack Binding without a token, or `max_failures` failed runs of a commit in a row.
 
-If a secret is missing or not allowed, the run fails. The Binding is then `Failed` until `max_failures` makes it `Degraded`. If a stack of a workbook has no token, the Binding is `Failed` at once. The run is blocked and not retried. The message of the failure is the last error, without the values of secrets.
+If a secret is missing or not allowed, the run fails. The Binding is then `Failed`, and the run is retried until the secret is there. If a stack of a workbook has no token, the Binding is `Failed` at once. The run is blocked and not retried. The message of the failure is the last error, without the values of secrets.
 
 If the deployments of a Binding wait until a person [approves](gitops.md#status-retries-and-pause) them, the Binding is `AwaitingApproval`. It is then not `Ready`, not `Progressing` and not `Degraded`. The reason is `AwaitingApproval`, and the message names the releases and deployments that wait. The status names them in `awaitingApproval`.
 

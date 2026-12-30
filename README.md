@@ -8,6 +8,7 @@ The Norca deployer installs and maintains [Norca](https://github.com/bacanoo-io/
 - Rolling restarts touch only the nodes that changed. Clients restart in batches, and servers one at a time. A server restarts only while all other servers are healthy, and the deployer then waits until it is healthy, has a leader and sees all Raft peers. A new cluster starts all servers at once.
 - The deployer secures the cluster with:
   - An internal CA with mTLS certificates (`server.<region>.norca`, `client.<region>.norca`), optional SPIFFE IDs in all certificates, and intermediate CAs for systems with a PKI of their own.
+  - A rotation of the cluster CA while the cluster runs, one step with each `apply`.
   - Gossip encryption (`AUTO_GENERATE`).
   - ACL bootstrap. The management token is stored locally, encrypted with AES-256-GCM if a master key exists.
   - Secrets in the plan as inline `!enc:v1:...` values.
@@ -19,6 +20,7 @@ The Norca deployer installs and maintains [Norca](https://github.com/bacanoo-io/
 - Programs that are one file come from an `https` URL or from the machine of the operator. The deployer downloads each once, compares it with its SHA-256 and places it in a directory of the nodes that only root can write.
 - Scripts run in the phases `pre_install`, `post_packages` and `post_install`, with bash or sh on Linux nodes and Windows PowerShell on Windows nodes. Each script has a timeout and an environment that can hold secrets. It runs again only when the script, its environment or a program that it names changed.
 - By default, the agent listens only on the cluster address of its node, and on loopback for the local CLI. On Linux nodes, firewall rules (ufw, firewalld, nftables or iptables) limit the API, the cluster ports and the allocation ports to the CIDRs that you give. `default_deny` denies the rest without locking out SSH.
+- The plan can give the cluster address of a node by the name of its network card or by the range of the network. The deployer then reads the address on the machine.
 - Tuning covers sysctl, kernel modules and log rotation.
 - The plan sets the labels and the resources of the nodes: meta labels and the node class (with cluster-wide `client_defaults`), node pools, host networks, reserved resources, drain on shutdown, and the dynamic port range, which is kept in step with the firewall. `extra` takes other keys of the agent configuration.
 - `plan` reads the nodes and the cluster and shows each change before an `apply` makes it. `status` shows the nodes, servers, clients, certificates and the last backup at a glance, with an exit code for a monitoring system.
@@ -80,12 +82,13 @@ norca-deployer status -c cluster-deploy.yaml
 | `validate [-o json]` | Check the syntax and the logical constraints of the plan |
 | `plan [--offline] [--limit <nodes>] [-o json]` | Compare the nodes and the cluster with the plan and show what `apply` will change, without changing anything ([See the changes first](doc/how-apply-works.md#see-the-changes-first-with-plan)). With `--offline` it connects to nothing and shows the content of the plan and the list of installed nodes |
 | `status [--limit <nodes>] [-o json]` | Show the state of the nodes, the cluster, the certificates and the last backup ([Status of a cluster](doc/status.md)) |
-| `apply [--limit <nodes>] [--force-restart]` | Set up the nodes and roll the changes out. `--limit` changes only some nodes and nothing in the cluster ([Change only some nodes](doc/how-apply-works.md#change-only-some-nodes)). `--force-restart` restarts every agent (rolling), even if nothing changed. `--start-stopped-cluster` starts a cluster [whose servers all stopped](doc/how-apply-works.md#a-cluster-whose-servers-all-stopped) |
+| `apply [--limit <nodes>] [--force-restart]` | Set up the nodes and roll the changes out. `--limit` changes only some nodes and nothing in the cluster ([Change only some nodes](doc/how-apply-works.md#change-only-some-nodes)). `--force-restart` restarts every agent (rolling), even if nothing changed. `--start-stopped-cluster` starts a cluster [whose servers all stopped](doc/how-apply-works.md#a-cluster-whose-servers-all-stopped). `--ca-rotation-confirm` and `--replace-machines` are for a [rotation of the cluster CA](doc/ca-rotation.md#the-flags) |
 | `secret create-key` | Create a 256-bit master key (`.norca-deployer.key`). The command never overwrites an existing key |
 | `secret encrypt {<text> \| --file <path>}` | Encrypt a value for the plan (`!enc:v1:aes-gcm:...`), or the whole content of a file. The output for a file goes into a file that the plan names |
 | `secret show-token` | Print the ACL management token of the cluster. If the file of the token is encrypted, the command needs the master key |
 | `pki issue-intermediate --name <name>` | Issue an intermediate CA that the cluster CA signs, for a system with a PKI of its own |
 | `pki issue-node-ca [--region <region>]` | Issue the name-constrained intermediate CA of a region, with which an operator signs the certificates of nodes that join by themselves |
+| `pki rotate-ca [--show] [--cancel]` | Prepare a rotation of the cluster CA, show it or give it up. Each `apply` then does one step ([Rotation of the cluster CA](doc/ca-rotation.md)) |
 | `pki rotate-link-root [--immediately]` | Prepare the next link root of region links now. With `--immediately`, replace a compromised one at once |
 | `node-scaling install-script [--arch <arch>]` | Print the POSIX sh script that installs the norca binary, the CNI plugins, `norca-join` and the agent unit on a machine of the node scaling operator. Use it for the image of the machine, or run it at the first boot |
 | `gitops run\|daemon\|status\|...` | Apply Rigger stacks from Git repositories ([GitOps](doc/gitops.md)) |
@@ -97,7 +100,10 @@ With `-o json`, a command prints a JSON document on stdout for scripts. Errors g
 - `0`: success.
 - `1`: a failure while the command ran.
 - `2`: a wrong command line (an unknown command or flag, a missing argument), changes that a command with `--detailed-exitcode` found, files that `workbook fmt --check` wants to format, or a warning or an error that `status` found.
-- `3`: `plan --detailed-exitcode` found that an `apply` will stop, or a check blocked a run of a workbook, so that nothing was applied.
+- `3`: nothing was applied, or an `apply` will stop:
+  - `plan --detailed-exitcode` found that an `apply` will stop.
+  - A check blocked a run of a workbook.
+  - `gitops run` did not run a binding, for example because it is paused, outside its change window or at a rejected version ([gitops run](doc/gitops.md#gitops-run)).
 - `4`: a run of a workbook failed, and the rollback after it failed too. Look at the cluster before you go on.
 - `130`: the command was interrupted (Ctrl-C) and stopped between two steps.
 
@@ -124,7 +130,7 @@ You can write a plan in YAML or HCL. Both formats use the same keys, and the YAM
 
 | Path | Content |
 | --- | --- |
-| `certs/` | The cluster CA, the client pool and operator certificates |
+| `certs/` | The cluster CA, the client pool and operator certificates, and the files of a rotation of the CA |
 | `.norca-deployer/gossip.key` | The gossip encryption key |
 | `.norca-deployer/management-token-<region>` | The ACL management token of the region, encrypted if a master key exists |
 | `.norca-deployer/nodes-<region>.json` | The installed nodes (role, node definition, release, state), and the removed nodes |
@@ -170,6 +176,7 @@ The changes of each release are in [CHANGELOG.md](CHANGELOG.md). The user docume
 - [Status of a cluster](doc/status.md)
 - [Configuration reference](doc/configuration.md)
 - [Security](doc/security.md)
+- [Rotation of the cluster CA](doc/ca-rotation.md)
 - [Host packages and scripts](doc/host-packages-and-scripts.md)
 - [libvirt on the hosts](doc/libvirt.md)
 - [Networking and tuning](doc/networking-and-tuning.md)

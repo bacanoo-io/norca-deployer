@@ -10,7 +10,8 @@ To add nodes to a cluster or to remove them, change the inventory of the plan, w
 - Its definition from the plan, including the connection settings.
 - The release and the state of the node.
 - The addresses that other nodes need of it.
-- The address with which its agent last started, if that is on a network card.
+- The address with which its agent last started, if the deployer found it by a network card or a range.
+- Its ID in the cluster: `client_id` for its client and `server_id` for its server. At each `apply`, the deployer reads the IDs from the machine when it is done with the node.
 - The time of the installation and of the last update.
 
 The file also has the nodes that `apply` removed (see [An entry that stays in the plan](#an-entry-that-stays-in-the-plan)). The file has mode 0600, and it is encrypted when a master key exists. Each region has its own file, so plans of several regions can share the state directory.
@@ -89,7 +90,9 @@ If the machine is gone for good, the entry is a different one. See the part "A m
 
 ### What an entry needs
 
-An entry needs the hostname or the host of a node in the list of installed nodes. The rest of the node (hostname, platform, architecture, paths) comes from the list.
+An entry needs the hostname or the host of a node in the list of installed nodes. The rest of the node (hostname, platform, architecture, paths) comes from the list. If the node was installed without a `hostname`, the entry needs both (see [A node without a hostname](#a-node-without-a-hostname)).
+
+If the entry has a `hostname`, only this name decides which node leaves. If the entry has only a `host`, the deployer looks for the installed node with this address. `apply` stops before the first change if this node is still in `masters` or `clients`, or if several installed nodes have the address.
 
 Each key that the entry sets under `connection` counts. The others stay as they were when the node was installed. But two groups of keys belong together:
 
@@ -97,6 +100,8 @@ Each key that the entry sets under `connection` counts. The others stay as they 
 - If the entry has another `ssh_user`, the stored `become` keys do not count.
 
 `ssh_certificate_path` alone is a new certificate for the stored key. `become: false` alone does not switch off a stored `become`, and `ssh_agent: false` alone does not switch off a stored `ssh_agent`.
+
+`path_overrides` of the entry are joined with the stored ones, key by key. So an entry can correct one directory without a repeat of the others.
 
 A node can be missing from the list, because it was installed before the list existed or from another state directory. For such a node, write `role` (`master` or `client`), `host`, `hostname` and the connection settings into the entry, as in an inventory entry.
 
@@ -137,8 +142,6 @@ If a node cannot be reached, or if its uninstall fails, the `apply` fails. The n
 
 After the removal, the entry can stay in the plan. The deployer remembers each node that it decommissioned, in the list of installed nodes (`.norca-deployer/nodes-<region>.json`, key `removed`). A later `apply` says that the node was decommissioned earlier. It does not connect to the machine and changes nothing. This is also so for an entry with a login of its own or with `purge_data: true`.
 
-The name of the node decides. If the entry has only a `host`, the deployer compares the host.
-
 If you add `purge_data: true` after the removal, nothing is deleted. A warning names the directories that are still on the machine, so delete them by hand.
 
 The deployer forgets a removed node in two cases:
@@ -150,13 +153,72 @@ To decommission the same machine once more, take the entry out, run `apply`, add
 
 ### A machine that has another owner now
 
-Before the deployer changes anything for a leaving node, it makes sure that the machine is still this node. It compares the CA on the machine with the CA of the plan, and the `region` and the `name` in the `norca.hcl` of the machine with the entry. If one of them differs, `apply` stops at this node. Nothing changes on the machine, and the node stays in the cluster. `plan` shows the same stop.
+Before the deployer changes anything for a leaving node, it makes sure that the machine is still this node. It compares the CA on the machine with the CA of the plan, and the `region` and the `name` in the `norca.hcl` of the machine with the entry. During a [rotation of the cluster CA](ca-rotation.md), the old and the next CA both count.
 
-If the old node is gone for good, set `unreachable: true` in the entry. The next `apply` then takes the node out of the cluster and does not connect to the machine.
+`apply` stops at this node in these cases:
 
-If the machine has no CA and its `norca.hcl` does not have both values, the deployer cannot tell which cluster the machine belongs to. It prints a warning and uninstalls Norca.
+- The CA, the region or the name differs, or `ca.pem` on the machine cannot be read.
+- The machine has the service of Norca or a running agent, but no `norca.hcl` in the directories of the node.
+- The service or a running agent uses a configuration in another directory.
 
-If there is no Norca on the machine, the deployer takes the node out of the cluster and uninstalls nothing. In this case `purge_data: true` deletes nothing, and a warning names the directories that are there.
+Nothing changes on the machine then, and the node stays in the cluster. But `apply` is already done with the nodes of the plan at this point, and its later steps wait until you change the entry. `plan` shows the same stop before the `apply`. There are two ways on:
+
+- If the machine is still the node, but its directories are others than the list says, set `path_overrides` in the entry.
+- If the old node is gone for good, set `unreachable: true` in the entry. The next `apply` then takes the node out of the cluster and does not connect to the machine.
+
+If nothing differs, but a part of the comparison is not possible, the deployer uninstalls Norca all the same. A warning names what is missing, for example the CA on the machine, or the region in its `norca.hcl`.
+
+If there is no Norca on the machine, the deployer takes the node out of the cluster and uninstalls nothing. In this case `purge_data: true` deletes nothing. Warnings name the directories of the node that are there, and also the directory of the deployer and its libvirt setup, which stay too. But if an earlier `apply` only began to install the node, the machine is still that of the node, and the deployer removes what this `apply` left.
+
+### Which node of the cluster leaves
+
+The name of a node does not say for certain which machine it is. For example, machines that were made from one image can have one name, or a new machine can have the name of an old one. So the deployer looks for the node in the cluster by its ID, which the agent keeps in its data directory. The ID on the machine counts first, and then the ID in the list of installed nodes. If they differ, a warning names both.
+
+With the ID, the following happens:
+
+- The node of this ID leaves. Earlier registrations of the same machine leave with it, if they are down and have the same name and address.
+- Other nodes with the same name stay, and a warning names each of them.
+- If the servers know the ID under another name than the entry has, `apply` stops, because the machine is another node of the cluster. Set `unreachable: true` in the entry. The deployer then takes the old node out of its list only, and the other node stays as it is.
+- If the servers do not know the ID, there is nothing to drain. The deployer uninstalls Norca if it is sure that the machine is this node, and otherwise it stops.
+
+If neither the machine nor the list has the ID, a node with a `hostname` leaves by this name. But `apply` stops before the drain if the node of this name that runs can be another machine:
+
+- Several nodes with the name run.
+- A node with the name that is down has the address of the leaving node, and the one that runs has another address.
+- There is no Norca on the machine of the entry.
+- The installation of the node broke off, and its machine is gone.
+
+The error names the nodes of this name and says what you can do.
+
+### Two machines with one ID
+
+If you copy a machine with its data directory, both machines have the same ID, and the cluster takes them for one node. When `apply` finds this, it prints a warning that names both nodes. It stops before it removes one of them, because both would leave the cluster. Give one of the two machines an ID of its own:
+
+1. Stop the agent on this machine.
+2. In its data directory, delete `client/client-id` and `client/secret-id`. On a server, delete `server/node-id`.
+3. Start the agent.
+4. Run `apply`, so that the list has the new ID.
+
+### A node without a hostname
+
+A node can be in the inventory with only its `host`. The cluster then knows it by the name of its machine, which the list of installed nodes does not have. So the entry in `decommission` needs the `host` and the `hostname`. `norca node status` shows this name:
+
+```yaml
+inventory:
+  decommission:
+    - host: 10.8.0.24
+      hostname: worker-image   # the name in the cluster
+```
+
+The agent of a client does not have to run for this, because the deployer reads the ID from the machine. If the entry has a wrong `hostname`, the error names the right one.
+
+If the machine is gone for good, `unreachable: true` works only if the list has the ID of the node. Each `apply` writes it, so this is usually the case. If it is not, remove the node by hand:
+
+1. Find the ID with `norca node status`.
+2. Remove a client with `norca operator api -X POST /v1/node/<ID>/purge`, and a server with `norca operator raft remove-peer`.
+3. Take the entry out of `inventory.decommission`, and delete the node from `nodes-<region>.json` in the state directory. If this file is encrypted, you cannot edit it by hand, and the deployer has no command for it.
+
+Two entries cannot have the same `hostname`. If several of these nodes have one name, remove them one after the other, each with its own `apply`.
 
 ### Removing a client
 
@@ -206,13 +268,13 @@ The uninstall removes these things from a node:
 - On Linux, the service, `norca.hcl`, the TLS files, the binary, what the deployer added for [libvirt](libvirt.md), and `/var/lib/norca-deployer`.
 - On Windows, the service, the binary, the configuration, the TLS files and `C:\ProgramData\norca-deployer`.
 
-The uninstall removes `norca.hcl` last. So if an uninstall breaks off, the next `apply` finds this file and goes on.
+The service goes before the files of the agent, and the CA (`ca.pem`) and `norca.hcl` go last. So if an uninstall breaks off, the next `apply` finds these files and goes on.
+
+If a file or a directory is still there at the end, the uninstall fails, and the error names it. The next `apply` tries again. On Windows, a task or a program that still runs can hold a file.
 
 With `purge_data`, the uninstall also deletes the data directory, the log directory and the application directory. On Linux, it unmounts the allocation mounts before it deletes the data directory.
 
 On Linux, the uninstall also kills what the agent leaves running when it stops, because the service keeps the task executors and log plugins over a restart of the agent. With cgroup v2, it also kills what still runs in the cgroups of the tasks of the agent.
-
-On Windows, a directory can still be there after the deletion, for example because a file in it is open. Then the uninstall fails, and the error names the directory.
 
 Host packages, CNI plugins, sysctl and firewall settings are left in place. With firewalld, the record of the ports that the deployer opened (`/var/lib/norca-deployer/firewalld`) stays with the rules. So the deployer still knows its own ports if you add the node again.
 
@@ -261,4 +323,4 @@ The deployer refuses two other ways:
 - The `hostname` of an installed node changes in the plan while its host stays. `apply` stops before anything changes and names the node as renamed.
 - The host of a decommission entry is the host of a node of the plan. Without this check, the decommission uninstalls Norca from the node that runs under the new name.
 
-An entry with `unreachable: true` that has only the `hostname` is not refused, because it uninstalls nothing and takes the old node out of the cluster by its name. So you can decommission a machine that is gone for good after a new node got its address.
+An entry with `unreachable: true` that has only the `hostname` is not refused, because it uninstalls nothing and takes the old node out of the cluster by its ID, or by its name if the list does not have the ID. So you can decommission a machine that is gone for good after a new node got its address.

@@ -288,13 +288,14 @@ The sources limit who can connect only where the firewall of the node denies oth
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `bind_address` | | Listen address of the agent: an IP address or a go-sockaddr template (`{{ GetPrivateIP }}`). If it is empty, the agent listens on the address of its node in the cluster. HTTP also listens on `127.0.0.1`, unless the address is a wildcard or `127.0.0.1`. With a wildcard and a network card in the plan, Serf listens only at the address of the card |
+| `bind_address` | | Listen address of the agent: an IP address or a go-sockaddr template (`{{ GetPrivateIP }}`). If it is empty, the agent listens on the address of its node in the cluster. HTTP also listens on `127.0.0.1`, unless the address is a wildcard or `127.0.0.1`. With a wildcard and a network card or a range in the plan, Serf listens only at the address that is found there |
 | `dynamic_ports.min` / `dynamic_ports.max` | 20000 / 32000 | Port range of the allocations. With `tuning.open_ephemeral_ports`, the firewall opens the same range. The range must not have a port of the agent (`network.ports`) in it |
 | `ports.http` / `ports.rpc` / `ports.serf` | `4646` / `4647` / `4648` | Ports of the agent for HTTP, RPC and Serf |
 | `ports.bus` / `ports.bus_cluster` | `4649` / `4650` | Ports of the system bus of the servers, which is a NATS server that is embedded in Norca. The first port is for the consumers, the second one for the routes between the servers |
 | `ports.bus_leafnode` | `4652` | Port of the leaf nodes of the system bus. If `bus.leafnodes` is on, the deployer writes the port and opens it |
 | `ports.alloc_migrate` | `4651` | Port of the direct migration of allocation data between the clients of a datacenter (`client.alloc_migrate.port`). If the port is not 4651, the deployer writes it. It opens the port only between the clients of one datacenter, see [Networking and tuning](networking-and-tuning.md#firewall) |
-| `interface_prefix` | | Beginning of the name of a network card. The address of each node in the cluster is on the first card whose name starts with this text. The key is for the nodes without `cluster_address` and `cluster_interface`, see [The address of a node](networking-and-tuning.md#the-address-of-a-node) |
+| `cluster_network` | | IPv4 range of the network of the cluster, for example `10.8.0.0/16`. The address of each node is the one in this range, whatever its network card is called. The key is for the nodes without `cluster_address`, `cluster_interface` and a `cluster_network` of their own, and for the machines of the node scaling operator. The deployer refuses it beside the keys below that name a card. See [The address of a node](networking-and-tuning.md#the-address-of-a-node) |
+| `interface_prefix` | | Beginning of the name of a network card. The address of each node in the cluster is on the first card whose name starts with this text. The key is for the nodes without `cluster_address`, `cluster_interface` and `cluster_network`, see [The address of a node](networking-and-tuning.md#the-address-of-a-node) |
 | `interface_suffix` | | End of the name of a network card. The address of each node in the cluster is on the first card whose name ends with this text. The key is for the same nodes as `interface_prefix`. If both are set, only the prefix counts |
 | `vpn.enabled` | `false` | Use the names in the `vpn` keys below in the same way as `interface_prefix` and `interface_suffix`. If one of these two is set, it counts instead |
 | `vpn.interface_name` | | Exact name of the network card, for example `wg0`. It counts only without `vpn.interface_prefix` and `vpn.interface_suffix` |
@@ -309,7 +310,7 @@ The sources limit who can connect only where the firewall of the node denies oth
 | `verify_server_hostname` | `true` | Check the role names in the RPC certificates (`server.<region>.norca`, `client.<region>.norca`). With `false`, any certificate of the cluster CA is accepted as the certificate of a server |
 | `verify_https_client` | `false` | Require client certificates on the HTTP API. The deployer then issues `certs/cli.pem` |
 | `gossip_encryption_key` | | Key of the gossip encryption: `AUTO_GENERATE`, a base64 key (16, 24 or 32 bytes), an `!enc:` secret, or empty |
-| `pki.ca_cert_path`, `pki.ca_key_path` | | Certificate and key of an existing CA, which the deployer then uses. Set both or neither |
+| `pki.ca_cert_path`, `pki.ca_key_path` | | Paths of the certificate and the key of an existing CA, which the deployer then uses. Set both or neither. To change the CA of a running cluster, see [A CA of your own](ca-rotation.md#a-ca-of-your-own) |
 | `pki.generate_worker_pool_cert` | `false` | Issue `certs/client-pool.pem` |
 | `pki.server_additional_dns_sans` | | Extra DNS names in the certificates of the servers |
 | `pki.server_additional_ip_sans` | | Extra IP addresses in the certificates of the servers |
@@ -910,15 +911,15 @@ If the plan has both blocks, the daemon runs the bindings and the notifications 
 | `bindings[].webhook.secret_key` | | Secret of the webhook of the provider. It is required with `webhook` |
 | `bindings[].webhook.events` | `push` | The events of the webhook that run the binding: `push`, `release`. `release` needs `filter_tags` |
 | `bindings[].webhook.filter_branches` | the `branch` of the binding, else `main` | Patterns of the branches whose pushes run the binding |
-| `bindings[].webhook.filter_tags` | | Patterns of the tags that run the binding. Without this key, no tag runs it |
+| `bindings[].webhook.filter_tags` | | Patterns of the tags that run the binding. Without this key, no tag runs it. After such a push, the binding [follows the tag](gitops.md#the-tag-or-branch-that-a-binding-follows) |
 | `bindings[].policy.mode` | `apply` | What a run does: `apply` or `plan-only`. With `apply`, the servers apply the stack. With `plan-only`, they plan it, and the plan is logged. A binding with `apply` needs `verify`, and so does a `plan-only` binding that a webhook or the poll runs. They do not need it if the servers evaluate stacks in a process of their own, and the run asks the servers about that. `validate` warns about it. See [unsigned stacks](gitops.md#unsigned-stacks) |
 | `bindings[].policy.prune` | `false` | Uninstall the releases that the stack owns but does not have anymore |
 | `bindings[].policy.prune_data` | `false` | With `prune`: also delete the secrets and the secret engines of a namespace that the run deletes, and for a workbook binding also Variables, CSI volumes and Consul KV keys, as `--prune-data` does. See [GitOps](gitops.md#policy) |
 | `bindings[].policy.full` | `false` | Send every stack of a run, and do not ask the servers which of them changed since their last apply. See [only the stacks that changed](gitops.md#only-the-stacks-that-changed) |
 | `bindings[].policy.poll_interval` | `60s` | How often the daemon looks at the head of the branch or tag: at least `10s`, or `off` for never |
-| `bindings[].policy.max_failures` | `3` | After this number of failed runs of a commit in a row, the binding is `Degraded`. With `0`, it never becomes so |
+| `bindings[].policy.max_failures` | `3` | After this number of failed runs of a commit in a row, the binding is `Degraded` and waits for a new commit or `gitops resume`. With `0`, no number of failures makes it so |
 | `bindings[].policy.drift` | `report` | What happens to a release that drifted: `report` or `heal`. With `heal`, a stack binding that applies sets the release back to its deployed revision. If the volume or auth-method secrets of a release drifted, the release stays as it is and is reported. See [GitOps](gitops.md#status-retries-and-pause) |
-| `bindings[].policy.window` | — | Change window, for example `Mon-Fri 07:00-19:00 Europe/Budapest`. Outside of the window a run only plans, and a run at the opening of the window applies. See [GitOps](gitops.md#status-retries-and-pause) |
+| `bindings[].policy.window` | — | Change window, for example `Mon-Fri 07:00-19:00 Europe/Budapest`. Outside of the window a run of the daemon only plans, and a run at the opening of the window applies. `apply` and `gitops run` leave the binding out until then. See [The change window](gitops.md#the-change-window) |
 | `bindings[].policy.test` | `off` | When the tests of the releases run: `off` or `after-apply`. With `after-apply`, the tests of the releases that an apply installed or upgraded run after it, and a failed test fails the run. The key is for stack bindings |
 | `bindings[].policy.on_test_failure` | `report` | What happens after a failed test: `report` or `rollback`. `rollback` also rolls the upgraded releases back to their revision before the run. It needs `test: after-apply` |
 | `bindings[].policy.cancel_on_shutdown` | `false` | Cancel the running operation of the binding when the daemon stops |
@@ -1021,7 +1022,7 @@ A `url` is the build for `node_scaling.machine.arch`. If you run `install-script
 The template is the configuration of a client of the plan, without the parts that belong to one node. These rules hold for it:
 
 - The name, datacenter, pool, class and meta come from the node group. The meta of `client_defaults` is not used.
-- The agent takes its own private address, because the address of a machine that does not exist yet is not known.
+- The agent finds its address itself, because the address of a machine that does not exist yet is not known. It takes its private address, or with `network.cluster_network` the one in this range (see [The address of a scaled machine](node-scaling-machines.md#the-address-of-a-scaled-machine)).
 - The host volumes (`native_app_volumes`, `custom_host_volumes`) are those of an inventory client. The install script of the machine creates the volume directories.
 - With `tuning.setup_logrotate`, the log file of the agent is also the one of an inventory client.
 - Consul is not set up on a scaled node. Its agent gets a `consul` block that turns the Consul integration off, so it does not advertise itself and does not join through Consul. The install script of the machine sets up `consul.dns_forwarding`.
@@ -1062,8 +1063,9 @@ Each entry of a server or a client has these keys:
 | `hostname` | | Name of the node, which must be unique |
 | `platform` | `linux` | Platform of the node: `linux` or `windows` |
 | `arch` | `amd64` | Architecture of the node: `amd64`, `arm64`, `arm` or `386` |
-| `cluster_address` | | Address that the other nodes use for this node. It counts before `cluster_interface`, the keys `interface_prefix`, `interface_suffix` and `vpn` of `network`, and `host`, in this order. See [The address of a node](networking-and-tuning.md#the-address-of-a-node) |
+| `cluster_address` | | Address that the other nodes use for this node. It counts before `cluster_interface` or `cluster_network` of the node, the keys of `network` for a range or a card, and `host`, in this order. See [The address of a node](networking-and-tuning.md#the-address-of-a-node) |
 | `cluster_interface` | | Exact name of the network card that has this address, for example `wg0`. The deployer reads the address from the card |
+| `cluster_network` | | IPv4 range in which this address is, for example `10.8.0.0/16`. The deployer reads the address from the machine. A node has only one of `cluster_interface` and `cluster_network` |
 | `datacenter` | `metadata.datacenter` | Datacenter of the node |
 | `connection` | | How the deployer connects to the node, see below |
 | `server_settings` | | Keys of a server, for servers only |
@@ -1097,9 +1099,9 @@ This list has the nodes that `apply` takes out of the cluster and uninstalls. Se
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `hostname` / `host` | | The node. If it is in the installed list, one of the two keys is enough |
+| `hostname` / `host` | | The node. If it is in the installed list, one of the two keys is enough, and with a `hostname` only this name counts. A node that was installed without a `hostname` needs both keys, see [A node without a hostname](adding-and-removing-nodes.md#a-node-without-a-hostname) |
 | `role` | from the installed list | Role of the node: `master` or `client`. It is required for a node that is not in the list |
-| `connection` and other node keys | from the installed list | The keys of the node. They are required for a node that is not in the list. Each key that the entry sets under `connection` counts, and the others are those of the installed node. The node keys that the entry does not set (`platform`, `arch`, paths) are also those of the installed node. For a node that is not in the list, they are the defaults of a node. For `bastion` and `forward_port` see [Adding and removing nodes](adding-and-removing-nodes.md#a-node-behind-a-bastion) |
+| `connection` and other node keys | from the installed list | The keys of the node. They are required for a node that is not in the list. Each key that the entry sets under `connection` counts, and the others are those of the installed node. The node keys that the entry does not set (`platform`, `arch`, paths) are also those of the installed node, and `path_overrides` are joined key by key. For a node that is not in the list, they are the defaults of a node. For `bastion` and `forward_port` see [Adding and removing nodes](adding-and-removing-nodes.md#a-node-behind-a-bastion) |
 | `drain_deadline` | `600` | How many seconds the allocations of a client have to move |
 | `purge_data` | `false` | Also delete `data_dir`, `log_dir` and `apps_dir`. The [programs](#programs) are deleted in both cases |
 | `unreachable` | `false` | Take a machine that is gone for good out of the cluster without a connection to it. The deployer uninstalls nothing and remembers the machine as removed. Without this key, a node that cannot be reached fails the `apply`. You cannot set it together with `purge_data` |
