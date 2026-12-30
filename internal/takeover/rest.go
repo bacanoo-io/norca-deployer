@@ -633,16 +633,25 @@ func (n *nodePlan) rest(p *config.DeploymentPlan, made []leaf) []Rest {
 	}
 	paths := p.PathsOf(n.entry)
 	stays := func(key, dir string) {
-		if dir != "" && n.dirs.isLink(dir) {
-			res = append(res, Rest{Node: n.Name, Key: key, Value: dir, To: dir, Why: dir + " leads to " + n.dirs.realOf(dir) + " by a link"})
+		if dir == "" {
+			return
+		}
+		why := n.dirs.notOwn(dir)
+		if why == "" && n.dirs.isLink(dir) {
+			why = dir + " leads to " + n.dirs.realOf(dir) + " by a link"
+		}
+		if why != "" {
+			res = append(res, Rest{Node: n.Name, Key: key, Value: dir, To: dir, Why: why})
 		}
 	}
 	stays("data_dir", n.paths.DataDir)
 	for _, rule := range dirRules {
-		if old := n.shared[rule.key]; old != "" {
-			res = append(res, Rest{Node: n.Name, Key: rule.key, Value: old, To: *rule.of(&paths), Why: n.refused(rule, old)})
-		} else if rule.usual == nil {
-			stays(rule.key, *rule.of(&n.paths))
+		old, now := n.shared[rule.key], *rule.of(&paths)
+		if old != "" {
+			res = append(res, Rest{Node: n.Name, Key: rule.key, Value: old, To: now, Why: n.refused(rule, old)})
+		}
+		if old != now && rule.usual == nil {
+			stays(rule.key, now) // the default can have files of others too
 		}
 	}
 	stays("apps_dir", n.paths.AppsDir)

@@ -245,7 +245,7 @@ func (w *writer) dropIns(r *reportWriter) {
 func (w *writer) directories(r *reportWriter) {
 	if stay := some(w.rest, func(r Rest) bool { return r.To != "" && r.To == r.Value }); len(stay) > 0 {
 		r.part("Directories to look at")
-		r.text("The plan has these directories, and an apply sets their owner and their rights, also at the end of a link. Only root can open them then, but for the directories of programs and of CNI. " +
+		r.text("The plan has these directories, and an apply sets their rights, also at the end of a link. Only root can open them then, but for the directories of programs and of CNI. " +
 			"If others need a file that is in one of them, move it before the first apply. " +
 			"A decommission with `purge_data` deletes the directories of the data, the logs and the applications with all that is in them.\n")
 		for _, s := range together(stay) {

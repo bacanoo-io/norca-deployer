@@ -1204,6 +1204,9 @@ func TestMap_SharedDirectories(t *testing.T) {
 		"certificates of another program":    {tls("/srv/a"), nil, []string{"c1 tls_dir = /srv/a > /etc/norca.d/tls"}, config.PathConfig{}, []string{"/srv/a/ca.pem", "/srv/a/server.pem", "/srv/a/server-key.pem"}, nil},
 		"the certificates of Consul": {tls("/etc/consul.d/tls") + "consul { ca_file = \"/etc/consul.d/tls/ca.pem\" }\n", nil,
 			[]string{"c1 consul.ca_file = /etc/consul.d/tls/ca.pem", "c1 +consul.auto_advertise = false", "c1 +consul.server_auto_join = false", "c1 +consul.client_auto_join = false", "c1 tls_dir = /etc/consul.d/tls > /etc/norca.d/tls"}, config.PathConfig{}, []string{"/etc/consul.d/tls/ca.pem"}, nil},
+		"others in the default for logs": {tls("/etc/norca.d/tls"), nil, []string{"c1 log_dir = /var/log/norca > /var/log/norca"}, config.PathConfig{}, []string{"/var/log/norca/other-app/x"}, nil},
+		"others in the old and the new one": {tls("/srv/a"), nil, []string{"c1 config_dir = /etc/norca.d > /etc/norca.d", "c1 tls_dir = /srv/a > /etc/norca.d/tls", "c1 tls_dir = /etc/norca.d/tls > /etc/norca.d/tls"}, config.PathConfig{},
+			[]string{"/srv/a/x", "/etc/norca.d/tls/x"}, nil},
 		"files of others":           {tls("/srv/a"), nil, []string{"c1 tls_dir = /srv/a > /etc/norca.d/tls"}, config.PathConfig{}, []string{"/srv/a/ca.pem", "/srv/a/api.key"}, nil},
 		"the home of a user":        {tls("/home/norca"), nil, []string{"c1 tls_dir = /home/norca > /etc/norca.d/tls"}, config.PathConfig{}, []string{"/home/norca/.ssh/authorized_keys"}, nil},
 		"an empty home":             {tls("/home/norca"), nil, []string{"c1 tls_dir = /home/norca > /etc/norca.d/tls"}, config.PathConfig{}, nil, nil},
@@ -1304,6 +1307,7 @@ func TestMap_SharedAppsDir(t *testing.T) {
 
 func TestMap_WindowsPaths(t *testing.T) {
 	n := aNode("w1", RoleClient, "10.0.0.31", "log_file = \"D:\\\\norca\\\\log\\\\norca.log\"\nlog_rotate_bytes = 104857600\nlog_rotate_max_files = 10\nclient {\n enabled = true\n cni_path = \"D:\\\\cni\"\n}\n")
+	n.setData(`D:\\norca\\data`)
 	n.Platform, n.Facts = "windows", host.Windows("amd64")
 	n.Service.Program, n.Service.User, n.Service.dir = `D:\norca\norca.exe`, "LocalSystem", `C:\Windows\System32`
 	n.Config[0].Path = `D:\norca\conf\norca.hcl`
