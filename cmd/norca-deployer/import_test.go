@@ -470,6 +470,8 @@ func TestImport_RefusedFirst(t *testing.T) {
 	}
 	for want, args := range map[string][]string{
 		"--server is missing": {"--out", "x"}, "--out is missing": {"--server", "x"}, "Give the address alone, and the port with --ssh-port": {"--server", "x:2222", "--out", "x"},
+		"[::1" + `" is no address`: {"--server", "[::1", "--out", "x"}, "[db1]" + `" is no address`: {"--node", "c1=[db1]", "--server", "x", "--out", "x"},
+		`"[::1]:22" has a port`:   {"--server", "[::1]:22", "--out", "x"},
 		"--ssh-port 0 is no port": {"--server", "x", "--out", "x", "--ssh-port", "0"}, "--ssh-port 65536 is no port": {"--server", "x", "--out", "x", "--ssh-port", "65536"},
 		"of the bastion is a part of --bastion": {"--server", "x", "--out", "x", "--ssh-port", "-1"}, "is no address": {"--server", "u@x", "--out", "x"},
 		"names no user": {"--server", "x", "--out", "x", "--ssh-user", ""}, "--ssh-key names no file": {"--server", "x", "--out", "x", "--ssh-key", ""},
@@ -593,5 +595,14 @@ func TestImport_StoppedCluster(t *testing.T) {
 	}
 	if code, stdout, stderr := execute(t, "apply", "-c", file, "--start-stopped-cluster"); code != exitOK {
 		t.Errorf("with the flag: exit code %d, stderr %q\n%s", code, stderr, stdout)
+	}
+}
+
+// An address of IPv6 can be in brackets, as in a URL. A connection puts its own around it.
+func TestImportFlags_AddressInBrackets(t *testing.T) {
+	for in, want := range map[string]string{"[::1]": "::1", "::1": "::1", "[fe80::1%eth0]": "fe80::1%eth0", "10.0.0.1": "10.0.0.1", "db1": "db1"} {
+		if got, err := checkAddress("--server", in); err != nil || got != want {
+			t.Errorf("%s: %q, %v", in, got, err)
+		}
 	}
 }
