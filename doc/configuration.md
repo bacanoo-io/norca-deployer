@@ -84,6 +84,7 @@ For such a block, the whole plan must have HCL2 syntax. HCL v1 accepts a few thi
 | `consul` | | The connection of the agents to the Consul agent of their node, which the deployer does not install. Without this section, the agents do not use Consul |
 | `host_packages` | | Packages of the Linux nodes, with one block for each package manager (`apt`, `dnf`, `apk`) |
 | `libvirt` | | libvirt, QEMU and KVM on the VM hosts, and live migration between them over TLS |
+| `vm` | | The VM driver of Norca on VM hosts, its pools for disks and the cache of images |
 | `storage` | | File systems that the deployer makes on empty disks of the Linux nodes and mounts |
 | `hosts` | | Names in `/etc/hosts` of the Linux nodes: the servers, and other machines of your own |
 | `programs` | | Programs that are one file, which the deployer places on the nodes. It downloads them or takes local files |
@@ -974,6 +975,20 @@ If this section is in the plan, the nodes that it selects become VM hosts. See [
 | `migration.port_min`, `migration.port_max` | `49152`, `49215` | The ports that QEMU uses for incoming migrations |
 | `migration.cidrs` | the other VM hosts | Sources that can reach port 16514 and the migration ports |
 | `migration.ca_cert_path`, `migration.ca_key_path` | the CA of the region | Certificate and key of a libvirt CA of your own. Set both or neither |
+
+## vm
+
+If this section is in the plan, the nodes that it selects run the VM driver of Norca. The section needs [`libvirt`](#libvirt). See [The VM driver](libvirt.md#the-vm-driver).
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `hosts` | all clients that `libvirt` selects | The nodes that the section selects: `host` or `hostname` entries of the inventory. `libvirt` must select them too |
+| `pools[].name` | | Name of the pool, which must be unique. In HCL, a pool is a `pools "name" { ... }` block |
+| `pools[].path` | | Directory for the disks of the VMs. The deployer makes it and never deletes it |
+| `pools[].reserved` | `10%` | What stays free in the pool: a part (`10%`) or a size (`20GiB`) |
+| `pools[].overcommit` | `1.0` | How often Norca promises the rest to disks |
+| `image_cache.pool` | the only pool | Pool for the images. With several pools, the key is required |
+| `image_cache.max_size` | `50GiB` | How much space the images take |
 
 ## storage[]
 

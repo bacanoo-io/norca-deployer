@@ -216,7 +216,7 @@ func (w *writer) report() string {
 	r.part("What nobody looked at")
 	w.dropIns(r)
 	w.otherFileSystems(r)
-	r.item("libvirt on the hosts: the section `libvirt` of a plan")
+	r.item("libvirt on the hosts and the VM driver of Norca: the sections `libvirt` and `vm` of a plan")
 	r.item("programs that are no part of Norca: `programs`")
 	r.item("the rights on the directories of Windows nodes, which an apply sets")
 	r.item("certificates that are on no agent, for example those of the operators and of monitoring: `security.pki`")

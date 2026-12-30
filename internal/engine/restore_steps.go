@@ -455,7 +455,7 @@ func (s *restoreRun) openCluster(ctx context.Context) error {
 		r.printf("    [%s] every machine reaches the port %d again\n", first.node.Host, r.plan.Network.Ports.RPC)
 	}
 	for i, t := range s.masters {
-		s.masters[i] = &target{node: t.node, isMaster: true, paths: t.paths, conn: t.conn, facts: t.facts, drivers: t.drivers, libvirtRecord: t.libvirtRecord}
+		s.masters[i] = &target{node: t.node, isMaster: true, paths: t.paths, conn: t.conn, facts: t.facts, drivers: t.drivers, libvirtRecord: t.libvirtRecord, vm: t.vm}
 		if t == first {
 			s.first = s.masters[i]
 		}

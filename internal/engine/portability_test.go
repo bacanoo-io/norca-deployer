@@ -22,6 +22,7 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/vmpool"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -76,6 +77,8 @@ func portableScripts(t *testing.T) map[string]string {
 	res["storage-lock-below"] = disks.LockBelowCommand("/srv/vms")
 	res["storage-mount"] = disks.MountCommand(&leaves[0], "/srv/old", true)
 	res["storage-reload"] = disks.ReloadCommand
+	res["vm-probe"] = vmpool.ProbeCommand([]string{"/srv/vms", "/srv/fast"})
+	res["vm-make"] = vmpool.MakeCommand("/srv/vms", "/srv")
 	steps, err := dns.Steps(loadPlan(t, consulDNSMachinePlan()).Consul.DNSForwarding, config.InitSystemd)
 	if err != nil {
 		t.Fatal(err)

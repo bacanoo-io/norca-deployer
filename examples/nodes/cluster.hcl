@@ -332,6 +332,20 @@ storage "norca-data" {                 # A file system on an empty disk of its o
                                        # is not empty is never formatted, whatever the plan says.
 }
 
+# libvirt {                            # VM hosts: libvirt, QEMU and KVM on these clients.
+#   hosts = ["norca-worker-01"]
+# }
+#
+# vm {                                 # The VM driver of Norca on them.
+#   pools "local" {
+#     path     = "/var/lib/norca-vms"  # Directory for the disks of the VMs. It is never deleted.
+#     reserved = "10%"                 # Stays free.
+#   }
+#   image_cache {
+#     max_size = "100GiB"
+#   }
+# }
+
 scripts {
   name     = "docker-log-limits"
   phase    = "post_packages"           # After Docker is installed.

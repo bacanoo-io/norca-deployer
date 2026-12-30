@@ -347,6 +347,9 @@ type target struct {
 	storage *nodeStorage
 	// storageErr is why they could not be read on a node that answers. In an apply it is in err too.
 	storageErr error
+	// vm is what the probe found of the VM driver on a Linux node: the pools of the last
+	// apply and the directories of all pools.
+	vm *nodeVM
 }
 
 // restartFor notes a change that needs the agent restarted, and what it is.
@@ -660,6 +663,7 @@ func (r *Runner) checksBeforeChange(ctx context.Context, masters, all []*target)
 		func() error { return r.checkFullStart(all) },
 		func() error { return r.checkMovedServers(ctx, all) },
 		func() error { return r.checkStorage(all) },
+		func() error { return r.checkVM(all) },
 		func() error { return r.checkBackupStores(ctx, masters) },
 		func() error {
 			if err := r.resolveArtifacts(all); err != nil {
@@ -960,6 +964,9 @@ func (r *Runner) prepareNode(t *target) error {
 	if err := r.prepareHostVolumes(t); err != nil {
 		return err
 	}
+	if err := r.prepareVMPools(t); err != nil {
+		return err
+	}
 
 	// 3. Norca binary. From here on the steps install Norca and can need
 	// the agent restarted.
@@ -1041,6 +1048,7 @@ func (r *Runner) prepareNode(t *target) error {
 	// 6. Generate and write configuration file (norca.hcl)
 	hclContent := GenerateNorcaConfig(node, r.plan, paths, t.isMaster, GenOptions{
 		GossipKey: r.gossipKey, ConsulToken: r.consulToken, BackupTrustedKeys: r.backupSigning.trustedKeys, RestoreFirstServer: t.restoreFirst,
+		MigrationAddress: r.libvirtAddrs[config.NodeKey(node)],
 	})
 	configPath := t.configFile()
 	t.conf = hclContent

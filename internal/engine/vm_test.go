@@ -1,0 +1,392 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package engine
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/vmpool"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+const (
+	vmHost  = "10.0.0.4"
+	vmOther = "10.0.0.5"
+	vmDir   = "/srv/vms"
+
+	vmConfig = "/etc/norca.d/norca.hcl"
+)
+
+const vmPlan = `
+metadata: {name: prod, region: eu}
+release: {version: v0.2.0}
+libvirt: {hosts: [vm1]}
+vm:
+  pools:
+    - {name: local, path: /srv/vms, reserved: 10%}
+inventory:
+  masters:
+    - {host: 10.0.0.1, hostname: s1}
+  clients:
+    - {host: 10.0.0.4, hostname: vm1}
+    - {host: 10.0.0.5, hostname: c1}
+`
+
+// planOf is the plan of a run that only reads, by host.
+func planOf(t *testing.T, c *readCluster) map[string]NodePlan {
+	t.Helper()
+	res := map[string]NodePlan{}
+	for _, n := range c.preview(t) {
+		if n.Error != "" {
+			t.Fatalf("%s: %s", n.Host, n.Error)
+		}
+		res[n.Host] = n
+	}
+	return res
+}
+
+// refuses says that an apply and a plan refuse with a text, and that nothing is
+// changed on any node.
+func (c *readCluster) refuses(t *testing.T, want ...string) {
+	t.Helper()
+	for _, h := range c.hosts {
+		h.writes = 0
+	}
+	text := c.applyFails(t, want[0])
+	for _, w := range want {
+		if !strings.Contains(text, w) {
+			t.Errorf("the error does not have %q:\n%s", w, text)
+		}
+	}
+	for host, h := range c.hosts {
+		if h.writes > 0 {
+			t.Errorf("%s was changed", host)
+		}
+	}
+	if says := c.says(t); !strings.Contains(says, want[0]) {
+		t.Errorf("the plan does not have %q:\n%s", want[0], says)
+	}
+}
+
+// says are the refusals and the warnings of a plan.
+func (c *readCluster) says(t *testing.T) string {
+	t.Helper()
+	r := c.runner()
+	if _, err := c.previewWith(t, r); err != nil {
+		t.Fatal(err)
+	}
+	n := r.Notes()
+	res := n.Warnings
+	for _, x := range n.Refusals {
+		res = append(res, x.Reason)
+	}
+	return strings.Join(res, "\n")
+}
+
+func TestApply_VM(t *testing.T) {
+	c, f := newVMCluster(t, "")
+	p := planOf(t, c)
+	line := "run vm.pools[local]: makes the directory /srv/vms for root with the mode 0711"
+	if got := counted(p[vmHost]); !slices.Contains(got, line) {
+		t.Errorf("the plan does not have %q: %q", line, got)
+	} else if strings.Contains(strings.Join(got, "\n"), vmpool.RecordPath) {
+		t.Errorf("the plan names the record: %q", got)
+	}
+	c.apply(t)
+	if !slices.Equal(f.made, []string{vmDir}) {
+		t.Errorf("made %v", f.made)
+	}
+	conf := string(c.hosts[vmHost].files[vmConfig])
+	if !strings.Contains(conf, "plugin \"vm\" {") || !strings.Contains(conf, `path     = "/srv/vms"`) {
+		t.Errorf("norca.hcl:\n%s", conf)
+	}
+	if conf := string(c.hosts[vmOther].files[vmConfig]); strings.Contains(conf, "plugin \"vm\"") {
+		t.Errorf("norca.hcl of the other client:\n%s", conf)
+	}
+
+	// The driver makes it a pool, and VMs start there. The next apply does nothing.
+	f.dirs[vmDir].Pool, f.dirs[vmDir].Has, f.dirs[vmDir].VMs = true, "", 3
+	for host, n := range planOf(t, c) {
+		if got := counted(n); len(got) > 0 || n.Restart {
+			t.Errorf("a plan after the apply: %s %v, restart %t", host, got, n.Restart)
+		}
+	}
+	if says := c.says(t); strings.Contains(says, "vm") {
+		t.Errorf("a plan after the apply says %q", says)
+	}
+	out := c.applyKeep(t)
+	if len(f.made) != 1 || c.hosts[vmHost].writes > 0 && strings.Contains(strings.Join(c.hosts[vmHost].events, "\n"), "> write "+vmpool.RecordPath) || strings.Contains(out, "vm.pools") {
+		t.Errorf("the second apply made %v:\n%s", f.made, out)
+	}
+	for _, cmd := range c.hosts[vmHost].cmds {
+		if strings.Contains(cmd, "systemctl restart norca") {
+			t.Error("the second apply restarted the agent")
+		}
+	}
+}
+
+// A change of the block restarts the agent of the VM hosts only, and a plan names them.
+func TestApply_VMChange(t *testing.T) {
+	c, f := newVMCluster(t, "")
+	c.apply(t)
+	f.dirs[vmDir].Pool = true
+	c.plan.VM.ImageCache = &config.VMImageCache{MaxSize: "100GiB"}
+	p := planOf(t, c)
+	if !p[vmHost].Restart || p[vmOther].Restart || p["10.0.0.1"].Restart {
+		t.Errorf("restarts: %+v", p)
+	}
+	c.applyKeep(t)
+	for host, h := range c.hosts {
+		n := 0
+		for _, cmd := range h.cmds {
+			if strings.Contains(cmd, "systemctl restart norca") {
+				n++
+			}
+		}
+		if want := map[bool]int{true: 1}[host == vmHost]; n != want {
+			t.Errorf("%s: %d restarts, want %d", host, n, want)
+		}
+	}
+}
+
+// A directory that is there gets the rights once. One with other files is refused.
+func TestApply_VMDirectoryIsThere(t *testing.T) {
+	c, f := newVMCluster(t, "")
+	f.dirs[vmDir] = &vmpool.Dir{Mode: 0o755, Owner: "1000:1000", Has: "home"}
+	c.refuses(t, "it has other files (home)", vmHost, vmDir)
+
+	f.dirs[vmDir].Has = ""
+	if got, line := counted(planOf(t, c)[vmHost]), "run vm.pools[local]: gives the directory /srv/vms to root with the mode 0711 (it is 1000:1000 with 0755)"; !slices.Contains(got, line) {
+		t.Errorf("the plan does not have %q: %q", line, got)
+	}
+	c.apply(t)
+	if d := f.dirs[vmDir]; !slices.Equal(f.made, []string{vmDir}) || d.Mode != 0o711 || d.Owner != "0:0" {
+		t.Errorf("made %v, %+v", f.made, d)
+	}
+	// What the driver has there before it marks the directory is no reason to stop.
+	f.dirs[vmDir].Has = "images"
+	c.applyKeep(t)
+}
+
+// While a file system is not mounted, the directory below it must not become a pool: VMs
+// would fill the disk of the system.
+func TestApply_VMMountIsMissing(t *testing.T) {
+	const below = "Mount it, and apply again"
+	t.Run("fstab", func(t *testing.T) {
+		c, f := newVMCluster(t, "")
+		f.fstab = []string{"/srv"}
+		c.refuses(t, "/srv is in /etc/fstab, but it is not mounted", below)
+		f.mounts["/srv"] = true
+		c.apply(t)
+	})
+	t.Run("the record", func(t *testing.T) {
+		c, f := newVMCluster(t, "")
+		f.mounts[vmDir] = true
+		f.dirs[vmDir] = &vmpool.Dir{Mode: 0o755, Owner: "0:0"}
+		c.apply(t)
+		delete(f.mounts, vmDir)
+		f.dirs[vmDir].Mode = 0o755
+		c.refuses(t, "the file system that was mounted at /srv/vms, and it is not mounted now", below, vmpool.RecordPath)
+		// Nor when the directory is gone with it.
+		delete(f.dirs, vmDir)
+		c.refuses(t, "it is not mounted now")
+		// The way that the error names.
+		c.hosts[vmHost].remove(vmpool.RecordPath)
+		c.apply(t)
+		if !slices.Equal(f.made, []string{vmDir, vmDir}) {
+			t.Errorf("made %v", f.made)
+		}
+	})
+	t.Run("locked", func(t *testing.T) {
+		c, f := newVMCluster(t, "")
+		f.dirs[vmDir] = &vmpool.Dir{Owner: "0:0"}
+		c.refuses(t, "has the mode 0000", "chattr -i")
+	})
+	t.Run("in the meantime", func(t *testing.T) {
+		c, f := newVMCluster(t, "")
+		f.fail = true
+		if text := c.applyFails(t, "vm.pools[local]"); !strings.Contains(text, "the script failed") {
+			t.Error(text)
+		}
+		if len(f.made) > 0 {
+			t.Errorf("made %v", f.made)
+		}
+		c.apply(t)
+	})
+}
+
+// A pool on a file system of the storage block: the same apply mounts it first.
+func TestApply_VMOnStorage(t *testing.T) {
+	c, _ := newVMCluster(t, "storage:\n  - {name: vms, hosts: [vm1], mount: /srv, device: "+byID+"data-"+vmHost+"}\n")
+	d := diskHosts(t, c)[vmHost]
+	f := withPools(c.hosts[vmHost])
+	withPools(c.hosts[vmOther])
+	c.hosts[vmHost].before = func(string) {
+		f.mounts["/srv"] = d.mounts["/srv"] != nil
+	}
+	n := planOf(t, c)[vmHost]
+	i := slices.IndexFunc(n.Changes, func(c PlanChange) bool { return c.What == "vm.pools[local]: the directory /srv/vms" })
+	if i < 0 || n.Changes[i].DependsOn != "the mount of /srv" {
+		t.Errorf("the plan: %+v", counted(n))
+	}
+	c.apply(t)
+	if !slices.Equal(f.made, []string{vmDir}) || !strings.Contains(string(c.hosts[vmHost].files[vmpool.RecordPath]), `"mount": "/srv"`) {
+		t.Errorf("made %v, record %s", f.made, c.hosts[vmHost].files[vmpool.RecordPath])
+	}
+	if got := counted(planOf(t, c)[vmHost]); len(got) > 0 {
+		t.Errorf("a plan after the apply: %v", got)
+	}
+	// Somebody unmounted it: the apply mounts it again, and the pool is no lost one.
+	delete(d.mounts, "/srv")
+	delete(f.dirs, vmDir)
+	c.applyKeep(t)
+	if len(f.made) != 2 {
+		t.Errorf("made %v", f.made)
+	}
+	// The pool leaves while it is not mounted: only then the apply sees its disks.
+	delete(d.mounts, "/srv")
+	f.dirs[vmDir].Pool, f.dirs[vmDir].VMs = true, 1
+	c.plan.VM = nil
+	c.applyFails(t, "1 VM has disks in it")
+	if c.hosts[vmHost].files[vmpool.RecordPath] == nil {
+		t.Error("the record is gone")
+	}
+}
+
+// A pool that leaves the plan stays on the node. With disks in it the apply stops: the
+// driver would lose the VMs and the images that they need.
+func TestApply_VMPoolLeaves(t *testing.T) {
+	for name, change := range map[string]func(*config.DeploymentPlan){
+		"another path":  func(p *config.DeploymentPlan) { p.VM.Pools[0].Path = "/srv/new" },
+		"another pool":  func(p *config.DeploymentPlan) { p.VM.Pools = []config.VMPool{{Name: "new", Path: "/srv/new"}} },
+		"no vm block":   func(p *config.DeploymentPlan) { p.VM = nil },
+		"no VM host":    func(p *config.DeploymentPlan) { p.VM, p.Libvirt = nil, nil },
+		"libvirt moves": func(p *config.DeploymentPlan) { p.Libvirt.Hosts = []string{"c1"}; p.VM = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, f := newVMCluster(t, "")
+			c.apply(t)
+			f.dirs[vmDir].Pool, f.dirs[vmDir].VMs = true, 2
+			change(c.plan)
+			c.refuses(t, "2 VMs have disks in it (/srv/vms/vms)", "vm.pools[local]", "drain the node")
+
+			f.dirs[vmDir].VMs = 0
+			const stays = "The directory /srv/vms stays"
+			if says := c.says(t); strings.Count(says, stays) != 1 {
+				t.Errorf("the plan: %s", says)
+			}
+			out := c.applyKeep(t)
+			if strings.Count(out, stays) != 1 || f.dirs[vmDir] == nil {
+				t.Errorf("the apply:\n%s", out)
+			}
+			// It is said once.
+			if out := c.applyKeep(t); strings.Contains(out, "vm.pools") {
+				t.Errorf("the next apply:\n%s", out)
+			}
+			rec, err := vmpool.ReadRecord(c.hosts[vmHost])
+			if err != nil || rec.At(vmDir) != nil || (c.plan.VM == nil) != (len(rec.Pools) == 0) {
+				t.Errorf("the record: %+v %v", rec, err)
+			}
+		})
+	}
+}
+
+// The disk of the pool broke: nobody can count its VMs, and the pool has to be able to go.
+func TestApply_VMPoolLeavesWithoutMount(t *testing.T) {
+	c, f := newVMCluster(t, "")
+	f.mounts[vmDir] = true
+	c.apply(t)
+	delete(f.mounts, vmDir)
+	c.plan.VM.Pools[0].Path = "/srv/new"
+	if out := c.applyKeep(t); !strings.Contains(out, "nobody can say whether VMs have disks in it") || strings.Contains(out, " stays") {
+		t.Errorf("the apply:\n%s", out)
+	}
+}
+
+func TestApply_VMPoolShrinks(t *testing.T) {
+	c, f := newVMCluster(t, "")
+	c.apply(t)
+	f.dirs[vmDir].Pool, f.dirs[vmDir].VMs = true, 1
+	const smaller = "the pool gets smaller, and 1 VM has disks in it. They stay, and nothing is deleted"
+	c.plan.VM.Pools[0].Reserved = "5%"
+	if says := c.says(t); strings.Contains(says, "smaller") {
+		t.Errorf("a pool that grows: %s", says)
+	}
+	c.plan.VM.Pools[0].Reserved = "40%"
+	if says := c.says(t); !strings.Contains(says, smaller) {
+		t.Errorf("the plan: %s", says)
+	}
+	if out := c.applyKeep(t); strings.Count(out, smaller) != 1 {
+		t.Errorf("the apply:\n%s", out)
+	}
+	if out := c.applyKeep(t); strings.Contains(out, "smaller") {
+		t.Errorf("the next apply:\n%s", out)
+	}
+}
+
+func TestApply_VMClosedAbove(t *testing.T) {
+	c, f := newVMCluster(t, "")
+	f.dirs[vmDir] = &vmpool.Dir{Mode: vmpool.DirMode, Owner: "0:0", Closed: "/srv"}
+	const text = "only the owner or the group of /srv can pass it"
+	if says := c.says(t); !strings.Contains(says, text) {
+		t.Errorf("the plan: %s", says)
+	}
+	if out := c.applyKeep(t); !strings.Contains(out, text) || len(f.made) > 0 {
+		t.Errorf("made %v:\n%s", f.made, out)
+	}
+}
+
+// The probe answers after its connection, and an answer that is cut off is an error.
+func TestReadVM_Fails(t *testing.T) {
+	c, _ := newVMCluster(t, "")
+	answerFirst(c.hosts[vmHost], func(cmd string) (string, error, bool) {
+		return "dir /srv/vms\n", nil, strings.HasPrefix(cmd, "# vm: look")
+	})
+	var err error
+	out := captureStdout(t, func() { err = c.runner().Apply(t.Context()) })
+	if err == nil && !strings.Contains(out, "not complete") || err != nil && !strings.Contains(err.Error(), "not complete") {
+		t.Errorf("%v\n%s", err, out)
+	}
+	if c.hosts[vmHost].writes > 0 {
+		t.Error("the node was changed")
+	}
+}
+
+// A decommission leaves a pool alone, also with purge_data, and says so. The plan says
+// the same.
+func TestDecommission_VMPool(t *testing.T) {
+	c, f := leavingCluster(t, leavingC2, "{hostname: c2, purge_data: true}")
+	h := c.hosts["10.0.0.5"]
+	rec := vmpool.Record{Pools: []vmpool.Entry{{Name: "local", Path: vmDir, Mount: "/"}}}
+	h.mu.Lock()
+	h.files[vmpool.RecordPath] = []byte(rec.Text())
+	h.mu.Unlock()
+	const stays = "the directory /srv/vms stays, with the images and the disks of VMs in it"
+
+	var scripts []string
+	answerFirst(h, func(cmd string) (string, error, bool) {
+		if strings.HasPrefix(cmd, "# preview: ") || strings.HasPrefix(cmd, "# apply: ") {
+			scripts = append(scripts, cmd)
+		}
+		if strings.HasPrefix(cmd, "# apply: norca service removed\n") {
+			h.remove(service.UnitPath)
+		}
+		return "", nil, false
+	})
+	leavingLines(t, c, c.runner())
+	if !strings.Contains(strings.Join(scripts, "\n"), "log '"+stays+"'") {
+		t.Errorf("the plan does not say that the pool stays: %q", scripts)
+	}
+
+	f.applies, scripts = true, nil
+	if out := c.applyKeep(t); strings.Count(out, stays) != 1 {
+		t.Errorf("the apply:\n%s", out)
+	}
+	if all := strings.Join(scripts, "\n"); !strings.Contains(all, "# apply: norca files removed\n") || strings.Contains(all, vmDir) {
+		t.Errorf("the scripts of the decommission:\n%s", all)
+	}
+}

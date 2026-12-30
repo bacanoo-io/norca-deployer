@@ -65,6 +65,8 @@ type DeploymentPlan struct {
 	Consul       *ConsulConfig  `yaml:"consul,omitempty" json:"consul,omitempty"`
 	HostPackages *HostPackages  `yaml:"host_packages,omitempty" json:"host_packages,omitempty"`
 	Libvirt      *LibvirtConfig `yaml:"libvirt,omitempty" json:"libvirt,omitempty"`
+	// VM turns the VM driver of Norca on, on nodes that libvirt selects.
+	VM *VMConfig `yaml:"vm,omitempty" json:"vm,omitempty"`
 	// Storage are file systems that the deployer makes on empty disks of the
 	// nodes and mounts.
 	Storage []StorageConfig `yaml:"storage,omitempty" json:"storage,omitempty"`

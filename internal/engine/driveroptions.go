@@ -18,10 +18,10 @@ const checkedDriversWithoutExec2 = "exec,java,qemu"
 
 // writeClientOptions writes the options map of a client, the only one its
 // block may have: the drivers that are fingerprinted, and the users that
-// exec2 may run (driver_options.exec2).
-func writeClientOptions(sb *strings.Builder, cs *config.ClientSettings) {
+// exec2 may run (driver_options.exec2). vm says that the node is a VM host.
+func writeClientOptions(sb *strings.Builder, cs *config.ClientSettings, vm bool) {
 	options := map[string]string{}
-	if drivers := clientDrivers(cs); len(drivers) > 0 {
+	if drivers := clientDrivers(cs, vm); len(drivers) > 0 {
 		options["driver.allowlist"] = strings.Join(drivers, ",")
 	}
 	if o := cs.DriverOptions; o != nil && o.Exec2 != nil && o.Exec2.AllowRoot != nil && *o.Exec2.AllowRoot && cs.RunsDriver("exec2") {
@@ -93,7 +93,33 @@ func writePlugins(sb *strings.Builder, cs *config.ClientSettings, windows bool, 
 	}
 }
 
-// pluginBlock is a block in the config of a plugin.
+// writeVMPlugin writes the plugin block of the VM driver, which is off without it.
+// migration is the migration address of the node. What the plan does not set is
+// left out: the driver has the default.
+func writeVMPlugin(sb *strings.Builder, plan *config.DeploymentPlan, migration string) {
+	var a attrs
+	a.boolTrue("enabled", true)
+	if plan.Libvirt.MigrationOn() {
+		a.str("migration_address", migration)
+	}
+	var blocks []pluginBlock
+	for _, p := range plan.VM.Pools {
+		var pool attrs
+		pool.str("path", p.Path)
+		pool.str("reserved", p.Reserved)
+		pool.floatPtr("overcommit", p.Overcommit)
+		blocks = append(blocks, pluginBlock{fmt.Sprintf("pool %q", p.Name), pool})
+	}
+	if c := plan.VM.ImageCache; c != nil {
+		var cache attrs
+		cache.str("pool", c.Pool)
+		cache.str("max_size", c.MaxSize)
+		blocks = append(blocks, pluginBlock{"image_cache", cache})
+	}
+	writePlugin(sb, "vm", a, blocks...)
+}
+
+// pluginBlock is a block in the config of a plugin. name is with its label.
 type pluginBlock struct {
 	name string
 	a    attrs

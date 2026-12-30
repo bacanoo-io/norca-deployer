@@ -423,6 +423,106 @@ The deployer would have to create private keys and distribute them between VM ho
 
 TLS needs a CA, a certificate for each VM host, and a rotation in which the deployer issues the certificates again. It encrypts both the control channel and the QEMU stream, and it limits trust to one CA.
 
+## The VM driver
+
+The `vm` block turns the VM driver of Norca on, on nodes that the `libvirt` block prepares:
+
+```yaml
+libvirt:
+  hosts: [vm-01, vm-02]
+vm:
+  hosts: [vm-01, vm-02]           # default: all clients that the libvirt block selects
+  pools:
+    - name: local
+      path: /var/lib/norca-vms    # the directory for the disks of the VMs
+      reserved: 10%               # this part stays free
+      overcommit: 1.0             # how often the rest can be promised to disks
+  image_cache: {pool: local, max_size: 100GiB}
+```
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `hosts` | all clients that the `libvirt` block selects | The nodes with the VM driver: `host` or `hostname` entries of the inventory. The `libvirt` block must select each of them |
+| `pools[].name` | | The name of the pool, with letters, digits, `_` and `-`. In HCL, a pool is a `pools "local" { ... }` block |
+| `pools[].path` | | The directory of the pool, an absolute path. See [The directory of a pool](#the-directory-of-a-pool) |
+| `pools[].reserved` | `10%` | What stays free in the pool: a part, such as `10%`, or a size, such as `20GiB` |
+| `pools[].overcommit` | `1.0` | How often Norca promises the rest to disks. With `1.0`, a VM can fill its disk at any time. With `2.0`, the pool can get full before the disks are |
+| `image_cache.pool` | the only pool | The pool for the images. With several pools, the key is required |
+| `image_cache.max_size` | `50GiB` | How much space the images take |
+
+The defaults of `reserved`, `overcommit` and `max_size` are those of Norca. The deployer writes only the values that the plan has.
+
+The block needs a Norca release with the VM driver. An older agent starts all the same: it logs a warning about the settings that it does not know, and the node gets no VMs.
+
+On each selected node, `apply` makes the directories of the pools and writes the settings into `norca.hcl`:
+
+- If the node has a list of drivers (`client_settings.drivers`), the list gets `vm`. Without a list, the agent takes all drivers.
+- With `libvirt.migration`, the driver gets [the migration address](#the-migration-address) of the node.
+- A change of the block restarts the agents of these nodes, at most `upgrade.max_parallel_clients` at the same time. `plan` names them. VMs that run go on, because they do not belong to the process of the agent.
+
+### The directory of a pool
+
+The deployer makes the directory for root with the mode `0711`, so the user of QEMU can pass it and cannot list it. It does the same with a directory that is there and is empty. If other files are in it, `apply` stops before any change, because the directory belongs to something else.
+
+These rules are for the path:
+
+- It is not a directory of the system, such as `/usr` or `/var/lib`. A directory of your own below `/var/lib` is right.
+- It is not in a directory of the agent (`data_dir` and the other [`paths`](configuration.md#paths)), in a host volume or in another pool, and none of them is in it.
+- The user of QEMU can pass every directory above it. A directory with the mode `0755` or `0711` is enough. If one is closed, `apply` and `plan` warn.
+
+Inside the pool, the driver makes the directories `images`, `vms` and `tmp`. An image belongs to the user of the agent and to the group of QEMU, with the mode `0640`. So QEMU can read an image and cannot change it. The group is the one with which libvirt starts QEMU on this system. The disk of a VM belongs to the user of QEMU while the VM runs.
+
+### A pool on a file system of its own
+
+A pool can be on a file system of the [`storage` block](storage.md) or on one that you mounted yourself. The same `apply` mounts the first kind before it makes the directory.
+
+While such a file system is not mounted, the path is a directory on the disk of the system, and VMs can fill this disk. So the deployer does not make a pool there. `apply` stops before any change on any node, and `plan` says the same, in these cases:
+
+- A line in `/etc/fstab` names the path or a directory above it, and nothing is mounted there.
+- The pool was on a mounted file system at the last `apply`, and this file system is not mounted now. The deployer has a record of it on the node: `/var/lib/norca-deployer/vm-pools`.
+- The directory has the mode `0000`, which the `storage` block gives to a directory below a mount.
+
+Mount the file system, and run `apply` again. If you moved the pool to the disk of the system on purpose, delete the line in `/etc/fstab` and the record.
+
+### Change and remove a pool
+
+The deployer never deletes a pool, an image or a disk of a VM. This is also true for a [decommission](adding-and-removing-nodes.md#removing-a-node) with `purge_data`, which names the directories that stay.
+
+- If a pool gets smaller settings (more `reserved`, less `overcommit`) while VMs have disks in it, `apply` and `plan` warn. The disks stay. New VMs get no disk there until the pool has space again.
+- If a pool leaves the plan while VMs have disks in it, `apply` stops before any change. The driver would not find these disks any more. The same is true for another `path`, for a node that the block does not select any more, and for a plan without the block.
+- If a pool without disks leaves the plan, its directory stays with the images in it, and `apply` says so once. Delete it by hand if you do not need it.
+
+To remove a pool that has disks:
+
+1. Drain the node, and wait until its VMs are gone.
+2. Look into the directory `vms` of the pool. Delete what you do not need there.
+3. Take the pool out of the plan, and run `apply`.
+
+### The time to stop a VM
+
+When Norca stops a VM, it asks the guest to shut down and waits for the `kill_timeout` of the task. After this time it turns the VM off, as if somebody pulled the plug, and the guest can lose data.
+
+If a storage hangs, the requests of many VMs wait for each other. So a healthy guest can need up to a minute more until it gets its request. With a `kill_timeout` below one minute, Norca can turn it off before that. Set `kill_timeout` in the job to more than one minute, and allow it on the VM hosts, because an agent takes at most 30 seconds without this key:
+
+```yaml
+client_settings:
+  max_kill_timeout: 3m
+```
+
+### Network programs of the host
+
+The driver makes network cards for the VMs on the host. Their names begin with `nt` and `nv`. A program of the host that sets up every card it finds, such as a DHCP client, can give these cards addresses and routes, and then the network of the VMs or of the host breaks.
+
+The deployer does not change these programs. If one of them runs on a VM host and takes care of all cards, tell it to leave these cards alone:
+
+| Program | File | Lines |
+| --- | --- | --- |
+| `dhcpcd` | `/etc/dhcpcd.conf`, above the first `interface` line | `denyinterfaces nt* nv*` |
+| NetworkManager | `/etc/NetworkManager/conf.d/norca-vm.conf` | `[device-norca-vm]`, `match-device=interface-name:nt*;interface-name:nv*`, `managed=0` |
+| systemd-networkd | `/etc/systemd/network/00-norca-vm.network` | `[Match]`, `Name=nt* nv*`, `[Link]`, `Unmanaged=yes` |
+
+Each part of the last column is a line of its own. After the change, restart `dhcpcd`, run `nmcli general reload`, or run `networkctl reload`. systemd-networkd needs this file only if another `.network` file matches every card, for example with `Name=*`.
+
 ## What `validate` checks
 
 `validate` does not connect to the nodes. It reports every error of the block:
@@ -444,6 +544,11 @@ TLS needs a CA, a certificate for each VM host, and a rotation in which the depl
   - A `migration_interface` that is no interface name.
   - A `migration_address` that is no IP address (`node <host>: libvirt.migration_address "<value>" is not an IP address`).
   - `nodes <a> and <b> have the same migration address <address>`.
+- The `vm` block:
+  - `vm needs the libvirt block`, or `vm needs libvirt.daemon`.
+  - A block without a pool, a name or a path that two pools have, and a path that breaks [the rules](#the-directory-of-a-pool).
+  - A value of `reserved`, `overcommit` or `max_size` that is no part, number or size, and an `image_cache.pool` that does not exist.
+  - A `hosts` entry that is no node of the inventory, a Windows node, a server that runs no client, or a node that the `libvirt` block does not select. A machine of node scaling cannot be a VM host.
 
 `validate` also prints warnings. The plan then stays valid, and with `-o json` they are in `warnings`:
 
@@ -452,6 +557,10 @@ TLS needs a CA, a certificate for each VM host, and a rotation in which the depl
 - `libvirt: tuning.apply_firewall_rules is false: open 16514/tcp and <min>-<max>/tcp between the VM hosts yourself`.
 - `libvirt: the libvirt rules allow the other VM hosts, but nothing denies other sources: 16514 and <min>-<max> are open to anyone who reaches the hosts unless tuning.firewall.default_deny is on or another firewall denies them`.
 - `libvirt: on the RHEL family libvirt-devel needs the CRB repository: set enable_crb or enable it yourself`. This warning comes with `development` without `enable_crb`, if `host_packages` has no `dnf` block.
+
+- `vm selects no node`.
+- `the VM driver is off on <nodes>, although their drivers have it`. `client_settings.drivers` of these nodes names `vm`, and the `vm` block does not select them.
+- `vm: libvirt.disable_guests_service is false`. The service `libvirt-guests` starts VMs that Norca placed elsewhere, so the driver takes no VMs while it is on.
 
 `validate` cannot know the systems of the nodes or what is on them. `apply` checks the system, the files and the addresses (above) before it changes anything.
 
@@ -471,7 +580,7 @@ The order on each node is this ([Host packages and scripts](host-packages-and-sc
 3. On OpenRC, the init system is made ready.
 4. The libvirt step. It enables and starts the units of the daemon, and disables `libvirt-guests` (`disable_guests_service`). On Alpine, it sets the user of QEMU. With migration, it writes the TLS files and the configuration keys and sets up the TLS listener. Then it does the one restart, or defers it. At the end come the note about the default network and the check of `/dev/kvm`.
 5. The `post_packages` scripts. They can use a running libvirt, for example to define a storage pool or a secret.
-6. Tuning, directories, the Norca binary, CNI, certificates, `norca.hcl`, the firewall with the libvirt rules, and the service.
+6. Tuning, directories, the directories of [the pools](#the-directory-of-a-pool), the Norca binary, CNI, certificates, `norca.hcl`, the firewall with the libvirt rules, and the service.
 7. The `post_install` scripts.
 
 With migration, the deployer reads the versions of libvirt and QEMU in the libvirt step of each node. After all nodes are prepared, it compares them. If they differ, it warns: `libvirt/QEMU versions differ between the VM hosts (<host>: libvirt <x.y>, QEMU <x.y>; ...): live migration from a newer QEMU to an older one can fail`.

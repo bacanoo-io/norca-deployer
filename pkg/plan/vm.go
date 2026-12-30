@@ -1,0 +1,268 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package plan
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// vmDriver is the name of the VM driver of Norca.
+const vmDriver = "vm"
+
+// The values of the VM driver for a pool that does not set them.
+const (
+	defaultVMReserved   = "10%"
+	defaultVMOvercommit = 1.0
+)
+
+// VMConfig turns the VM driver of Norca on, on nodes that the libvirt block
+// prepares.
+type VMConfig struct {
+	// Hosts select the nodes, as in host_packages; empty: all clients that the
+	// libvirt block selects.
+	Hosts []string `yaml:"hosts,omitempty" json:"hosts,omitempty"`
+	// Pools are the directories for the disks of the VMs.
+	Pools []VMPool `yaml:"pools,omitempty" json:"pools,omitempty"`
+	// ImageCache says where the images are and how much space they take.
+	ImageCache *VMImageCache `yaml:"image_cache,omitempty" json:"image_cache,omitempty"`
+}
+
+// VMPool is a directory for the disks of VMs.
+type VMPool struct {
+	Name string `yaml:"name" json:"name"`
+	// Path is the directory. The deployer makes it, but never the file system of
+	// a missing mount, and it never deletes it.
+	Path string `yaml:"path" json:"path"`
+	// Reserved stays free: a part of the pool ("10%") or a size ("20GiB").
+	Reserved string `yaml:"reserved,omitempty" json:"reserved,omitempty"`
+	// Overcommit is how often the rest can be promised to disks.
+	Overcommit *float64 `yaml:"overcommit,omitempty" json:"overcommit,omitempty"`
+}
+
+// LabelledBlock marks pools "name" { ... } in HCL.
+func (VMPool) LabelledBlock() {}
+
+func (c *VMPool) what() string { return "vm.pools[" + c.Name + "]" }
+
+// VMImageCache is where the images of the VMs are on a node.
+type VMImageCache struct {
+	// Pool names a pool. It can be empty if there is only one.
+	Pool    string `yaml:"pool,omitempty" json:"pool,omitempty"`
+	MaxSize string `yaml:"max_size,omitempty" json:"max_size,omitempty"`
+}
+
+// VMSelects reports whether the node runs the VM driver.
+func (p *DeploymentPlan) VMSelects(node *NodeConfig, isMaster bool) bool {
+	return p.VM != nil && p.Libvirt != nil && p.Libvirt.DaemonOn() &&
+		p.LibvirtSelects(node, isMaster) && (!isMaster || node.ClientSettings != nil) &&
+		AppliesTo(nil, p.VM.Hosts, node, isMaster)
+}
+
+// Shrinks reports whether the pool has less space for disks than with the
+// settings of before. Two settings that cannot be compared count as less.
+func (c *VMPool) Shrinks(before *VMPool) bool {
+	overcommit := func(c *VMPool) float64 {
+		if c.Overcommit == nil {
+			return defaultVMOvercommit
+		}
+		return *c.Overcommit
+	}
+	reserved := func(c *VMPool) string {
+		if c.Reserved == "" {
+			return defaultVMReserved
+		}
+		return c.Reserved
+	}
+	if overcommit(c) < overcommit(before) {
+		return true
+	}
+	if reserved(c) == reserved(before) {
+		return false
+	}
+	now, nowPart, err1 := parseReserved(reserved(c))
+	old, oldPart, err2 := parseReserved(reserved(before))
+	return err1 != nil || err2 != nil || nowPart != oldPart || now > old
+}
+
+// parseReserved reads a part of a pool in percent, or a size in bytes.
+func parseReserved(text string) (value float64, isPart bool, err error) {
+	number, isPart := strings.CutSuffix(text, "%")
+	if !isPart {
+		size, err := ParseByteSize(text)
+		return float64(size), false, err
+	}
+	value, err = strconv.ParseFloat(number, 64)
+	if err != nil || !(value >= 0 && value < 100) {
+		return 0, true, errors.New("not a part below 100%")
+	}
+	return value, true, nil
+}
+
+// validateVM checks the vm block without a connection.
+func (p *DeploymentPlan) validateVM() error {
+	c := p.VM
+	switch {
+	case c == nil:
+		return nil
+	case p.Libvirt == nil:
+		return errors.New("vm needs the libvirt block, which installs libvirt and QEMU")
+	case !p.Libvirt.DaemonOn():
+		return errors.New("vm needs libvirt.daemon")
+	case len(c.Pools) == 0:
+		return errors.New("vm.pools: name at least one directory for the disks of the VMs")
+	}
+	errs := p.validateVMHosts()
+	names := map[string]bool{}
+	for i := range c.Pools {
+		pool := &c.Pools[i]
+		if !nodeLabelRe.MatchString(pool.Name) {
+			errs = append(errs, fmt.Errorf("vm.pools[%d]: name %q must be letters, digits, '_' or '-'", i, pool.Name))
+			continue
+		}
+		if names[pool.Name] {
+			errs = append(errs, fmt.Errorf("vm.pools[%d]: the name %q is given twice", i, pool.Name))
+			continue
+		}
+		names[pool.Name] = true
+		errs = append(errs, p.validateVMPool(pool, c.Pools[:i])...)
+	}
+	errs = append(errs, c.validateImageCache(names))
+	return errors.Join(errs...)
+}
+
+func (p *DeploymentPlan) validateVMHosts() []error {
+	if err := p.validateHosts("vm", p.VM.Hosts); err != nil {
+		return []error{fmt.Errorf("%w (the machines of node scaling cannot be VM hosts)", err)}
+	}
+	var errs []error
+	for _, n := range p.libvirtInventory() {
+		if len(p.VM.Hosts) == 0 || !AppliesTo(nil, p.VM.Hosts, n.Node, n.IsMaster) {
+			continue
+		}
+		what := placeOf(n.Node, NodeKey(n.Node))
+		switch {
+		case n.Node.Platform == "windows":
+			errs = append(errs, fmt.Errorf("vm.hosts: %s is a Windows node", what))
+		case n.IsMaster && n.Node.ClientSettings == nil:
+			errs = append(errs, fmt.Errorf("vm.hosts: %s is a server that runs no client (client_settings)", what))
+		case !p.LibvirtSelects(n.Node, n.IsMaster):
+			errs = append(errs, fmt.Errorf("vm.hosts: the libvirt block does not select %s", what))
+		}
+	}
+	return errs
+}
+
+// validateVMPool checks one pool, also against those before it.
+func (p *DeploymentPlan) validateVMPool(pool *VMPool, before []VMPool) []error {
+	fail := func(format string, args ...any) error {
+		return fmt.Errorf("%s: "+format, append([]any{pool.what()}, args...)...)
+	}
+	var errs []error
+	if pool.Reserved != "" {
+		if _, _, err := parseReserved(pool.Reserved); err != nil {
+			errs = append(errs, fail(`reserved %q must be a part below 100%%, as "10%%", or a size, as "20GiB"`, pool.Reserved))
+		}
+	}
+	if o := pool.Overcommit; o != nil && (!(*o > 0) || math.IsInf(*o, 0)) {
+		errs = append(errs, fail("overcommit %v must be a number above 0", *o))
+	}
+	if err := checkOwnPlace(pool.Path); err != nil {
+		return append(errs, fail("path: %w", err))
+	}
+	for i := range before {
+		if rel := dirRelation(pool.Path, before[i].Path); rel != "" {
+			errs = append(errs, fail("path: %s %s %s, the pool %s", pool.Path, rel, before[i].Path, before[i].Name))
+		}
+	}
+	for _, n := range p.libvirtInventory() {
+		if !p.VMSelects(n.Node, n.IsMaster) {
+			continue
+		}
+		for _, d := range p.dirsBesideVMs(n.Node) {
+			if rel := dirRelation(pool.Path, d[1]); rel != "" {
+				errs = append(errs, fail("path: %s %s %s, the %s of %s", pool.Path, rel, d[1], d[0], placeOf(n.Node, NodeKey(n.Node))))
+			}
+		}
+	}
+	return errs
+}
+
+// dirRelation is relation for two directories of a Linux node, "" also for one that
+// leads nowhere.
+func dirRelation(dir, other string) string {
+	a, errA := pathParts(dir, false)
+	b, errB := pathParts(other, false)
+	if errA != nil || errB != nil {
+		return ""
+	}
+	return relation(a, b)
+}
+
+// dirsBesideVMs are the directories of a node, each with its name, that a pool must
+// stay away from. purge_data deletes some of them, others are closed for the user of
+// QEMU, and a job can write or read the disks of all VMs in a host volume.
+func (p *DeploymentPlan) dirsBesideVMs(n *NodeConfig) [][2]string {
+	c := p.PathsOf(n)
+	dirs := [][2]string{
+		{"data_dir", c.DataDir}, {"log_dir", c.LogDir}, {"apps_dir", c.AppsDir}, {"config_dir", c.ConfigDir}, {"tls_dir", c.TLSDir},
+		{"bin_dir", c.BinDir}, {"cni_bin_dir", c.CNIBinDir}, {"cni_config_dir", c.CNIConfigDir}, {"programs_dir", c.ProgramsDir},
+	}
+	if n.ClientSettings != nil {
+		for _, v := range n.ClientSettings.CustomHostVolumes {
+			dirs = append(dirs, [2]string{"host volume " + v.Name, v.Path})
+		}
+	}
+	return slices.DeleteFunc(dirs, func(d [2]string) bool { return d[1] == "" })
+}
+
+func (c *VMConfig) validateImageCache(pools map[string]bool) error {
+	cache := c.ImageCache
+	if cache == nil {
+		cache = &VMImageCache{}
+	}
+	if cache.Pool == "" && len(c.Pools) > 1 {
+		return errors.New("vm.image_cache: there are several pools: set pool to the name of the one for the images")
+	}
+	if cache.Pool != "" && !pools[cache.Pool] {
+		return fmt.Errorf("vm.image_cache: vm.pools has no pool %q", cache.Pool)
+	}
+	if cache.MaxSize != "" {
+		if size, err := ParseByteSize(cache.MaxSize); err != nil || size == 0 {
+			return fmt.Errorf(`vm.image_cache: max_size %q must be a size above 0, as "50GiB"`, cache.MaxSize)
+		}
+	}
+	return nil
+}
+
+// vmWarnings are the findings about the VM driver that do not refuse the plan.
+func (p *DeploymentPlan) vmWarnings() []string {
+	var res, off []string
+	hosts := 0
+	for _, n := range p.libvirtInventory() {
+		switch selected := p.VMSelects(n.Node, n.IsMaster); {
+		case selected:
+			hosts++
+		case n.Node.ClientSettings != nil && slices.Contains(n.Node.ClientSettings.Drivers, vmDriver):
+			off = append(off, NodeKey(n.Node))
+		}
+	}
+	if len(off) > 0 {
+		res = append(res, fmt.Sprintf("the VM driver is off on %s, although their drivers have it: the vm block turns it on, and it does not select them", strings.Join(off, ", ")))
+	}
+	if p.VM == nil {
+		return res
+	}
+	if hosts == 0 {
+		res = append(res, "vm selects no node")
+	}
+	if !p.Libvirt.GuestsOff() {
+		res = append(res, "vm: libvirt.disable_guests_service is false. While the service libvirt-guests is on, it starts VMs that Norca placed elsewhere, and the VM driver takes no VMs")
+	}
+	return res
+}

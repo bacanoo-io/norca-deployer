@@ -36,6 +36,7 @@ var notRead = map[string]string{
 	"upgrade":              "how an apply works, and nothing of the cluster",
 	"host_packages":        "the packages of a machine are not read",
 	"libvirt":              "nothing reads what libvirt has on a machine",
+	"vm":                   "it needs the libvirt block, which does not come back. The report names it",
 	"hosts":                "nothing reads /etc/hosts",
 	"scripts":              "a script leaves nothing that has its name",
 	"programs":             "nothing says which programs of a machine are from a plan",

@@ -102,6 +102,9 @@ func (r *Runner) probeAll(ctx context.Context, ts []*target) {
 			t.storageErr = r.readStorage(t)
 			t.err = t.storageErr
 		}
+		if t.err == nil {
+			t.err = r.readVM(t)
+		}
 	})
 }
 
