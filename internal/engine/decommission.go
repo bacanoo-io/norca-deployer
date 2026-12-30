@@ -875,8 +875,10 @@ func linuxUninstallScript(p *storage.ResolvedPaths, purge bool, libvirt string) 
 		sb.WriteString("rm -rf " + q(p.DataDir) + " " + q(p.LogDir) + " " + q(p.AppsDir) + "\n")
 	}
 	sb.WriteString(failIfLeft(gone))
-	sb.WriteString("rm -f " + q(p.ConfigDir+"/norca.hcl") + "\n")
-	sb.WriteString(failIfLeft(q(p.ConfigDir + "/norca.hcl")))
+	hcl := q(p.ConfigDir + "/norca.hcl")
+	sb.WriteString("rm -f " + hcl + "\n")
+	// No failIfLeft: shellcheck refuses a loop over one literal word.
+	sb.WriteString("if [ -e " + hcl + " ] || [ -L " + hcl + " ]; then echo 'still there: '" + hcl + "; exit 1; fi\n")
 	sb.WriteString("rmdir " + q(p.TLSDir) + " " + q(p.ConfigDir) + " 2>/dev/null\n")
 	sb.WriteString("true")
 	return sb.String()
