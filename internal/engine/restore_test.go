@@ -1603,6 +1603,7 @@ func TestRestore_WithoutLocalState(t *testing.T) {
 	if err := os.WriteFile(file, []byte(restoreToken+"\r\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	c.plan.Security.PKI = &config.PKIConfig{CACopies: []config.CACopyConfig{{Name: "monitoring", Address: "10.0.0.50", Path: copiedCA}}}
 	res := c.restore(func(o *RestoreOptions) { o.TokenFile = file })
 	if res.err != nil || !strings.Contains(res.out, "These clients trust another CA than the one of this directory. They cannot come back before step 11: c1") {
 		t.Fatalf("%v\n%s", res.err, res.out)
@@ -1614,6 +1615,18 @@ func TestRestore_WithoutLocalState(t *testing.T) {
 	path := filepath.Join(c.plan.BaseDir(), "certs", "retired", "norca-ca-"+fingerprint(old)[:16]+".pem")
 	if got := pemCertificates([]byte(kept[path])); len(kept) != 1 || len(got) != 1 || !got[0].Equal(old) || strings.Contains(kept[path], "PRIVATE") {
 		t.Errorf("the old CA is not in certs/retired/: %q", slices.Collect(maps.Keys(kept)))
+	}
+	// The machines outside the plan have the old one too, and pki send-ca knows it by this file.
+	r := c.restoreRunner()
+	r.store = c.store()
+	if err := r.loadPKI(); err != nil {
+		t.Fatal(err)
+	}
+	if cas, err := r.clusterCAs(); err != nil || len(cas.trusted) != 1 || cas.trusted[0].Equal(old) || !slices.ContainsFunc(cas.others, old.Equal) {
+		t.Errorf("pki send-ca does not know the old CA: %+v, %v", cas, err)
+	}
+	if !strings.Contains(res.out, "\n  norca-deployer pki send-ca\n") {
+		t.Errorf("the end does not name the machines outside the plan:\n%s", res.out)
 	}
 	if token, _, err := c.store().ReadSecret(filepath.Join(c.plan.BaseDir(), "token.txt")); token != restoreToken {
 		t.Errorf("the token is not kept: %v", err)

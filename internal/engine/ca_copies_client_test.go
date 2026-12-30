@@ -803,6 +803,12 @@ func TestSendCA_ClientAfterARestore(t *testing.T) {
 	h := c.joins("edge-7", "10.0.0.77", edge7)
 	old := newTestCA(t, "prod")
 	c.losesServers(h, old)
+	// The CA of a backup store is none of the cluster, in the directory of the plan and on the machine.
+	const storeCA = "/etc/norca.d/tls/backup-far-ca.pem"
+	store := newTestCA(t, "store")
+	h.files[storeCA] = store.CertPEM
+	writeFiles(t, c.plan.BaseDir(), map[string]string{"certs/backup-far-ca.pem": string(store.CertPEM)})
+	h.files[nodeCAFile] = append(h.files[nodeCAFile], store.CertPEM...)
 	res, _, err := c.send()
 	if err == nil || !strings.Contains(res.Machines[0].Detail, "no CA of this cluster that the directory of the plan knows") {
 		t.Errorf("an old CA that nobody knows: got %+v, %v", res, err)
@@ -814,7 +820,10 @@ func TestSendCA_ClientAfterARestore(t *testing.T) {
 	if done := strings.Index(out, "edge-7 (10.0.0.77) has the CA now"); why < 0 || done < why {
 		t.Errorf("the output does not say first why it goes on:\n%s", out)
 	}
-	h.wantCAs(t, nodeCAFile, c.now())
+	h.wantCAs(t, nodeCAFile, store, c.now())
+	if !bytes.Equal(h.files[storeCA], store.CertPEM) || !bytes.Equal(c.disk("certs/backup-far-ca.pem"), store.CertPEM) {
+		t.Error("the CA of the backup store was changed")
+	}
 	if c.restarted("10.0.0.77") != 1 || !c.leads("10.0.0.77") {
 		t.Error("the client does not have the servers again")
 	}

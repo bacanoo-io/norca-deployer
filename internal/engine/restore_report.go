@@ -169,5 +169,9 @@ func (s *restoreRun) goesOn() string {
 	if len(s.st.Paused) > 0 {
 		text += "A paused binding runs again after:\n  norca-deployer gitops resume <binding>\n  norca-deployer gitops resume --object <namespace>/<name>\n"
 	}
+	if p.Security.TLSEnabled && len(p.CACopies()) > 0 {
+		text += "Machines of security.pki.ca_copies can have another CA than the servers now. The first command shows it, and the second one gives them the right one:\n" +
+			"  norca-deployer pki send-ca --show\n  norca-deployer pki send-ca\n"
+	}
 	return text
 }

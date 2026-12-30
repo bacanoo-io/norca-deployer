@@ -179,6 +179,8 @@ The connection of an entry has the [same keys as that of a node](configuration.m
 
 While the command runs, an `apply` with one of the plans of this directory waits up to 30 seconds and then ends with an error. A client that comes back slowly can take longer than that. Run the `apply` again afterwards.
 
+While a [restore](restore.md) of the region is not over, the command sends nothing, also from another directory. A client must not come to a server that does not have its state yet. `--show` shows the list all the same, with a warning.
+
 While a rotation is open, `apply`, `plan` and `status` name the machines of the list that are behind. They change nothing there. At other times they do not ask these machines.
 
 ### What happens to the file
@@ -206,7 +208,7 @@ The command changes nothing on a client in these cases, and it says why:
 - The CA file of the client has no CA of this cluster that the directory of the plan knows. The machine can belong to another cluster.
 - The client has no connection to the servers, although its CA file has a CA that the nodes trust. Then something else is wrong there, and new files would hide it. Find the cause first.
 
-A client can also lose the servers because its CA file has only an old CA of this cluster. This is so after `pki rotate-ca --immediately`, and after a restore that made a new CA. The command says that this client has lost the servers and why, and gives it its new files. For this, the directory of the plan must know the old CA, for example from `certs/retired/`. If it does not, give the client [its files by hand](#clients-that-somebody-joined-by-hand).
+A client can also lose the servers because its CA file has only an old CA of this cluster. This is so after `pki rotate-ca --immediately`, and after a [restore that made a new CA](restore.md#without-the-local-state). The command says that this client has lost the servers and why, and gives it its new files. For this, the directory of the plan must know the old CA, for example from `certs/retired/`. If it does not, give the client [its files by hand](#clients-that-somebody-joined-by-hand).
 
 If no such case stops the command, the client gets the CAs and, if it needs one, a new certificate and key, as a client of the inventory does. Then its agent restarts. The command waits until the agent is healthy and sees the leader of its cluster. The clients follow one after the other. If one does not come back, the command changes no other client, and it prints the commands that bring back the old files.
 

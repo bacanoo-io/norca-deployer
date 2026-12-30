@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/crypto"
+	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 	"github.com/bacanoo-io/norca-pki"
 )
@@ -469,6 +470,57 @@ func TestSendCA_Refuses(t *testing.T) {
 }
 
 // An interrupt lets the machine whose turn it is end, and the error names the others.
+// Until a restore is over, the first server has no state or a closed port, so no client may come to
+// it. A look goes on and says so.
+func TestSendCA_InARestore(t *testing.T) {
+	for name, tt := range map[string]struct {
+		note, own, ended string // the IDs of the restore on the server and in this directory
+		want             string
+	}{
+		"of this directory":                  {own: "0a1b2c3d", want: "step 4 of 12 did not end"},
+		"of this directory, with the note":   {note: "0a1b2c3d", own: "0a1b2c3d", want: "step 4 of 12 did not end"},
+		"of another directory":               {note: "0a1b2c3d", ended: "ffffffff", want: "closed the RPC port of the server s2, and nothing here says that it is over"},
+		"over, and the port is still closed": {note: "0a1b2c3d", ended: "0a1b2c3d", want: "The next apply opens it"},
+		"over":                               {ended: "0a1b2c3d"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newCACluster(t)
+			m, edge := c.copyTo("monitoring", "10.0.0.50"), c.joins("edge-7", "10.0.0.77", edge7)
+			before := maps.Clone(edge.files)
+			if tt.ended != "" {
+				c.endedRestoreOf(t, tt.ended)
+			}
+			if tt.own != "" {
+				st := &state.Restore{ID: tt.own, Region: c.plan.Metadata.Region, StartedAt: time.Now(), Backup: "b1", First: "s1", Begun: stepStartFirst, Done: stepPrepare}
+				if err := state.New(c.plan, c.vault).SaveRestore(st); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.note != "" {
+				c.hosts["10.0.0.2"].files[closedPortFile] = []byte(strings.Replace(closedPortText, "0a1b2c3d", tt.note, 1))
+			}
+			res, err := c.show()
+			if err != nil || states(res) != "behind behind" || len(res.Warnings) != min(1, len(tt.want)) || !strings.Contains(strings.Join(res.Warnings, ""), tt.want) {
+				t.Errorf("the look: %+v, %v", res, err)
+			}
+			m.calls = 0
+			_, _, err = c.send()
+			if tt.want == "" {
+				if err != nil {
+					t.Error(err)
+				}
+				return
+			}
+			if _, ok := errors.AsType[openRestoreError](err); !ok || !strings.Contains(err.Error(), tt.want) || !strings.Contains(err.Error(), "nothing was sent") {
+				t.Errorf("got %v", err)
+			}
+			if m.calls != 0 || !edge.unchanged(before) {
+				t.Errorf("a machine was asked or changed: %d calls", m.calls)
+			}
+		})
+	}
+}
+
 func TestSendCA_Interrupt(t *testing.T) {
 	c := newCACluster(t)
 	first, second := c.copyTo("first", "10.0.0.50"), c.copyTo("second", "10.0.0.51")

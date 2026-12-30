@@ -87,7 +87,7 @@ Every command with all its flags, the global flags and the exit codes are in the
 | [`restore`](doc/commands.md#restore) | Build a region again from a backup, after the loss of all its servers ([Restore a cluster from a backup](doc/restore.md)) |
 | [`status`](doc/commands.md#status) | Show the state of the nodes, the cluster, the certificates and the last backup ([Status of a cluster](doc/status.md)) |
 | [`secret`](doc/commands.md#secret) | Create the master key, encrypt values and files for the plan, and print the ACL management token |
-| [`pki`](doc/commands.md#pki) | Issue intermediate CAs, and rotate the cluster CA ([Rotation of the cluster CA](doc/ca-rotation.md)) and the link root of the regions |
+| [`pki`](doc/commands.md#pki) | Issue intermediate CAs, give the cluster CA to machines outside the plan, and rotate it ([Rotation of the cluster CA](doc/ca-rotation.md)) and the link root of the regions |
 | [`node-scaling`](doc/commands.md#node-scaling) | Print the install script for the machines of the node scaling operator ([Machines of the node scaling operator](doc/node-scaling-machines.md)) |
 | [`gitops`](doc/commands.md#gitops) | Apply Rigger stacks from Git repositories, once or with a daemon, and look after the bindings ([GitOps](doc/gitops.md)) |
 | [`workbook`](doc/commands.md#workbook) | Apply the objects of a running platform from a workbook, a directory of files, as Rigger stacks ([Platform workbook](doc/workbook.md)) |

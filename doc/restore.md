@@ -172,13 +172,20 @@ Do these steps when the cluster runs as you expect:
    norca-deployer apply
    ```
 
-3. **Apply the Rigger stack of the plan.** You can do this in any directory with a plan of this region. After the stack is applied, every later `apply` includes its stack again. If the run fails, run the same command again.
+3. **Give the CA to the machines outside the plan.** Do this if the restore made a new CA (see [Without the local state](#without-the-local-state)). Until the restore is over, the command sends nothing.
+
+   ```sh
+   norca-deployer pki send-ca --show                     # who has which CA
+   norca-deployer pki send-ca
+   ```
+
+4. **Apply the Rigger stack of the plan.** You can do this in any directory with a plan of this region. After the stack is applied, every later `apply` includes its stack again. If the run fails, run the same command again.
 
    ```sh
    norca-deployer apply --after-restore
    ```
 
-4. **End the pauses.** Do it for one binding after the other.
+5. **End the pauses.** Do it for one binding after the other.
 
    ```sh
    norca-deployer gitops resume platform
@@ -186,9 +193,9 @@ Do these steps when the cluster runs as you expect:
    norca-deployer gitops resume --object apps/shop       # a Binding object
    ```
 
-5. **Start the GitOps daemons again.**
+6. **Start the GitOps daemons again.**
 
-6. **Make sure that backups run.** `norca operator backup list` shows them.
+7. **Make sure that backups run.** `norca operator backup list` shows them.
 
 <!-- /steps -->
 
@@ -296,8 +303,16 @@ If you give the ID of another backup while a restore is not over, the error show
 A backup has no CA key. If `certs/` is lost, the restore makes a new CA:
 
 - The clients do not trust the new servers. Step 11 gives the new CA to the clients of the inventory. Until then, they cannot come back.
-- Machines of [node scaling](node-scaling-machines.md) and machines that you joined by hand are not in the inventory. Replace them, or give them the new files.
-- Everything else that connects with a CA file needs the new one.
+- Machines of [node scaling](node-scaling-machines.md) are not in the inventory. Replace them.
+- Clients that somebody joined by hand, monitoring and all other machines outside the plan need the new CA too.
+
+If the restore made a new cluster CA, run [`norca-deployer pki send-ca`](ca-rotation.md#machines-outside-the-plan) after the `apply`:
+
+```sh
+norca-deployer pki send-ca -c cluster.hcl
+```
+
+It gives the new CA to the machines in `security.pki.ca_copies`, and the clients among them get their servers back. For a client, the certificate of the old CA has to be in `certs/retired/`. Otherwise the command refuses it, and it needs `certs/norca-ca.pem`, a new certificate and a restart by hand. Copy `certs/norca-ca.pem` by hand to every other place outside the plan.
 
 The restore keeps the certificate of each old CA that a client of the inventory still has. It is in `certs/retired/`, under the name that a [rotation](ca-rotation.md#the-files-of-a-rotation) uses.
 

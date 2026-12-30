@@ -205,9 +205,17 @@ func (r *Runner) ShowCA(ctx context.Context, to []config.CACopyConfig) (*CACopie
 	if r.newCA {
 		return nil, errNoCAYet
 	}
-	if err := r.serversHaveTheCA(); errors.Is(err, errNoServer) && r.reading.ctx.Err() == nil {
+	err := r.serversHaveTheCA()
+	_, inRestore := errors.AsType[openRestoreError](err)
+	switch {
+	case err == nil:
+	case r.reading.ctx.Err() != nil:
+		return nil, err
+	case errors.Is(err, errNoServer):
 		r.printf("    [WARN] %v. This list is right only if this directory is not an old copy\n", err)
-	} else if err != nil {
+	case inRestore:
+		r.printf("    [WARN] %v\n", err)
+	default:
 		return nil, err
 	}
 	cs, err := r.copiesOf(to)
@@ -287,9 +295,19 @@ func interruptedErr(ctx context.Context, res *CACopies) error {
 
 var errNoServer = errors.New("no server of the plan says which CA it has")
 
+// openRestoreError is the error of a run while a restore of the region is not over. Until its end
+// no client may come: the servers do not have their state yet, or nobody can reach them. The
+// restore can also be given up, and its CA with it.
+type openRestoreError struct{ error }
+
+func (e openRestoreError) Unwrap() error { return e.error }
+
 // serversHaveTheCA compares the CA of this directory with that of the servers. A directory that is
 // an old copy would give the machines an old CA, and take the new one from them.
 func (r *Runner) serversHaveTheCA() error {
+	if err := r.refuseInRestore(); err != nil {
+		return openRestoreError{err}
+	}
 	masters := r.targets(r.plan.Inventory.Masters, true)
 	defer closeAll(masters)
 	r.eachNode(masters, func(t *target) {
@@ -301,7 +319,15 @@ func (r *Runner) serversHaveTheCA() error {
 		if t.cas, t.err = nodeCAs(t.conn, caPath(t)); t.err == nil {
 			t.err = connector.Answers(t.conn)
 		}
+		if t.err == nil {
+			t.err = r.noClosedPort(t)
+		}
 	})
+	for _, t := range masters {
+		if inRestore, ok := errors.AsType[openRestoreError](t.err); ok {
+			return inRestore
+		}
+	}
 	var why []string
 	answered := 0
 	for _, t := range masters {
@@ -318,6 +344,21 @@ func (r *Runner) serversHaveTheCA() error {
 		return fmt.Errorf("%w: %s", errNoServer, fewNames(why))
 	}
 	return r.checkClusterCA(masters)
+}
+
+// noClosedPort finds the restore of another directory, by the port that it closed.
+func (r *Runner) noClosedPort(t *target) error {
+	closed, over, err := r.askClosedPort(t.conn, t.isWindows())
+	switch {
+	case err != nil:
+		return err
+	case closed == nil:
+		return nil
+	case over:
+		return openRestoreError{fmt.Errorf("%s, left the RPC port of the server %s closed. The next apply opens it, so run that first", closed.Restore, config.NodeKey(t.node))}
+	}
+	return openRestoreError{fmt.Errorf("%s, closed the RPC port of the server %s, and nothing here says that it is over. "+
+		"Run this command again after its end. An apply says how to go on with the restore, and how to end it", closed.Restore, config.NodeKey(t.node))}
 }
 
 func (r *Runner) whyOf(err error) string { return cut(r.redactor().text(err.Error()), maxText) }
