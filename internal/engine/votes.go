@@ -268,6 +268,29 @@ func removePeers(gone []raftServer) string {
 	return ".\n  If the machine is gone for good, take it out of Raft first: " + strings.Join(calls, ", ")
 }
 
+// seesLeader is another server than t that can be asked for the votes, nil when no one sees a leader.
+// It looks at the lost servers again: during an election none sees a leader, so one of them can count
+// as lost only by that. One that sees a leader now is no longer lost, but it can miss its vote.
+func (r *Runner) seesLeader(t *target, masters []*target, lost map[*target]string, unsure map[*target]bool) *target {
+	for _, o := range masters {
+		if _, away := lost[o]; !away {
+			continue
+		}
+		if ok, _ := o.cli(r, "").healthy(0); ok {
+			delete(lost, o)
+			if isVoter(o.node) {
+				unsure[o] = true
+			}
+		}
+	}
+	for _, o := range masters {
+		if _, away := lost[o]; o != t && !away {
+			return o
+		}
+	}
+	return nil
+}
+
 // waitVoters waits before the stop of t until enough voters are left without it. With one or two
 // voters in the plan each restart costs the leader for its time, so nobody is asked then. The
 // question goes to another server: t can be broken, and its restart be the repair.
@@ -277,24 +300,23 @@ func removePeers(gone []raftServer) string {
 //
 // No server stands still yet, so the first interrupt (ctx) ends the wait.
 func (r *Runner) waitVoters(ctx context.Context, t *target, masters []*target, lost map[*target]string, unsure map[*target]bool) error {
-	i := slices.IndexFunc(masters, func(o *target) bool {
-		_, away := lost[o]
-		return o != t && !away
-	})
-	if planVoters(masters) < 3 || i < 0 {
+	if planVoters(masters) < 3 {
 		return nil
 	}
-	waited := false
-	var gone []raftServer
 	token, unread := r.voteToken()
-	if unread == "" {
-		cli := masters[i].cli(r, token)
-		err := r.waitUntil(ctx, voteTimeout, "enough voters without it", func() (bool, string) {
+	waited, nobody := false, false
+	var gone []raftServer
+	err := r.waitUntil(ctx, voteTimeout, "enough voters without it", func() (bool, string) {
+		reason := ""
+		o := r.seesLeader(t, masters, lost, unsure)
+		if nobody = o == nil; nobody {
+			reason = "no server sees a leader"
+		} else if unread == "" {
+			cli := o.cli(r, token)
 			servers, status, err := raftConfiguration(cli)
 			if err == nil {
 				err = r.markDown(cli, servers, masters)
 			}
-			reason := ""
 			switch {
 			case status == http.StatusForbidden:
 				unread = tokenRefused(token)
@@ -303,16 +325,20 @@ func (r *Runner) waitVoters(ctx context.Context, t *target, masters []*target, l
 			default:
 				reason, gone = r.votersMissing(servers, t, masters, lost)
 			}
-			if reason != "" && !waited {
-				waited = true
-				r.printf("    [%s] not restarted yet: %s\n", t.node.Host, reason)
-			}
-			return reason == "", reason
-		})
-		if err != nil {
-			return fmt.Errorf("server [%s]: %w.\n  Its restart could cost the cluster its leader. "+
-				"See `norca operator autopilot health`, and apply again when all of them vote%s", t.node.Host, err, removePeers(gone))
 		}
+		if reason != "" && !waited {
+			waited = true
+			r.printf("    [%s] not restarted yet: %s\n", t.node.Host, reason)
+		}
+		return reason == "", reason
+	})
+	if nobody && ctx.Err() == nil {
+		r.printf("    [%s] no server sees a leader after %.0fs, so its restart costs none\n", t.node.Host, r.timeout(voteTimeout).Seconds())
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("server [%s]: %w.\n  Its restart could cost the cluster its leader. "+
+			"See `norca operator autopilot health`, and apply again when all of them vote%s", t.node.Host, err, removePeers(gone))
 	}
 	if unread != "" {
 		var names []string

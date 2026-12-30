@@ -6,6 +6,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -279,6 +280,65 @@ func TestApply_ServerCountsAsLostAndVotes(t *testing.T) {
 	const want = "server [10.0.0.2]: not enough voters without it after 0s: only 1 of the 3 voters of Raft would be left. Not among them: s3 (the others do not reach it).\n"
 	if run.err == nil || !strings.HasPrefix(run.err.Error(), want) || len(f.events) != 0 {
 		t.Errorf("err = %v\nwant  %s\nevents %q", run.err, want, f.events)
+	}
+}
+
+// The first plan with network cards stopped at s3, which was not healthy and has no vote yet. In the next run an election
+// is on when the run looks which servers see a leader, so all count as lost for that moment. There is
+// a leader all the same, and the restart of s1 would cost it.
+func TestApply_AllCountAsLost(t *testing.T) {
+	aclPlan := strings.Replace(serversPlan(3), "tls_enabled: true", "tls_enabled: true, acl: {enabled: true}", 1)
+	for _, tt := range []struct{ name, plan, says string }{
+		{"the votes can be read", serversPlan(3), "] not restarted yet: only 1 of the 2 voters of Raft would be left. Not among them: s3 (it has no vote)\n"},
+		{"nobody can read the votes", aclPlan, "] not restarted yet: s2, s3 can be without a vote, and the run cannot read that"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, f := firstCards(t, tt.plan)
+			if c.plan.Security.ACL != nil {
+				c.storeToken(t, "")
+				shortVoteUnread(t)
+				f.token = "the-management-token"
+			}
+			stopAgent(c.hosts["10.0.0.3"])
+			f.slow, f.votes = 1000, func(*raftEntry) bool { return false }
+			patience := noPatience(t, c)
+			if run := c.limitedApply(t, nil); run.err == nil || !slices.Equal(f.events, []string{"restart 10.0.0.3"}) {
+				t.Fatalf("err = %v, events %q", run.err, f.events)
+			}
+			patience()
+			f.slow = 0
+			f.events, f.entry("10.0.0.3").asked = nil, 0
+			f.votes = func(e *raftEntry) bool { return e.asked > 9 }
+			if f.token != "" {
+				f.entry("10.0.0.3").since = time.Now()
+				f.votes = func(e *raftEntry) bool { return !e.since.IsZero() && time.Since(e.since) > 30*time.Millisecond }
+			}
+			for _, m := range c.plan.Inventory.Masters {
+				f.starting[m.Host] = 3
+			}
+			run := c.limitedApply(t, nil)
+			f.restartsOnly(t, run, "10.0.0.1", "10.0.0.2", "10.0.0.3")
+			if !strings.Contains(run.out, "[10.0.0.1] not restarted yet: no server sees a leader\n") {
+				t.Errorf("it does not wait for the end of the election:\n%s", run.out)
+			}
+		})
+	}
+}
+
+// The cards of all servers have other addresses. There is no leader that a restart can cost, and one
+// server after the other gets its restart as before.
+func TestApply_AllServersMoved(t *testing.T) {
+	c, f := appliedRaftServers(t, serversPlan(3))
+	for i, m := range c.plan.Inventory.Masters {
+		f.move(m.Host, fmt.Sprintf("10.8.0.7%d", i))
+	}
+	noPatience(t, c)
+	run := c.limitedApply(t, nil)
+	if run.err == nil || !strings.Contains(run.err.Error(), "node [10.0.0.1] not healthy after 0s: no leader elected yet") || !slices.Equal(f.events, []string{"restart 10.0.0.1"}) {
+		t.Errorf("err = %v, events %q", run.err, f.events)
+	}
+	if want := "    [10.0.0.1] no server sees a leader after 0s, so its restart costs none\n"; !strings.Contains(run.out, want) {
+		t.Errorf("want %q in\n%s", want, run.out)
 	}
 }
 
