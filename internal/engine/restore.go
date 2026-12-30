@@ -286,8 +286,8 @@ func (r *Runner) refuseInRestore() error {
 func (s *restoreRun) askUser(context.Context) error {
 	r, b := s.r, s.backup
 	line := func(format string, args ...any) { r.printf("    "+format+"\n", args...) }
-	line("Backup %s of the region %s, taken on %s by Norca %s, %s", b.ID, b.Region, b.StartedAt.UTC().Format("2006-01-02 15:04 MST"),
-		printable(b.NorcaVersion, ""), byteSize(b.Size))
+	line("Backup %s of the region %s, taken on %s (%s) by Norca %s, %s", b.ID, b.Region, b.StartedAt.UTC().Format("2006-01-02 15:04 MST"),
+		ago(time.Since(b.StartedAt)), printable(b.NorcaVersion, ""), byteSize(b.Size))
 	if b.SignedBy == "" {
 		line("[WARN] Nobody checked who wrote this backup (--allow-unsigned)")
 	} else {

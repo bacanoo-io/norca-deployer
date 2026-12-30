@@ -48,7 +48,7 @@ SSH must allow a forwarded port on the servers, because the backup goes into the
 
 5. **Compare the host keys.** A machine that was built again has another SSH host key, so the command stops and lists the fingerprint of each one. Compare it with the one on the console of the machine (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`). If it is the same, run the command again with `--accept-new-host-key` and the name of the node, once for each node.
 
-6. **Read what the command shows, and answer.** It shows the ID and the time of the backup, who signed it, the servers, and what follows. Make sure that this is the backup that you want. The name `latest` comes from a file that nobody signs.
+6. **Read what the command shows, and answer.** It shows the ID and the time of the backup, how old it is, who signed it, the servers, and what follows. It also names each server that nobody could ask. Make sure that this is the backup that you want. The name `latest` comes from a file that nobody signs.
 
 7. **Wait for the end.** With `keyring.seal = "shares"`, the command stops at the seal of the first server. It shows the command that makes new shares, and it waits. The holders must keep the new shares, because the old ones do not open the new servers. In step 10, they open each server that starts.
 

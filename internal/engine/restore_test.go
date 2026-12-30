@@ -664,7 +664,7 @@ func TestRestore(t *testing.T) {
 	if c.secretReads != 1 {
 		t.Errorf("%d secrets were read", c.secretReads)
 	}
-	for _, line := range []string{"The secrets can be read, tried with db/main pass of the namespace shop", "Backup " + restoredID + " of the region eu, taken on 2026-12-24 14:00 UTC by Norca 0.2.0, 5000 bytes",
+	for _, line := range []string{"The secrets can be read, tried with db/main pass of the namespace shop", "Backup " + restoredID + " of the region eu, taken on 2026-12-24 14:00 UTC (" + ago(time.Since(time.Date(2026, 12, 24, 14, 0, 0, 0, time.UTC))) + ") by Norca 0.2.0, 5000 bytes",
 		"[WARN] Nobody checked who wrote this backup", "The first server is s1. The servers after it: s2, s3", "default/cache redis", "Stop every GitOps daemon"} {
 		if !strings.Contains(res.out, line) {
 			t.Errorf("the output has no %q:\n%s", line, res.out)
@@ -1189,6 +1189,7 @@ func TestRestore_NoACL(t *testing.T) {
 func TestRestore_NotProved(t *testing.T) {
 	for want, set := range map[string]func(*lostCluster){
 		"still has its empty state":           func(c *lostCluster) { c.silent = true },
+		"To give it up, stop the agents":      func(c *lostCluster) { c.silent = true },
 		"the token is one of the type client": func(c *lostCluster) { c.tokenType = "client" },
 	} {
 		c := newLostCluster(t, restorePlan)
@@ -1248,7 +1249,6 @@ func TestRestore_Secrets(t *testing.T) {
 			res := c.restore(nil)
 			if tt.want == "" && res.err != nil || !strings.Contains(fmt.Sprint(res.err), tt.want) || !strings.Contains(res.out, tt.says) {
 				t.Errorf("%v, want %q\n%s", res.err, tt.want, res.out)
-		"To give it up, stop the agents":      func(c *lostCluster) { c.silent = true },
 			}
 			if tt.want != "" && slices.Contains(c.events, "open 10.0.0.1") {
 				t.Error("the port was opened")
