@@ -909,7 +909,7 @@ const agentContainers = `ids=$(docker ps -aq --filter label=com.hashicorp.nomad.
 // are the other files of the deployer there.
 const caFileName = "ca.pem"
 
-var tlsFiles = []string{"server.pem", "server-key.pem", "client.pem", "client-key.pem", distrustedCAFile, backupSigningKeyFile, dockerAuthFile}
+var tlsFiles = []string{"server.pem", "server-key.pem", "client.pem", "client-key.pem", distrustedCAFile, backupSigningKeyFile, backupCredentialsFile, dockerAuthFile}
 
 // linuxAgentFiles are the files of the agent that the uninstall removes, as
 // words of the shell, without its CA and its configuration.
@@ -919,8 +919,7 @@ func linuxAgentFiles(p *storage.ResolvedPaths) string {
 	for _, f := range tlsFiles {
 		words = append(words, q(p.TLSDir+"/"+f))
 	}
-	// The files of the admission webhooks (syncAdmissionFiles).
-	return strings.Join(append(words, q(p.TLSDir)+"/admission-*.pem"), " ")
+	return strings.Join(append(words, q(p.TLSDir)+"/"+admissionFiles, q(p.TLSDir)+"/"+backupCAFiles), " ")
 }
 
 // linuxUninstallPreview tells what linuxUninstallScript removes: the files and
@@ -958,6 +957,11 @@ func windowsAgentFiles(p *storage.ResolvedPaths) []string {
 	return files
 }
 
+// windowsTLSPatterns are the files of the TLS directory that have names of the plan.
+func windowsTLSPatterns(p *storage.ResolvedPaths) string {
+	return connector.PSQuote(p.TLSDir+`\`+admissionFiles) + ", " + connector.PSQuote(p.TLSDir+`\`+backupCAFiles)
+}
+
 // windowsUninstallPreview tells what windowsUninstallScript removes.
 func windowsUninstallPreview(p *storage.ResolvedPaths, purge bool) string {
 	paths := append(windowsAgentFiles(p), scripts.WindowsDeployerDir)
@@ -970,7 +974,7 @@ func windowsUninstallPreview(p *storage.ResolvedPaths, purge bool) string {
 		quoted = append(quoted, connector.PSQuote(f))
 	}
 	return "foreach ($p in " + strings.Join(quoted, ", ") + ") { if (Test-Path -LiteralPath $p) { \"removed $p\" } }; " +
-		"if (Test-Path -LiteralPath " + connector.PSQuote(p.TLSDir) + ") { Get-Item -Force -Path " + connector.PSQuote(p.TLSDir+`\admission-*.pem`) +
+		"if (Test-Path -LiteralPath " + connector.PSQuote(p.TLSDir) + ") { Get-Item -Force -Path " + windowsTLSPatterns(p) +
 		" | ForEach-Object { \"removed $($_.FullName)\" } }"
 }
 
@@ -996,6 +1000,6 @@ func windowsUninstallScript(p *storage.ResolvedPaths, purge bool) string {
 		"$left = @($paths | Where-Object { [IO.File]::Exists($_) -or [IO.Directory]::Exists($_) }); if (-not $left) { return } }; " +
 		"'still there: ' + ($left -join ', '); exit 1 }; " +
 		"Remove-All (@(" + strings.Join(paths, ", ") + ") + " +
-		"@(Get-Item -Force -ErrorAction SilentlyContinue -Path " + q(p.TLSDir+`\admission-*.pem`) + " | ForEach-Object { $_.FullName })); " +
+		"@(Get-Item -Force -ErrorAction SilentlyContinue -Path " + windowsTLSPatterns(p) + " | ForEach-Object { $_.FullName })); " +
 		"Remove-All @(" + q(p.TLSDir+`\`+caFileName) + ", " + q(p.ConfigDir+`\norca.hcl`) + "); exit 0"
 }

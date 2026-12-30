@@ -207,7 +207,7 @@ func TestWindowsUninstallPreview(t *testing.T) {
 				t.Errorf("purge %t: %s is not in the preview:\n%s", purge, m, preview)
 			}
 		}
-		if want := map[bool]int{false: 13, true: 16}[purge]; n != want {
+		if want := map[bool]int{false: 15, true: 18}[purge]; n != want {
 			t.Errorf("purge %t: the script removes %d paths, want %d", purge, n, want)
 		}
 		if strings.Contains(preview, "Remove-Item") {

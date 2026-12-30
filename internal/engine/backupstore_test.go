@@ -1,0 +1,419 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package engine
+
+import (
+	"crypto/x509"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/bacanoo-io/norca-deployer/internal/backupstore"
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/crypto"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
+	"github.com/bacanoo-io/norca-deployer/internal/state"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// loginMark is in each value of a login of these tests, and must be in no text that somebody
+// sees.
+const loginMark = "FindMe"
+
+// The logins of backupStorePlan.
+var (
+	loginOfKeys = backupstore.Login{AccessKey: "AK" + loginMark, SecretKey: "Secret/" + loginMark + "+#1", SessionToken: "Token" + loginMark}
+	loginOfFile = backupstore.Login{AccessKey: "AF" + loginMark, SecretKey: "File/" + loginMark}
+)
+
+// backupStorePlan has a destination of each kind. ENC(x) is x encrypted with the master key.
+const backupStorePlan = `
+metadata: {name: prod, region: eu, datacenter: dc1}
+release: {version: v0.2.0}
+backup:
+  enabled: true
+  schedule: "0 * * * *"
+  destinations:
+    - name: minio
+      endpoint: https://s3.example:9000
+      bucket: backups
+      ca_file: keys/s3.pem
+      auth: {type: keys, access_key: AKFindMe, secret_key: "ENC(Secret/FindMe+#1)", session_token: "ENC(TokenFindMe)"}
+    - name: far
+      bucket: other
+      auth: {type: file, file: keys/aws, profile: norca}
+    - {name: role, bucket: third}
+    - {name: nas, type: directory, path: /srv}
+  encryption: {recipients: [age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p]}
+inventory:
+  masters:
+    - {host: 10.0.0.1, hostname: s1}
+    - {host: 10.0.0.2, hostname: s2, platform: windows}
+  clients:
+    - {host: 10.0.0.4, hostname: c1}
+`
+
+const awsFile = "[default]\naws_access_key_id = other\naws_secret_access_key = other\n" +
+	"[norca]\naws_access_key_id = AFFindMe\naws_secret_access_key = File/FindMe\n"
+
+// encrypted puts the values of ENC(...) into a text.
+func encrypted(t *testing.T, vault *crypto.Vault, text string) string {
+	t.Helper()
+	for {
+		before, rest, ok := strings.Cut(text, "ENC(")
+		if !ok {
+			return text
+		}
+		value, after, _ := strings.Cut(rest, ")")
+		enc, err := vault.Encrypt(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text = before + enc + after
+	}
+}
+
+// storeFixture writes a plan with its files beside it. A file that begins with encryptedFile is
+// encrypted.
+func storeFixture(t *testing.T, plan string, files map[string]string) (*config.DeploymentPlan, *state.Store, *crypto.Vault) {
+	t.Helper()
+	dir, vault := t.TempDir(), testVault(t)
+	ca, _ := testCA(t, func(*x509.Certificate) {})
+	all := map[string]string{"plan.yaml": encrypted(t, vault, plan), "keys/aws": encryptedFile + awsFile, "keys/s3.pem": ca}
+	maps.Copy(all, files)
+	for name, data := range all {
+		if text, ok := strings.CutPrefix(data, encryptedFile); ok {
+			var err error
+			if data, err = vault.Encrypt(text); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if data == "" {
+			delete(all, name)
+			continue
+		}
+		all[name] = data
+	}
+	writeFiles(t, dir, all)
+	p := loadPlanFile(t, filepath.Join(dir, "plan.yaml"))
+	store, err := state.Open(p, vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p, store, vault
+}
+
+func TestResolveBackupStores(t *testing.T) {
+	for name, aws := range map[string]string{"encrypted file": encryptedFile + awsFile, "plain file": awsFile} {
+		t.Run(name, func(t *testing.T) {
+			plan, store, vault := storeFixture(t, backupStorePlan, map[string]string{"keys/aws": aws})
+			got, err := resolveBackupStores(plan, store, vault)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != 4 || got[0].login == nil || *got[0].login != loginOfKeys || got[1].login == nil || *got[1].login != loginOfFile ||
+				got[2].login != nil || got[3].login != nil || got[0].ca == nil || got[1].ca != nil {
+				t.Errorf("%d destinations, or another login", len(got))
+			}
+			plan.Backup.Enabled = false
+			if got, err := resolveBackupStores(plan, store, vault); err != nil || got != nil {
+				t.Errorf("backups that are off: %v, %v", got, err)
+			}
+		})
+	}
+}
+
+// A login that cannot be read is an error with the key of the plan, and without a part of the
+// login.
+func TestResolveBackupStores_Errors(t *testing.T) {
+	const keys, file = "backup.destinations[minio].", "backup.destinations[far].auth.file: "
+	for _, tc := range []struct {
+		name  string
+		plan  []string // old and new
+		files map[string]string
+		blind bool // without the master key
+		want  string
+	}{
+		{"no master key", nil, nil, true, keys + "auth.secret_key: an encrypted secret is configured but no master key"},
+		{"damaged", []string{"ENC(Secret/FindMe+#1)", "!enc:v1:aes-gcm:FindMe"}, nil, false, keys + "auth.secret_key: "},
+		{"another form", []string{"ENC(Secret/FindMe+#1)", "!enc:v9:FindMe"}, nil, false, keys + "auth.secret_key: an encrypted value is not in the form"},
+		{"a line in it", []string{"ENC(Secret/FindMe+#1)", "ENC(FindMe\nx)"}, nil, false, keys + "auth.type keys: the secret key has a line break"},
+		{"no file", nil, map[string]string{"keys/aws": ""}, false, file},
+		{"no profile", nil, map[string]string{"keys/aws": "[other]\naws_secret_access_key = FindMe\n"}, false, file},
+		{"half a profile", nil, map[string]string{"keys/aws": "[norca]\naws_secret_access_key = FindMe\n"}, false, file},
+		{"no credentials file", nil, map[string]string{"keys/aws": "FindMe"}, false, file},
+		{"no CA", nil, map[string]string{"keys/s3.pem": "FindMe"}, false, keys + "ca_file: "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text := backupStorePlan
+			if tc.plan != nil {
+				text = strings.NewReplacer(tc.plan...).Replace(text)
+			}
+			plan, store, vault := storeFixture(t, text, tc.files)
+			if tc.blind {
+				vault = nil
+			}
+			_, err := resolveBackupStores(plan, store, vault)
+			if err == nil || !strings.HasPrefix(err.Error(), tc.want) || strings.Contains(err.Error(), loginMark) {
+				t.Errorf("got %v, want %s", err, tc.want)
+			}
+
+			r := NewRunner(plan, vault)
+			r.connect = func(*config.NodeConfig) (connector.Connector, error) {
+				t.Error("a node was connected")
+				return connector.NewFakeConnector(), nil
+			}
+			var applied error
+			out := captureStdout(t, func() { applied = r.Apply(t.Context()) })
+			if applied == nil || strings.Contains(out+applied.Error(), loginMark) {
+				t.Errorf("apply: %v\n%s", applied, out)
+			}
+		})
+	}
+}
+
+// What a server of each system gets: the files, their rights, and what norca.hcl has of them. No
+// login is in norca.hcl, and a client gets nothing.
+func TestBackupStoreFiles(t *testing.T) {
+	plan, store, vault := storeFixture(t, backupStorePlan, nil)
+	stores, err := resolveBackupStores(plan, store, vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range plan.Inventory.Masters {
+		node := &plan.Inventory.Masters[i]
+		paths := storage.ResolveNodePaths(node, plan)
+		t.Run(paths.Platform, func(t *testing.T) {
+			conn := connector.NewFakeConnector()
+			if changed, err := syncBackupStores(conn, paths, stores); err != nil || !changed {
+				t.Fatalf("changed %v, %v", changed, err)
+			}
+			file := func(name string) string { return joinPath(paths, paths.TLSDir, name) }
+			credentials, ca := file("backup-credentials"), file("backup-minio-ca.pem")
+			for profile, want := range map[string]backupstore.Login{"minio": loginOfKeys, "far": loginOfFile} {
+				if got, err := backupstore.ReadProfile(conn.Files[credentials], profile); err != nil || got != want {
+					t.Errorf("the profile %s: %v", profile, err)
+				}
+			}
+			if len(conn.Files) != 2 || conn.Modes[credentials] != 0o600 || conn.Modes[ca] != 0o644 || string(conn.Files[ca]) != string(stores[0].ca) {
+				t.Errorf("files %q with the modes %v", slices.Sorted(maps.Keys(conn.Files)), conn.Modes)
+			}
+			if changed, err := syncBackupStores(conn, paths, stores); err != nil || changed {
+				t.Errorf("the second time: changed %v, %v", changed, err)
+			}
+
+			hcl := GenerateNorcaConfig(node, plan, paths, true, GenOptions{})
+			minio := fmt.Sprintf("    destination \"minio\" {\n"+
+				"      type             = \"\"\n"+
+				"      endpoint         = \"https://s3.example:9000\"\n"+
+				"      bucket           = \"backups\"\n"+
+				"      force_path_style = false\n"+
+				"      ca_file          = %q\n"+
+				"      credentials_file = %q\n"+
+				"      profile          = \"minio\"\n"+
+				"    }\n", ca, credentials)
+			far := fmt.Sprintf("      credentials_file = %q\n      profile          = \"far\"\n", credentials)
+			role := "    destination \"role\" {\n      type             = \"\"\n      bucket           = \"third\"\n      force_path_style = false\n    }\n"
+			for _, want := range []string{minio, far, role} {
+				if !strings.Contains(hcl, want) {
+					t.Errorf("norca.hcl lacks\n%s\nit is\n%s", want, hcl)
+				}
+			}
+			if strings.Contains(hcl, loginMark) || strings.Contains(hcl, crypto.EncryptedPrefix) {
+				t.Error("norca.hcl has a login")
+			}
+		})
+	}
+	client := &plan.Inventory.Clients[0]
+	if hcl := GenerateNorcaConfig(client, plan, storage.ResolveNodePaths(client, plan), false, GenOptions{}); strings.Contains(hcl, "backup") {
+		t.Errorf("a client has a backup block:\n%s", hcl)
+	}
+}
+
+// The files of a login that is not in the plan any more go, and the others stay.
+func TestRemoveBackupStores(t *testing.T) {
+	const dir = "/etc/norca.d/tls"
+	paths := &storage.ResolvedPaths{Platform: "linux", TLSDir: dir}
+	login := &backupstore.Login{AccessKey: "a", SecretKey: "s"}
+	for _, tc := range []struct {
+		name   string
+		stores backupStores
+		want   []string
+	}{
+		{"none", nil, []string{"rm -f '" + dir + "/backup-credentials'", "rm -f '" + dir + "'/backup-*-ca.pem"}},
+		{"a login", backupStores{{name: "a", login: login}}, []string{"rm -f '" + dir + "'/backup-*-ca.pem"}},
+		{"a CA", backupStores{{name: "a", ca: []byte("x")}}, []string{"rm -f '" + dir + "/backup-credentials'",
+			"for f in '" + dir + "'/backup-*-ca.pem; do [ -e \"$f\" ] || continue; case \"${f##*/}\" in 'backup-a-ca.pem') ;; *) rm -f \"$f\" ;; esac; done"}},
+	} {
+		conn := connector.NewFakeConnector()
+		if err := removeBackupStores(conn, paths, tc.stores); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(conn.Commands, tc.want) {
+			t.Errorf("%s: got %q, want %q", tc.name, conn.Commands, tc.want)
+		}
+	}
+	for _, want := range []string{"'" + dir + "/backup-credentials'", "'" + dir + "'/backup-*-ca.pem"} {
+		if script := linuxUninstallScript(paths, false, ""); !strings.Contains(script, want) {
+			t.Errorf("the uninstall leaves %s: %s", want, script)
+		}
+	}
+	windows := &storage.ResolvedPaths{Platform: "windows", TLSDir: `C:\norca\tls`}
+	for _, script := range []string{windowsUninstallScript(windows, false), windowsUninstallPreview(windows, false)} {
+		for _, want := range []string{`'C:\norca\tls\backup-credentials'`, `'C:\norca\tls\admission-*.pem', 'C:\norca\tls\backup-*-ca.pem'`} {
+			if !strings.Contains(script, want) {
+				t.Errorf("the uninstall of Windows leaves %s: %s", want, script)
+			}
+		}
+	}
+}
+
+// storeCluster are the three servers and two clients of threeServersPlan, with a backup to one
+// store, and each command that restarts an agent.
+func storeCluster(t *testing.T) (c *readCluster, restarts func() []string) {
+	t.Helper()
+	c, f := newThreeServers(t, threeServersPlan+`backup:
+  enabled: true
+  schedule: "0 * * * *"
+  destination:
+    name: minio
+    endpoint: http://s3.example:9000
+    bucket: backups
+    auth: {type: keys, access_key: AKFindMe, secret_key: SecretFindMe}
+  encryption: {recipients: [age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p]}
+`)
+	f.applies = true
+	var mu sync.Mutex
+	var all []string
+	for host, h := range c.hosts {
+		answerFirst(h, func(cmd string) (string, error, bool) {
+			if strings.Contains(cmd, "systemctl restart norca") {
+				mu.Lock()
+				all = append(all, host)
+				mu.Unlock()
+			}
+			return "", nil, false
+		})
+	}
+	return c, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		res := all
+		all = nil
+		return res
+	}
+}
+
+const (
+	nodeLogins  = "/etc/norca.d/tls/backup-credentials"
+	loginReason = "the login of a backup store or its CA changes"
+)
+
+// The servers restart for another login, one after the other, although norca.hcl is the same. The
+// same login changes nothing, and one that the plan has no longer goes after the restart.
+func TestApply_BackupLogin(t *testing.T) {
+	c, restarts := storeCluster(t)
+	apply := func() string {
+		t.Helper()
+		for _, h := range c.hosts {
+			h.events = nil
+		}
+		return c.applyKeep(t)
+	}
+	servers := []string{"10.0.0.1", "10.0.0.2", "10.0.0.3"}
+	out := apply()
+	for host, h := range c.hosts {
+		h.fresh = false
+		if _, ok := h.files[nodeLogins]; ok != slices.Contains(servers, host) {
+			t.Errorf("%s has the login: %t", host, ok)
+		}
+	}
+	restarts()
+	out += apply()
+	if got := restarts(); len(got) != 0 {
+		t.Errorf("the second apply restarts %q", got)
+	}
+
+	conf := string(c.hosts["10.0.0.2"].files["/etc/norca.d/norca.hcl"])
+	c.plan.Backup.Destination.Auth.SecretKey = "NewFindMe"
+	out += apply()
+	if got := restarts(); !slices.Equal(slices.Sorted(slices.Values(got)), servers) {
+		t.Errorf("another login restarts %q, want the servers", got)
+	}
+	if got := string(c.hosts["10.0.0.2"].files["/etc/norca.d/norca.hcl"]); got != conf {
+		t.Error("another login changes norca.hcl")
+	}
+	if !strings.Contains(string(c.hosts["10.0.0.3"].files[nodeLogins]), "NewFindMe") {
+		t.Error("the new login is not there")
+	}
+
+	c.plan.Backup.Destination.Auth = nil
+	out += apply()
+	if got := restarts(); len(got) != 3 {
+		t.Errorf("without a login: %q restart", got)
+	}
+	for _, host := range servers {
+		events := c.hosts[host].events
+		restart := slices.IndexFunc(events, func(e string) bool { return strings.Contains(e, "systemctl restart norca") })
+		removed := slices.IndexFunc(events, func(e string) bool { return strings.Contains(e, "rm -f '"+nodeLogins) })
+		if restart < 0 || removed < restart {
+			t.Errorf("%s: the restart is event %d, the removal %d", host, restart, removed)
+		}
+	}
+	if strings.Contains(out, loginMark) {
+		t.Errorf("a login is in the output:\n%s", out)
+	}
+	for path, entry := range filesBelow(t, filepath.Join(c.plan.BaseDir(), config.StateDirName)) {
+		if strings.Contains(entry, loginMark) {
+			t.Errorf("%s has a login", path)
+		}
+	}
+}
+
+func filesBelow(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	res := map[string]string{}
+	for path := range dirTree(t, dir) {
+		if fi, err := os.Stat(path); err == nil && fi.Mode().IsRegular() {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res[path] = string(data)
+		}
+	}
+	return res
+}
+
+// plan names the restart and the file, and nothing of the login.
+func TestPreview_BackupLogin(t *testing.T) {
+	c, _ := storeCluster(t)
+	c.apply(t)
+	for _, n := range c.preview(t) {
+		if text := fmt.Sprintf("%+v", n); strings.Contains(text, "backup") || n.Restart {
+			t.Errorf("%s: a plan after the apply has %s", n.Host, text)
+		}
+	}
+	for _, tc := range []struct {
+		change func()
+		reason string
+	}{
+		{func() { c.plan.Backup.Destination.Auth.SecretKey = "NewFindMe" }, loginReason},
+		{func() { c.plan.Backup.Destination.Auth = nil }, "the configuration changes"},
+	} {
+		tc.change()
+		for _, n := range c.preview(t) {
+			text := fmt.Sprintf("%+v", n)
+			server := n.Role == "master"
+			if strings.Contains(text, nodeLogins) != server || n.Restart != server || server && n.Reason != tc.reason || strings.Contains(text, loginMark) {
+				t.Errorf("%s: %s", n.Host, text)
+			}
+		}
+	}
+}

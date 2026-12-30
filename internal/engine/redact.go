@@ -234,6 +234,7 @@ func (r *Runner) knownSecrets() []string {
 			secrets = append(secrets, string(f.content))
 		}
 	}
+	secrets = append(secrets, r.backupStores.values()...)
 	for _, auth := range r.dockerAuth {
 		secrets = append(secrets, dockerSecrets(auth)...)
 	}

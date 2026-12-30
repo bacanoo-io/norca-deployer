@@ -60,6 +60,8 @@ type Runner struct {
 	// dockerAuth are the credentials files of the docker drivers by their
 	// name in the plan, read once too.
 	dockerAuth map[string][]byte
+	// backupStores are the logins and the CAs of the backup destinations, read once too.
+	backupStores backupStores
 	// trustDomain is the SPIFFE trust domain (nil without SPIFFE).
 	trustDomain *url.URL
 	// newCA: the local state had no CA, so this apply made one (loadPKI). A run
@@ -538,6 +540,9 @@ func (r *Runner) loadLocal() error {
 	if r.backupSigning, err = resolveBackupSigning(r.plan, r.store); err != nil {
 		return err
 	}
+	if r.backupStores, err = resolveBackupStores(r.plan, r.store, r.vault); err != nil {
+		return err
+	}
 	r.dockerAuth, err = resolveDockerAuth(r.plan, r.store)
 	return err
 }
@@ -971,6 +976,10 @@ func (r *Runner) prepareNode(t *target) error {
 			return fmt.Errorf("backup signing key: %w", err)
 		}
 		t.restartFor(changed, "the key that signs the backups changes")
+		if changed, err = syncBackupStores(conn, paths, r.backupStores); err != nil {
+			return fmt.Errorf("the login of the backup store: %w", err)
+		}
+		t.restartFor(changed, "the login of a backup store or its CA changes")
 	}
 	// The credentials of the docker driver, on the nodes with a client.
 	wrote, err := syncDockerAuth(conn, paths, node, r.dockerAuth)
@@ -1020,7 +1029,7 @@ func (r *Runner) prepareNode(t *target) error {
 	t.wasRunning = svc.IsRunning(conn)
 	// A preview has no restart after which the file would go.
 	if !t.changed || t.preview() != nil {
-		if err := removeDockerAuth(conn, paths, node); err != nil {
+		if err := r.removeOldLogins(t); err != nil {
 			return err
 		}
 		if err := clearRestartMarker(t); err != nil {
@@ -1129,12 +1138,21 @@ func (r *Runner) beginNorcaChanges(t *target) error {
 func (r *Runner) restartDone(t *target) {
 	r.settle(t)
 	t.behind = false
-	if err := removeDockerAuth(t.conn, t.paths, t.node); err != nil {
+	if err := r.removeOldLogins(t); err != nil {
 		r.printf("    [WARN] [%s] %v: the next apply removes it\n", t.node.Host, err)
 	}
 	if err := clearRestartMarker(t); err != nil {
 		r.printf("    [WARN] [%s] %v: the next apply restarts the agent again\n", t.node.Host, err)
 	}
+}
+
+// removeOldLogins removes the files with a login that the plan no longer has. It runs once the agent
+// with the new configuration runs: until then the old one can read them.
+func (r *Runner) removeOldLogins(t *target) error {
+	if err := removeDockerAuth(t.conn, t.paths, t.node); err != nil || !t.isMaster {
+		return err
+	}
+	return removeBackupStores(t.conn, t.paths, r.backupStores)
 }
 
 // needsRestart reports whether the agent has to be (re)started.

@@ -405,7 +405,7 @@ func writeBackup(sb *strings.Builder, b *config.BackupConfig, paths *storage.Res
 	a.str("approval_ttl", b.ApprovalTTL)
 	a.write(sb, "    ")
 	for _, d := range b.AllDestinations() {
-		sb.WriteString("\n" + backupDestination(&d))
+		sb.WriteString("\n" + backupDestination(&d, paths))
 	}
 
 	// Norca encrypts every backup with age and refuses a backup block
@@ -443,8 +443,8 @@ func writeBackup(sb *strings.Builder, b *config.BackupConfig, paths *storage.Res
 	sb.WriteString("  }\n")
 }
 
-// backupDestination is the block of a destination.
-func backupDestination(d *config.BackupDestinationConfig) string {
+// backupDestination is the block of a destination. A login is never in it.
+func backupDestination(d *config.BackupDestinationConfig, paths *storage.ResolvedPaths) string {
 	var sb strings.Builder
 	line := func(key, value string) {
 		if value != "" {
@@ -460,6 +460,13 @@ func backupDestination(d *config.BackupDestinationConfig) string {
 	line("region", d.Region)
 	if d.Type != config.BackupTypeDirectory {
 		fmt.Fprintf(&sb, "      force_path_style = %t\n", d.ForcePathStyle)
+	}
+	if d.CAFile != "" {
+		line("ca_file", joinPath(paths, paths.TLSDir, backupCAFileName(d.Name)))
+	}
+	if d.AuthType() != config.BackupAuthNode {
+		line("credentials_file", joinPath(paths, paths.TLSDir, backupCredentialsFile))
+		line("profile", d.Name)
 	}
 	line("sse", d.SSE)
 	line("kms_key", d.KMSKey)

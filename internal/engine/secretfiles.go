@@ -486,9 +486,11 @@ var plainSettings = settingNames(`
 	server.autoscaler.settle_timeout
 	server.autoscaler.strategy.driver server.autoscaler.strategy.namespaces
 	server.backup.approval_ttl server.backup.browse_cache_ttl
-	server.backup.destination.bucket server.backup.destination.encryption.recipients server.backup.destination.endpoint
+	server.backup.destination.bucket server.backup.destination.ca_file server.backup.destination.credentials_file
+	server.backup.destination.encryption.recipients server.backup.destination.endpoint
 	server.backup.destination.force_path_style server.backup.destination.kms_key server.backup.destination.path
-	server.backup.destination.prefix server.backup.destination.prune server.backup.destination.region server.backup.destination.sse
+	server.backup.destination.prefix server.backup.destination.profile server.backup.destination.prune server.backup.destination.region
+	server.backup.destination.sse
 	server.backup.destination.type
 	server.backup.enabled
 	server.backup.encryption.recipients

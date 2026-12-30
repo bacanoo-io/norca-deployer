@@ -156,6 +156,10 @@ func (b *BackupConfig) AllDestinations() []BackupDestinationConfig {
 	return append(res, b.Destinations...)
 }
 
+// CanHaveFiles says whether the name of the destination can be that of a profile and of files on
+// the servers, which a login and a CA need.
+func (d *BackupDestinationConfig) CanHaveFiles() bool { return locationNameRe.MatchString(d.Name) }
+
 // IsS3 says whether the destination is an S3 store.
 func (d *BackupDestinationConfig) IsS3() bool { return d.Type == "" || d.Type == BackupTypeS3 }
 
@@ -407,11 +411,14 @@ func (d *BackupDestinationConfig) validateS3(at string) error {
 	if strings.Contains(d.CAFile, "-----BEGIN") {
 		return fmt.Errorf("%s.ca_file must be the path of a file, not the certificate", at)
 	}
-	// The name is a part of the name of the file on the servers.
-	if d.CAFile != "" && !locationNameRe.MatchString(d.Name) {
-		return fmt.Errorf("%s: with a ca_file the name must be letters, digits, '_', '.' or '-' (not first)", at)
+	if err := d.Auth.validate(at + ".auth"); err != nil {
+		return err
 	}
-	return d.Auth.validate(at + ".auth")
+	// The name is a part of the name of a file on the servers, or that of a profile in one.
+	if (d.CAFile != "" || d.AuthType() != BackupAuthNode) && !d.CanHaveFiles() {
+		return fmt.Errorf("%s: with a ca_file or a login the name must be letters, digits, '_', '.' or '-', and begin with a letter or a digit", at)
+	}
+	return nil
 }
 
 // validate shows no value: a login can stand in the wrong key.
