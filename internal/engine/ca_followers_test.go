@@ -289,6 +289,42 @@ func TestFollowers(t *testing.T) {
 	}
 }
 
+// The operator never replaces a protected machine, and none of a group with enforce = false.
+func TestFollowers_Staying(t *testing.T) {
+	since := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+	machine := func(name, group, protect string, created time.Time) *fakeMachine {
+		m := scaledAt(name, created)
+		m.meta["norca.node_group"], m.meta["norca.scale.protect"] = group, protect
+		return m
+	}
+	old := since.Add(-day)
+	r, ts, f, _ := lookRun(t, caTrust, since, machine("a", "web", "", old), machine("b", "web", "true", old), machine("c", "web", "false", old),
+		machine("d", "db", "", old), machine("e", "db", "true", since.Add(time.Hour)))
+	f.groups = map[string]nodeGroup{"web": groupOf(t, `{"enforce": true}`), "db": groupOf(t, `{"enforce": false}`)}
+	for name, g := range f.groups {
+		g["Name"] = name
+	}
+	got, err := r.followers(t.Context(), ts, "", since)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range got {
+		if m.Protected != (m.Name == "b") || m.Unenforced != (m.Name == "d") {
+			t.Errorf("got %+v", m)
+		}
+	}
+
+	// --replace-machines does not raise a group for a protected machine alone.
+	out := &strings.Builder{}
+	f.list, r.ReplaceMachines, r.Out = f.list[1:2], true, out
+	if err := errors.Join(r.lookAtMachines(t.Context(), ts), r.replaceMachines(t.Context(), ts)); err != nil {
+		t.Fatal(err)
+	}
+	if contains(t, out.String(), "nobody replaces a protected machine", "b"); f.groups["web"].generation() != 0 {
+		t.Error("the group was raised")
+	}
+}
+
 // The nodes of the plan and those that an apply installed are no machines outside the plan. A node
 // without a hostname is found by its address, else by the name of its machine. An older entry of a
 // machine that was installed again does not count.
@@ -348,7 +384,7 @@ func TestFollowers_ManyMachines(t *testing.T) {
 		if got := unread(); got != tt.left {
 			t.Errorf("look %d: %d machines are not read, want %d", i, got, tt.left)
 		}
-		if lists, reads := f.count(nodesPath+"?"), f.count("/v1/var/"); lists != 7 || reads != tt.reads {
+		if lists, reads := f.count(nodesPath+"?"), f.count("/v1/var/"); lists != 8 || reads != tt.reads {
 			t.Errorf("look %d: %d pages, %d records", i, lists, reads)
 		}
 		// Another run goes on with what the last one noted.
@@ -567,6 +603,12 @@ func TestCAMachines_Lines(t *testing.T) {
 	m.joinsUntil = at.Add(72 * time.Hour)
 	contains(t, strings.Join(m.lines(caTrust), "\n"), "still join until 2027-01-07 10:00 UTC", "the next step can begin around 2027-01-07 10:00 UTC")
 	m.joinsUntil = time.Time{}
+	stay := &caMachines{list: append(slices.Clone(m.list), follower{Name: "p1", Kind: kindScaled, Protected: true, Down: true}, follower{Name: "p2", Kind: kindScaled, Unenforced: true})}
+	text = strings.Join(stay.lines(caTrust), "\n")
+	contains(t, text, "nobody replaces by itself: 2 (p1, p2)", "norca.scale.protect", "enforce = false", ": 12 (s00", "no contact with 2 (p1, j1)")
+	if strings.Contains(text, "can begin around") {
+		t.Errorf("a time that nobody knows:\n%s", text)
+	}
 	m.list = append(m.list, follower{Name: "u1", Kind: kindJoin, Unread: true})
 	text = strings.Join(m.lines(caTrust), "\n")
 	contains(t, text, "2 (j1, j2)", "1 (u1)", "The next apply reads")

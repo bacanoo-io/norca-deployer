@@ -63,6 +63,9 @@ type follower struct {
 	Down bool
 	// Unread: its certificate can be a new one, and no apply has read that yet.
 	Unread bool
+	// Protected and Unenforced: the operator never replaces it, also not at the end of its
+	// certificate. The machine has the mark for that, or its node group has enforce = false.
+	Protected, Unenforced bool
 	// Earliest is when it follows if nobody does anything, zero when nobody knows.
 	Earliest time.Time
 }
@@ -320,6 +323,9 @@ func (r *Runner) followers(ctx context.Context, all []*target, token string, sin
 	if err := r.readJoins(q, res, since); err != nil {
 		return nil, err
 	}
+	if err := q.readStaying(res); err != nil {
+		return nil, err
+	}
 	for i := range res {
 		f, c := &res[i], r.caProgress.Confirmed
 		if f.Kind == kindOther && c != nil && c.Step == r.rotation.Step && c.Machines[f.ID] != "" {
@@ -327,6 +333,43 @@ func (r *Runner) followers(ctx context.Context, all []*target, token string, sin
 		}
 	}
 	return res, nil
+}
+
+// readStaying finds out which machines from before the step the operator never replaces.
+func (q *machineQuery) readStaying(list []follower) error {
+	old := map[string]*follower{}
+	for i := range list {
+		if f := &list[i]; f.Kind == kindScaled && !f.Follows {
+			old[f.ID] = f
+		}
+	}
+	if len(old) == 0 {
+		return nil
+	}
+	mark := func(filter string, set func(*follower)) error {
+		nodes, err := q.nodes(filter)
+		for i := range nodes {
+			if f := old[nodes[i].ID]; f != nil {
+				set(f)
+			}
+		}
+		return err
+	}
+	if err := mark(createdFilter+` and Meta["norca.scale.protect"] == "true"`, func(f *follower) { f.Protected = true }); err != nil {
+		return err
+	}
+	groups, err := q.groups()
+	if err != nil {
+		return err
+	}
+	for _, g := range groups {
+		if !g.enforces() {
+			if err := mark(inGroup(g.name()), func(f *follower) { f.Unenforced = true }); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // inGroup is the filter of the machines that a node group made.
@@ -518,6 +561,13 @@ func (m *caMachines) lines(step caStep) []string {
 	add := func(format string, args ...any) { res = append(res, fmt.Sprintf(format, args...)) }
 
 	scaled, joins, other := m.open(kindScaled), m.open(kindJoin), m.open(kindOther)
+	stays := func(f follower) bool { return f.Protected || f.Unenforced }
+	staying := slices.DeleteFunc(slices.Clone(scaled), func(f follower) bool { return !stays(f) })
+	scaled = slices.DeleteFunc(scaled, stays)
+	if len(staying) > 0 {
+		add("Machines of node scaling from before the step %q that nobody replaces by itself: %s. They are protected (norca.scale.protect), "+
+			"or their node group has enforce = false. Change that, or drain and remove these machines", step, names(staying))
+	}
 	if len(scaled) > 0 {
 		add("Machines of node scaling from before the step %q: %s. Their node groups replace them before their certificates end, around %s at the latest. "+
 			"apply with --replace-machines does it now, for all machines of these groups, and their tasks move",
@@ -540,7 +590,7 @@ func (m *caMachines) lines(step caStep) []string {
 		add("Machines outside the plan of which the deployer cannot tell what they have: %s. Give each of them %s and restart its agent. "+
 			"Then run apply with --ca-rotation-confirm %s", names(other), what, step)
 	}
-	down := slices.DeleteFunc(slices.Concat(scaled, joins, other), func(f follower) bool { return !f.Down })
+	down := slices.DeleteFunc(slices.Concat(staying, scaled, joins, other), func(f follower) bool { return !f.Down })
 	if len(down) > 0 {
 		add("Of these machines, the servers have no contact with %s. A machine can come back, so it counts until the servers forget it", names(down))
 	}
@@ -548,7 +598,7 @@ func (m *caMachines) lines(step caStep) []string {
 		add("Machines that boot now can still join until %s, with the CAs from before the step %q. The next step waits until then, "+
 			"and an apply after that time looks again", m.joinsUntil.Format(minuteLayout), step)
 	}
-	if len(other)+len(unread) == 0 && len(scaled)+len(behind) > 0 {
+	if len(other)+len(unread)+len(staying) == 0 && len(scaled)+len(behind) > 0 {
 		can := latest(slices.Concat(scaled, behind))
 		if can.Before(m.joinsUntil) {
 			can = m.joinsUntil

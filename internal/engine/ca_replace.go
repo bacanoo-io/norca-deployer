@@ -97,9 +97,15 @@ func (g nodeGroup) raise(to int64) {
 	rolling["generation"] = to
 }
 
+// enforces says that the operator changes the machines of the group. Otherwise it only reports.
+func (g nodeGroup) enforces() bool {
+	enforce, ok := g.spec()["enforce"].(bool)
+	return enforce || !ok
+}
+
 // replacesNothing is the setting with which a node group replaces no machine, "" without one.
 func (g nodeGroup) replacesNothing() string {
-	if enforce, ok := g.spec()["enforce"].(bool); ok && !enforce {
+	if !g.enforces() {
 		return "enforce = false"
 	}
 	if g.rolling()["mode"] == "paused" {
@@ -115,14 +121,21 @@ func (r *Runner) replaceMachines(ctx context.Context, all []*target) error {
 		return nil
 	}
 	behind := map[string]bool{}
+	var protected []string
 	if r.caMachines != nil {
 		// A new generation replaces every machine of a group. That is too much for one that is
-		// down: it counts only until the servers forget it.
+		// down, as it counts only until the servers forget it, and for one that is not replaced then.
 		for _, f := range r.caMachines.open(kindScaled) {
-			if !f.Down {
+			switch {
+			case f.Protected:
+				protected = append(protected, f.Name)
+			case !f.Down:
 				behind[f.ID] = true
 			}
 		}
+	}
+	if len(protected) > 0 {
+		r.printf("    [WARN] --replace-machines: nobody replaces a protected machine (norca.scale.protect): %s\n", someNames(protected, machinesNamed))
 	}
 	if len(behind) == 0 {
 		r.printf("    --replace-machines: no machine of node scaling has to be replaced now\n")
