@@ -39,7 +39,7 @@ func KVMWarning(conn connector.Connector) string {
 		return "no /dev/kvm although the CPU has virtualization extensions: load the kvm module (kvm_intel or kvm_amd); " +
 			"until then VMs run with QEMU's emulation (TCG), much slower"
 	}
-	out, err := connector.Query(conn, probe+"stat -c '%a %G' /dev/kvm")
+	out, err := connector.QueryStdout(conn, probe+"stat -c '%a %G' /dev/kvm")
 	if err != nil {
 		return ""
 	}
@@ -58,7 +58,7 @@ func KVMWarning(conn connector.Connector) string {
 // that it ran and gave an answer, which the exit status of the command
 // alone cannot tell apart from a lost connection.
 func probeTrue(conn connector.Connector, test string) (yes, answered bool) {
-	out, err := connector.Query(conn, probe+"sh -c "+connector.ShellQuote(test+" && echo yes || echo no"))
+	out, err := connector.QueryStdout(conn, probe+"sh -c "+connector.ShellQuote(test+" && echo yes || echo no"))
 	if err != nil {
 		return false, false
 	}
@@ -86,7 +86,7 @@ func Versions(conn connector.Connector, p *Profile) (libvirt, qemu string, err e
 }
 
 func versionOf(conn connector.Connector, cmd string) (string, error) {
-	out, err := connector.Query(conn, probe+cmd)
+	out, err := connector.QueryStdout(conn, probe+cmd)
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", cmd, err)
 	}

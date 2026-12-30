@@ -51,7 +51,7 @@ func MigrationsRunning(conn connector.Connector) (busy []string, unknown bool) {
 		return nil, true
 	}
 	deadline := time.Now().Add(CheckDeadline)
-	out, err := connector.Query(conn, virshSystem+"list --name")
+	out, err := connector.QueryStdout(conn, virshSystem+"list --name")
 	if err != nil {
 		return nil, true
 	}
@@ -61,8 +61,8 @@ func MigrationsRunning(conn connector.Connector) (busy []string, unknown bool) {
 			break
 		}
 		q := connector.ShellQuote(d)
-		job, jerr := connector.Query(conn, virshSystem+"domjobinfo "+q)
-		st, serr := connector.Query(conn, virshSystem+"domstate --reason "+q)
+		job, jerr := connector.QueryStdout(conn, virshSystem+"domjobinfo "+q)
+		st, serr := connector.QueryStdout(conn, virshSystem+"domstate --reason "+q)
 		jt := parseJobType(job)
 		state, reason := parseStateReason(st)
 		if jerr != nil && serr == nil && state == stateShutOff {

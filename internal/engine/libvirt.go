@@ -203,7 +203,7 @@ func libvirtdListenConflict(t *target, p *libvirt.Profile) error {
 		return fmt.Errorf("node [%s]: libvirtd runs with --listen (%s); remove it so %s can take over, then apply again (nothing was changed)",
 			t.node.Host, file, p.TLSUnit)
 	}
-	out, err := connector.Query(t.conn, "systemctl cat libvirtd.service 2>/dev/null || true")
+	out, err := connector.QueryStdout(t.conn, "systemctl cat libvirtd.service 2>/dev/null || true")
 	if err != nil {
 		return fmt.Errorf("libvirt: the unit of libvirtd: %w", err)
 	}
@@ -514,7 +514,7 @@ func (r *Runner) libvirtPortInUse(t *target, p *libvirt.Profile, rec *libvirt.Re
 	} else if slices.Contains(rec.Units, p.TLSUnit) {
 		return nil
 	}
-	out, err := connector.Query(t.conn, libvirtPortCmd)
+	out, err := connector.QueryStdout(t.conn, libvirtPortCmd)
 	if err != nil {
 		return fmt.Errorf("libvirt: the listeners of port %d: %w", config.LibvirtTLSPort, err)
 	}
@@ -523,7 +523,7 @@ func (r *Runner) libvirtPortInUse(t *target, p *libvirt.Profile, rec *libvirt.Re
 	}
 	if !p.OpenRC {
 		q := connector.ShellQuote(p.TLSUnit)
-		active, err := connector.Query(t.conn, "systemctl is-active --quiet "+q+" && echo active || true")
+		active, err := connector.QueryStdout(t.conn, "systemctl is-active --quiet "+q+" && echo active || true")
 		if err == nil && strings.TrimSpace(active) == "active" {
 			return nil
 		}
@@ -948,7 +948,7 @@ func libvirtDaemonDown(t *target, p *libvirt.Profile, units []string) bool {
 		} else {
 			cmd = "systemctl is-active " + connector.ShellQuote(u) + " 2>/dev/null || true"
 		}
-		out, err := connector.Query(t.conn, cmd)
+		out, err := connector.QueryStdout(t.conn, cmd)
 		if err != nil {
 			return false
 		}
@@ -1140,7 +1140,7 @@ func nodeAddresses(conn connector.Connector, v4 bool, iface string) ([]netip.Add
 	if iface != "" {
 		cmd += " dev " + connector.ShellQuote(iface) + " 2>/dev/null || true"
 	}
-	out, err := connector.Query(conn, cmd)
+	out, err := connector.QueryStdout(conn, cmd)
 	if err != nil {
 		return nil, err
 	}
@@ -1361,7 +1361,7 @@ func (r *Runner) libvirtMigration(t *target, p *libvirt.Profile, start *libvirtS
 	var before func() error
 	if start := libvirt.ListenerStartCommand(p); start != "" {
 		q := connector.ShellQuote(p.TLSUnit)
-		active, err := connector.Query(t.conn, "systemctl is-active --quiet "+q+" && echo active || true")
+		active, err := connector.QueryStdout(t.conn, "systemctl is-active --quiet "+q+" && echo active || true")
 		if err != nil {
 			return false, fmt.Errorf("libvirt: the state of %s: %w", p.TLSUnit, err)
 		}

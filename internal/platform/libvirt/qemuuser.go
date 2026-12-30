@@ -80,7 +80,7 @@ func MissingQEMUAccounts(conn connector.Connector, p *Profile) ([]string, error)
 	q := connector.ShellQuote
 	cmd := "id -u " + q(p.QEMUUser) + " >/dev/null 2>&1 && echo user yes || echo user no; " +
 		"grep -q " + q("^"+p.QEMUGroup+":") + " /etc/group && echo group yes || echo group no"
-	out, err := connector.Query(conn, probe+"sh -c "+q(cmd))
+	out, err := connector.QueryStdout(conn, probe+"sh -c "+q(cmd))
 	if err != nil {
 		return nil, fmt.Errorf("the accounts of QEMU: %w", err)
 	}

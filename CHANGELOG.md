@@ -662,6 +662,10 @@ GitHub release.
 
 ### Fixed
 
+- On a VM host that writes to standard error on every command (`sudo: unable to resolve host x`), the words of that line
+  were taken for VMs with a running migration, so the restart of the libvirt daemons waited forever. Port 16514 counted
+  as used, an enabled `libvirtd` on the RHEL family was not seen, and the warnings about `/dev/kvm` did not come. The
+  `libvirt` block now reads the standard output of its questions alone.
 - An `apply` that is cut off after it changed the settings, the certificates or the listener of a live migration, and
   before it restarted the libvirt daemons, leaves the restart to the next `apply`. Until now that restart was lost, and
   the daemons went on with the old files.

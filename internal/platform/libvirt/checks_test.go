@@ -123,6 +123,50 @@ func TestVersionsParse(t *testing.T) {
 	}
 }
 
+// What the node writes to standard error is no part of an answer.
+func TestProbes_NoiseOfSudo(t *testing.T) {
+	const noise = "sudo: unable to resolve host vm-1.2: Name or service not known"
+	c := kvmConn(true, true, "600 root\n")
+	c.Stderr = noise
+	if got := KVMWarning(c); !strings.HasPrefix(got, "/dev/kvm is 0600 root") {
+		t.Errorf("the mode: %q", got)
+	}
+	c = kvmConn(false, false, "")
+	c.Stderr = noise
+	if got := KVMWarning(c); !strings.HasPrefix(got, "no /dev/kvm") {
+		t.Errorf("no device: %q", got)
+	}
+	c = connector.NewFakeConnector()
+	c.Stderr = noise
+	if lv, _, err := Versions(c, &Profile{DaemonVersionCmd: "libvirtd --version", QEMUBinary: "/q"}); err == nil {
+		t.Errorf("a version from the noise: %s", lv)
+	}
+	rocky, err := ProfileFor(facts("rocky", "9.9"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Responses["systemctl is-enabled libvirtd.service"] = "enabled\n"
+	if p, err := DetectMonolithic(c, rocky); err != nil || p.Modular {
+		t.Errorf("libvirtd is enabled: %+v, %v", p, err)
+	}
+	c = connector.NewFakeConnector()
+	c.Stderr = noise
+	c.Handler = func(cmd string) (string, error, bool) {
+		switch {
+		case strings.HasSuffix(cmd, "list --name"):
+			return "vm1\n", nil, true
+		case strings.HasSuffix(cmd, "domjobinfo 'vm1'"):
+			return "", errNotRunning, true
+		case strings.HasSuffix(cmd, "domstate --reason 'vm1'"):
+			return "shut off\n", nil, true
+		}
+		return "", errors.New("no such domain"), true
+	}
+	if busy, unknown := MigrationsRunning(c); len(busy) != 0 || unknown {
+		t.Errorf("busy %q, unknown %t", busy, unknown)
+	}
+}
+
 func TestVersionWarning(t *testing.T) {
 	same := map[string][2]string{"a": {"9.0", "7.2"}, "b": {"9.0", "7.2"}}
 	if got := VersionWarning(same); got != "" {

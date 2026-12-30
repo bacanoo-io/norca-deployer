@@ -126,7 +126,7 @@ func DetectMonolithic(conn connector.Connector, p *Profile) (*Profile, error) {
 	if p.Family != host.FamilyRHEL || !p.Modular {
 		return p, nil
 	}
-	out, err := connector.Query(conn, "systemctl is-enabled libvirtd.service 2>/dev/null || true")
+	out, err := connector.QueryStdout(conn, "systemctl is-enabled libvirtd.service 2>/dev/null || true")
 	if err != nil {
 		return nil, fmt.Errorf("libvirt: the state of libvirtd.service: %w", err)
 	}
@@ -190,7 +190,7 @@ func InactiveSockets(conn connector.Connector, p *Profile) ([]string, error) {
 			cmd += "systemctl is-active --quiet " + q + " || ! systemctl is-active --quiet " + connector.ShellQuote(socketService(s)) + " || echo " + q + "\n"
 		}
 	}
-	out, err := connector.Query(conn, cmd)
+	out, err := connector.QueryStdout(conn, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("libvirt: the state of the sockets: %w", err)
 	}
