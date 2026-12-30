@@ -230,10 +230,17 @@ func TestWrite_Refused(t *testing.T) {
 		"unread server":     {func(c *Cluster, _ *WriteOptions) { c.Nodes[1].Error = "no route to host" }, "the server s2 was not read: no route to host"},
 		"one name":          {func(c *Cluster, _ *WriteOptions) { c.Nodes[4].Name = "c1" }, "several nodes with the name c1"},
 		"one name, one bad": {func(c *Cluster, _ *WriteOptions) { c.Nodes[4].Name, c.Nodes[4].Error = "s1", "x" }, "several nodes with the name s1"},
-		"region":            {func(c *Cluster, _ *WriteOptions) { c.Region = "../eu" }, "the region"},
-		"other CA":          {func(_ *Cluster, o *WriteOptions) { o.CACert = other.CertPEM }, "is not that of the CA of the servers"},
-		"no CA":             {func(c *Cluster, o *WriteOptions) { o.CACert, o.CAKey = nil, nil; forgetCA(c) }, "Give its certificate with --ca-cert"},
-		"no encryption":     {func(_ *Cluster, o *WriteOptions) { o.Vault = &crypto.Vault{} }, "crypto/aes"},
+		"region":            {func(c *Cluster, _ *WriteOptions) { c.Region = "../eu" }, "the region \"../eu\""},
+		"region ..":         {func(c *Cluster, _ *WriteOptions) { c.Region = ".." }, "the region \"..\""},
+		"region .":          {func(c *Cluster, _ *WriteOptions) { c.Region = "." }, "the region \".\""},
+		"region of words":   {func(c *Cluster, _ *WriteOptions) { c.Region = "a b" }, "the region \"a b\""},
+		"region with ü":     {func(c *Cluster, _ *WriteOptions) { c.Region = "ü" }, "the region \"ü\""},
+		"unwritable server": {func(c *Cluster, _ *WriteOptions) {
+			c.Nodes[1].Config = append(c.Nodes[1].Config, ConfigFile{Path: argumentsFile, Data: []byte(`{"server":{"raft_odd":"x ${ y"}}`)})
+		}, "the server s2 was not read: a value of its configuration cannot be written"},
+		"other CA":      {func(_ *Cluster, o *WriteOptions) { o.CACert = other.CertPEM }, "is not that of the CA of the servers"},
+		"no CA":         {func(c *Cluster, o *WriteOptions) { o.CACert, o.CAKey = nil, nil; forgetCA(c) }, "Give its certificate with --ca-cert"},
+		"no encryption": {func(_ *Cluster, o *WriteOptions) { o.Vault = &crypto.Vault{} }, "crypto/aes"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, o := importable(t)

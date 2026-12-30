@@ -181,8 +181,8 @@ func (w *writer) refused() error {
 			reasons = append(reasons, fmt.Sprintf("the server %s was not read: %s. A plan needs all servers, as each node has their list", n.Name, n.Error))
 		}
 	}
-	if r := w.cluster.Region; r != filepath.Base(r) || strings.ContainsAny(r, `/\:`) {
-		reasons = append(reasons, fmt.Sprintf("no directory can have the name of the region %q", r))
+	if err := config.CheckRegion(w.cluster.Region); err != nil {
+		reasons = append(reasons, fmt.Sprintf("the region %v. The deployer cannot manage a region with another name", err))
 	}
 	if len(reasons) > 0 {
 		return &RefusedError{reasons}
