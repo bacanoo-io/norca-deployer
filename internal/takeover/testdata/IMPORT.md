@@ -31,10 +31,10 @@ c1: 1 change
 
 ## Secrets that are not in the plan
 
-The deployer cannot keep these values encrypted in the plan, or their names only look like those of secrets. An apply removes them from the nodes. If a node needs one, write it into the plan before the first apply.
+An import writes no secret into a file that people read. Some of these only have a name like one. An apply removes them from the nodes. If a node needs one that has a place in the plan, write it there before the first apply. What needs one without a place stops working then.
 
-- `client.token` = a value is there, which this file does not show (`C:\norca\more.hcl`, line 3) on c3
-- `new_key` = a value is there, which this file does not show (`C:\norca\more.hcl`, line 5) on c3
+- `client.token` = a value is there, which this file does not show (`C:\norca\more.hcl`, line 3) on c3. Its place in the plan is `client_settings.extra`, in clear text
+- `new_key` = a value is there, which this file does not show (`C:\norca\more.hcl`, line 5) on c3. The plan has no key for it
 
 ## Settings in extra
 

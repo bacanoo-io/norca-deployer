@@ -79,13 +79,13 @@ type sameRest struct {
 // secrets with one key are one line, as nobody sees that they differ.
 func together(rest []Rest) []*sameRest {
 	type line struct {
-		key, value string
-		secret     bool
+		key, value, place string
+		secret            bool
 	}
 	var res []*sameRest
 	at := map[line]*sameRest{}
 	for _, r := range rest {
-		l := line{r.Key, r.Value, r.Secret}
+		l := line{r.Key, r.Value, r.Place, r.Secret}
 		if r.Secret {
 			l.value = ""
 		}
@@ -126,8 +126,23 @@ func (r *reportWriter) lines(rest []Rest) {
 			}
 			what += ")"
 		}
-		r.item("%s on %s", what, someNodes(s.nodes))
+		r.item("%s on %s%s", what, someNodes(s.nodes), s.advice())
 	}
+}
+
+// advice says where the plan can have a secret.
+func (r Rest) advice() string {
+	switch {
+	case !r.Secret || r.Added:
+		return ""
+	case r.Key == "server.encrypt":
+		return ". The plan has the key that the servers use"
+	case r.Place == "":
+		return ". The plan has no key for it"
+	case r.Place == "consul.token_file":
+		return ". Its place is the file of `consul.token_file`, which can be encrypted"
+	}
+	return ". Its place in the plan is " + inCode(r.Place) + ", in clear text"
 }
 
 // some are the lines for which is is true.
@@ -167,11 +182,11 @@ func (w *writer) report() string {
 
 	gone := func(r Rest) bool { return !r.Added && r.Kept == "" && r.To == "" }
 	w.settings(r, "Secrets that are not in the plan",
-		"The deployer cannot keep these values encrypted in the plan, or their names only look like those of secrets. An apply removes them from the nodes. "+
-			"If a node needs one, write it into the plan before the first apply.",
+		"An import writes no secret into a file that people read. Some of these only have a name like one. An apply removes them from the nodes. "+
+			"If a node needs one that has a place in the plan, write it there before the first apply. What needs one without a place stops working then.",
 		some(w.rest, func(r Rest) bool { return gone(r) && r.Secret }))
 	w.settings(r, "Settings without a place in the plan",
-		"An apply removes these settings, or gives them the value of the plan. A name of a certificate goes when the deployer issues the next one.",
+		"An apply removes these settings, or gives them the value of the plan. A name of a certificate goes when the deployer issues the next one."+w.variables(),
 		some(w.rest, func(r Rest) bool { return gone(r) && !r.Secret }))
 	w.settings(r, "Settings that an apply adds",
 		"These nodes do not have these settings today. Most other nodes have them, or the deployer always writes them.",
@@ -220,6 +235,15 @@ func (w *writer) directories(r *reportWriter) {
 	}
 }
 
+// variables says what to do about the variables of the service, which the plan never has.
+func (w *writer) variables() string {
+	if !slices.ContainsFunc(w.rest, func(r Rest) bool { return strings.HasPrefix(r.Key, "the variable ") }) {
+		return ""
+	}
+	return " An apply writes the service without its variables. If an agent needs one, set it before the first apply in a drop-in of systemd " +
+		"(`norca.service.d/variables.conf`), which no apply changes."
+}
+
 func (w *writer) settings(r *reportWriter, title, text string, rest []Rest) {
 	if len(rest) > 0 {
 		r.part(title)
@@ -243,10 +267,35 @@ func (w *writer) cannot(r *reportWriter) {
 		r.item("%s not read, and so not in the plan: %s. The reasons are in `%s/%s/clients.hcl`. Repair them and import the cluster again. If you take the `#` away there instead, an apply gives them only the settings that you write.",
 			counted(len(left), "node was", "nodes were"), someNodes(left), inventoryDir, w.cluster.Region)
 	}
+	w.backupLogin(r)
 	if acl := w.plan.Security.ACL; acl != nil && acl.Enabled && w.options.Token == "" {
 		r.item("The cluster has ACLs, and no token was given. An apply skips the steps that need one.")
 	}
 	r.item("A new node gets no CNI plugins, because the plan has `cni.install = false`. With `true`, an apply installs the plugins of the plan on all nodes.")
+}
+
+// backupLogin names the destinations of backups whose login goes with the first apply. Nobody would
+// see that before a backup is needed.
+func (w *writer) backupLogin(r *reportWriter) {
+	var logins []Rest
+	role := map[string]string{}
+	for _, n := range w.cluster.Nodes {
+		role[n.Name] = n.Role
+	}
+	for _, s := range w.rest {
+		if b := w.plan.Backup; b != nil && b.Destination.Type != "directory" && role[s.Node] == RoleServer && strings.HasPrefix(s.Key, "the variable AWS_") {
+			logins = append(logins, Rest{Node: s.Node, Key: b.Destination.Name})
+		}
+		name, ok := strings.CutPrefix(s.Key, "server.backup.destination.")
+		if at := strings.LastIndex(name, "."); ok && s.Secret && !s.Added && at > 0 {
+			logins = append(logins, Rest{Node: s.Node, Key: name[:at]})
+		}
+	}
+	for _, s := range together(logins) {
+		r.item("The login of the backup destination %[2]s goes on %[1]s with the first apply, because the plan cannot keep it encrypted. The backups stop then, "+
+			"unless the service finds a login elsewhere. Give it one before: the variables `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` with `EnvironmentFile=` in a drop-in of systemd, from a file that only root can read, "+
+			"or the role of the machine. After the apply, look if a new backup is there.", someNodes(s.nodes), inCode(s.Key))
+	}
 }
 
 func (w *writer) differences(r *reportWriter) {

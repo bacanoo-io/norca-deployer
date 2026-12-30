@@ -33,6 +33,8 @@ type Rest struct {
 	Line int
 	// Secret says that nobody may show Value.
 	Secret bool
+	// Place is the key of the plan where the operator can write a secret, "" without one.
+	Place string
 	// To is the directory of the plan that the node gets in place of Value.
 	To string
 	// Kept is "extra" when the plan has it in an extra, and "" when an apply of the
@@ -535,6 +537,69 @@ func textOf(v *yaml.Node) string {
 	return v.Value
 }
 
+// placeOfSecret is the key of the plan for a secret. An extra can have it only if the plan writes
+// nothing else of its block, because the agent does not take a block twice.
+func (n *nodePlan) placeOfSecret(l leaf, made []leaf) string {
+	switch l.agent {
+	case "consul.token":
+		return "consul.token_file"
+	case "server.encrypt":
+		return "" // the plan has that of the servers
+	}
+	key := mapping{}
+	for _, e := range mappings {
+		if strings.HasPrefix(l.agent, e.Agent+".") && len(e.Agent) > len(key.Agent) {
+			key = e
+		}
+	}
+	root := reflect.TypeFor[config.DeploymentPlan]()
+	if key.Scope == ofNode {
+		root = reflect.TypeFor[config.NodeConfig]()
+	}
+	if key.Agent != "" {
+		if place := textAt(root, key.Plan+strings.TrimPrefix(l.agent, key.Agent)); place != "" {
+			return place
+		}
+	}
+	written := func(m leaf) bool { return m.unit == l.unit }
+	if l.unit == "" || slices.Contains(notInExtra, l.unit) || !n.inExtra[l.unit] && slices.ContainsFunc(made, written) {
+		return ""
+	}
+	block, _, _ := strings.Cut(l.unit, ".")
+	return block + "_settings.extra"
+}
+
+// textAt is the path of a key of the plan that can have any text, with [] after each list, and ""
+// if there is none.
+func textAt(t reflect.Type, path string) string {
+	var res []string
+	for name := range strings.SplitSeq(path, ".") {
+		switch t.Kind() {
+		case reflect.Map:
+			t = t.Elem()
+		case reflect.Struct:
+			f := fieldNamed(reflect.New(t).Elem(), name)
+			if !f.IsValid() {
+				return ""
+			}
+			t = f.Type()
+		default:
+			return ""
+		}
+		if t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+		if t.Kind() == reflect.Slice {
+			name, t = name+"[]", t.Elem()
+		}
+		res = append(res, name)
+	}
+	if t.Kind() != reflect.String && t.Kind() != reflect.Interface {
+		return ""
+	}
+	return strings.Join(res, ".")
+}
+
 // rest is what a node has and the plan does not, or only in an extra, and what it gets.
 // made is the new configuration of the node.
 func (n *nodePlan) rest(p *config.DeploymentPlan, made []leaf) []Rest {
@@ -548,6 +613,9 @@ func (n *nodePlan) rest(p *config.DeploymentPlan, made []leaf) []Rest {
 		r.File, r.Line = placeOf(l.node)
 		switch {
 		case gone[l.node]:
+			if r.Secret {
+				r.Place = n.placeOfSecret(l, made)
+			}
 			res = append(res, r)
 		case n.homeless[l.node] && n.inExtra[l.unit]:
 			r.Kept = keptInExtra

@@ -440,11 +440,14 @@ func TestTogether(t *testing.T) {
 		rest = append(rest, Rest{Node: n, Key: "x", Value: "1"}, Rest{Node: n, Key: "token", Value: "of " + n, Secret: true}, Rest{Node: n, Key: "token", Value: "2 of " + n, Secret: true})
 	}
 	rest = append(rest, Rest{Node: "h", Key: "x", Value: "2", File: "/f", Line: 3})
+	rest = append(rest, Rest{Node: "h", Key: "token", Secret: true, Place: "p"}, Rest{Node: "h", Key: "token", Secret: true, Added: true, Place: "q"})
 	r := &reportWriter{}
 	r.lines(rest)
 	want := "- `x` = `1` on a, b, c, d, e and 2 more\n" +
-		"- `token` = a value is there, which this file does not show on a, b, c, d, e and 2 more\n" +
-		"- `x` = `2` (`/f`, line 3) on h\n"
+		"- `token` = a value is there, which this file does not show on a, b, c, d, e and 2 more. The plan has no key for it\n" +
+		"- `x` = `2` (`/f`, line 3) on h\n" +
+		"- `token` = a value is there, which this file does not show on h. Its place in the plan is `p`, in clear text\n" +
+		"- `token` = a value is there, which this file does not show on h\n"
 	if r.String() != want {
 		t.Errorf("got\n%s\nwant\n%s", r.String(), want)
 	}
@@ -461,10 +464,26 @@ func TestReport_Special(t *testing.T) {
 		change func(w *writer)
 		want   string
 	}{
-		"no TLS":            {func(w *writer) { w.plan.Security.TLSEnabled = false }, "The cluster runs without TLS."},
-		"no clients":        {func(w *writer) {}, "3. Run `norca-deployer apply -c cluster.hcl`."},
-		"client name":       {func(w *writer) { w.plan.Inventory.Clients = []config.NodeConfig{{Hostname: "it's 1"}} }, `--limit 'it'\''s 1'`},
-		"key of backups":    {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "server.backup.signing.key_file", Value: "/k"}} }, "deletes it from the servers"},
+		"no TLS":         {func(w *writer) { w.plan.Security.TLSEnabled = false }, "The cluster runs without TLS."},
+		"no clients":     {func(w *writer) {}, "3. Run `norca-deployer apply -c cluster.hcl`."},
+		"client name":    {func(w *writer) { w.plan.Inventory.Clients = []config.NodeConfig{{Hostname: "it's 1"}} }, `--limit 'it'\''s 1'`},
+		"key of backups": {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "server.backup.signing.key_file", Value: "/k"}} }, "deletes it from the servers"},
+		"login of the backup": {func(w *writer) {
+			w.rest = []Rest{{Node: "s1", Key: "server.backup.destination.far.secret_key", Secret: true}, {Node: "s2", Key: "server.backup.destination.far.secret_key", Secret: true}}
+		}, "- The login of the backup destination `far` goes on s1, s2 with"},
+		"login in a variable": {func(w *writer) {
+			w.cluster.Nodes = []Node{{Name: "s1", Role: RoleServer}, {Name: "c1", Role: RoleClient}}
+			w.plan.Backup = &config.BackupConfig{Enabled: true, Destination: config.BackupDestinationConfig{Name: "far", Type: "s3"}}
+			w.rest = []Rest{{Node: "s1", Key: "the variable AWS_SECRET_ACCESS_KEY of the service"}, {Node: "c1", Key: "the variable AWS_SECRET_ACCESS_KEY of the service"}}
+		}, "- The login of the backup destination `far` goes on s1 with"},
+		"place in clear": {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "x", Secret: true, Place: "a[].b"}} }, "on s1. Its place in the plan is `a[].b`, in clear text\n"},
+		"place in a file": {func(w *writer) {
+			w.rest = []Rest{{Node: "s1", Key: "consul.token", Secret: true, Place: "consul.token_file"}}
+		}, "on s1. Its place is the file of `consul.token_file`, which can be encrypted\n"},
+		"no login":          {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "server.backup.destination.far.region"}} }, ""},
+		"no place":          {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "vault.token", Secret: true}} }, "on s1. The plan has no key for it\n"},
+		"the gossip key":    {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "server.encrypt", Secret: true}} }, "on s1. The plan has the key that the servers use\n"},
+		"variables":         {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "the variable A of the service"}} }, "drop-in of systemd"},
 		"added":             {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "x", Value: "1", Added: true}} }, "## Settings that an apply adds"},
 		"without a place":   {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "x", Value: "1"}} }, "## Settings without a place in the plan"},
 		"client of the API": {func(w *writer) { w.plan.Security.VerifyHTTPSClient, w.res.NoCAKey = true, "x" }, "begin the rotation of the CA before the first apply"},
@@ -472,10 +491,13 @@ func TestReport_Special(t *testing.T) {
 		"fences":            {func(w *writer) { w.res.Proof = "a ``` b" }, "````text\na ``` b\n````\n"},
 	} {
 		w := plain()
-		if name != "no clients" && strings.Contains(w.report(), test.want) {
+		if name != "no clients" && test.want != "" && strings.Contains(w.report(), test.want) {
 			t.Errorf("%s: each report has %q", name, test.want)
 		}
 		test.change(w)
+		if test.want == "" && strings.Contains(w.report(), "The login of the backup") {
+			t.Errorf("%s: %s", name, w.report())
+		}
 		if text := w.report(); !strings.Contains(text, test.want) {
 			t.Errorf("%s: no %q in\n%s", name, test.want, text)
 		}

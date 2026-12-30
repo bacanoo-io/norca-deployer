@@ -1606,3 +1606,54 @@ func TestMappings(t *testing.T) {
 		t.Errorf("an empty line %d", i)
 	}
 }
+
+// The operator has to know where a secret can be, and that some have no place at all.
+func TestMap_PlaceOfASecret(t *testing.T) {
+	const s3 = "server {\n enabled = true\n bootstrap_expect = 1\n backup {\n  enabled = true\n  schedule = \"@daily\"\n%s  destination \"far\" {\n   type = \"s3\"\n   bucket = \"b\"\n   access_key = \"hunter2\"\n   secret_key = \"hunter2\"\n   session_token = \"hunter2\"\n  }\n  encryption {\n   recipients = [\"age1\"]\n  }\n }\n}\n"
+	node := func(role, text string) Node { return aNode("n1", role, "10.0.0.11", text) }
+	for name, test := range map[string]struct {
+		nodes []Node
+		want  []string
+	}{
+		"backup": {[]Node{node(RoleServer, fmt.Sprintf(s3, ""))}, []string{"server.backup.destination.far.access_key: ", "server.backup.destination.far.secret_key: ", "server.backup.destination.far.session_token: "}},
+		"backup in extra": {[]Node{node(RoleServer, fmt.Sprintf(s3, "  jitter = \"1m\"\n"))}, []string{"server.backup.destination.far.access_key: server_settings.extra",
+			"server.backup.destination.far.secret_key: server_settings.extra", "server.backup.destination.far.session_token: server_settings.extra"}},
+		"others": {[]Node{node(RoleServer, `consul { address = "10.0.0.5:8500", token = "hunter2", auth = "a:b" }
+vault { token = "hunter2" }
+server {
+  enabled = true
+  bootstrap_expect = 1
+  new_api_token = "hunter2"
+  retry_join = ["provider=aws secret_access_key=hunter2"]
+  autoscaler {
+    enabled = true
+    apm "prom" { driver = "prometheus", config = { address = "http://10.0.0.9", token = "hunter2" } }
+  }
+}
+`)}, []string{"consul.token: consul.token_file", "consul.auth: ", "vault.token: ", "server.new_api_token: server_settings.extra", "server.retry_join: ", "server.autoscaler.apm.prom.config.token: autoscaler.apms[].config.token"}},
+		"client": {[]Node{node(RoleServer, aServer), aNode("n2", RoleClient, "10.0.0.21", `client {
+  enabled = true
+  meta { api_key = "hunter2" }
+  options { "driver.token" = "hunter2" }
+}
+plugin "docker" { config { auth { helper = "x" } } }
+plugin "other" { config { token = "hunter2" } }
+`)}, []string{"client.meta.api_key: client_settings.meta.api_key", "client.options.driver.token: ", "plugin.other.config.token: "}},
+		"gossip": {[]Node{node(RoleServer, strings.Replace(aServer, "{", "{\n encrypt = \"a\"", 1)), aNode("n2", RoleServer, "10.0.0.12", strings.Replace(aServer, "{", "{\n encrypt = \"b\"", 1))}, []string{"server.encrypt: "}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, rest := mapNodes(t, test.nodes...)
+			var got []string
+			for _, r := range rest {
+				if r.Secret && !r.Added {
+					got = append(got, r.Key+": "+r.Place)
+				} else if r.Place != "" {
+					t.Errorf("a place for %s", r)
+				}
+			}
+			slices.Sort(got)
+			slices.Sort(test.want)
+			sameLines(t, got, test.want)
+		})
+	}
+}

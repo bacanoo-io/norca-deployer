@@ -114,7 +114,12 @@ If an `apply` refuses the plan as it is, `import` writes the directory all the s
 
 The agent has settings that no key of the plan has. If a setting is in the `server` or `client` block, `import` keeps it in [`extra`](configuration.md#server_settings). The report lists the others, each with its file and line. The first `apply` removes them from the nodes.
 
-The report never shows a secret. If a value is a secret, or its key has a name like one, the report has only the key, and the plan does not have the value. The first `apply` removes it from the node. If a node needs the value, write it into the plan before the first `apply`.
+The report never shows a secret. If a value is a secret, or its key has a name like one, the report has only the key, and the plan does not have the value. The first `apply` removes it from the node. The report names the key of the plan for it, if there is one. If a node needs the value, write it there before the first `apply`. The deployer keeps only the Consul token encrypted, in the file of `consul.token_file`. All other keys of the report have the value in clear text.
+
+Two secrets have no key in the plan, and what needs them stops after the first `apply`:
+
+- The login of a backup destination, such as `access_key`. The backups stop, unless the servers find a login elsewhere. Give them the variables `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, or a role of the machine.
+- The variables of the service. If an agent needs them, set them in a drop-in of systemd, for example `/etc/systemd/system/norca.service.d/variables.conf`. No `apply` changes a drop-in. Name a file that only `root` can read there with `EnvironmentFile=`, because every user can read the variables that are in the unit itself.
 
 ### What a lost state takes with it
 
