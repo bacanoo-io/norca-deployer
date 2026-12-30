@@ -53,9 +53,10 @@ type Store struct {
 // ErrNoConnection says that nothing answered at the address of the store.
 var ErrNoConnection = errors.New("no connection")
 
-// ErrMayNotList says that the store took the request and does not allow it. The login can be
-// good for the backups all the same.
-var ErrMayNotList = errors.New("the login may not list the bucket, so this check cannot say whether it may write there")
+// ErrMayNotList says that the store refuses the request without the reason. The login can be good for
+// the backups all the same. Some stores give this answer for a key that they do not know, too.
+var ErrMayNotList = errors.New("it refuses the request: the login is wrong, or it may not list the bucket. This check cannot say which. " +
+	"To know it at once, take a backup after the apply: norca operator backup save")
 
 // ErrClock says that the store compared the time of the request, which is that of this machine.
 var ErrClock = errors.New("the clock of this machine is wrong for the store, so the login was not checked")
@@ -106,6 +107,9 @@ func (s Store) check(ctx context.Context, dial Dialer) error {
 	if a.region != "" && a.region != region && (a.code == "AuthorizationHeaderMalformed" || a.status/100 == 3) {
 		if s.Region != "" {
 			return fmt.Errorf("the bucket is in the region %s, and the plan has another one", a.region)
+		}
+		if s.hostRegion() != "" { // the agents take this one and never ask
+			return fmt.Errorf("the bucket is in the region %s, and the endpoint names another one", a.region)
 		}
 		if target, err = s.address(a.region); err != nil {
 			return err
@@ -299,19 +303,23 @@ func (s Store) shownHost() string {
 
 // firstRegion is the region of the first request.
 func (s Store) firstRegion() string {
-	if s.Region != "" {
-		return s.Region
+	return cmp.Or(s.Region, s.hostRegion(), defaultRegion)
+}
+
+// hostRegion is the region in an address of Amazon, "" for an address without one.
+func (s Store) hostRegion() string {
+	u, err := s.endpoint()
+	if err != nil {
+		return ""
 	}
-	if u, err := s.endpoint(); err == nil {
-		host := u.Hostname()
-		if m := amazonHostRe.FindStringSubmatch(host); m != nil && m[1] != "" {
-			return m[1]
-		}
-		if m := amazonRegionRe.FindStringSubmatch(host); m != nil && isAmazon(host) {
-			return m[1]
-		}
+	host := u.Hostname()
+	if m := amazonHostRe.FindStringSubmatch(host); m != nil {
+		return m[1]
 	}
-	return defaultRegion
+	if m := amazonRegionRe.FindStringSubmatch(host); m != nil && isAmazon(host) {
+		return m[1]
+	}
+	return ""
 }
 
 func isAmazon(host string) bool {

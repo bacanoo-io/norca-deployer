@@ -6,6 +6,7 @@ package backupstore
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -71,6 +72,13 @@ func TestCredentialsFile(t *testing.T) {
 	}
 }
 
+func TestProfileNames(t *testing.T) {
+	const file = "# x\n[ a ]\nk = [no]\n[profile b.c]\r\n[a]\n[open\n[]\n"
+	if got, want := ProfileNames([]byte(file)), []string{"a", "b.c", ""}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 func TestReadProfile(t *testing.T) {
 	const file = "\ufeff# a comment\r\n[default]\r\naws_access_key_id=A\r\nAWS_SECRET_ACCESS_KEY = S=1 \r\n" +
 		"[ profile two ]\nregion = eu\ns3 =\n  max_concurrent_requests = 5\naws_access_key_id = \"B\"\n; no\naws_secret_access_key = 'T'\naws_session_token = `K`\n" +
@@ -78,7 +86,10 @@ func TestReadProfile(t *testing.T) {
 		"[comment]\naws_access_key_id = C\naws_secret_access_key = FindMe #x\n" +
 		"[long]\naws_access_key_id = C\naws_secret_access_key = FindMe\\\n" +
 		"[process]\ncredential_process = /bin/FindMe\n" +
-		"[two]\naws_access_key_id = B2\n"
+		"[two]\naws_access_key_id = B2\n" +
+		"[three]\naws_access_key_id = C\naws_secret_access_key = \"\"\"FindMe\"\"\"\n" +
+		"[inner]\naws_access_key_id = C\naws_secret_access_key = 'Find'Me'\n" +
+		"[other]\naws_access_key_id = \"it's\"\naws_secret_access_key = `a`b\"`\n"
 	for _, tc := range []struct {
 		profile string
 		want    Login
@@ -90,6 +101,9 @@ func TestReadProfile(t *testing.T) {
 		{"half", Login{}, "the secret key is empty"},
 		{"comment", Login{}, "line 17: aws_secret_access_key has a sign"},
 		{"long", Login{}, "line 20: aws_secret_access_key has a sign"},
+		{"three", Login{}, "line 27: aws_secret_access_key has the quotes around it in the value too"},
+		{"inner", Login{}, "line 30: aws_secret_access_key has the quotes around it in the value too"},
+		{"other", Login{AccessKey: "it's", SecretKey: "a`b\""}, ""},
 		{"process", Login{}, "credential_process, which works only on the machine"},
 		{"none", Login{}, ErrNoProfile.Error()},
 	} {

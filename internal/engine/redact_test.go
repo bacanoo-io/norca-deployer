@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bacanoo-io/norca-deployer/internal/backupstore"
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -143,7 +144,7 @@ func TestRedactor(t *testing.T) {
 // Every text of the plan whose name sounds like a secret is one that is taken out
 // of the output, or is named here.
 func TestPlanSecrets_Fields(t *testing.T) {
-	notSecret := regexp.MustCompile(`(_file|_path|_paths|_output|_name|_ref)$|^(key|keys|keyring|key_url|kms_key|public_keys|trusted_keys|host_key_checking|allow_credential_specs|secret|secrets|secret_store)$`)
+	notSecret := regexp.MustCompile(`(_file|_path|_paths|_output|_name|_ref)$|^(key|keys|keyring|key_url|kms_key|public_keys|trusted_keys|access_key|host_key_checking|allow_credential_specs|secret|secrets|secret_store)$`)
 	sounds := regexp.MustCompile(`(?i)pass|pwd|secret|token|cred|key|auth`)
 	seen := map[reflect.Type]bool{}
 	var found []string
@@ -252,5 +253,30 @@ func TestNewRedactor_Once(t *testing.T) {
 	r := newRedactor([]string{"abcde", "hunter2-login", " abcde", "hunter2-login", "abcde\n", "a+b/c", "a+b/c"})
 	if r.words.count != 2 || r.escaped.count != 3 {
 		t.Errorf("words %v, with escapes %v", r.words.forms, r.escaped.forms)
+	}
+}
+
+// The login of a backup store that a run decrypted, or read from a file, is hidden in each text.
+func TestRedactor_BackupStores(t *testing.T) {
+	r := NewRunner(&config.DeploymentPlan{}, nil)
+	r.backupStores = backupStores{{name: "a", login: &loginOfKeys}, {name: "b"}, {name: "c", login: &loginOfFile}}
+	for _, login := range []backupstore.Login{loginOfKeys, loginOfFile} {
+		for _, v := range login.Values() {
+			for name, out := range map[string]*redactor{"a run": r.redactor(), "the API": (&clusterRead{Runner: r}).api("x").(rightAPI).out()} {
+				if got := out.text("it says " + v + " here"); got != "it says "+notShown+" here" {
+					t.Errorf("%s: a value of a login is shown", name)
+				}
+			}
+		}
+	}
+}
+
+// The name of a login is hidden where it stands alone. As a part of another name it stays, because
+// the text would be useless.
+func TestRedactor_Names(t *testing.T) {
+	out := newRedactor([]string{"hunter2-long-one"}, "norca-backup", "ab", "")
+	const text = `norca-backup may not use the bucket "norca-backups" with hunter2-long-one, ab`
+	if got, want := out.text(text), notShown+` may not use the bucket "norca-backups" with `+notShown+", ab"; got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }

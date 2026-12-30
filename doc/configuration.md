@@ -369,7 +369,7 @@ This section sets the built-in snapshots of the state of the servers. The deploy
 | `destination.endpoint` | The address of the store: `<host>[:<port>]`, which has https, or a URL with `https://` or `http://`. Without it, the store is Amazon S3. It has no path, and not the bucket |
 | `destination.bucket`, `prefix`, `force_path_style` | `bucket` is required for `s3`, and nobody makes it: it must be there |
 | `destination.region` | The region of the bucket |
-| `destination.ca_file` | Local PEM file (relative to the plan) with the CAs of the `endpoint`. `apply` uploads it to the servers. Without it, the servers trust the CAs of their system |
+| `destination.ca_file` | Local PEM file (relative to the plan) with the CAs of the `endpoint`. `apply` uploads it to the servers. The servers then trust only these CAs for this destination. Without it, they trust the CAs of their system |
 | `destination.auth` | The login of the store. See [The login of a destination](#the-login-of-a-destination) |
 | `destination.sse`, `kms_key` | The encryption that the store does itself: `AES256`, or `aws:kms` with the key `kms_key` |
 | `destination.prune` | `false` keeps the retention from deleting backups in this destination |
@@ -466,11 +466,15 @@ backup {
 With `file`, the login is a profile of a credentials file:
 
 ```yaml
+backup:
+  enabled: true
+  schedule: "0 */2 * * *"
   destination:
     name: aws
     bucket: norca-backups
     region: eu-central-1
     auth: {type: file, file: keys/aws-credentials.enc, profile: norca-backup}
+  encryption: {recipients: [age1...]}
 ```
 
 ```bash
@@ -480,8 +484,24 @@ norca-deployer secret encrypt --file aws-credentials > keys/aws-credentials.enc
 With `node`, the servers find the login by themselves, for example in the role of an EC2 machine:
 
 ```yaml
+backup:
+  enabled: true
+  schedule: "0 */2 * * *"
+  destination:
+    name: aws
+    bucket: norca-backups
+    region: eu-central-1
     auth: {type: node}
+  encryption: {recipients: [age1...]}
 ```
+
+Nobody checks a login of the type `node` before the first backup, because only the servers can find it. To know at once that it works, take a backup after the `apply`:
+
+```bash
+norca operator backup save
+```
+
+If ACLs are on, the command needs a token with the capability `write` of the `backup` policy. Its output has the state of each destination.
 
 - `apply` reads and decrypts the login on the machine of the operator before it changes a node. If the login is missing or cannot be read, nothing is changed.
 - The servers get one file for all destinations, `backup-credentials` in the TLS directory. Only root can read it, and on Windows only the Administrators and SYSTEM. `norca.hcl` names the file and never has a key. A client gets nothing, and a server that becomes a client loses the file.
@@ -491,6 +511,22 @@ With `node`, the servers find the login by themselves, for example in the role o
 - Of a profile, only `aws_access_key_id`, `aws_secret_access_key` and `aws_session_token` go to the servers. The deployer refuses a profile that gets its login in another way, such as `credential_process` or `role_arn`.
 - A `session_token` expires, and the backups stop then. `validate` warns about it, and about a `secret_key` that is not encrypted.
 
+### The rights in the bucket
+
+The login needs these rights. The names are those of a policy of AWS, which MinIO uses too:
+
+| Right | On | What the servers do with it |
+| --- | --- | --- |
+| `s3:ListBucket` | The bucket | They find what a backup that broke off left. The check of the deployer uses it too |
+| `s3:ListBucketMultipartUploads` | The bucket | They find uploads that broke off |
+| `s3:GetBucketLocation` | The bucket | They ask for the region of the bucket. With `region`, they do not ask |
+| `s3:PutObject` | The objects below the prefix | They write the backups |
+| `s3:GetObject` | The objects below the prefix | They read each backup after its upload to verify it, and they restore from it |
+| `s3:AbortMultipartUpload` | The objects below the prefix | They end uploads that broke off |
+| `s3:DeleteObject` | The objects below the prefix | The retention deletes old backups, and the servers delete what a failed backup left |
+
+If the login must not delete, leave `s3:DeleteObject` out and write `prune: false`. The retention then deletes nothing in this destination, so let a rule of the store delete the old backups. With `sse: aws:kms`, the login also needs `kms:GenerateDataKey` and `kms:Decrypt` for the key.
+
 ### The check of a destination
 
 Before `apply` changes a server, each server asks each S3 destination for the name of at most one object below the prefix. The check only reads. It never writes or deletes something in the store, because a new object can start an alarm or a replication there. The request goes through the SSH connection of the server, so it uses the network of the server. The login stays on the machine of the operator for this.
@@ -499,7 +535,7 @@ Before `apply` changes a server, each server asks each S3 destination for the na
 | --- | --- |
 | The store answers with the list, also with an empty one | It goes on |
 | The store is not reached, its certificate is not trusted, the bucket does not exist, or the login is wrong | It stops, and nothing is changed. If the server has the same destination with the same login already, it only warns: a store that is down does not stop an `apply` that is about something else |
-| The login is not allowed to list the bucket | It warns. The login can still be good for writing, and only the first backup shows that |
+| The store refuses the request (`AccessDenied`) | It warns, because this has two causes. The login is not allowed to list the bucket and can still be good for writing, or the login is wrong: some stores do not say that. Take a backup after the `apply` with `norca operator backup save` to know it at once |
 | The SSH server of the node does not open connections (`AllowTcpForwarding no`) | It warns that the store was not checked |
 | The clock of the machine of the operator differs too much from that of the store | It warns that the login was not checked |
 | No connection, and the service of Norca uses a proxy (`HTTPS_PROXY`) | It warns, because the check does not use the proxy |

@@ -204,7 +204,10 @@ func ReadProfile(file []byte, profile string) (Login, error) {
 // iniValue is the value of a key.
 func iniValue(v string) (string, error) {
 	if len(v) >= 2 && strings.IndexByte("\"'`", v[0]) >= 0 && v[len(v)-1] == v[0] {
-		return v[1 : len(v)-1], nil
+		if text := v[1 : len(v)-1]; v[0] == '`' || strings.IndexByte(text, v[0]) < 0 {
+			return text, nil // the last ` ends the value for the agent too
+		}
+		return "", errors.New("has the quotes around it in the value too, which not all programs read alike: take another kind of quotes")
 	}
 	if strings.ContainsAny(v, "#;\"'`") || strings.HasSuffix(v, `\`) {
 		return "", errors.New("has a sign that not all programs read alike: put the value into quotes, without a comment behind it")

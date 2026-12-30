@@ -187,7 +187,7 @@ func TestBackupStoreCheck(t *testing.T) {
 	// A login that may not list can be good for writing.
 	store.answers(403, storeFault("AccessDenied"), nil)
 	out, err := applyOnce(t, runner())
-	if err != nil || strings.Count(out, "the login may not list the bucket") != 3 {
+	if err != nil || strings.Count(out, "the login is wrong, or it may not list the bucket") != 3 {
 		t.Fatalf("a login that may not list: %v\n%s", err, out)
 	}
 	for _, h := range c.hosts {
@@ -521,5 +521,62 @@ func TestApply_LoginLeaves(t *testing.T) {
 				t.Errorf("a login is in the output:\n%s", out)
 			}
 		})
+	}
+}
+
+// The access key is often a part of the name of the bucket. The error must name the bucket.
+func TestBackupStoreCheck_AccessKeyInTheBucket(t *testing.T) {
+	c, _ := storeCluster(t)
+	d := &c.plan.Backup.Destination
+	d.Bucket, d.Auth.AccessKey = "norca-backups", "norca-backup"
+	store := newTestStore(t, false)
+	store.answers(404, storeFault("NoSuchBucket"), nil)
+	r := c.runner()
+	r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
+		return dialHost{c.hosts[n.Host], store.from(n.Host)}, nil
+	}
+	captureStdout(t, func() { _, _ = r.Preview(t.Context(), "") })
+	if text := fmt.Sprintf("%+v", r.Notes()); !strings.Contains(text, `the bucket "norca-backups" does not exist`) {
+		t.Error(text)
+	}
+	if out := r.redactor().text("the key norca-backup of " + d.Bucket); out != "the key "+notShown+" of norca-backups" {
+		t.Error(out)
+	}
+}
+
+// Stores that are down do not wait for each other, and the findings keep the order of the plan. Each
+// connection ends only when all of them began.
+func TestCheckStoresFrom_AtOnce(t *testing.T) {
+	names := []string{"a", "b", "c"}
+	node := &config.NodeConfig{Host: "10.0.0.1"}
+	p := &config.DeploymentPlan{Backup: &config.BackupConfig{Enabled: true}}
+	for _, name := range names {
+		p.Backup.Destinations = append(p.Backup.Destinations, config.BackupDestinationConfig{Name: name, Endpoint: "http://" + name, Bucket: "bkt"})
+	}
+	var all sync.WaitGroup
+	all.Add(len(names))
+	dial := func(ctx context.Context, address string) (net.Conn, error) {
+		all.Done()
+		began := make(chan struct{})
+		go func() { all.Wait(); close(began) }()
+		select {
+		case <-began:
+			return nil, errors.New("down")
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	r := NewRunner(p, nil)
+	r.backupStores = make(backupStores, len(names))
+	found := r.checkStoresFrom(t.Context(), &target{node: node, conn: dialHost{connector.NewFakeConnector(), dial}, paths: storage.ResolveNodePaths(node, p)})
+	var got []string
+	for _, f := range found {
+		if !strings.Contains(f.text, "down") {
+			t.Errorf("%s: %s", f.destination, f.text)
+		}
+		got = append(got, f.destination)
+	}
+	if !slices.Equal(got, names) {
+		t.Errorf("found %q, want %q", got, names)
 	}
 }

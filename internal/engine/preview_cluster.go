@@ -213,7 +213,7 @@ func (c *clusterRead) unknown(name string, err error) {
 }
 
 func (c *clusterRead) api(right string) gitops.APIClient {
-	return rightAPI{c.client, right, func() *redactor { return newRedactor(slices.Concat(c.knownSecrets(), c.stackTexts)) }}
+	return rightAPI{c.client, right, func() *redactor { return newRedactor(slices.Concat(c.knownSecrets(), c.stackTexts), c.accessKeys()...) }}
 }
 
 // get reads path into v, and says whether it is there.

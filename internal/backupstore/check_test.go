@@ -153,7 +153,9 @@ func TestCheck_Answers(t *testing.T) {
 		{"wrong secret key", status(200, list), Login{AccessKey: good.AccessKey, SecretKey: "OtherFindMe"}, "it does not take the login (SignatureDoesNotMatch, status 403)", nil},
 		{"unknown key", status(403, fault("InvalidAccessKeyId", "")), good, "it does not take the login (InvalidAccessKeyId, status 403)", nil},
 		{"old token", status(400, fault("ExpiredToken", "")), good, "it does not take the login (ExpiredToken, status 400)", nil},
-		{"no right to list", status(403, fault("AccessDenied", "")), good, "(AccessDenied, status 403)", ErrMayNotList},
+		{"no right to list", status(403, fault("AccessDenied", "")), good,
+			"it refuses the request: the login is wrong, or it may not list the bucket. This check cannot say which. " +
+				"To know it at once, take a backup after the apply: norca operator backup save (AccessDenied, status 403)", ErrMayNotList},
 		{"the clock", status(403, fault("RequestTimeTooSkewed", "")), good, "(RequestTimeTooSkewed, status 403)", ErrClock},
 		{"a code with the login", status(403, fault("AKFindMe", "")), good, "it does not list the bucket (status 403)", nil},
 		{"a code with a sentence", status(403, fault("SecretFindMe is wrong", "")), good, "it does not list the bucket (status 403)", nil},
@@ -234,6 +236,10 @@ func TestCheck_Region(t *testing.T) {
 		{"wrong", "https://store.example", "eu-2", "eu-1", []string{"store.example"}, []string{"store.example"}, "the bucket is in the region eu-1, and the plan has another one"},
 		{"Amazon, found", "", "", "eu-west-1", []string{"b.s3.dualstack.us-east-1.amazonaws.com", amazon}, []string{"b.s3.dualstack.us-east-1.amazonaws.com", amazon}, ""},
 		{"Amazon, of the address", "s3.eu-west-1.amazonaws.com", "", "eu-west-1", []string{amazon}, []string{amazon}, ""},
+		{"Amazon, another than the address", "s3.eu-west-1.amazonaws.com", "", "eu-central-1", []string{amazon, "b.s3.dualstack.eu-central-1.amazonaws.com"},
+			[]string{amazon}, "the bucket is in the region eu-central-1, and the endpoint names another one"},
+		{"Amazon, another than us-east-1 of the address", "s3.us-east-1.amazonaws.com", "", "eu-west-1", []string{"b.s3.dualstack.us-east-1.amazonaws.com", amazon},
+			[]string{"b.s3.dualstack.us-east-1.amazonaws.com"}, "the bucket is in the region eu-west-1, and the endpoint names another one"},
 		{"Amazon, of the plan", "", "eu-west-1", "eu-west-1", []string{amazon}, []string{amazon}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

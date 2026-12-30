@@ -13,6 +13,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/hashicorp/hcl"
 
@@ -203,37 +204,45 @@ func inServiceFile(t *target) bool {
 	return err == nil && strings.TrimSpace(out) == "login"
 }
 
-// checkStoresFrom checks the destinations from one server.
+// storesAtOnce is how many destinations one server checks at the same time. An SSH server allows ten
+// sessions on a connection.
+const storesAtOnce = 4
+
+// checkStoresFrom checks the destinations from one server, several at the same time: each one that is
+// down takes the whole time limit of the check.
 func (r *Runner) checkStoresFrom(ctx context.Context, t *target) []storeFinding {
-	var res []storeFinding
-	var conf, logins []byte // of the server, read once
-	read := false
-	for i, d := range r.plan.Backup.AllDestinations() {
-		if !d.IsS3() {
-			if warning, remark := checkDirectory(t, d.Path); warning != "" || remark != "" {
-				res = append(res, storeFinding{destination: d.Name, text: warning + remark, normal: warning == ""})
-			}
-			continue
-		}
-		text, warns := r.checkStore(ctx, t, &d, r.backupStores[i])
-		if text == "" {
-			continue
-		}
-		f := storeFinding{destination: d.Name, text: text, stops: !warns}
-		if f.stops {
-			if !read {
-				conf, _ = t.conn.ReadFile(t.configFile()) // one without the file is new
-				logins, _ = t.conn.ReadFile(joinPath(t.paths, t.paths.TLSDir, backupCredentialsFile))
-				read = true
-			}
-			if r.hasStore(t, &d, r.backupStores[i], conf, logins) {
-				f.stops = false
-				f.text += ". The server has this destination already, so an apply goes on, but its backups fail until this is repaired"
-			}
-		}
-		res = append(res, f)
+	all := r.plan.Backup.AllDestinations()
+	found := make([]storeFinding, len(all))
+	var wg sync.WaitGroup
+	free := make(chan struct{}, storesAtOnce)
+	for i := range all {
+		free <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-free }()
+			found[i] = r.checkDestination(ctx, t, &all[i], r.backupStores[i])
+		})
 	}
-	return res
+	wg.Wait()
+	return slices.DeleteFunc(found, func(f storeFinding) bool { return f.text == "" })
+}
+
+// checkDestination checks one of them. A finding without a text is none.
+func (r *Runner) checkDestination(ctx context.Context, t *target, d *config.BackupDestinationConfig, s backupStore) storeFinding {
+	if !d.IsS3() {
+		warning, remark := checkDirectory(t, d.Path)
+		return storeFinding{destination: d.Name, text: warning + remark, normal: warning == ""}
+	}
+	text, warns := r.checkStore(ctx, t, d, s)
+	f := storeFinding{destination: d.Name, text: text, stops: text != "" && !warns}
+	if f.stops {
+		conf, _ := t.conn.ReadFile(t.configFile()) // one without the file is new
+		logins, _ := t.conn.ReadFile(joinPath(t.paths, t.paths.TLSDir, backupCredentialsFile))
+		if r.hasStore(t, d, s, conf, logins) {
+			f.stops = false
+			f.text += ". The server has this destination already, so an apply goes on, but its backups fail until this is repaired"
+		}
+	}
+	return f
 }
 
 // checkStore checks an S3 destination from a server. The text says what is wrong, "" for nothing, and

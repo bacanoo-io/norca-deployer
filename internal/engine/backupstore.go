@@ -128,12 +128,12 @@ func (s backupStores) profiles() []backupstore.Profile {
 	return res
 }
 
-// values are the secrets of the logins.
-func (s backupStores) values() []string {
+// secrets are those of the logins, without the access keys (accessKeys).
+func (s backupStores) secrets() []string {
 	var res []string
 	for _, one := range s {
 		if one.login != nil {
-			res = append(res, one.login.Values()...)
+			res = append(res, one.login.SecretKey, one.login.SessionToken)
 		}
 	}
 	return res

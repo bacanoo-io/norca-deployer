@@ -131,6 +131,22 @@ func TestResolveBackupStores(t *testing.T) {
 	}
 }
 
+// An import can take a CA file that the deployer wrote. The servers must not get another file for that,
+// because each server would restart.
+func TestResolveBackupStores_CAOfTheDeployer(t *testing.T) {
+	ca, _ := testCA(t, func(*x509.Certificate) {})
+	for name, file := range map[string]string{"of the user": ca, "of the deployer": backupCAHead + ca} {
+		plan, store, vault := storeFixture(t, backupStorePlan, map[string]string{"keys/s3.pem": file})
+		got, err := resolveBackupStores(plan, store, vault)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got[0].ca) != backupCAHead+ca {
+			t.Errorf("%s: the servers get\n%s", name, got[0].ca)
+		}
+	}
+}
+
 // A login that cannot be read is an error with the key of the plan, and without a part of the
 // login.
 func TestResolveBackupStores_Errors(t *testing.T) {
@@ -511,9 +527,9 @@ func TestApply_BackupFilesOfAnExtra(t *testing.T) {
 		nodeLogins:                             string(backupstore.CredentialsFile([]backupstore.Profile{{Name: "minio", Login: loginOfFile}})),
 		"/etc/norca.d/tls/backup-old-ca.pem":   "a CA of the user",
 	}
-	for _, h := range c.hosts {
+	for _, m := range c.plan.Inventory.Masters {
 		for path, text := range user {
-			h.files[path] = []byte(text)
+			c.hosts[m.Host].files[path] = []byte(text)
 		}
 	}
 	for _, n := range c.preview(t) {
@@ -522,10 +538,10 @@ func TestApply_BackupFilesOfAnExtra(t *testing.T) {
 		}
 	}
 	c.applyKeep(t)
-	for host, h := range c.hosts {
+	for _, m := range c.plan.Inventory.Masters {
 		for path, text := range user {
-			if string(h.files[path]) != text {
-				t.Errorf("%s: %s is %q", host, path, h.files[path])
+			if got := string(c.hosts[m.Host].files[path]); got != text {
+				t.Errorf("%s: %s is %q", m.Host, path, got)
 			}
 		}
 	}
