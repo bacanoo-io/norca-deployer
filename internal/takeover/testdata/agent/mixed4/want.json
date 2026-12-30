@@ -1,0 +1,433 @@
+{
+  "acl": {
+    "role_ttl": "2h0m0s",
+    "token_max_expiration_ttl": "1h0m0s",
+    "token_min_expiration_ttl": "2h0m0s",
+    "token_ttl": "2h0m0s"
+  },
+  "addresses": {
+    "http": "1h",
+    "rpc": "1h"
+  },
+  "advertise": {
+    "http": "2h",
+    "rpc": "2h",
+    "serf": "1h"
+  },
+  "autopilot": {
+    "cleanup_dead_servers": false,
+    "enable_custom_upgrades": false,
+    "enable_redundancy_zones": false,
+    "last_contact_threshold": "2h0m0s",
+    "target_voters": 6
+  },
+  "bind_addr": "1h",
+  "client": {
+    "alloc_migrate": {
+      "mode": "2h",
+      "port": 6
+    },
+    "artifact": {
+      "decompression_file_count_limit": 6,
+      "decompression_size_limit": "",
+      "git_timeout": "2h"
+    },
+    "bus": {
+      "enabled": false
+    },
+    "chroot_env": {
+      "a": "1h"
+    },
+    "client_min_port": 5,
+    "cni_config_dir": "1h",
+    "cni_path": "1h",
+    "dns": {
+      "bind": "1h",
+      "ttl": "1h"
+    },
+    "drain_on_shutdown": {
+      "deadline": "2h",
+      "force": false
+    },
+    "gc_disk_usage_threshold": 5,
+    "gc_inode_usage_threshold": 6,
+    "host_network": {
+      "one": [
+        {
+          "cidr": "2h",
+          "reserved_ports": "1h"
+        }
+      ],
+      "two": [
+        {
+          "cidr": "1h",
+          "interface": "1h"
+        }
+      ]
+    },
+    "meta": {
+      "a": "1h"
+    },
+    "network_speed": 6,
+    "reservable_cores": "1h",
+    "secrets": {
+      "route": {
+        "one": [
+          null
+        ]
+      },
+      "vault_compat": {
+        "bridge": false,
+        "enabled": false
+      },
+      "vault_kv": {
+        "one": [
+          {
+            "kv_version": 5,
+            "path": "2h"
+          }
+        ]
+      }
+    },
+    "state_dir": "1h",
+    "template": {
+      "function_blacklist": [
+        "1h"
+      ],
+      "max_stale": "1h0m0s",
+      "nomad_retry": {
+        "attempts": 6,
+        "backoff": "2h0m0s"
+      },
+      "vault_retry": {
+        "backoff": "2h0m0s",
+        "max_backoff": "1h0m0s"
+      },
+      "wait": {
+        "max": "2h0m0s",
+        "min": "1h0m0s"
+      }
+    },
+    "usage": {
+      "app_metrics": false
+    }
+  },
+  "consul": {
+    "address": "1h",
+    "allow_unauthenticated": false,
+    "auth": "2h",
+    "auto_advertise": true,
+    "ca_file": "1h",
+    "checks_use_advertise": true,
+    "client_service_name": "1h",
+    "grpc_address": "1h",
+    "namespace": "1h",
+    "server_auto_join": false,
+    "server_service_name": "2h",
+    "share_ssl": false,
+    "ssl": false,
+    "timeout": "1h0m0s",
+    "verify_ssl": false
+  },
+  "data_dir": "2h",
+  "datacenter": "2h",
+  "disable_anonymous_signature": true,
+  "disable_update_check": false,
+  "http_api_response_headers": {
+    "b": "2h"
+  },
+  "leave_on_interrupt": true,
+  "leave_on_terminate": true,
+  "limits": {
+    "exec_max_frame_bytes": 6,
+    "http_max_conns_per_client": 0,
+    "parse_max_concurrent": 6,
+    "parse_max_memory": "2h",
+    "rpc_max_conns_per_client": 6,
+    "token_read_requests_per_second": 6,
+    "token_write_burst": 5,
+    "token_write_requests_per_second": 5
+  },
+  "log_file": "1h",
+  "log_include_location": true,
+  "log_level": "1h",
+  "log_rotate_bytes": 6,
+  "log_rotate_duration": "2h",
+  "log_rotate_max_files": 5,
+  "plugin": {
+    "one": [
+      null
+    ],
+    "two": [
+      {
+        "args": [
+          "1h"
+        ],
+        "config": {
+          "a": "1h"
+        }
+      }
+    ]
+  },
+  "ports": {
+    "bus": 5,
+    "bus_cluster": 5,
+    "bus_leafnode": 5,
+    "http": 6,
+    "rpc": 6
+  },
+  "region": "1h",
+  "server": {
+    "auto_revert_bound_policies": "1h",
+    "autoscaler": {
+      "apm": {
+        "two": [
+          null
+        ]
+      },
+      "enabled": false,
+      "hold_warn": "2h",
+      "settle_timeout": "1h",
+      "strategy": {
+        "two": [
+          {
+            "args": [
+              "1h"
+            ],
+            "namespaces": [
+              "2h"
+            ]
+          }
+        ]
+      }
+    },
+    "backup": {
+      "approval_ttl": "1h",
+      "browse_cache_ttl": "2h",
+      "destination": {
+        "one": [
+          {
+            "ca_file": "2h",
+            "credentials_file": "2h",
+            "force_path_style": false,
+            "kms_key": "2h",
+            "prune": false,
+            "sse": "1h"
+          }
+        ],
+        "two": [
+          {
+            "access_key": "2h",
+            "ca_file": "2h",
+            "endpoint": "1h",
+            "region": "2h",
+            "secret_key": "2h",
+            "type": "2h"
+          }
+        ]
+      },
+      "enabled": false,
+      "encryption": {
+        "mode": "2h"
+      },
+      "include_keyring": false,
+      "interval": "2h",
+      "jitter": "1h",
+      "part_size": "1h",
+      "retention": {
+        "keep_daily": 0,
+        "keep_monthly": 5,
+        "keep_weekly": 6
+      },
+      "signing": {
+        "key_file": "2h"
+      },
+      "timeout": "1h",
+      "upload_concurrency": 5,
+      "verify_checksum": true
+    },
+    "badger": {
+      "num_level_zero_tables": 6,
+      "profile": "1h"
+    },
+    "bus": {
+      "enabled": false,
+      "events": {
+        "enabled": false,
+        "max_age": "1h",
+        "max_consumers": 5,
+        "subject_prefix": "2h"
+      },
+      "leafnodes": {
+        "enabled": false
+      },
+      "max_memory": "1h",
+      "max_payload": "1h",
+      "reader_compact_threshold": 6,
+      "rigger_bundles_max_bytes": "1h",
+      "rigger_logs_max_age": "2h",
+      "rigger_logs_max_bytes": "2h"
+    },
+    "csi_volume_claim_gc_threshold": "2h",
+    "data_dir": "1h",
+    "deploy_query_rate_limit": 6,
+    "enable_event_broker": true,
+    "encrypt": "2h",
+    "eval_gc_threshold": "2h",
+    "heartbeat_grace": "1h0m0s",
+    "job_default_priority": 6,
+    "job_max_priority": 0,
+    "job_max_source_size": "2h",
+    "job_tracked_versions": 5,
+    "license_path": "2h",
+    "max_heartbeats_per_second": 5,
+    "metrics_store": {
+      "enabled": true,
+      "host_retention": "2h",
+      "max_disk_size": "2h",
+      "max_series": 5,
+      "partition_duration": "2h",
+      "retention": "1h",
+      "wal_buffered_size": 0
+    },
+    "min_heartbeat_ttl": "1h0m0s",
+    "mtls": {
+      "ca_activation_delay": "1h",
+      "ca_cert_ttl": "2h",
+      "enabled": false,
+      "leaf_cert_ttl": "1h",
+      "trust_domain": "2h"
+    },
+    "native_service_discovery": {
+      "default_overflow_fraction": 5
+    },
+    "node_gc_threshold": "2h",
+    "num_schedulers": 5,
+    "plan_rejection_tracker": {
+      "enabled": false,
+      "node_window": "1h0m0s"
+    },
+    "protocol_version": 6,
+    "raft_multiplier": 5,
+    "raft_snapshot_interval": "2h",
+    "raft_snapshot_threshold": 0,
+    "raft_store": "1h",
+    "rebalancer": {
+      "cancel_on_blocked_evals": false,
+      "drain_timeout": "1h",
+      "dry_run": false,
+      "enabled": false,
+      "fragmentation_threshold": 0,
+      "interval": "1h",
+      "max_candidate_utilization": 5,
+      "max_concurrent_drains": 6,
+      "max_target_utilization": 6,
+      "min_improvement": 0,
+      "min_pool_nodes": 6,
+      "node_cooldown": "2h",
+      "node_pools": [
+        "2h"
+      ],
+      "trigger": "1h"
+    },
+    "redundancy_zone": "2h",
+    "rejoin_after_leave": true,
+    "retry_interval": "1h0m0s",
+    "retry_max": 6,
+    "rigger": {
+      "evaluation_max_steps": 5,
+      "evaluation_max_time": "2h",
+      "fetch_tree_max_bytes": "2h",
+      "fetch_tree_max_files": 6
+    },
+    "role": "2h",
+    "root_key_gc_threshold": "2h",
+    "root_key_rotation_threshold": "2h",
+    "search": {
+      "fuzzy_enabled": true,
+      "min_term_length": 5
+    },
+    "secrets": {
+      "audit_file": "2h",
+      "audit_rotate_duration": "2h",
+      "audit_rotate_max_files": 6,
+      "expiry_warning": "2h",
+      "operator_max_concurrent": 5,
+      "operator_timeout": "1h"
+    },
+    "server_join": {
+      "start_join": [
+        "1h"
+      ]
+    },
+    "start_join": [
+      "2h"
+    ],
+    "upgrade_version": "1h"
+  },
+  "telemetry": {
+    "disable_hostname": true,
+    "filter_default": false,
+    "otlp": {
+      "compression": "2h",
+      "logs": {
+        "events": {
+          "topics": [
+            "2h"
+          ]
+        },
+        "level": "1h"
+      },
+      "retry": {
+        "enabled": false
+      }
+    },
+    "prometheus": {
+      "enabled": true
+    },
+    "publish_node_metrics": true
+  },
+  "tls": {
+    "ca_file": "1h",
+    "distrusted_ca_file": "1h",
+    "key_file": "2h",
+    "tls_min_version": "1h",
+    "verify_https_client": true,
+    "verify_server_hostname": true
+  },
+  "ui": {
+    "consul": {
+      "ui_url": "1h"
+    },
+    "content_security_policy": {
+      "connect_src": [
+        "2h"
+      ],
+      "form_action": [
+        "1h"
+      ],
+      "frame_ancestors": [
+        "2h"
+      ],
+      "script_src": [
+        "2h"
+      ]
+    },
+    "enabled": false,
+    "label": {
+      "text_color": "2h"
+    }
+  },
+  "vault": {
+    "allow_unauthenticated": false,
+    "ca_file": "2h",
+    "cert_file": "1h",
+    "create_from_role": "2h",
+    "enabled": false,
+    "key_file": "2h",
+    "task_token_ttl": "2h",
+    "tls_server_name": "1h",
+    "tls_skip_verify": true,
+    "token": "1h"
+  }
+}

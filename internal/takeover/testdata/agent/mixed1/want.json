@@ -1,0 +1,481 @@
+{
+  "acl": {
+    "policy_ttl": "2h0m0s",
+    "token_max_expiration_ttl": "2h0m0s",
+    "token_ttl": "1h0m0s"
+  },
+  "addresses": {
+    "rpc": "1h",
+    "serf": "2h"
+  },
+  "advertise": {
+    "rpc": "2h"
+  },
+  "autopilot": {
+    "cleanup_dead_servers": false,
+    "enable_custom_upgrades": false,
+    "max_trailing_logs": 5,
+    "min_quorum": 5,
+    "server_stabilization_time": "2h0m0s",
+    "standby_cooldown": "1h0m0s",
+    "standby_failover_after": "1h0m0s",
+    "target_voters": 5
+  },
+  "client": {
+    "alloc_dir": "1h",
+    "alloc_migrate": {
+      "mode": "2h",
+      "port": 6
+    },
+    "artifact": {
+      "decompression_file_count_limit": 0,
+      "disable_filesystem_isolation": false,
+      "gcs_timeout": "",
+      "git_timeout": "2h",
+      "hg_timeout": "2h",
+      "http_max_size": "1h",
+      "http_read_timeout": "2h",
+      "s3_timeout": "",
+      "set_environment_variables": ""
+    },
+    "auto_resync": false,
+    "badger": {
+      "block_cache_size_mb": 6,
+      "compression": "2h",
+      "num_compactors": 5,
+      "num_level_zero_tables_stall": 5,
+      "profile": "2h",
+      "value_log_file_size_mb": 6,
+      "value_threshold_kb": 5
+    },
+    "bridge_network_subnet": "2h",
+    "bus": {
+      "enabled": false
+    },
+    "chroot_env": {
+      "b": "2h"
+    },
+    "client_max_port": 5,
+    "client_min_port": 5,
+    "cni_config_dir": "2h",
+    "cni_path": "1h",
+    "consul_compat": {
+      "anonymous_token": "2h",
+      "datacenter_from": "2h"
+    },
+    "disable_remote_exec": true,
+    "disk_free_mb": 6,
+    "disk_total_mb": 5,
+    "dns": {
+      "enabled": false
+    },
+    "drain_on_shutdown": {
+      "deadline": "1h",
+      "force": false
+    },
+    "dynamic_user_max": 6,
+    "gc_disk_usage_threshold": 6,
+    "gc_inode_usage_threshold": 5,
+    "gc_interval": "2h0m0s",
+    "gc_max_allocs": 6,
+    "host_network": {
+      "one": [
+        null
+      ],
+      "two": [
+        {
+          "cidr": "1h",
+          "interface": "2h"
+        },
+        {
+          "reserved_ports": "1h"
+        }
+      ]
+    },
+    "host_volume": {
+      "one": [
+        {
+          "path": "2h"
+        }
+      ],
+      "two": [
+        {
+          "path": "1h"
+        }
+      ]
+    },
+    "max_dynamic_port": 5,
+    "memory_total_mb": 6,
+    "meta": {
+      "a": "1h"
+    },
+    "min_dynamic_port": 6,
+    "network_interface": "2h",
+    "no_host_uuid": true,
+    "node_class": "2h",
+    "nomad_service_discovery": false,
+    "reservable_cores": "2h",
+    "reserved": {
+      "cores": "1h",
+      "disk": 6,
+      "memory": 5,
+      "reserved_ports": "2h"
+    },
+    "secrets": {
+      "route": {
+        "two": [
+          null
+        ]
+      },
+      "vault_compat": {
+        "bridge": true,
+        "enabled": false,
+        "rate_burst": 6,
+        "rate_limit": 5,
+        "token_ttl": "2h"
+      },
+      "vault_kv": {
+        "two": [
+          null
+        ]
+      }
+    },
+    "server_join": {
+      "retry_interval": "1h0m0s",
+      "retry_join": [
+        "2h"
+      ],
+      "start_join": [
+        "2h"
+      ]
+    },
+    "state_dir": "1h",
+    "state_store": "1h",
+    "template": {
+      "function_denylist": [
+        "1h"
+      ],
+      "max_stale": "1h0m0s",
+      "vault_retry": {
+        "attempts": 6,
+        "max_backoff": "2h0m0s"
+      }
+    },
+    "usage": {
+      "app_metrics": false,
+      "enabled": false
+    }
+  },
+  "consul": {
+    "address": "2h",
+    "allow_unauthenticated": false,
+    "auto_advertise": false,
+    "ca_file": "1h",
+    "cert_file": "1h",
+    "checks_use_advertise": false,
+    "client_service_name": "1h",
+    "grpc_address": "1h",
+    "key_file": "1h",
+    "namespace": "1h",
+    "server_auto_join": false,
+    "server_http_check_name": "2h",
+    "server_rpc_check_name": "1h",
+    "server_serf_check_name": "1h",
+    "server_service_name": "1h",
+    "share_ssl": true,
+    "ssl": false,
+    "tags": [
+      "2h"
+    ],
+    "timeout": "2h0m0s",
+    "token": "2h",
+    "verify_ssl": false
+  },
+  "datacenter": "2h",
+  "disable_anonymous_signature": true,
+  "disable_update_check": false,
+  "http_api_response_headers": {
+    "b": "2h"
+  },
+  "limits": {
+    "http_max_conns_per_client": 6,
+    "parse_max_concurrent": 6,
+    "parse_max_request_size": "2h",
+    "parse_max_time": "2h",
+    "rpc_max_conns_per_client": 6,
+    "token_read_burst": 0,
+    "token_write_burst": 6,
+    "token_write_requests_per_second": 0
+  },
+  "log_file": "1h",
+  "log_level": "2h",
+  "log_rotate_bytes": 6,
+  "log_rotate_duration": "1h",
+  "log_rotate_max_files": 5,
+  "name": "1h",
+  "plugin": {
+    "one": [
+      {
+        "args": [
+          "1h"
+        ]
+      }
+    ]
+  },
+  "plugin_dir": "1h",
+  "ports": {
+    "bus": 6,
+    "bus_leafnode": 6,
+    "http": 6
+  },
+  "region": "2h",
+  "server": {
+    "acl_token_gc_threshold": "2h",
+    "auto_revert_bound_policies": "1h",
+    "autoscaler": {
+      "apm": {
+        "one": [
+          {
+            "args": [
+              "2h"
+            ]
+          }
+        ],
+        "two": [
+          {
+            "config": {
+              "b": "2h"
+            }
+          }
+        ]
+      },
+      "client_metrics_interval": "1h",
+      "default_cooldown": "1h",
+      "default_engine": "1h",
+      "default_evaluation_interval": "1h",
+      "enabled": true,
+      "eval_workers": 5,
+      "hold_warn": "2h",
+      "min_cooldown": "1h",
+      "reported_ttl_max": "1h",
+      "strategy": {
+        "one": [
+          {
+            "config": {
+              "b": "2h"
+            }
+          }
+        ]
+      }
+    },
+    "backup": {
+      "destination": {
+        "one": [
+          {
+            "ca_file": "2h",
+            "credentials_file": "2h",
+            "encryption": {
+              "mode": "1h"
+            },
+            "endpoint": "2h",
+            "force_path_style": false,
+            "path": "1h",
+            "prefix": "2h",
+            "prune": false,
+            "region": "1h",
+            "session_token": "2h",
+            "type": "2h"
+          }
+        ]
+      },
+      "enabled": true,
+      "interval": "1h",
+      "retention": {
+        "keep_daily": 0,
+        "keep_failed": 5,
+        "keep_hourly": 0,
+        "keep_monthly": 5
+      },
+      "schedule": "2h",
+      "signing": {
+        "key_file": "1h"
+      },
+      "upload_concurrency": 5,
+      "verify_checksum": false
+    },
+    "badger": {
+      "block_cache_size_mb": 5,
+      "compression": "2h",
+      "mem_table_size_mb": 5,
+      "num_compactors": 5,
+      "num_level_zero_tables": 6,
+      "num_level_zero_tables_stall": 6,
+      "num_memtables": 6,
+      "value_log_gc_interval": "2h"
+    },
+    "batch_eval_gc_threshold": "2h",
+    "bootstrap_expect": 6,
+    "bus": {
+      "enabled": false,
+      "events": {
+        "enabled": true,
+        "max_bytes": "2h",
+        "subject_prefix": "1h"
+      },
+      "max_connections": 5,
+      "max_payload": "2h",
+      "max_storage": "2h"
+    },
+    "csi_volume_claim_gc_interval": "2h",
+    "csi_volume_claim_gc_threshold": "2h",
+    "default_scheduler_config": {
+      "memory_oversubscription_enabled": true,
+      "preemption_config": {
+        "service_scheduler_enabled": true
+      }
+    },
+    "enable_event_broker": true,
+    "encrypt": "2h",
+    "event_buffer_size": 6,
+    "heartbeat_grace": "2h0m0s",
+    "job_default_priority": 5,
+    "job_gc_interval": "2h",
+    "job_gc_threshold": "1h",
+    "job_max_priority": 0,
+    "license_path": "1h",
+    "max_heartbeats_per_second": 6,
+    "metrics_store": {
+      "enabled": true,
+      "sample_interval": "1h"
+    },
+    "min_heartbeat_ttl": "1h0m0s",
+    "mtls": {
+      "ca_cert_ttl": "1h",
+      "enabled": true,
+      "leaf_cert_ttl": "2h"
+    },
+    "native_service_discovery": {
+      "default_overflow_fraction": 5
+    },
+    "node_gc_threshold": "1h",
+    "object_tombstone_gc_threshold": "1h",
+    "plan_rejection_tracker": {
+      "node_threshold": 5,
+      "node_window": "2h0m0s"
+    },
+    "raft_multiplier": 5,
+    "raft_snapshot_interval": "1h",
+    "raft_snapshot_threshold": 6,
+    "rebalancer": {
+      "drain_timeout": "2h",
+      "dry_run": true,
+      "fragmentation_threshold": 5,
+      "interval": "1h",
+      "max_candidate_utilization": 0,
+      "max_concurrent_drains": 0,
+      "max_score_loss": 5,
+      "max_target_utilization": 5,
+      "min_improvement": 5,
+      "node_cooldown": "1h",
+      "node_pools": [
+        "1h"
+      ],
+      "scope": "1h",
+      "trigger": "2h"
+    },
+    "redundancy_zone": "2h",
+    "retry_interval": "1h0m0s",
+    "retry_max": 6,
+    "rigger": {
+      "evaluation_max_memory": "1h",
+      "fetch_file_max_bytes": "2h",
+      "fetch_tree_max_files": 6
+    },
+    "root_key_gc_interval": "2h",
+    "root_key_rotation_threshold": "1h",
+    "secrets": {
+      "audit_file": "1h",
+      "audit_rotate_bytes": 5,
+      "audit_rotate_duration": "1h",
+      "audit_rotate_max_files": 6,
+      "expiry_warning": "2h",
+      "operator_timeout": "2h",
+      "vault_fallback": true
+    },
+    "upgrade_version": "1h"
+  },
+  "syslog_facility": "1h",
+  "telemetry": {
+    "collection_interval": "2h",
+    "disable_hostname": true,
+    "filter_default": false,
+    "otlp": {
+      "compression": "2h",
+      "logs": {
+        "enabled": false,
+        "level": "1h"
+      },
+      "resource_attributes": {
+        "b": "2h"
+      },
+      "retry": {
+        "enabled": false,
+        "initial_interval": "1h",
+        "max_elapsed": "1h"
+      },
+      "traces": {
+        "enabled": true,
+        "exclude_rpc": [
+          "2h"
+        ],
+        "max_export_batch": 6,
+        "max_queue_size": 6,
+        "sample_ratio": 0,
+        "trust_http_parent": false
+      }
+    },
+    "prefix_filter": [
+      "2h"
+    ],
+    "prometheus": {
+      "enabled": true
+    }
+  },
+  "tls": {
+    "distrusted_ca_file": "2h",
+    "rpc": true,
+    "tls_min_version": "1h"
+  },
+  "ui": {
+    "consul": {
+      "ui_url": "1h"
+    },
+    "content_security_policy": {
+      "connect_src": [
+        "1h"
+      ],
+      "form_action": [
+        "1h"
+      ],
+      "img_src": [
+        "1h"
+      ],
+      "style_src": [
+        "1h"
+      ]
+    },
+    "label": {
+      "text": "2h"
+    },
+    "vault": {
+      "ui_url": "2h"
+    }
+  },
+  "vault": {
+    "ca_path": "1h",
+    "key_file": "1h",
+    "task_token_ttl": "1h",
+    "tls_skip_verify": false,
+    "token": "1h"
+  }
+}
