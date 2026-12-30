@@ -293,6 +293,17 @@ func TestWrite_Directory(t *testing.T) {
 	if after := filesOf(t, o.Dir); len(after) != len(before) || after[PlanFile] != before[PlanFile] {
 		t.Error("the second import changed the directory")
 	}
+	// A shell completes the name with a slash.
+	if err := CheckDir(filepath.Join(t.TempDir(), "new") + string(filepath.Separator)); err != nil {
+		t.Errorf("a slash at the end: %v", err)
+	}
+	// Nobody can put another directory in the place of the current one.
+	t.Chdir(t.TempDir())
+	for _, dir := range []string{".", "." + string(filepath.Separator), filepath.Join("..", filepath.Base(must(os.Getwd())))} {
+		if err := CheckDir(dir); err == nil || !strings.Contains(err.Error(), "the current directory") {
+			t.Errorf("%s: %v", dir, err)
+		}
+	}
 	file := filepath.Join(o.Dir, PlanFile)
 	for _, dir := range []string{file, filepath.Join(o.Dir, "no", "cluster"), filepath.Join(file, "cluster")} {
 		if err := CheckDir(dir); err == nil {

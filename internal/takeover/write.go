@@ -65,6 +65,7 @@ type Written struct {
 // CheckDir says whether an import can write a directory: it is new or empty, and the one
 // above it is there.
 func CheckDir(dir string) error {
+	dir = filepath.Clean(dir) // the directory above "new/" is not "new"
 	info, err := os.Stat(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		if info, err = os.Stat(filepath.Dir(dir)); err == nil && !info.IsDir() {
@@ -80,6 +81,9 @@ func CheckDir(dir string) error {
 	}
 	if !info.IsDir() {
 		return fmt.Errorf("%s is no directory", dir)
+	}
+	if here, err := os.Stat("."); err == nil && os.SameFile(here, info) {
+		return errors.New("the current directory cannot be the new one, because an import puts another directory in its place. Go to the directory above and give the name")
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {

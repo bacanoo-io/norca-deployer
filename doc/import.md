@@ -29,6 +29,7 @@ These clusters are refused, with a message that says why:
 - TLS is not the same for all nodes, or a node has only one of `tls.http` and `tls.rpc`. Turn on both on all nodes by hand first. Set `tls.rpc_upgrade_mode` on all nodes until the last one has TLS. You can also turn off TLS on all nodes.
 - A [rotation of the CA](ca-rotation.md) is in progress: a node trusts several CAs, or the nodes have different ones. End the rotation in the directory of the plan that began it. If that directory is lost, the message says what to do by hand.
 - The cluster has ACLs, and the token is not a management token.
+- The region has a name that no plan can have, for example one with a space.
 - The servers that you give are from several regions. Import each region alone.
 
 ## The import
@@ -48,7 +49,7 @@ These clusters are refused, with a message that says why:
      --token-file mgmt.token --ca-cert ca.pem --ca-key ca-key.pem --out ./prod
    ```
 
-   The directory `./prod` must be new or empty. If the import fails or you interrupt it, it leaves no directory.
+   The directory `./prod` must be new or empty, and it cannot be the current directory. If the import fails or you interrupt it, it leaves no directory. If something kills the process, a directory with a name such as `prod.tmp-123` stays beside it. That one has the encrypted secrets of the cluster, so delete it.
 
 3. **Read `prod/IMPORT.md`.** It says what cannot be done, what an `apply` would change, and which settings have no place in the plan.
 
