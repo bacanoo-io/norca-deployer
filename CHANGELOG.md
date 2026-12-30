@@ -662,6 +662,9 @@ GitHub release.
 
 ### Fixed
 
+- An `apply` that is cut off after it changed the settings, the certificates or the listener of a live migration, and
+  before it restarted the libvirt daemons, leaves the restart to the next `apply`. Until now that restart was lost, and
+  the daemons went on with the old files.
 - A plan is refused when `config_dir`, `tls_dir`, `data_dir` or `log_dir` of a Linux node is the root or a directory of
   the system, such as `/etc`, `/etc/ssl/certs` or `/var/log`. An `apply` closed such a directory for all users but root.
   `bin_dir` and the CNI directories cannot be `/root`, `/home`, `/tmp`, `/boot` or a directory of private keys. If a

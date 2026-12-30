@@ -341,7 +341,7 @@ The deployer has these files on a VM host with live migration. Without it, the d
 | `libvirtd.conf` or `virtproxyd.conf`, `/etc/libvirt/qemu.conf` | the keys above | the existing file, which keeps its mode |
 | `/etc/conf.d/libvirtd` (Alpine) | the token `--listen` in `LIBVIRTD_OPTS` | the existing file |
 | `/var/lib/norca-deployer/libvirt` | the record of what the deployer wrote, set, added and enabled | root, 0600 |
-| `/var/lib/norca-deployer/libvirt-restart-pending` | a deferred restart (below) | root, 0600 |
+| `/var/lib/norca-deployer/libvirt-restart-pending` | a restart that is due (below) | root, 0600 |
 
 On the RHEL family with SELinux, the deployer restores the labels of the TLS files and of the configuration files that it edits.
 
@@ -378,7 +378,9 @@ But the deployer never restarts a daemon during a migration. Before the restart,
 
 The step does not ask a defined domain that does not run, such as a template or the copy that a migration leaves on its source. Such a domain never defers the restart. An active domain that cannot be asked counts as busy, unless it shut off meanwhile.
 
-If a domain is busy, the step defers the restart. It first writes the marker `/var/lib/norca-deployer/libvirt-restart-pending`, then warns, and goes on with the files that are already in place: `libvirt: a migration runs (<domains>): the restart of <units> is deferred to the next apply`. For another job, for example a backup, the message is the same.
+The step writes the marker `/var/lib/norca-deployer/libvirt-restart-pending` before the first change that needs the restart, and removes it after the restart. So if an `apply` is cut off between the two, the next one does the restart.
+
+If a domain is busy, the step defers the restart. The marker stays. The step warns, and goes on with the files that are already in place: `libvirt: a migration runs (<domains>): the restart of <units> is deferred to the next apply`. For another job, for example a backup, the message is the same.
 
 If the step cannot tell whether a migration runs, it also defers the restart: `libvirt: cannot determine whether a migration runs: the restart of <units> is deferred to the next apply`. This is so if virsh does not answer and a daemon is active, or if the check ran out of its 60 seconds.
 

@@ -694,7 +694,7 @@ func TestRecordWrittenBeforeEachChange(t *testing.T) {
 	r, tg, h = migStepTarget(t, libvirtFacts("debian", "12", "amd64"))
 	first := ""
 	h.fail = func(dest string, _ int) bool {
-		if first == "" && dest != libvirt.RecordPath {
+		if first == "" && dest != libvirt.RecordPath && dest != libvirt.RestartMarker {
 			first = dest
 			return false
 		}
@@ -717,7 +717,7 @@ func TestRecordWrittenBeforeEachChange(t *testing.T) {
 	r, tg, h = migStepTarget(t, libvirtFacts("debian", "12", "amd64"))
 	var files []string
 	h.fail = func(dest string, _ int) bool {
-		if dest == libvirt.RecordPath {
+		if dest == libvirt.RecordPath || dest == libvirt.RestartMarker {
 			return false
 		}
 		files = append(files, dest)
@@ -869,6 +869,58 @@ func TestInterruptedReissueRepaired(t *testing.T) {
 	h.writes, h.done = nil, true
 	if err := run(); err != nil || len(h.writes) != 0 {
 		t.Fatalf("third apply: %v %v", err, h.writes)
+	}
+}
+
+// An apply that is cut off after its last change, and before the restart, leaves the restart to
+// the next one, which finds nothing to change any more.
+func TestLibvirtMigration_CutOffBeforeRestart(t *testing.T) {
+	keyPaths := libvirt.HostKeyPaths()
+	for _, tt := range []struct {
+		name   string
+		last   string // the last file that the apply writes
+		change func(r *Runner, h *migHost)
+	}{
+		{"the keys of the configuration", "/etc/libvirt/qemu.conf", func(r *Runner, _ *migHost) {
+			r.plan.Libvirt.Migration.PortMin, r.plan.Libvirt.Migration.PortMax = 50000, 50010
+		}},
+		{"the certificate", keyPaths[len(keyPaths)-1], func(_ *Runner, h *migHost) {
+			delete(h.Files, libvirtServerCertPath)
+		}},
+		{"the listener", libvirt.ConfDLibvirtd, func(_ *Runner, h *migHost) {
+			h.Files[libvirt.ConfDLibvirtd] = []byte("LIBVIRTD_OPTS=\"\"\n")
+		}},
+	} {
+		for _, system := range [][3]string{{"debian", "12", "systemctl restart "}, {"alpine", "3.22", alpineRestart}} {
+			if system[0] == "debian" && tt.last == libvirt.ConfDLibvirtd {
+				continue // systemd has a socket for it, and its state asks for the restart
+			}
+			t.Run(tt.name+" "+system[0], func(t *testing.T) {
+				r, tg, h := migStepTarget(t, libvirtFacts(system[0], system[1], "amd64"))
+				mustApplyLibvirt(t, r, tg)
+				tt.change(r, h)
+				h.Commands, h.done = nil, true
+				wrote := false
+				h.fail = func(dest string, _ int) bool {
+					failed := wrote
+					wrote = wrote || dest == tt.last
+					return failed
+				}
+				if _, err := applyLibvirt(t, r, tg); err == nil || !wrote || countCommands(h, system[2]) != 0 {
+					t.Fatalf("not cut off where it should: error %v, commands %q", err, h.Commands)
+				}
+				h.fail, h.writes, h.Commands = nil, nil, nil
+				mustApplyLibvirt(t, r, tg)
+				if n := countCommands(h, system[2]); n != 1 || slices.Contains(h.writes, tt.last) {
+					t.Errorf("%d restarts, writes %q", n, h.writes)
+				}
+				h.writes, h.Commands = nil, nil
+				mustApplyLibvirt(t, r, tg)
+				if n := countCommands(h, system[2]); n != 0 || len(h.writes) != 0 {
+					t.Errorf("one more apply: %d restarts, writes %q", n, h.writes)
+				}
+			})
+		}
 	}
 }
 

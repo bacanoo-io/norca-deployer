@@ -685,9 +685,7 @@ func (r *Runner) libvirtStep(t *target) error {
 // leaves them root (libvirt.QEMUUserKeys), and returns start with the restart
 // that this needs. libvirtd reads the user only when it starts.
 //
-// The marker of the restart comes before the file: an apply that is cut off
-// between the two leaves the restart to the next one, which finds the file as
-// it has to be.
+// The marker of the restart comes before the file (libvirtRecorder.restart).
 func (r *Runner) libvirtQEMUUser(t *target, p *libvirt.Profile, start *libvirtStart) (*libvirtStart, error) {
 	keys := libvirt.QEMUUserKeys(p)
 	if len(keys) == 0 {
@@ -712,7 +710,7 @@ func (r *Runner) libvirtQEMUUser(t *target, p *libvirt.Profile, start *libvirtSt
 	if err != nil {
 		return nil, err
 	}
-	w := &libvirtRecorder{r: r, t: t, rec: rec, ahead: func() error { return r.markLibvirtRestart(t, reason) }}
+	w := &libvirtRecorder{r: r, t: t, rec: rec, restart: reason}
 	changed, err := w.editKeys(keys, libvirt.ShippedDefaults(p))
 	if err != nil || !changed {
 		return start, err
@@ -1281,7 +1279,7 @@ func (r *Runner) libvirtMigration(t *target, p *libvirt.Profile, start *libvirtS
 	if err != nil {
 		return false, err
 	}
-	w := &libvirtRecorder{r: r, t: t, rec: rec}
+	w := &libvirtRecorder{r: r, t: t, rec: rec, restart: "migration setup changed"}
 	peers := maps.Clone(r.libvirtAddrs)
 	delete(peers, self)
 	lo, hi := r.plan.Libvirt.MigrationPorts()
@@ -1308,6 +1306,11 @@ func (r *Runner) libvirtMigration(t *target, p *libvirt.Profile, start *libvirtS
 	if p := t.preview(); p != nil && r.libvirtCA == nil {
 		for _, c := range libvirt.CACopyPaths() {
 			p.Explain(c, "made by the first apply")
+		}
+	}
+	if key != nil { // a new certificate, so files change
+		if err := w.markRestart(); err != nil {
+			return false, err
 		}
 	}
 	tlsChanged := false
@@ -1386,8 +1389,21 @@ type libvirtRecorder struct {
 	r   *Runner
 	t   *target
 	rec *libvirt.Record
-	// ahead, when set, runs before each change of a configuration file.
-	ahead func() error
+	// restart, when set, is the reason of the restart that the changes need. Its
+	// marker comes before the first of them (markRestart), so an apply that is
+	// cut off between a change and the restart leaves the restart to the next
+	// one, which finds nothing to change any more.
+	restart string
+	marked  bool
+}
+
+// markRestart writes the marker of the restart, once.
+func (w *libvirtRecorder) markRestart() error {
+	if w.restart == "" || w.marked {
+		return nil
+	}
+	w.marked = true
+	return w.r.markLibvirtRestart(w.t, w.restart)
 }
 
 // save writes the record (only when its content changed).
@@ -1488,11 +1504,6 @@ func (w *libvirtRecorder) editKeys(want map[string][]libvirt.Key, defaults []lib
 		if err := w.save(); err != nil {
 			return changed, err
 		}
-		if w.ahead != nil {
-			if err := w.ahead(); err != nil {
-				return changed, err
-			}
-		}
 		ch, err := w.writeConf(file, out)
 		if err != nil {
 			return changed, err
@@ -1573,8 +1584,11 @@ func (w *libvirtRecorder) readConf(file string) ([]byte, error) {
 }
 
 // writeConf writes an edited configuration file with the mode it has
-// (confMode).
+// (confMode), after the marker of the restart that it needs.
 func (w *libvirtRecorder) writeConf(file string, content []byte) (bool, error) {
+	if err := w.markRestart(); err != nil {
+		return false, err
+	}
 	return w.run(step.Step{Name: "libvirt configuration " + file, Files: []step.File{{Path: file, Mode: confMode(w.t.conn, file), Content: content}}})
 }
 
