@@ -79,6 +79,7 @@ var (
 	probeLineRe = regexp.MustCompile(`(?m)^probe '([^']+)' '([^']+)' '([^']+)' (yes|no)$`)
 	varLineRe   = regexp.MustCompile(`(?m)^(link|uuid|dir)='([^']+)'$`)
 	recordRe    = regexp.MustCompile(`(?m)^old='([^']*)'\nnew='([^']*)'$`)
+	placesRe    = regexp.MustCompile(`(?m)^places_of '([^']+)'$`)
 	leavesRe    = regexp.MustCompile(`(?m)^storage_leaves '([^']+)' '([^']+)'$`)
 )
 
@@ -99,6 +100,22 @@ func (f *fakeDisks) answer(cmd string) (string, error, bool) {
 			return "", errors.New("a timeout"), true
 		}
 		return f.read(cmd), nil, true
+	case header == "# storage: where is it mounted":
+		if f.fail == "mounts" {
+			return "", errors.New("the mounts of the node cannot be read"), true
+		}
+		var b strings.Builder
+		for _, m := range placesRe.FindAllStringSubmatch(cmd, -1) {
+			for dir, d := range f.mounts {
+				if d.uuid == m[1] {
+					fmt.Fprintf(&b, "at %s %s\n", d.uuid, dir)
+				}
+			}
+		}
+		if f.fail == "cut" {
+			return b.String(), nil, true
+		}
+		return b.String() + "end of the mounts\n", nil, true
 	case header == "# storage: write the record":
 		f.wrote()
 		now, _ := f.h.file(disks.RecordPath)

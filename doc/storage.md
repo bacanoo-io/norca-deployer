@@ -175,6 +175,17 @@ If the file system is mounted at the directory of `mount` already, the deployer 
 
 If you do not need the file system of a removed entry any more, unmount it and remove its line from `/etc/fstab`. The next `apply` then forgets it. The data stays on the disk.
 
+As long as the file system is still mounted, or if nobody can say whether it is, the `apply` keeps the entry in its records and warns. A later decommission then still knows that it must not delete what is on it.
+
+The directory of the mount stays locked, so that not even root can write into it or remove it. To use it again, unlock it:
+
+```sh
+chattr -i /srv/vms
+chmod 0755 /srv/vms
+```
+
+This is also so for the old directory if you unmount the file system and mount it at another place by hand.
+
 ### A node that leaves
 
 The [decommission](adding-and-removing-nodes.md#removing-a-node) of a node unmounts its file systems and removes their lines from `/etc/fstab`, but it never deletes what is on them. This is also so with `purge_data: true`: if `data_dir` is on such a file system, it stays there. If a program still uses a file system, the decommission stops before it deletes anything.

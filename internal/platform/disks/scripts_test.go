@@ -767,6 +767,35 @@ func TestTwins(t *testing.T) {
 	})
 }
 
+func TestPlaces(t *testing.T) {
+	const others = "31 1 0:40 / /tmp rw - tmpfs none rw\n32 1 8:48 / /boot rw - vfat /dev/x rw\n33 1 8:1 /x /bind rw - ext4 /dev/sda1 rw\n"
+	for name, tc := range map[string]struct {
+		mounts, want string
+		fails        bool
+	}{
+		"not mounted":                {mounts: rootMount + others, want: "end\n"},
+		"mounted twice":              {mounts: rootMount + others + "34 1 8:16 / /srv/a rw - xfs /dev/sdb rw\n35 1 8:16 /x /srv/b rw shared:1 - ext4 /dev/sdb rw\n", want: "at " + uuidA + " /srv/a\nat " + uuidA + " /srv/b\nend\n"},
+		"a disk without an answer":   {mounts: rootMount + "34 1 8:64 / /srv/a rw - xfs /dev/x rw\n", want: "the UUID of the file system at /srv/a cannot be read\n", fails: true},
+		"no mount at /":              {mounts: "34 1 8:32 / /srv/a rw - tmpfs none rw\n", fails: true},
+		"nobody can read the mounts": {fails: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			shelltest.Each(t, func(t *testing.T, shell []string) {
+				t.Parallel()
+				n := newFakeNode(t, shell)
+				n.write("fs", uuidA)
+				n.write("fs.sda1", "") // the system disk can have several signatures
+				n.write("proc/self/mountinfo", tc.mounts)
+				out, err := n.run(placesCommand(n.roots(), []string{uuidA}))
+				if (err != nil) != tc.fails || strings.ReplaceAll(out, "end of the mounts", "end") != tc.want {
+					t.Errorf("%v\n%s", err, out)
+				}
+			})
+		})
+	}
+}
+
 func TestDirState(t *testing.T) {
 	shelltest.Each(t, func(t *testing.T, shell []string) {
 		n := newFakeNode(t, shell)

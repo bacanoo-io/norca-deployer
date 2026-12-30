@@ -67,7 +67,7 @@ func (s *statusRun) sayStorage(d *lineDraft, n *nodeState) {
 		}
 	}
 	if len(st.want) > 0 && made {
-		if text, err := disks.Fstab(st.fstab, st.entriesAfter(), st.facts.Systemd); err != nil {
+		if text, err := st.fstabWith(st.entriesAfter()); err != nil {
 			d.say(LevelError, "storage: an apply refuses it: %v", err)
 		} else if text != st.fstab {
 			d.say(LevelWarn, "storage: the lines in %s are not those of the deployer: the next apply writes them", disks.FstabPath)
@@ -77,6 +77,10 @@ func (s *statusRun) sayStorage(d *lineDraft, n *nodeState) {
 		d.say(LevelError, "an apply refuses it: %v", errors.Join(errs...))
 	}
 	for _, e := range st.released(s.plan, n.target) {
+		if why := st.held[e.Name]; why != "" {
+			d.say(LevelWarn, "storage[%s] is not in the plan any more: %s", e.Name, why)
+			continue
+		}
 		d.say(LevelWarn, "storage[%s] is not in the plan any more, and the deployer does not care for its file system at %s", e.Name, e.Mount)
 	}
 }

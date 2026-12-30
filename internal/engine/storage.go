@@ -38,6 +38,9 @@ type nodeStorage struct {
 	fstab string
 	// forgets: the records have an entry that known does not have any more.
 	forgets bool
+	// held are the entries whose line is gone from fstab and that cannot be forgotten
+	// yet, by their name, each with the reason.
+	held map[string]string
 	// decided are the decisions by the name of the entry.
 	decided map[string]disks.Decision
 }
@@ -63,7 +66,7 @@ func (r *Runner) readStorage(t *target) error {
 		if s.fstab, err = readFstab(t.conn); err != nil {
 			return err
 		}
-		s.forget(r.plan, t)
+		s.forget(r.plan, t, func(uuids []string) (map[string][]string, error) { return disks.Places(t.conn, uuids) })
 	}
 	if len(r.plan.Storage) == 0 {
 		return nil
@@ -91,16 +94,45 @@ func readFstab(conn connector.Connector) (string, error) {
 	return string(text), nil
 }
 
-// forget drops the entries that the plan does not have any more and whose line
-// somebody took out of /etc/fstab: so a user ends the care of the deployer.
-func (s *nodeStorage) forget(plan *config.DeploymentPlan, t *target) {
+// forget drops the entries that the plan does not have any more, whose line somebody
+// took out of /etc/fstab, and that are not mounted: so a user ends the care of the
+// deployer. One that is still mounted, or of which places cannot say where it is
+// mounted, stays in the records. Without them a decommission with purge_data would take
+// what is on the disk for the data of the node.
+func (s *nodeStorage) forget(plan *config.DeploymentPlan, t *target, places func(uuids []string) (map[string][]string, error)) {
 	lines := disks.FstabEntries(s.fstab)
+	var gone []disks.Entry
+	var uuids []string
 	for _, e := range s.released(plan, t) {
 		if !slices.ContainsFunc(lines, func(l disks.Entry) bool { return l.UUID == e.UUID }) {
+			gone, uuids = append(gone, e), append(uuids, e.UUID)
+		}
+	}
+	if len(gone) == 0 {
+		return
+	}
+	s.held = map[string]string{}
+	at, err := places(uuids)
+	for _, e := range gone {
+		switch {
+		case err != nil:
+			s.held[e.Name] = fmt.Sprintf("its line is gone from %s, but nobody can say whether the file system %s is still mounted (%v), so the deployer keeps its record. "+
+				"The next apply that finds it unmounted forgets it", disks.FstabPath, e.UUID, err)
+		case len(at[e.UUID]) > 0:
+			s.held[e.Name] = fmt.Sprintf("its line is gone from %s, but the file system %s is still mounted at %s, so the deployer keeps its record. Unmount it (umount %s), and the next apply forgets it",
+				disks.FstabPath, e.UUID, strings.Join(at[e.UUID], ", "), at[e.UUID][0])
+		default:
 			s.known.Entries = slices.DeleteFunc(s.known.Entries, func(o disks.Entry) bool { return o.Name == e.Name })
 			s.forgets = true
 		}
 	}
+}
+
+// fstabWith is /etc/fstab with the lines for the entries. An entry that is held gets none,
+// because the user took its line out.
+func (s *nodeStorage) fstabWith(entries []disks.Entry) (string, error) {
+	entries = slices.DeleteFunc(slices.Clone(entries), func(e disks.Entry) bool { return s.held[e.Name] != "" })
+	return disks.Fstab(s.fstab, entries, s.facts.Systemd)
 }
 
 // notedStorage is what the list of installed nodes has about the file systems of
@@ -136,7 +168,7 @@ func (r *Runner) checkStorage(all []*target) error {
 			}
 		}
 		// The line that somebody else wrote is found now, and not after the format.
-		if _, err := disks.Fstab(s.fstab, s.entriesAfter(), s.facts.Systemd); err != nil {
+		if _, err := s.fstabWith(s.entriesAfter()); err != nil {
 			problems = append(problems, fmt.Sprintf("node [%s]: %v", t.node.Host, err))
 		}
 	}
@@ -652,7 +684,7 @@ func (r *Runner) writeFstab(t *target, reload bool) error {
 			return err
 		}
 	}
-	text, err := disks.Fstab(s.fstab, s.known.Entries, s.facts.Systemd)
+	text, err := s.fstabWith(s.known.Entries)
 	if err != nil {
 		return err
 	}
@@ -687,7 +719,12 @@ func (r *Runner) writeFstab(t *target, reload bool) error {
 // They stay as they are.
 func (r *Runner) warnReleased(t *target) {
 	for _, e := range t.storage.released(r.plan, t) {
-		if r.firstWarning("storage\x00" + config.NodeKey(t.node) + "\x00" + e.Name) {
+		if !r.firstWarning("storage\x00" + config.NodeKey(t.node) + "\x00" + e.Name) {
+			continue
+		}
+		if why := t.storage.held[e.Name]; why != "" {
+			r.printf("    [WARN] [%s] storage[%s] is not in the plan any more: %s\n", t.node.Host, e.Name, why)
+		} else {
 			r.printf("    [WARN] [%s] storage[%s] is not in the plan any more: the file system %s stays mounted at %s, and the deployer does not care for it. "+
 				"If you do not need it any more, unmount it and remove its line from %s\n",
 				t.node.Host, e.Name, e.UUID, e.Mount, disks.FstabPath)

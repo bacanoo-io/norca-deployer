@@ -12,6 +12,7 @@
 package disks
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -210,6 +211,59 @@ func Probe(conn connector.Connector, reqs []Request) (*Facts, error) {
 	}
 	return Parse(out, reqs)
 }
+
+// Places says where the file systems with these UUIDs are mounted on a node. It finds them
+// by what is mounted, because the user can have mounted one at another place than
+// the one of the record. An error means that nobody can say so.
+func Places(conn connector.Connector, uuids []string) (map[string][]string, error) {
+	out, err := connector.QueryStdout(conn, PlacesCommand(uuids))
+	if err == nil && !strings.HasSuffix(strings.TrimSpace(out), "end of the mounts") {
+		err = errors.New("the answer has no end")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the mounts of the node cannot be read: %w", err)
+	}
+	res := map[string][]string{}
+	for line := range strings.Lines(out) {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "at "); ok {
+			uuid, place, _ := strings.Cut(rest, " ")
+			res[uuid] = append(res[uuid], place)
+		}
+	}
+	return res, nil
+}
+
+// PlacesCommand is the command of Places. It changes nothing.
+func PlacesCommand(uuids []string) string { return placesCommand(nodeRoots, uuids) }
+
+func placesCommand(at roots, uuids []string) string {
+	var b strings.Builder
+	for _, u := range uuids {
+		b.WriteString("places_of " + connector.ShellQuote(u) + "\n")
+	}
+	b.WriteString("echo 'end of the mounts'")
+	body := b.String()
+	return "# storage: where is it mounted\n" + at.vars() + step.UsedFunctions(functions+placesFunctions, body) + body
+}
+
+const placesFunctions = `
+# places_of UUID prints the places at which a file system is mounted. It ends the script
+# if the mounts cannot be read, or the UUID of one that could be a file system of the
+# storage block: this has only these types. The one at / is none of them.
+places_of() {
+  s_all=$(awk '$5 == "/" { root = 1; top[$3] = 1 }
+    { for (i = 7; i < NF && $i != "-"; i++); if ($(i + 1) ~ /^(xfs|ext[234])$/) { n[++c] = $3; p[c] = $5 } }
+    END { for (j = 1; j <= c; j++) if (!(n[j] in top)) print n[j] "=" p[j]; exit !root }' "$norca_proc/self/mountinfo") || exit 1
+  for s_one in $s_all; do
+    s_uuid=$(fs_uuid "${s_one%%=*}")
+    if [ -z "$s_uuid" ]; then
+      echo "the UUID of the file system at ${s_one#*=} cannot be read" >&2
+      exit 1
+    fi
+    if [ "$s_uuid" = "$1" ]; then echo "at $1 ${s_one#*=}"; fi
+  done
+}
+`
 
 // Parse reads the output of ProbeCommand. One that is cut is an error: a line
 // that is missing must not look like a disk without something.

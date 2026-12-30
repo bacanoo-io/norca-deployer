@@ -477,7 +477,8 @@ func TestApply_StorageReleased(t *testing.T) {
 	if len(f.log) > 0 || f.mounts["/srv/vms"] == nil || f.fstab() != fstab || len(c.storageRecord(t, storageClient, "c1")) != 1 {
 		t.Errorf("the client did %v, has %v and\n%s", f.log, f.mounts, f.fstab())
 	}
-	// It ends when the user takes the line out.
+	// It ends when the user unmounted it and took the line out.
+	delete(f.mounts, "/srv/vms")
 	copied, err := os.ReadFile(filepath.Join(c.plan.BaseDir(), ".norca-deployer", "nodes-eu.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -492,6 +493,7 @@ func TestApply_StorageReleased(t *testing.T) {
 	f.setFile(disks.FstabPath, fstab)
 
 	// It comes back as it was.
+	f.mounts["/srv/vms"] = f.disks[1]
 	c.plan.Storage = append(c.plan.Storage, config.StorageConfig{Name: "vms", Hosts: []string{"c1"}, Device: f.disks[1].link, Filesystem: "xfs", Mount: "/srv/vms"})
 	c.applyKeep(t)
 	if len(f.log) > 0 {
@@ -875,6 +877,60 @@ func TestDecommission_Storage(t *testing.T) {
 	}
 }
 
+// The deployer does not forget a file system as long as it is mounted, or as nobody
+// can say so: a decommission would delete what is on it. The plan can have another
+// file system for the node, or none for any node.
+func TestApply_StorageStillMounted(t *testing.T) {
+	for name, without := range map[string]bool{"another one in the plan": false, "none in the plan": true} {
+		t.Run(name, func(t *testing.T) {
+			c, nodes := newStorageCluster(t)
+			c.apply(t)
+			f := nodes[storageClient]
+			before := c.storageRecord(t, storageClient, "c1")
+			vms := c.plan.Storage[1]
+			vms.Name, vms.Mount, vms.Device = "more", "/srv/more", f.disks[0].link
+			c.plan.Storage = append(c.plan.Storage[:1:1], vms)
+			if c.plan.Inventory.Clients[0].StorageDevices = nil; without {
+				c.plan.Storage = nil
+			}
+			f.setFile(disks.FstabPath, "UUID=1 / ext4 defaults 0 1\n")
+
+			held := func(want string) {
+				t.Helper()
+				out := c.applyKeep(t)
+				if strings.Count(out, want) != 1 || !strings.Contains(out, "[WARN] [10.0.0.4] storage[vms] is not in the plan any more") {
+					t.Errorf("an apply says\n%s", out)
+				}
+				// The user took the line out, and it stays out.
+				if rec := c.storageRecord(t, storageClient, "c1"); disks.Find(rec, "vms") == nil || *disks.Find(rec, "vms") != before[0] || strings.Contains(f.fstab(), " /srv/vms ") {
+					t.Errorf("the record is %+v, fstab\n%s", rec, f.fstab())
+				}
+				rep, err := c.runner().Status(t.Context(), "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !slices.ContainsFunc(rep.Nodes, func(n StatusLine) bool { return strings.Contains(n.Detail, want) }) {
+					t.Errorf("the status is %+v", rep.Nodes)
+				}
+			}
+			held("is still mounted at /srv/vms")
+			f.fail = "mounts"
+			held("nobody can say whether")
+			f.fail = "cut"
+			held("nobody can say whether")
+			f.fail = ""
+			entries, err := c.runner().leavingStorage(c.hosts[storageClient], &config.DecommissionNode{Hostname: "c1"})
+			if err != nil || disks.Find(entries, "vms") == nil {
+				t.Errorf("a decommission knows %+v %v", entries, err)
+			}
+			delete(f.mounts, "/srv/vms")
+			if out := c.applyKeep(t); strings.Contains(out, "storage[vms]") || disks.Find(c.storageRecord(t, storageClient, "c1"), "vms") != nil {
+				t.Errorf("the record is %+v, and the apply says\n%s", c.storageRecord(t, storageClient, "c1"), out)
+			}
+		})
+	}
+}
+
 // Only the entry whose line is gone is forgotten.
 func TestForget(t *testing.T) {
 	one := disks.Entry{Name: "one", UUID: "u-1", Mount: "/srv/one", Filesystem: "xfs", Formatted: true}
@@ -884,7 +940,12 @@ func TestForget(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &nodeStorage{known: disks.Known{Entries: []disks.Entry{one, two}}, fstab: text}
-	s.forget(&config.DeploymentPlan{}, &target{node: &config.NodeConfig{Host: "10.0.0.1"}})
+	s.forget(&config.DeploymentPlan{}, &target{node: &config.NodeConfig{Host: "10.0.0.1"}}, func(uuids []string) (map[string][]string, error) {
+		if !slices.Equal(uuids, []string{"u-1"}) {
+			t.Errorf("asked for %v", uuids)
+		}
+		return nil, nil
+	})
 	if !slices.Equal(s.known.Entries, []disks.Entry{two}) || !s.forgets {
 		t.Errorf("known: %+v", s.known.Entries)
 	}
