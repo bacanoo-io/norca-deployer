@@ -1005,6 +1005,49 @@ func TestRestore_AllServersStop(t *testing.T) {
 	}
 }
 
+// The state of a server can be in another directory than that of the plan, and the disk with it can
+// be away. The first is refused, and the second is said before the question.
+func TestRestore_OtherDataDir(t *testing.T) {
+	const old = "data_dir = \"/var/lib/norca\"\nserver {\n  enabled = true\n%s}\n"
+	for name, tt := range map[string]struct {
+		config, state, want string
+	}{
+		"the state":           {fmt.Sprintf(old, ""), "/var/lib/norca/server/raft", "s2 has the state of a cluster in /var/lib/norca/server/raft"},
+		"of the server alone": {fmt.Sprintf(old, "  data_dir = \"/srv/raft-data\"\n"), "/srv/raft-data/raft", "s2 has the state of a cluster in /srv/raft-data/raft"},
+		"not readable":        {"data_dir = {", "", "is no configuration that can be read"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newLostCluster(t, restorePlan)
+			for i := range c.plan.Inventory.Masters {
+				c.plan.Inventory.Masters[i].PathOverrides = &config.PathConfig{DataDir: "/data/norca"}
+			}
+			h := c.hosts["10.0.0.2"]
+			h.files[agentConfig] = []byte(tt.config)
+			h.dirs[tt.state] = true
+			res := c.restore(nil)
+			if res.err == nil || !strings.Contains(res.err.Error(), tt.want) || c.unfinished() != nil || len(c.events) > 0 {
+				t.Errorf("got %v, events %q", res.err, c.events)
+			}
+		})
+	}
+
+	c := newLostCluster(t, restorePlan)
+	c.hosts["10.0.0.2"].files[agentConfig] = []byte(fmt.Sprintf(old, ""))
+	const want = "[WARN] s2 has the configuration of an agent (" + agentConfig + ") and no state of a cluster"
+	c.breakAt = 5
+	res := c.restore(nil)
+	question := strings.Index(res.out, "Stop every GitOps daemon")
+	if i := strings.Index(res.out, want); i < 0 || i > question || strings.Contains(res.out, "s3 has the configuration") {
+		t.Errorf("no warning before the question:\n%s", res.out)
+	}
+	// The restore wrote the configurations itself by now.
+	c.breakAt = 0
+	if res = c.restore(nil); res.err != nil || strings.Contains(res.out, "no state of a cluster") {
+		t.Errorf("a later run: %v\n%s", res.err, res.out)
+	}
+	c.complete()
+}
+
 // A server that left the plan can still run, with the clients of the region.
 func TestRestore_ServerThatLeft(t *testing.T) {
 	const left = "  decommission:\n    - {host: 10.0.0.9, hostname: s9, role: master, connection: {ssh_user: root}%s}\n"

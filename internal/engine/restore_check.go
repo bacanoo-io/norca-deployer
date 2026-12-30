@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -163,13 +164,35 @@ func (s *restoreRun) noCluster(ctx context.Context) error {
 	}
 	type found struct {
 		closed *firewall.Closed
-		state  bool
+		// state is the directory with the state of a cluster, config a configuration of an agent.
+		state, config string
 	}
 	of := make([]found, len(s.masters))
 	r.eachNode(s.masters, func(t *target) {
 		f := &of[slices.Index(s.masters, t)]
-		if f.closed, t.err = firewall.ReadClosed(t.conn, t.isWindows()); t.err == nil {
-			f.state, t.err = t.conn.FileExists(raftDir(t))
+		if f.closed, t.err = firewall.ReadClosed(t.conn, t.isWindows()); t.err != nil {
+			return
+		}
+		dirs := []string{raftDir(t)}
+		var data []agentData
+		if data, t.err = configuredData(t.conn, t.serviceManager(), t.paths); t.err != nil {
+			return
+		}
+		for _, d := range data {
+			f.config = cmp.Or(f.config, d.file)
+			if d.raft != "" && !slices.Contains(dirs, d.raft) {
+				dirs = append(dirs, d.raft)
+			}
+		}
+		for _, dir := range dirs {
+			there := false
+			if there, t.err = t.conn.FileExists(dir); t.err != nil {
+				return
+			}
+			if there {
+				f.state = dir
+				return
+			}
 		}
 	})
 	if err := collect(s.masters); err != nil {
@@ -190,7 +213,7 @@ func (s *restoreRun) noCluster(ctx context.Context) error {
 		if !mine {
 			t.closed = c // of the restore before this one
 		}
-		if s.st != nil && t == s.first && !of[i].state && s.st.Done >= stepStartFirst {
+		if s.st != nil && t == s.first && of[i].state == "" && s.st.Done >= stepStartFirst {
 			if opened {
 				return fmt.Errorf("the first server %s has lost its state after the other servers could join it (nothing was changed). "+
 					"If they have the state, remove %s and apply. If they have not, begin the restore again. %s", key, r.store.RestorePath(s.st.Region), s.giveUp())
@@ -209,8 +232,10 @@ func (s *restoreRun) noCluster(ctx context.Context) error {
 		switch {
 		case t.wasRunning:
 			alive = append(alive, key+" runs an agent")
-		case of[i].state:
-			alive = append(alive, key+" has the state of a cluster in "+raftDir(t))
+		case of[i].state != "":
+			alive = append(alive, key+" has the state of a cluster in "+of[i].state)
+		case s.st == nil && of[i].config != "":
+			s.noState = append(s.noState, fmt.Sprintf("%s has the configuration of an agent (%s) and no state of a cluster", key, of[i].config))
 		}
 	}
 	left, err := s.leftServers()

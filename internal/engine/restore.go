@@ -94,6 +94,9 @@ type restoreRun struct {
 	masters, clients []*target
 	// first is the server that gets the backup.
 	first *target
+	// noState are the servers with files of an agent and without a state, which can be on a disk
+	// that is not mounted.
+	noState []string
 	// otherCA are the clients that trust another CA than the one of this directory.
 	otherCA []string
 	// leftOut are the clients that gave no answer in step 1, open the ones that did not come back in
@@ -313,6 +316,12 @@ func (s *restoreRun) askUser(context.Context) error {
 	line("- The servers mark a client as down that does not come back within failover_heartbeat_ttl (5 minutes without a setting) after step %d.", stepOpen)
 	if len(s.otherCA) > 0 {
 		line("- These clients trust another CA than the one of this directory. They cannot come back before step %d: %s", stepClients, strings.Join(s.otherCA, ", "))
+	}
+	for _, name := range r.notAsked() {
+		line("[WARN] Nobody asked the server %s of inventory.decommission. If it still runs, stop it before you go on: the old cluster lives there", name)
+	}
+	for _, text := range s.noState {
+		line("[WARN] %s. That is right for a new data disk. If the disk is only not mounted, answer no and mount it: the old cluster is there", text)
 	}
 	line("Stop every GitOps daemon of this region before you go on. The deployer cannot see it.")
 	if s.o.RPCPortClosed {
