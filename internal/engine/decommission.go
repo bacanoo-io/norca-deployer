@@ -886,14 +886,14 @@ func linuxUninstallScript(p *storage.ResolvedPaths, purge bool, libvirt string, 
 	sb.WriteString("rm -f " + linuxAgentFiles(p) + "\n")
 	sb.WriteString(libvirt)
 	sb.WriteString(deployerDirCleanup(mounted))
-	gone := linuxAgentFiles(p) + " /var/lib/norca-deployer/* /var/lib/norca-deployer/.[!.]*"
+	gone := []string{linuxAgentFiles(p), "/var/lib/norca-deployer/* /var/lib/norca-deployer/.[!.]*"}
 	if purge {
 		for _, dir := range dataDirs(p) {
-			gone += " " + q(dir)
+			gone = append(gone, q(dir))
 			sb.WriteString(disks.DeleteLine(mounted, dir, ""))
 		}
 	}
-	sb.WriteString(failIfLeft(gone))
+	sb.WriteString(failIfLeft(strings.Join(gone, " ")))
 	last := q(p.TLSDir+"/"+caFileName) + " " + q(p.ConfigDir+"/norca.hcl")
 	sb.WriteString("rm -f " + last + "\n")
 	sb.WriteString(failIfLeft(last))
