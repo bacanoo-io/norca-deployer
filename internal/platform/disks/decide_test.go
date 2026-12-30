@@ -5,6 +5,7 @@ package disks
 
 import (
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -120,6 +121,37 @@ func TestDecide_DataWithoutBlkid(t *testing.T) {
 	}
 	if d := Decide(vmsEntry(), Known{}, facts()); d.Err == nil {
 		t.Errorf("a disk with data that nobody knows: %+v", d)
+	}
+}
+
+// Nobody can look for a copy of the disk without lsblk. The package brings it, also for a file
+// system that is mounted already.
+func TestDecide_AdoptWithoutLsblk(t *testing.T) {
+	for name, missing := range map[string][]string{"lsblk": {"lsblk"}, "timeout": {"timeout"}, "none": nil} {
+		f := xfsFacts(uuidA)
+		f.Missing, f.UUIDsUnknown = missing, true
+		f.Entries["vms"].Under = "locked"
+		f.Entries["vms"].At = &MountPoint{Number: "8:16", Root: "/", Type: "xfs", Source: "/dev/sdb"}
+		c := vmsEntry()
+		c.Adopt = true
+		d := Decide(c, Known{}, f)
+		if missing == nil {
+			if d.Err == nil {
+				t.Errorf("lsblk is there and gives no answer: %+v", d)
+			}
+			continue
+		}
+		if d.Err != nil || d.Action != NeedsTools || !slices.Equal(d.Missing, missing) {
+			t.Errorf("%s is missing: %+v", name, d)
+		}
+		c.Filesystem = "ext4"
+		if d := Decide(c, Known{}, f); d.Err == nil || !strings.Contains(d.Err.Error(), "adopt: the disk") {
+			t.Errorf("a file system of another type: %+v", d)
+		}
+		// One of the record stays as it is.
+		if d := Decide(vmsEntry(), Known{Entries: []Entry{record(uuidA, true)}}, f); d.Err != nil || d.Action != Keep || len(d.Warnings) == 0 {
+			t.Errorf("one of the record: %+v", d)
+		}
 	}
 }
 

@@ -270,6 +270,9 @@ func (f *fakeDisks) read(cmd string) string {
 				line("mountedat %s", at)
 			}
 			noBlkid := slices.Contains(f.missing, "blkid")
+			if slices.Contains(f.missing, "lsblk") {
+				line("uuids unknown")
+			}
 			for _, o := range f.disks {
 				if o != d && o.uuid != "" && !noBlkid && (o.uuid == d.uuid || o.uuid == m[5]) {
 					line("uuid %s %s", o.name, o.uuid)

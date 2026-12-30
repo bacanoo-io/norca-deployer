@@ -309,6 +309,8 @@ func mounted(c *config.StorageConfig, rec *Entry, f *Facts, e *EntryFacts, ours 
 			c.Device, c.Mount)
 	case e.Tags["TYPE"] != c.Filesystem:
 		return wrongType(c, e)
+	case f.UUIDsUnknown && len(missing(f, "timeout", "lsblk")) > 0:
+		return Decision{Action: NeedsTools, Missing: missing(f, "timeout", "lsblk"), Entry: entryOf(c, rec, "")}
 	case twice != nil:
 		return Decision{Err: twice}
 	}

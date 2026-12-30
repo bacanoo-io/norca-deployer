@@ -1172,6 +1172,27 @@ func TestStorage_Adopt(t *testing.T) {
 	}
 }
 
+func TestStorage_AdoptWithoutLsblk(t *testing.T) {
+	c, nodes := newStorageCluster(t)
+	f := nodes[storageClient]
+	d := f.disks[1]
+	d.uuid, d.fs, f.mounts["/srv/vms"], f.missing = "u1", "xfs", d, []string{"lsblk"}
+	c.plan.Storage[1].Adopt = true
+	var names []string
+	for _, n := range c.preview(t) {
+		if n.Host == storageClient {
+			names = changedNames(n)
+		}
+	}
+	if len(names) < 2 || !strings.Contains(names[0], "installs the packages util-linux") || !strings.Contains(names[1], "takes over its file system") {
+		t.Errorf("the plan says %q", names)
+	}
+	c.applyKeep(t)
+	if rec := c.storageRecord(t, storageClient, "c1"); len(rec) != 1 || rec[0].UUID != "u1" || !rec[0].Adopted || !slices.Contains(f.log, "install") || len(f.formats) > 0 {
+		t.Errorf("did %v, the record is %+v", f.log, rec)
+	}
+}
+
 // A machine that was set up again under another name has the disks that the list
 // notes for its old one. It is not a second node.
 func TestApply_StorageSameMachine(t *testing.T) {
