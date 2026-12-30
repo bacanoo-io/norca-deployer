@@ -64,6 +64,8 @@ type DaemonConfig struct {
 	TLSKeyFile  string
 	// Store keeps the status of the bindings; nil keeps it in memory.
 	Store StatusStore
+	// ErrOut is the error output of the program (Reconciler.SetErrorOutput).
+	ErrOut io.Writer
 	// NoPoll turns the polls of all bindings off.
 	NoPoll bool
 	// Tree runs the tree bindings.
@@ -143,6 +145,9 @@ func NewDaemon(cfg DaemonConfig) *Daemon {
 	reconciler := NewReconciler(cfg.Logger, cfg.Client, cfg.Debounce)
 	if cfg.Store != nil {
 		reconciler.SetStore(cfg.Store)
+	}
+	if cfg.ErrOut != nil {
+		reconciler.SetErrorOutput(cfg.ErrOut)
 	}
 	if cfg.Tree != nil {
 		reconciler.SetTreeApplier(cfg.Tree)

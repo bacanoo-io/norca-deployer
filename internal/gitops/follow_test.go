@@ -1359,7 +1359,8 @@ func TestFollow_APushAndAChangeOfThePlan(t *testing.T) {
 func TestFollow_AChoiceLostAtTheStop(t *testing.T) {
 	f := newFollower(t)
 	var out strings.Builder
-	f.errOut, f.debounce = &out, time.Hour
+	f.SetErrorOutput(&out)
+	f.debounce = time.Hour
 	f.store.failSave.Store(true)
 	waitTried(t, f.Schedule("b", &WebhookEvent{Event: "push", Tag: "v2"}))
 	f.Close()

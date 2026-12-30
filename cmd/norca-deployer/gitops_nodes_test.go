@@ -300,6 +300,9 @@ func TestGitOpsDaemon_NodesUnchanged(t *testing.T) {
 	if d.cfg.NodeCheckEvery != 6*time.Hour {
 		t.Errorf("the daemon checks the nodes every %s, the plan says 6h", d.cfg.NodeCheckEvery)
 	}
+	if d.cfg.ErrOut != io.Writer(&d.stderr) {
+		t.Errorf("the daemon says what it loses to %T", d.cfg.ErrOut)
+	}
 	if got := h.got("/ops"); len(got) != 0 {
 		t.Errorf("events %q", got)
 	}

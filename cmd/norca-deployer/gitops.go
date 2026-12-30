@@ -661,6 +661,7 @@ func (f *daemonFlags) run(cmd *cobra.Command) error {
 		TLSCertFile:   f.tlsCert,
 		TLSKeyFile:    f.tlsKey,
 		Store:         &gitops.VariableStore{Client: client},
+		ErrOut:        cmd.ErrOrStderr(),
 		NoPoll:        f.noPoll,
 		Tree:          applier,
 		Notifications: notifications,

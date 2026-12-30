@@ -174,6 +174,7 @@ func (f *watchFlags) run(cmd *cobra.Command) error {
 		TLSCertFile:   tlsCert,
 		TLSKeyFile:    tlsKey,
 		Store:         &gitops.VariableStore{Client: s.client},
+		ErrOut:        cmd.ErrOrStderr(),
 		NoPoll:        f.noPoll,
 		Tree:          applier,
 		Notifications: s.notifications,

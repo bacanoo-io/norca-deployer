@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -49,7 +48,7 @@ type Reconciler struct {
 	// two tries, and recordWait how long a webhook waits for the first one.
 	recorders               map[string]*choiceRecorder
 	recordEvery, recordWait time.Duration
-	// errOut takes what a stopping process has to say.
+	// errOut takes what is lost with the process (SetErrorOutput).
 	errOut io.Writer
 	// tree runs the tree bindings.
 	tree TreeApplier
@@ -122,7 +121,7 @@ func NewReconciler(logger *RingLogger, client APIClient, debounce time.Duration)
 		recorders:    make(map[string]*choiceRecorder),
 		recordEvery:  30 * time.Second,
 		recordWait:   3 * time.Second,
-		errOut:       os.Stderr,
+		errOut:       io.Discard,
 		windowTimers: make(map[string]*time.Timer),
 		afterFunc:    time.AfterFunc,
 		loops:        make(map[string]*loopSet),
@@ -137,6 +136,15 @@ func (r *Reconciler) SetStore(s StatusStore) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.store = s
+}
+
+// SetErrorOutput sets where a reconciler that closes says what is lost with it: its
+// log ends with the process, and nobody reads it then (nowhere by default). Call it
+// before the first run.
+func (r *Reconciler) SetErrorOutput(w io.Writer) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.errOut = w
 }
 
 // SetTreeApplier sets what runs the tree bindings. Call it before the first
