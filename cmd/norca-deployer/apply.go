@@ -89,7 +89,8 @@ the machines that the cluster has now.
 A machine of node scaling keeps the CAs that it was made with, so the next step waits until its
 node group replaced it, which can take as long as its certificate is valid. With
 --replace-machines the groups that have such machines replace all of theirs now, once in each
-step, and the tasks on them move.
+step, and the tasks on them move. A machine that boots when a step begins has the CAs from before
+too. So the next step also waits for the join.deadline of the node groups and five minutes more.
 
 If the rotation was begun with --immediately, one apply does all its steps, and none waits for the
 machines outside the plan. The apply names those that lose the cluster. If other regions have the

@@ -72,6 +72,10 @@ func (r *Runner) sayLost(to caStep) {
 		r.printf("    [WARN] Nobody can tell which machines outside the plan lose the cluster at the step %q: %v\n", to, m.err)
 		return
 	}
+	if !m.joinsUntil.IsZero() {
+		r.printf("    [WARN] The step %q also takes the cluster from the machines that boot now, until %s. Nobody can name them yet. "+
+			"Node scaling deletes those that do not join, and makes new ones\n", to, m.joinsUntil.Format(minuteLayout))
+	}
 	if names := m.lost(); len(names) > 0 {
 		r.printf("    [WARN] The step %q takes the cluster from %s outside the plan: %s. Node scaling makes new machines in place of its own. "+
 			"Any other one needs the CA file and a certificate of the next CA, and a restart of its agent\n",

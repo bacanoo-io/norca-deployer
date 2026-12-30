@@ -112,7 +112,7 @@ func (r *Runner) recordVariable(answer string, isNew bool) error {
 func (r *Runner) variableOfStep(at time.Time) error {
 	p := r.caProgress
 	p.VariableStep, p.VariableAt = r.caSet.Step, at
-	p.Renewed, p.Followed = nil, "" // both were after the time of before
+	p.Renewed, p.Followed, p.JoinsUntil = nil, "", time.Time{} // they were after the time of before
 	return r.caRotationFiles().writeRegion(r.plan.Metadata.Region, r.caProgress)
 }
 

@@ -75,7 +75,7 @@ type StatusLine struct {
 	// Kind says what the line is about: node, installed_nodes (the list of them on this
 	// machine); acl_token, leader, peers, autopilot,
 	// server; client; scaled_node, joined_node, other_node (when it cannot be told
-	// which of the two); cluster_ca, node_ca,
+	// which of the two); cluster_ca, ca_rotation, node_ca,
 	// libvirt_ca, link_root, node_certificate, local_certificate, scaled_certificate,
 	// join_record; backup.
 	Kind string

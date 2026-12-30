@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // apply --replace-machines: node scaling makes new machines in place of those from before a step
@@ -53,6 +54,36 @@ func wholeNumber(v any) int64 {
 	n, _ := v.(json.Number)
 	f, _ := n.Float64()
 	return int64(f)
+}
+
+func (g nodeGroup) name() string {
+	name, _ := g["Name"].(string)
+	return name
+}
+
+const (
+	// joinDeadline is how long the operator gives a machine to join when its group has no
+	// join.deadline. After that it deletes the machine.
+	joinDeadline = 15 * time.Minute
+	// joinSlack is for the time that the operator and the provider need before the deadline begins,
+	// and for clocks that differ. The operator adds the same to the life of a join token.
+	joinSlack = 5 * time.Minute
+)
+
+// joinDeadline reads join.deadline as the operator does it: a value that is no time counts as none.
+func (g nodeGroup) joinDeadline() time.Duration {
+	join, _ := g.spec()["join"].(map[string]any)
+	text, _ := join["deadline"].(string)
+	d, err := time.ParseDuration(text)
+	if days, ok := strings.CutSuffix(text, "d"); ok {
+		var n int64
+		n, err = strconv.ParseInt(days, 10, 32)
+		d = time.Duration(n) * 24 * time.Hour
+	}
+	if err != nil || d <= 0 {
+		return joinDeadline
+	}
+	return d
 }
 
 func (g nodeGroup) generation() int64 { return wholeNumber(g.rolling()["generation"]) }
@@ -125,14 +156,14 @@ func (r *Runner) replaceMachines(ctx context.Context, all []*target) error {
 // groupsOf are the node groups of some machines. The node list does not have them, but the servers
 // can filter by them.
 func (r *Runner) groupsOf(q *machineQuery, machines map[string]bool) ([]string, error) {
-	var list []struct{ Name string }
-	if _, err := q.get("the node groups", "/v1/objects/"+nodeGroupKind, &list); err != nil {
+	list, err := q.groups()
+	if err != nil {
 		return nil, err
 	}
 	var res []string
 	left := len(machines)
 	for _, g := range list {
-		nodes, err := q.nodes(inGroup(g.Name))
+		nodes, err := q.nodes(inGroup(g.name()))
 		if err != nil {
 			return nil, err
 		}
@@ -143,7 +174,7 @@ func (r *Runner) groupsOf(q *machineQuery, machines map[string]bool) ([]string, 
 			}
 		}
 		if n > 0 {
-			res = append(res, g.Name)
+			res = append(res, g.name())
 			left -= n
 		}
 	}

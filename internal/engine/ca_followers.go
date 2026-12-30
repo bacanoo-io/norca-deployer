@@ -71,6 +71,15 @@ type follower struct {
 type caMachines struct {
 	list []follower
 	err  error
+	// joinsUntil is until when machines with the CAs of the step before can join, zero when none can
+	// any more.
+	joinsUntil time.Time
+}
+
+// followed says that every machine outside the plan has what the step gives, also one that nobody
+// sees yet.
+func (m *caMachines) followed() bool {
+	return m.err == nil && m.joinsUntil.IsZero() && !slices.ContainsFunc(m.list, func(f follower) bool { return !f.Follows })
 }
 
 // open are the machines that did not follow.
@@ -93,6 +102,13 @@ func (r *Runner) lookAtMachines(ctx context.Context, all []*target) error {
 	m, renewed := &caMachines{}, len(p.Renewed)
 	if r.regionBegan(all) { // else there is no cluster yet
 		token, err := r.sealToken()
+		if err == nil && !since.IsZero() {
+			// Before the list of the machines: one that joined in between is in the list then.
+			until, over, untilErr := r.machineQuery(ctx, all, token).joinsUntil(since)
+			if err = untilErr; !over {
+				m.joinsUntil = until
+			}
+		}
 		if err == nil {
 			m.list, err = r.followers(ctx, all, token, since)
 		}
@@ -110,14 +126,14 @@ func (r *Runner) regionBegan(all []*target) bool {
 
 // noteFollowed writes into the progress of the region whether every machine followed.
 func (r *Runner) noteFollowed(changed bool) error {
-	p, followed := r.caProgress, caStep("")
-	if m := r.caMachines; m.err == nil && !slices.ContainsFunc(m.list, func(f follower) bool { return !f.Follows }) {
+	p, m, followed := r.caProgress, r.caMachines, caStep("")
+	if m.followed() {
 		followed = r.rotation.Step
 	}
-	if p.Followed == followed && !changed {
+	if p.Followed == followed && p.JoinsUntil.Equal(m.joinsUntil) && !changed {
 		return nil
 	}
-	p.Followed = followed
+	p.Followed, p.JoinsUntil = followed, m.joinsUntil
 	if r.reading != nil {
 		return nil
 	}
@@ -215,6 +231,34 @@ func (q *machineQuery) nodes(filter string) ([]clientStub, error) {
 		}
 		return err
 	})
+}
+
+// groups are the node groups of the region, none when the servers do not know the kind.
+func (q *machineQuery) groups() ([]nodeGroup, error) {
+	var list []nodeGroup
+	_, err := q.get("the node groups", "/v1/objects/"+nodeGroupKind, &list)
+	return list, err
+}
+
+// joinsUntil is until when a machine can still join that the operator made just before the servers
+// got the Variable of the step at since. It has the CAs of before, and nobody sees it until it
+// joins. over says that this time is over, by the clock of the servers. Without a node group there
+// is no such machine, and the time is zero.
+func (q *machineQuery) joinsUntil(since time.Time) (until time.Time, over bool, err error) {
+	groups, err := q.groups()
+	if err != nil || len(groups) == 0 {
+		return time.Time{}, err == nil, err
+	}
+	now := q.clis[0].answered
+	if now.IsZero() {
+		return time.Time{}, false, errors.New("the servers do not say what time it is, so nobody knows whether a machine from before the step still boots")
+	}
+	longest := time.Duration(0)
+	for _, g := range groups {
+		longest = max(longest, g.joinDeadline())
+	}
+	until = since.Add(longest + joinSlack)
+	return until, now.After(until), nil
 }
 
 // followers are the machines of the region that the plan does not have, and which of them have
@@ -470,7 +514,6 @@ func (m *caMachines) lines(step caStep) []string {
 	latest := func(list []follower) time.Time {
 		return slices.MaxFunc(list, func(a, b follower) int { return a.Earliest.Compare(b.Earliest) }).Earliest
 	}
-	const layout = "2006-01-02 15:04 UTC"
 	var res []string
 	add := func(format string, args ...any) { res = append(res, fmt.Sprintf(format, args...)) }
 
@@ -478,13 +521,13 @@ func (m *caMachines) lines(step caStep) []string {
 	if len(scaled) > 0 {
 		add("Machines of node scaling from before the step %q: %s. Their node groups replace them before their certificates end, around %s at the latest. "+
 			"apply with --replace-machines does it now, for all machines of these groups, and their tasks move",
-			step, names(scaled), latest(scaled).Format(layout))
+			step, names(scaled), latest(scaled).Format(minuteLayout))
 	}
 	unread := slices.DeleteFunc(slices.Clone(joins), func(f follower) bool { return !f.Unread })
 	behind := slices.DeleteFunc(slices.Clone(joins), func(f follower) bool { return f.Unread })
 	if len(behind) > 0 {
 		add("Machines that got no certificate from norca-join since the step %q: %s. The last of them renews its own around %s, if a certificate lives 7 days",
-			step, names(behind), latest(behind).Format(layout))
+			step, names(behind), latest(behind).Format(minuteLayout))
 	}
 	if len(unread) > 0 {
 		add("Machines with a join record that changed since the step %q: %s. The next apply reads whether they have a new certificate", step, names(unread))
@@ -501,8 +544,19 @@ func (m *caMachines) lines(step caStep) []string {
 	if len(down) > 0 {
 		add("Of these machines, the servers have no contact with %s. A machine can come back, so it counts until the servers forget it", names(down))
 	}
+	if !m.joinsUntil.IsZero() {
+		add("Machines that boot now can still join until %s, with the CAs from before the step %q. The next step waits until then, "+
+			"and an apply after that time looks again", m.joinsUntil.Format(minuteLayout), step)
+	}
 	if len(other)+len(unread) == 0 && len(scaled)+len(behind) > 0 {
-		add("If nobody replaces a machine by hand, the next step can begin around %s", latest(slices.Concat(scaled, behind)).Format(layout))
+		can := latest(slices.Concat(scaled, behind))
+		if can.Before(m.joinsUntil) {
+			can = m.joinsUntil
+		}
+		add("If nobody replaces a machine by hand, the next step can begin around %s", can.Format(minuteLayout))
 	}
 	return res
 }
+
+// minuteLayout is for times that a person waits for.
+const minuteLayout = "2006-01-02 15:04 UTC"

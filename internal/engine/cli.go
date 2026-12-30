@@ -9,9 +9,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
@@ -32,6 +34,9 @@ type remoteCLI struct {
 	token    string
 	// secured: the directory of the token on a Windows node has its rights.
 	secured bool
+	// answered is when the agent gave its last answer to api, by its clock. It is zero if the answer
+	// did not have the time.
+	answered time.Time
 }
 
 const cliStateDir = "/var/lib/norca-deployer"
@@ -330,6 +335,9 @@ func (c *remoteCLI) runWindows(command func(string) (string, error), args []stri
 
 var httpStatusRe = regexp.MustCompile(`(?m)^< HTTP/[0-9.]+ ([0-9]{3})`)
 
+// httpDateRe finds the time of an answer, which every HTTP server sends.
+var httpDateRe = regexp.MustCompile(`(?mi)^< Date: ([^\r\n]+)`)
+
 // api calls the HTTP API through `norca operator api -verbose` and returns
 // the status code and the body. The status is read from the verbose output:
 // operator api exits 1 for a status of 400 or above as it does for a request
@@ -339,6 +347,10 @@ var httpStatusRe = regexp.MustCompile(`(?m)^< HTTP/[0-9.]+ ([0-9]{3})`)
 func (c *remoteCLI) api(acc access, method, path string, body []byte) (int, string, error) {
 	args := []string{"operator", "api", "-verbose", "-X", method, path}
 	out, err := c.run(acc, args, body)
+	c.answered = time.Time{}
+	if m := httpDateRe.FindStringSubmatch(out); m != nil {
+		c.answered, _ = http.ParseTime(m[1])
+	}
 	status := 0
 	if m := httpStatusRe.FindStringSubmatch(out); m != nil {
 		status, _ = strconv.Atoi(m[1])

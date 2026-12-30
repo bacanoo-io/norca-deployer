@@ -323,6 +323,9 @@ GitHub release.
   got a new certificate. Without `norca-join` that can take as long as a certificate is valid, and
   `apply --replace-machines` has the operator replace them at once. `apply` issues the node CA again when the next CA
   signs.
+- With node scaling, a step of the rotation also waits until the machines that boot when it begins can no longer join. This
+  takes the longest `join.deadline` of the node groups and five minutes more. `apply`, `plan`, `status` and
+  `pki rotate-ca --show` name the time. `status` has a line about the rotation (`ca_rotation`).
 - If nobody has the key of the cluster CA any more, `pki rotate-ca --lost-key` replaces the CA. In its first step no
   certificate can be issued. An `apply` that needs one for a node stops before the first change and says what to do. The
   client certificates next to the plan wait for the next step. The messages about the missing key name this command.

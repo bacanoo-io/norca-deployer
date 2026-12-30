@@ -41,6 +41,9 @@ type caRegion struct {
 	VariableStep caStep    `json:"variable_step,omitempty"`
 	// Followed is the step that every machine outside the plan followed, when an apply looked last.
 	Followed caStep `json:"followed,omitempty"`
+	// JoinsUntil is until when a machine with the CAs of the step before could still join, when an
+	// apply looked last. It is zero when none could any more.
+	JoinsUntil time.Time `json:"joins_until,omitzero"`
 	// Renewed are the IDs of the machines that got a new certificate from norca-join after
 	// VariableAt. Each needs a request, so nobody asks for them again.
 	Renewed []string `json:"renewed,omitempty"`
@@ -195,7 +198,9 @@ type caWait struct {
 	// variable: the Variable of node scaling does not have the CAs of the step. machines: nobody
 	// saw yet that all machines outside the plan followed it.
 	variable, machines bool
-	err                error
+	// joinsUntil is that of the region.
+	joinsUntil time.Time
+	err        error
 }
 
 func (w caWait) open() bool { return w.err != nil || len(w.nodes) > 0 || w.variable || w.machines }
@@ -239,6 +244,9 @@ func (f caRotationFiles) waits(rot *caRotation) ([]caWait, error) {
 func (w *caWait) others(progress *caRegion, rot *caRotation) {
 	w.variable = progress != nil && progress.NodeScaling && progress.VariableStep != rot.Step
 	w.machines = progress != nil && rot.Step.needsMachines() && !rot.Immediately && progress.Followed != rot.Step
+	if w.machines {
+		w.joinsUntil = progress.JoinsUntil
+	}
 }
 
 // text says in one line for what the rotation waits.
@@ -256,6 +264,9 @@ func (w caWait) text(step caStep) string {
 			what += ": the Variable of node scaling does not have the CAs of the step, and an apply of the whole plan writes it"
 		case w.machines && len(w.nodes) == 0:
 			what += ": no apply saw yet that the machines outside the plan followed. `norca-deployer plan` for this region names them"
+			if !w.joinsUntil.IsZero() {
+				what += ". Machines that boot now can still join until " + w.joinsUntil.Format(minuteLayout)
+			}
 		}
 	}
 	if w.own && len(w.nodes) > 0 {

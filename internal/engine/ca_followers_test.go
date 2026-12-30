@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
@@ -91,7 +92,7 @@ func (f *fakeMachines) answer(cmd string, body func() []byte) (string, error, bo
 	defer f.mu.Unlock()
 	reply := func(v any) (string, error, bool) {
 		data, err := json.Marshal(v)
-		return answer200 + string(data), err, true
+		return answer200 + "< Date: " + f.now.UTC().Format(http.TimeFormat) + "\n" + string(data), err, true
 	}
 	isVar := strings.HasPrefix(path, "/v1/var")
 	group, isGroup := strings.CutPrefix(path, "/v1/object/norca.io/NodeGroup/")
@@ -563,6 +564,9 @@ func TestCAMachines_Lines(t *testing.T) {
 	if strings.Contains(text, "ok") || strings.Contains(text, "confirm") || strings.Contains(text, "changed since") {
 		t.Errorf("got\n%s", text)
 	}
+	m.joinsUntil = at.Add(72 * time.Hour)
+	contains(t, strings.Join(m.lines(caTrust), "\n"), "still join until 2027-01-07 10:00 UTC", "the next step can begin around 2027-01-07 10:00 UTC")
+	m.joinsUntil = time.Time{}
 	m.list = append(m.list, follower{Name: "u1", Kind: kindJoin, Unread: true})
 	text = strings.Join(m.lines(caTrust), "\n")
 	contains(t, text, "2 (j1, j2)", "1 (u1)", "The next apply reads")

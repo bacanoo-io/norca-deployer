@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -40,6 +41,7 @@ func (s *statusRun) certificateLines() []StatusLine {
 	for _, ca := range caFiles(s.plan) {
 		file(ca.kind, ca.name, ca.path, caLimit)
 	}
+	res = append(res, s.caRotationLine()...)
 	if s.plan.Security.TLSEnabled {
 		for _, n := range s.ownNodes() {
 			res = append(res, s.nodeCertificateLine(n))
@@ -50,6 +52,36 @@ func (s *statusRun) certificateLines() []StatusLine {
 	}
 	res = append(res, s.scaledCertificates()...)
 	return append(res, s.joinRecords()...)
+}
+
+// caRotationLine says at which step a rotation of the cluster CA is and for what the next one waits,
+// by the files on this machine. A step can wait for weeks, so that is no fault.
+func (s *statusRun) caRotationLine() []StatusLine {
+	if !s.plan.Security.TLSEnabled {
+		return nil
+	}
+	d := lineDraft{Kind: "ca_rotation", Name: "rotation of the cluster CA"}
+	files := newCARotationFiles(s.plan, state.OpenReadOnly(s.plan, s.vault), true)
+	rot, err := files.read()
+	if err == nil && rot == nil {
+		return nil
+	}
+	var waits []caWait
+	if err == nil {
+		waits, err = files.waits(rot)
+	}
+	switch {
+	case err != nil:
+		d.say(LevelWarn, "%v", err)
+	case rot.other:
+		d.say(LevelOK, "it is about another CA than the one of this plan")
+	default:
+		d.say(LevelOK, "at the step %q", rot.Step)
+		for _, w := range waits {
+			d.say(LevelOK, "the next step waits: %s", w.text(rot.Step))
+		}
+	}
+	return []StatusLine{d.line()}
 }
 
 // caFile is the certificate of a CA of the plan on this machine.
