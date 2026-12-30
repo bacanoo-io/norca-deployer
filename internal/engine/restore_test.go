@@ -50,6 +50,7 @@ inventory:
     - {host: 10.0.0.4, hostname: c1}
 `
 	restoreToken  = "11111111-2222-3333-4444-555555555555"
+	secretValue   = "hunter2-value"
 	restoredID    = "20261224T140000Z-1834567"
 	otherBackupID = "20261223T140000Z-1834000"
 	// The accessors of the token in the empty server and in the backup.
@@ -83,6 +84,10 @@ type lostCluster struct {
 	lives string
 	// seal answers for the seal of the first server.
 	seal func() string
+	// secrets is the list of the secrets of the backup, and readSecret answers for the value of one.
+	secrets     string
+	readSecret  func(cmd string) (string, error, bool)
+	secretReads int
 	// more answers a request before the cluster does.
 	more func(host, cmd string) (string, error, bool)
 
@@ -100,6 +105,8 @@ type lostCluster struct {
 	lost       bool
 	asked      []string
 	answerNo   bool
+	// noWait ends each wait at its first look.
+	noWait bool
 }
 
 func newLostCluster(t *testing.T, plan string) *lostCluster {
@@ -110,6 +117,13 @@ func newLostCluster(t *testing.T, plan string) *lostCluster {
 		"RaftIndex": 1834567, "Size": 5000, "HasKeyring": true, "MissingKeys": [],
 		"EphemeralDiskJobs": [{"Namespace": "default", "JobID": "cache", "TaskGroup": "redis", "Sticky": true}]}`
 	c.seal = func() string { return `{"Servers":[{"Initialized":true}]}` }
+	c.secrets = `[{"Namespace":"shop","Path":"db/main pass","CurrentVersion":3}]`
+	c.readSecret = func(cmd string) (string, error, bool) {
+		if !strings.Contains(cmd, "/v1/secret/db/main%20pass?namespace=shop") {
+			return "< HTTP/1.1 404 Not Found\nno such secret", errors.New("exit status 1"), true
+		}
+		return answer200 + `{"Version":3,"Items":{"password":"` + secretValue + `"}}`, nil, true
+	}
 	for host, h := range c.hosts {
 		h.answer = func(cmd string) (string, error, bool) { return c.answer(host, h, cmd) }
 	}
@@ -251,6 +265,14 @@ func (c *lostCluster) answer(host string, h *previewHost, cmd string) (string, e
 			return refused("< HTTP/1.1 403 Forbidden\nACL token not found")
 		}
 		return done(answer200 + `{"AccessorID": "` + c.accessor + `", "Type": "` + cmp.Or(c.tokenType, "management") + `"}`)
+	case strings.Contains(cmd, "/v1/secrets?namespace="):
+		if !c.restored {
+			return done(answer200 + "[]")
+		}
+		return done(answer200 + c.secrets)
+	case strings.Contains(cmd, "/v1/secret/"):
+		c.secretReads++
+		return c.readSecret(cmd)
 	case strings.Contains(cmd, "/v1/jobs?"):
 		return done(answer200 + map[bool]string{true: `[{"ID": "web"}]`, false: "[]"}[c.restored])
 	case strings.Contains(cmd, sealPath):
@@ -342,8 +364,8 @@ func (c *lostCluster) restore(set func(*RestoreOptions)) restoreResult {
 		})
 	})
 	c.lost = false
-	if said := res.out + fmt.Sprint(res.err); strings.Contains(said, restoreToken) {
-		c.t.Errorf("the token is in the output:\n%s", said)
+	if said := res.out + fmt.Sprint(res.err); strings.Contains(said, restoreToken) || strings.Contains(said, secretValue) {
+		c.t.Errorf("a secret is in the output:\n%s", said)
 	}
 	return res
 }
@@ -452,7 +474,10 @@ func TestRestore(t *testing.T) {
 	if a.Token != restoreToken || a.Addr != "https://127.0.0.1:41234" || a.ServerName != "server.eu.norca" || filepath.Base(a.CACert) != "norca-ca.pem" || !a.noStore {
 		t.Errorf("the restore got %+v", a)
 	}
-	for _, line := range []string{"Backup " + restoredID + " of the region eu, taken on 2026-12-24 14:00 UTC by Norca 0.2.0, 5000 bytes",
+	if c.secretReads != 1 {
+		t.Errorf("%d secrets were read", c.secretReads)
+	}
+	for _, line := range []string{"The secrets can be read, tried with db/main pass of the namespace shop", "Backup " + restoredID + " of the region eu, taken on 2026-12-24 14:00 UTC by Norca 0.2.0, 5000 bytes",
 		"[WARN] Nobody checked who wrote this backup", "The first server is s1. The servers after it: s2, s3", "default/cache redis", "Stop every GitOps daemon"} {
 		if !strings.Contains(res.out, line) {
 			t.Errorf("the output has no %q:\n%s", line, res.out)
@@ -865,6 +890,66 @@ func TestRestore_NotProved(t *testing.T) {
 	}
 }
 
+// The norca program ends well also when the store of the secrets stays closed. Then nobody can read
+// a secret, and no other server may join.
+func TestRestore_Secrets(t *testing.T) {
+	seal := func(rest string) func() string {
+		return func() string { return `{"Servers":[{"Initialized":true` + rest + `}]}` }
+	}
+	refused := func(string) (string, error, bool) {
+		return "< HTTP/1.1 500 Internal Server Error\nno key " + strings.Repeat("x", 3), errors.New("exit status 1"), true
+	}
+	broken := func(string) (string, error, bool) { return answer200 + `{"Items":"` + secretValue, nil, true }
+	for name, tt := range map[string]struct {
+		set   func(*lostCluster)
+		want  string // of the error, "" for none
+		says  string
+		reads int
+	}{
+		"closed":     {func(c *lostCluster) { c.seal = seal(`,"SecretCoreInitialized":true,"SecretCoreSealed":true`) }, "the open store of the secrets", "", 0},
+		"not active": {func(c *lostCluster) { c.seal = seal(`,"SecretCoreInitialized":true`) }, "it is closed", "", 0},
+		"active and sealed": {func(c *lostCluster) {
+			c.seal = seal(`,"SecretCoreInitialized":true,"SecretCoreActive":true,"SecretCoreSealed":true`)
+		}, "it is closed", "", 0},
+		"no key": {func(c *lostCluster) { c.seal = seal(`,"SecretCoreInitialized":true,"SecretCoreRecovery":true`) }, "norca operator unseal -recover", "", 0},
+		"open":   {func(c *lostCluster) { c.seal = seal(`,"SecretCoreInitialized":true,"SecretCoreActive":true`) }, "", "The secrets can be read", 1},
+		"open later": {func(c *lostCluster) {
+			asked := 0
+			c.seal = func() string {
+				asked++
+				return seal(fmt.Sprintf(`,"SecretCoreInitialized":true,"SecretCoreRecovery":%t,"SecretCoreActive":%t`, asked < 3, asked > 4))()
+			}
+			c.noWait = false
+		}, "", "The secrets can be read", 1},
+		"no secret":   {func(c *lostCluster) { c.secrets = "[]" }, "", "The backup has no secret to read", 0},
+		"cannot read": {func(c *lostCluster) { c.readSecret = refused }, "the secret db/main pass of the namespace shop cannot be read", "", 1},
+		"no answer":   {func(c *lostCluster) { c.readSecret = broken }, "the answer cannot be read", "", 1},
+		"only gone ones": {func(c *lostCluster) {
+			c.secrets = `[{"Path":"a","Namespace":"x"},{"Path":"b","CurrentVersion":1,"Deleted":true},{"Path":"c","CurrentVersion":1,"Destroyed":true},
+				{"Path":"d","CurrentVersion":1,"ExpiresAt":"2020-01-01T00:00:00Z"},{"Path":"e","Namespace":"x","CurrentVersion":1}]`
+		}, "", "The backup has no secret to read", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newLostCluster(t, restorePlan)
+			c.noWait = true
+			tt.set(c)
+			if c.noWait {
+				noPatience(t, c.readCluster)
+			}
+			res := c.restore(nil)
+			if tt.want == "" && res.err != nil || !strings.Contains(fmt.Sprint(res.err), tt.want) || !strings.Contains(res.out, tt.says) {
+				t.Errorf("%v, want %q\n%s", res.err, tt.want, res.out)
+			}
+			if tt.want != "" && slices.Contains(c.events, "open 10.0.0.1") {
+				t.Error("the port was opened")
+			}
+			if tt.want == "" && c.secretReads != tt.reads || c.secretReads < tt.reads || tt.reads == 0 && c.secretReads != 0 {
+				t.Errorf("%d secrets were read, want %d", c.secretReads, tt.reads)
+			}
+		})
+	}
+}
+
 // The norca program only sees that its connection ended. The way through SSH says why.
 func TestRestore_ConnectionLost(t *testing.T) {
 	c := newLostCluster(t, restorePlan)
@@ -1094,7 +1179,9 @@ func TestRestore_NoKeyring(t *testing.T) {
 		}
 		return nil
 	}
+	asked := 0
 	c.seal = func() string {
+		asked++
 		return `{"Servers":[{"Initialized":true,"SecretCoreInitialized":true,"SecretCoreRecovery":true}]}`
 	}
 	if res := c.restore(nil); res.err == nil || !strings.Contains(res.out, "The backup has no keyring") {
@@ -1102,10 +1189,24 @@ func TestRestore_NoKeyring(t *testing.T) {
 	}
 	calls := len(c.calls)
 	fails = false
-	c.restore(nil)
+	res := c.restore(nil)
+	if asked != 2 {
+		t.Errorf("the seal was asked %d times: nothing opens the store while the restore waits", asked)
+	}
 	if len(c.calls) != calls {
 		t.Errorf("the state was restored again: %q", c.calls[calls:])
 	}
+	if res.err == nil || !strings.Contains(res.err.Error(), "norca operator unseal -recover") || slices.Contains(c.events, "open 10.0.0.1") {
+		t.Fatalf("the store is closed: %v, %q", res.err, c.events)
+	}
+	// The holders of the shares opened it.
+	c.seal = func() string {
+		return `{"Servers":[{"Initialized":true,"SecretCoreInitialized":true,"SecretCoreActive":true}]}`
+	}
+	if res := c.restore(nil); res.err != nil {
+		t.Fatal(res.err)
+	}
+	c.complete()
 }
 
 // The shares of the new server are made by people. The restore waits for them, and says what to

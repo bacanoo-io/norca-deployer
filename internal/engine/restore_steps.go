@@ -343,32 +343,6 @@ func (s *restoreRun) access(local string) toolAccess {
 	return a
 }
 
-// prove looks at what the exit status of the norca program does not say.
-func (s *restoreRun) prove(context.Context) error {
-	r := s.r
-	if s.token != "" {
-		known, err := s.askToken()
-		switch {
-		case err != nil:
-			return err
-		case known == nil:
-			return fmt.Errorf("the backup does not know the management token of %s, so nobody can go on with it. "+
-				"Give the management token of the cluster from the time of the backup with --token-file", s.st.TokenSource)
-		case known.AccessorID == s.st.Accessor:
-			return errors.New("the first server still has its empty state")
-		case known.Type != "management":
-			return fmt.Errorf("the token is one of the type %s in the backup, and the restore needs a management token. Give it with --token-file", printable(known.Type, ""))
-		}
-		if s.o.TokenFile != "" {
-			if err := s.keepToken(); err != nil {
-				return err
-			}
-		}
-	}
-	r.printf("    [OK] The first server has the state of the backup\n")
-	return nil
-}
-
 // keepToken makes the token of --token-file the one of the state directory, now that the cluster
 // knows it.
 func (s *restoreRun) keepToken() error {
