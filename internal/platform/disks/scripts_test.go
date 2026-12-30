@@ -61,11 +61,15 @@ echo 'NAME="sdb" SIZE="4194304" MODEL="Big\x20Disk" SERIAL="S1" WWN="0x5000c500a
 	"flock": `echo "flock $*" >>$dir/calls
 if [ -e $dir/flock.rc ]; then exit 1; fi
 if [ -e $dir/on-lock ]; then . $dir/on-lock; fi`,
+	// A format goes on when the connection is lost. Only the lock that it has then keeps the
+	// next apply away from the disk.
 	"mkfs.xfs": `echo "mkfs.xfs $*" >>$dir/calls
+if (: <&9) 2>/dev/null; then echo >$dir/mkfs.locked; fi
 if [ -e $dir/mkfs.rc ]; then echo "mkfs.xfs: no space"; exit 1; fi
 if [ -e $dir/mkfs.uuid ]; then cp $dir/mkfs.uuid $dir/fs; exit 0; fi
 for a in "$@"; do case "$a" in uuid=*) echo "${a#uuid=}" >$dir/fs ;; esac; done`,
 	"mkfs.ext4": `echo "mkfs.ext4 $*" >>$dir/calls
+if (: <&9) 2>/dev/null; then echo >$dir/mkfs.locked; fi
 echo "$3" >$dir/fs`,
 	"mount": `echo "mount $*" >>$dir/calls
 case "$1" in
@@ -447,6 +451,9 @@ func TestFormatCommand(t *testing.T) {
 		if err != nil || !strings.Contains(out, "log "+n.entry().Device+" formatted as xfs (UUID "+uuidA+")") {
 			t.Fatalf("%v\n%s", err, out)
 		}
+		if !n.has("mkfs.locked") {
+			t.Error("mkfs.xfs does not have the lock")
+		}
 		if n.has("keeps-the-lock") {
 			t.Errorf("these have the lock after the script:\n%s", n.read("keeps-the-lock"))
 		}
@@ -460,7 +467,7 @@ func TestFormatCommand(t *testing.T) {
 		n = newFakeNode(t, shell)
 		e := n.entry()
 		e.Filesystem = "ext4"
-		if out, err := n.format(e); err != nil || !strings.Contains(n.read("calls"), "mkfs.ext4 -q -U "+uuidA+" "+n.posix+"/dev/sdb\n") {
+		if out, err := n.format(e); err != nil || !strings.Contains(n.read("calls"), "mkfs.ext4 -q -U "+uuidA+" "+n.posix+"/dev/sdb\n") || !n.has("mkfs.locked") {
 			t.Errorf("ext4: %v\n%s\n%s", err, out, n.read("calls"))
 		}
 	})
