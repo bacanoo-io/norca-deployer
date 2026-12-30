@@ -330,8 +330,8 @@ func TestCheckClusterCA_Rotation(t *testing.T) {
 			diskOf(ts[1])[nodeCAFile] = data
 			err := r.checkClusterCA(ts)
 			if name == "nothing" || slices.Contains(fits[step], name) || slices.Contains(behind[step], name) {
-				if err != nil || ts[1].behind != slices.Contains(behind[step], name) {
-					t.Errorf("%s: a node with %q: behind %t, %v", step, name, ts[1].behind, err)
+				if err != nil || ts[1].older != slices.Contains(behind[step], name) {
+					t.Errorf("%s: a node with %q: older %t, %v", step, name, ts[1].older, err)
 				}
 				continue
 			}
@@ -753,5 +753,37 @@ func TestCompareCAs_FewNodes(t *testing.T) {
 		if err == nil && !strings.Contains(out.String(), "[WARN] Nodes have older CAs") {
 			t.Errorf("%s: no warning", tt.name)
 		}
+	}
+}
+
+// The record says of a server with new files that its agent still runs with the old ones. A server
+// that nobody read is still behind, and one that somebody set up again is not. The files alone say
+// whether the directory is the one of the cluster.
+func TestCompareCAs_BehindInTheRecord(t *testing.T) {
+	c := newRotationCase(t, nil, false).at(t, caIssue)
+	r := c.loaded(t)
+	var out strings.Builder
+	r.Out = &out
+	var ts []*target
+	for i, level := range []caLevel{caNextSigns, caNextSigns, caNextSigns, caUnread, caNoFile, caNextSigns, caHasOld} {
+		n := &config.NodeConfig{Host: fmt.Sprintf("s%d", i), Hostname: fmt.Sprintf("s%d", i)}
+		ts = append(ts, &target{node: n, isMaster: true, caLevel: level, paths: storage.ResolveNodePaths(n, c.plan)})
+	}
+	r.caProgress.Behind = []string{"s0", "s1", "s2", "s3", "s4", "gone"}
+	if err := r.compareCAs(ts); err != nil {
+		t.Fatal(err)
+	}
+	if text := out.String(); strings.Count(text, "node [") != 1 || !strings.Contains(text, "node [s6]") {
+		t.Errorf("only s6 has older files:\n%s", text)
+	}
+	for _, want := range [][]string{{"s0", "s1", "s2", "s3", "s6"}, {"s1", "s2", "s3", "s6"}} {
+		if err := r.syncProgress(ts); err != nil {
+			t.Fatal(err)
+		}
+		reg, err := c.reader().readRegion(c.rot, "eu")
+		if err != nil || !slices.Equal(reg.Behind, want) {
+			t.Errorf("got %+v, %v, want %q behind", reg, err, want)
+		}
+		ts[0].behind = false
 	}
 }

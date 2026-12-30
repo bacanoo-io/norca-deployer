@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
@@ -187,8 +188,10 @@ func (r *Runner) compareCAs(ts []*target) error {
 	foreign := false
 	for _, t := range ts {
 		var fits bool
-		fits, t.behind = step.fits(t.caLevel)
-		if t.caLevel == caUnread || fits && !t.behind {
+		fits, t.older = step.fits(t.caLevel)
+		recorded := t.caLevel != caNoFile && slices.Contains(r.caProgress.Behind, config.NodeKey(t.node))
+		t.behind = t.isMaster && (t.older || recorded)
+		if t.caLevel == caUnread || fits && !t.older {
 			continue
 		}
 		names := make([]string, 0, len(t.cas))
@@ -196,7 +199,7 @@ func (r *Runner) compareCAs(ts []*target) error {
 			names = append(names, describeCA(cert))
 		}
 		text := fmt.Sprintf("node [%s]: %s holds %s", t.node.Host, caPath(t), strings.Join(names, " and "))
-		if t.behind {
+		if t.older {
 			behind = append(behind, text)
 		} else {
 			others = append(others, text)
@@ -241,7 +244,7 @@ func (r *Runner) wrongCAs(what string, nodes []string, hint string) error {
 		what, r.rotation.Step, strings.Join(nodes, "\n - "), r.rotation.describe(), r.caRotationFiles().state, hint)
 }
 
-// tooFarBehind says why the nodes that are behind are no single machines that were away, "" when
+// tooFarBehind says why the nodes with older CAs are no single machines that were away, "" when
 // they can be. If most nodes are behind, the state is not the one of this cluster. One or two
 // nodes are no majority of anything, so there the progress of the region decides: a node that
 // finished a step and has not its files is a machine that was restored, or the state is wrong. And
@@ -251,7 +254,7 @@ func (r *Runner) tooFarBehind(ts []*target) string {
 	for _, t := range ts {
 		if t.isMaster && t.caLevel != caNoFile {
 			servers++
-			if t.caLevel > caForeign && !t.behind {
+			if t.caLevel > caForeign && !t.older {
 				current++
 			}
 		}
@@ -259,7 +262,7 @@ func (r *Runner) tooFarBehind(ts []*target) string {
 			continue
 		}
 		reached++
-		if t.behind {
+		if t.older {
 			behind++
 			if r.caProgress.Nodes[config.NodeKey(t.node)].level() > t.caLevel {
 				doubtful++

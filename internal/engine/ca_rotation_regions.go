@@ -27,6 +27,10 @@ type caRegion struct {
 	OtherCA bool `json:"other_ca,omitempty"`
 	// Nodes are the steps that the nodes finished last, by config.NodeKey.
 	Nodes map[string]caStep `json:"nodes,omitempty"`
+	// Behind are the servers that came back with older CAs than the step can use, by
+	// config.NodeKey, until their agents were healthy after a restart. The CA files on them can be
+	// new while the agents still run with the old ones.
+	Behind []string `json:"behind,omitempty"`
 	// NodeScaling: the region makes machines, which get the CAs of the step from a Variable.
 	NodeScaling bool `json:"node_scaling,omitempty"`
 	// VariableStep is the step whose CAs are in that Variable, and VariableAt is when the servers

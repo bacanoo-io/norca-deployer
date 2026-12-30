@@ -122,13 +122,20 @@ func (r *Runner) checkNextSigner(all []*target, was caStep) error {
 
 // syncProgress makes the progress of the region fit what the run saw on its nodes: one that does
 // not have the CAs of the step did not finish it, whatever the file says. The file is there before
-// the first node gets the next CA. So a cancel knows that this region has some of it.
+// the first node gets the next CA. So a cancel knows that this region has some of it. The servers
+// that are behind are noted before they get their files, which do not show it any more then.
 func (r *Runner) syncProgress(all []*target) error {
 	step, p := r.rotation.Step, r.caProgress
 	ns := r.plan.NodeScaling
 	scaling := ns != nil && ns.Enabled
-	changed := !r.caJoined || p.OtherCA || p.NodeScaling != scaling
-	p.OtherCA, p.NodeScaling = false, scaling
+	var behind []string
+	for _, t := range all {
+		if t.behind {
+			behind = append(behind, config.NodeKey(t.node))
+		}
+	}
+	changed := !r.caJoined || p.OtherCA || p.NodeScaling != scaling || !slices.Equal(p.Behind, behind)
+	p.OtherCA, p.NodeScaling, p.Behind = false, scaling, behind
 	for _, t := range all {
 		key := config.NodeKey(t.node)
 		if t.caLevel != caUnread && t.caLevel != step.level() && p.Nodes[key] == step {
@@ -302,6 +309,9 @@ func (r *Runner) recordRotation(ts []*target) error {
 			if r.caProgress.Nodes[key] != step {
 				r.caProgress.Nodes[key], changed = step, true
 			}
+			if i := slices.Index(r.caProgress.Behind, key); i >= 0 {
+				r.caProgress.Behind, changed = slices.Delete(r.caProgress.Behind, i, i+1), true
+			}
 		}
 	}
 	if !changed {
@@ -425,6 +435,30 @@ func (r *Runner) leaveRotation() error {
 	reg.OtherCA = true
 	r.printf("    The rotation in %s is not of the CA of this region, so no step waits for its nodes\n", files.state)
 	return files.writeRegion(region, reg)
+}
+
+// findReturned finds the servers that are behind only in the record: somebody restarted them after
+// an apply that stopped, and they have the files of the step. Such a server sees a leader, and so
+// does one that is not behind. Then both are in one cluster, as each leader has most of the servers.
+// While a server still runs with the step before, it can connect to both sides, and this says nothing.
+func (r *Runner) findReturned(masters []*target) {
+	leads := func(t *target) bool {
+		ok, _ := t.cli(r, "").healthy(0)
+		return ok
+	}
+	var current []*target
+	for _, t := range masters {
+		if !t.behind {
+			current = append(current, t)
+		}
+	}
+	unfinished := func(t *target) bool { return r.caProgress.Nodes[config.NodeKey(t.node)] != r.rotation.Step }
+	if len(current) == len(masters) || slices.ContainsFunc(current, unfinished) || !slices.ContainsFunc(current, leads) {
+		return
+	}
+	for _, t := range masters {
+		t.behind = t.behind && !leads(t)
+	}
 }
 
 // behindFirst are the servers with those first that do not trust the CA which signs now. They have

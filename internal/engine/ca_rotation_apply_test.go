@@ -1306,6 +1306,110 @@ func TestApplyRotation_BehindFirst(t *testing.T) {
 	}
 }
 
+// stopsBeforeRestart is an apply that gets an interrupt when a server that was restored has the
+// files of the step, and its agent did not restart.
+func (c *caCluster) stopsBeforeRestart(host string) {
+	c.t.Helper()
+	ctx, cancel := context.WithCancel(c.t.Context())
+	defer cancel()
+	h, was := c.hosts[host], c.caFiles()[host]
+	answer := h.answer
+	h.answer = func(cmd string) (string, error, bool) {
+		if strings.HasPrefix(cmd, "systemctl is-active --quiet norca") {
+			if data, _ := h.file(nodeCAFile); string(data) != was {
+				cancel()
+			}
+		}
+		return answer(cmd)
+	}
+	defer func() { h.answer = answer }()
+	if _, err := c.runUntil(ctx); !errors.Is(err, context.Canceled) {
+		c.t.Fatal(err)
+	}
+	if len(c.starts) > 0 {
+		c.t.Fatalf("%q started", c.starts)
+	}
+}
+
+// startByHand is a person who restarts the agent of a host.
+func (c *caCluster) startByHand(host string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.start(host, c.hosts[host])
+}
+
+// An apply that repairs restored servers can stop when their files are new and their agents still
+// run with the old CA. The files do not tell then that these servers have no connection.
+func TestApplyRotation_StopBeforeTheRestart(t *testing.T) {
+	quickPolls(t)
+	for _, tt := range []struct {
+		name string
+		// restored are the servers that come back from a backup, and then is what brings them back.
+		restored []string
+		then     func(t *testing.T, c *caCluster)
+		first    []string // that started first in the last run
+	}{
+		{"two servers", []string{"10.0.0.2", "10.0.0.3"}, func(_ *testing.T, c *caCluster) { c.applied() }, []string{"10.0.0.2", "10.0.0.3"}},
+		{"two servers, one after the other", []string{"10.0.0.2", "10.0.0.3"}, func(_ *testing.T, c *caCluster) {
+			c.applied("s3")
+			c.applied("s2")
+		}, []string{"10.0.0.2"}},
+		{"two servers, and one restarted by hand", []string{"10.0.0.2", "10.0.0.3"}, func(_ *testing.T, c *caCluster) {
+			c.startByHand("10.0.0.2")
+			c.applied() // the cluster keeps its leader, so the other one is first
+		}, []string{"10.0.0.3", "10.0.0.2"}},
+		{"two servers, and both restarted by hand", []string{"10.0.0.2", "10.0.0.3"}, func(_ *testing.T, c *caCluster) {
+			c.startByHand("10.0.0.2")
+			c.startByHand("10.0.0.3")
+			c.applied()
+		}, []string{"10.0.0.2", "10.0.0.3"}},
+		{"one server, and all others restart too", []string{"10.0.0.3"}, func(_ *testing.T, c *caCluster) {
+			c.flags = func(r *Runner) { r.ForceRestart = true }
+			c.applied()
+			c.flags = nil
+		}, []string{"10.0.0.3"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newCACluster(t)
+			var restore []func()
+			for _, host := range tt.restored {
+				restore = append(restore, c.saved(host))
+			}
+			c.to(caIssue)
+			_, next := c.caPEMs()
+			nextKey := c.nextKey()
+			for _, f := range restore {
+				f()
+			}
+			c.stopsBeforeRestart("10.0.0.3")
+			f := newCARotationFiles(c.plan, state.New(c.plan, nil), true)
+			rot, err := f.read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			behind := func() []string {
+				reg, err := f.readRegion(rot, "eu")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return reg.Behind
+			}
+			if got := behind(); len(got) != len(tt.restored) || !slices.Contains(got, "s3") {
+				t.Errorf("the servers %q are behind", got)
+			}
+			tt.then(t, c)
+			if len(c.starts) < len(tt.first) || !slices.Equal(c.starts[:len(tt.first)], tt.first) {
+				t.Errorf("%q started, want %q first", c.starts, tt.first)
+			}
+			if got := behind(); len(got) > 0 {
+				t.Errorf("the servers %q are behind after their restart", got)
+			}
+			c.want(caIssue)
+			c.ends(tt.name, next, nextKey)
+		})
+	}
+}
+
 // Servers that are behind have no connection to the others. So they start first, and nothing
 // waits for a leader that they cannot see.
 func TestApart(t *testing.T) {

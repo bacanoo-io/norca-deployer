@@ -265,9 +265,11 @@ type target struct {
 	// (restarted and checked, or running and unchanged).
 	settled bool
 	// cas are the certificates of the CA file, caLevel is how far they are in a rotation, and
-	// behind says that they are older than the step can use (compareCAs).
+	// older says that the step cannot use them (compareCAs). behind is a server whose agent runs
+	// with such ones, also when the file is new already.
 	cas     []*x509.Certificate
 	caLevel caLevel
+	older   bool
 	behind  bool
 	// wrote: a step of the apply changed something on the node (a file,
 	// a directory, a package), for the SELinux labels.
@@ -423,6 +425,7 @@ func (r *Runner) Apply(ctx context.Context) error {
 			return interrupted(ctx, "the restart of the servers (nothing was restarted)")
 		}
 		r.printf("==> [3/5] Rolling restart of Master nodes...\n")
+		r.findReturned(masters)
 		restartErr := r.restartMasters(ctx, behindFirst(masters))
 		// The servers that were healthy are recorded also when the rollout
 		// stopped at another one.
