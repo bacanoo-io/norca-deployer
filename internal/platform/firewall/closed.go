@@ -142,34 +142,36 @@ rm -f ` + closedPortFile + ` || exit 1
 [ -z "$removed" ] || echo '` + portRemoved + `'
 `
 
+// findRule asks for the rule on Windows. A node without the cmdlets says ObjectNotFound too.
+const findRule = `
+function Find-Rule {
+  try { Get-NetFirewallRule -Name 'norca-restore' -ErrorAction Stop } catch {
+    if ($_.CategoryInfo.Category -ne 'ObjectNotFound' -or $_.Exception -is [Management.Automation.CommandNotFoundException]) { throw }
+  }
+}`
+
 // closeScriptWindows closes a port on Windows, where a rule that blocks wins over those that
 // allow. A firewall that is off, or that takes no rules of the machine, would have the rule and
 // not use it. The rule outlives a restart of the machine there.
-const closeScriptWindows = `
+const closeScriptWindows = findRule + `
 $off = @(Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object { $_.Enabled -ne 'True' -or $_.AllowLocalFirewallRules -eq 'False' })
 if ($off.Count) {
   '` + portOpen + `: the firewall is off, or takes no rules of the machine, for the profile ' + ($off.Name -join ', ')
 } else {
-  $rule = @{ Name = 'norca-restore'; Direction = 'Inbound'; Action = 'Block'; Protocol = 'TCP'; LocalPort = PORT; Profile = 'Any'; Enabled = 'True' }
-  try {
-    Get-NetFirewallRule -Name $rule.Name -ErrorAction Stop | Out-Null
-    Set-NetFirewallRule @rule
-  } catch {
-    if ($_.CategoryInfo.Category -ne 'ObjectNotFound') { throw }
-    New-NetFirewallRule -DisplayName 'Norca restore' @rule | Out-Null
-  }
+  $rule = @{ Name = 'norca-restore'; Direction = 'Inbound'; Action = 'Block'; Protocol = 'TCP'; LocalPort = PORT; Profile = 'Any'; Enabled = 'True'; ErrorAction = 'Stop' }
+  if (Find-Rule) { Set-NetFirewallRule @rule } else { New-NetFirewallRule -DisplayName 'Norca restore' @rule | Out-Null }
   '` + portClosed + `'
 }
 `
 
-const openScriptWindows = `
-try {
-  Get-NetFirewallRule -Name 'norca-restore' -ErrorAction Stop | Remove-NetFirewallRule
-  '` + portRemoved + `'
-} catch {
-  if ($_.CategoryInfo.Category -ne 'ObjectNotFound') { throw }
+const openScriptWindows = findRule + `
+$rule = Find-Rule
+if ($rule) {
+  $rule | Remove-NetFirewallRule -ErrorAction Stop
+  if (Find-Rule) { throw 'the rule norca-restore is still there' }
 }
 if (Test-Path -LiteralPath FILE) { Remove-Item -Force -LiteralPath FILE }
+if ($rule) { '` + portRemoved + `' }
 `
 
 // Closed is what a node knows about its closed port.
