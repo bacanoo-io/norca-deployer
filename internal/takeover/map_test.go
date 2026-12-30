@@ -912,6 +912,99 @@ server {
 	sameLines(t, others, []string{"server.acl_token_gc_threshold extra", "server.rotate_token extra", "server.backup.jitter extra", "server.backup.destination.s3.kms_key extra"})
 }
 
+// Each key of the agent that has the name of a secret is one, or stands here because it is
+// none. A new key of the agent has to go into one of the two lists.
+func TestSecretKeys(t *testing.T) {
+	harmless := []string{
+		"client.consul_compat.kv.nats.credentials_file", "client.consul_compat.kv.nats.nkey_seed_file", "client.consul_compat.kv.nats.cert_file", "client.consul_compat.kv.nats.key_file",
+		"client.secrets.route.provider", "client.secrets.vault_kv.path", "client.secrets.vault_compat.token_ttl",
+		"server.acl_token_gc_threshold", "server.root_key_gc_interval", "server.root_key_gc_threshold", "server.root_key_rotation_threshold",
+		"server.mtls.", "server.backup.destination.credentials_file", "server.backup.destination.kms_key", "server.backup.destination.encryption.",
+		"server.backup.encryption.", "server.backup.signing.", "server.secrets.",
+		"server.admission.webhook.cert_file", "server.admission.webhook.key_file", "acl.token_", "consul.cert_file", "consul.key_file",
+		"vault.task_token_ttl", "vault.cert_file", "vault.key_file", "tls.cert_file", "tls.key_file",
+	}
+	used := map[string]bool{}
+	var walk func(k *agentKey, at string)
+	walk = func(k *agentKey, at string) {
+		for name, c := range k.keys {
+			p := strings.TrimPrefix(at+"."+name, ".")
+			walk(c, p)
+			if !slices.Contains([]string{"string", "list"}, c.kind) || !secretNameRe.MatchString(p) {
+				continue
+			}
+			i := slices.IndexFunc(harmless, func(h string) bool { return p == h || strings.HasSuffix(h, ".") && strings.HasPrefix(p, h) || strings.HasSuffix(h, "_") && strings.HasPrefix(p, h) })
+			if i >= 0 {
+				used[harmless[i]] = true
+			}
+			if secret := slices.Contains(secretKeys, p); secret == (i >= 0) {
+				t.Errorf("%s: a secret %t, harmless %t", p, secret, i >= 0)
+			}
+		}
+	}
+	walk(agentKeys(), "")
+	for _, h := range harmless {
+		if !used[h] {
+			t.Errorf("%s is no such key", h)
+		}
+	}
+	for _, s := range secretKeys {
+		if agentKeyAt(s) == nil {
+			t.Errorf("the agent has no key %s", s)
+		}
+	}
+}
+
+// Where a secret can be. Each value with the word hunter2 is one, and the others are not.
+func TestMap_HiddenSecrets(t *testing.T) {
+	const text = `consul { address = "10.0.0.5:8500", auth = "admin:hunter2", server_auto_join = false, client_auto_join = false }
+http_api_response_headers { "Authorization" = "Basic hunter2", "X-Frame-Options" = "DENY" }
+plugin "x" {
+  config {
+    url = "https://u:hunter2@h/x"
+    bare = "https://hunter2@h"
+    dsn_of_db = "hunter2"
+    source = "u:hunter2@tcp(10.0.0.9:3306)/db"
+    line = "host=h password=hunter2"
+    env = ["A=1", "TOKEN=hunter2"]
+    list = [[{ password = "hunter2" }], ["a"]]
+    two = [{ user = "a", password = "hunter2" }, { user = "b", password = "hunter2" }]
+    pem = "-----BEGIN PRIVATE KEY-----hunter2"
+    auth { value = "hunter2", fetch = true }
+    image = "registry.local:5000/a"
+    three = [{ user = "a" }, { user = "b", password = false }]
+    number = 5
+  }
+}
+client {
+  enabled = true
+  options { "driver.allowlist" = "docker", "x.secret" = "hunter2", "fingerprint.denylist" = "env_aws" }
+  chroot_env { "/etc/passwd" = "/etc/passwd" }
+  new { secret_id = "hunter2", privateKey = "hunter2", accountKey = "hunter2", size = 5 }
+  consul_compat { kv { nats { urls = ["nats://u:hunter2@h", "nats://h"], user = "u", password = "hunter2", key_file = "/k" } } }
+}
+`
+	p, rest := mapNodes(t, aNode("s1", RoleServer, "10.0.0.11", aServer), aNode("c1", RoleClient, "10.0.0.21", text))
+	hidden := 0
+	for _, r := range rest {
+		if secret := strings.Contains(r.Value, "hunter2"); r.Secret != secret {
+			t.Errorf("%s: secret %t", r.Key, r.Secret)
+		} else if secret {
+			hidden++
+		}
+		if strings.Contains(r.String(), "hunter2") {
+			t.Errorf("shown: %s", r)
+		}
+	}
+	if hidden != 18 {
+		t.Errorf("%d secrets: %q", hidden, restOf(rest))
+	}
+	extra := p.Inventory.Clients[0].ClientSettings.Extra
+	if strings.Contains(extra, "hunter2") || !strings.Contains(extra, `"/etc/passwd" = "/etc/passwd"`) || !strings.Contains(extra, `key_file = "/k"`) {
+		t.Errorf("extra: %s", extra)
+	}
+}
+
 func TestMap_SecretIsNotInThePlan(t *testing.T) {
 	p, _ := mapNodes(t, aNode("s1", RoleServer, "10.0.0.11", `server {
   enabled = true

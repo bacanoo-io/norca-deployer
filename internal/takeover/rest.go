@@ -125,21 +125,64 @@ func agentKeyAt(path string) *agentKey {
 	return k
 }
 
-// secretRe finds the keys whose values nobody may see, also among those that are new.
-var secretRe = regexp.MustCompile(`(?i)(token|secret|passw(or)?d|passphrase|credentials?|encrypt|[^a-z]key|^key|apikey)s?$`)
+// secretKeys are the keys of the agent whose values nobody may see.
+var secretKeys = []string{
+	"server.encrypt", "server.backup.destination.access_key", "server.backup.destination.secret_key", "server.backup.destination.session_token",
+	"client.dns.token", "client.consul_compat.anonymous_token", "client.consul_compat.kv.nats.password", "client.consul_compat.kv.nats.token",
+	"consul.token", "consul.auth", "vault.token",
+}
 
-// secret says that the value of a key is one, by the name of the key.
-func (l leaf) secret() bool {
-	name := l.agent[strings.LastIndex(l.agent, ".")+1:]
-	if name == "kms_key" || name == "trusted_keys" { // the name of a key, and public ones
+var (
+	// secretNameRe finds the secrets among the keys that nobody here knows: those of a
+	// plugin, of a map, or of a newer agent. In doubt a value is one: the operator has its
+	// file and its line.
+	secretNameRe = regexp.MustCompile(`(?i)token|secret|pass|pwd|credential|encrypt|key|auth|cookie|private|sign|cert|dsn|connection`)
+	// secretValueRe finds them in a value: a password in an address or beside its name, and
+	// a private key.
+	secretValueRe = regexp.MustCompile(`(?i)\S:\S+@|(token|secret|passw(or)?d|pwd|key|signature|sig)=|PRIVATE KEY-----`)
+)
+
+func (l leaf) secret() bool { return secretAt(l.agent, l.node) }
+
+// secretAt says that a value is a secret or has one. path is that of the key without the
+// labels of the blocks.
+func secretAt(path string, v *yaml.Node) bool {
+	known, unknown := agentKeys(), path
+	for unknown != "" {
+		name, others, _ := strings.Cut(unknown, ".")
+		k := known.keys[name]
+		if k == nil {
+			break
+		}
+		known, unknown = k, others
+	}
+	switch {
+	case unknown == "" && slices.Contains(secretKeys, path):
+		return true
+	case strings.HasPrefix(path, "client.chroot_env."): // paths
+		return false
+	case unknown != "" && !isBool(v) && secretNameRe.MatchString(unknown):
+		return true
+	}
+	return v.Kind != yaml.MappingNode && hasSecret(v)
+}
+
+func isBool(v *yaml.Node) bool { return v.Kind == yaml.ScalarNode && v.Tag == "!!bool" }
+
+// hasSecret looks into the lists and the blocks of a value.
+func hasSecret(v *yaml.Node) bool {
+	switch v.Kind {
+	case yaml.ScalarNode:
+		return secretValueRe.MatchString(v.Value)
+	case yaml.MappingNode:
+		for i := 0; i < len(v.Content); i += 2 {
+			if one := v.Content[i+1]; !isBool(one) && secretNameRe.MatchString(v.Content[i].Value) || hasSecret(one) {
+				return true
+			}
+		}
 		return false
 	}
-	switch l.node.Kind {
-	case yaml.ScalarNode:
-		return l.node.Tag != "!!bool" && secretRe.MatchString(name)
-	default:
-		return secretRe.MatchString(name)
-	}
+	return slices.ContainsFunc(v.Content, hasSecret)
 }
 
 // ofOperator are the keys that the plan has as files on the machine of the deployer.
@@ -375,7 +418,7 @@ func (n *nodePlan) extraOf(role string) string {
 
 // writeHCL writes a key as a file of the agent has it, without the secrets.
 func writeHCL(b *strings.Builder, path, name string, v *yaml.Node, k *agentKey, indent string) {
-	if (leaf{agent: path, node: v}).secret() {
+	if secretAt(path, v) {
 		return
 	}
 	block := func(head string, v *yaml.Node, k *agentKey) {
