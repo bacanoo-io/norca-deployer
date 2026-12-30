@@ -173,6 +173,7 @@ func TestRemoteFiles_Replace(t *testing.T) {
 	shelltest.Each(t, func(t *testing.T, shell []string) {
 		c := newShellConn(t, shell)
 		m := c.files()
+		m.seen = "10.0.0.1:4647"
 		name := strings.ReplaceAll(oddName, `"`, "")
 		c.write(name, "old", 0o640)
 		f, err := m.look(c.path(name))
@@ -193,6 +194,7 @@ func TestRemoteFiles_Replace(t *testing.T) {
 		if f, err = m.look(f.path); err != nil || !f.open {
 			t.Fatalf("the restart is not open: %+v, %v", f, err)
 		}
+		c.want(name+openSuffix, m.seen)
 		if err := m.restarted(f); err != nil {
 			t.Fatal(err)
 		}

@@ -286,7 +286,7 @@ func (m remoteFiles) writePair(p *pairCopy, ca string, certPEM, keyPEM []byte, m
 		whole = "yes"
 	}
 	cmd := safePosix + m.vars([2]string{"ca_dir", caDir}, [2]string{"ca", caName}, [2]string{"dir", dir}, [2]string{"cert", cert}, [2]string{"key", key},
-		[2]string{"up", up}, [2]string{"mark_dir", markDir}, [2]string{"mark", markName}, [2]string{"kept", keptSuffix}, [2]string{"whole", whole},
+		[2]string{"up", up}, [2]string{"mark_dir", markDir}, [2]string{"mark", markName}, [2]string{"seen", m.seen}, [2]string{"kept", keptSuffix}, [2]string{"whole", whole},
 		[2]string{"stage", key + uploadSuffix + callName()}) + swapPosix
 	if out, err := connector.Change(m.conn, p.cert.path+" and its key are written", cmd); err != nil {
 		return errors.Join(fmt.Errorf("%w (output: %s)", err, strings.TrimSpace(out)), m.removeUpload(up))
@@ -300,7 +300,7 @@ func (m remoteFiles) writePairWindows(p *pairCopy, ca string, parts []uploadPart
 		whole = "yes"
 	}
 	script := holdWindows + putWindows + m.vars([2]string{"ca", ca}, [2]string{"cert", p.cert.path}, [2]string{"key", p.key.path}, [2]string{"upCert", p.cert.path + id},
-		[2]string{"upKey", p.key.path + id}, [2]string{"mark", mark}, [2]string{"kept", keptSuffix}, [2]string{"whole", whole}) +
+		[2]string{"upKey", p.key.path + id}, [2]string{"mark", mark}, [2]string{"seen", m.seen}, [2]string{"kept", keptSuffix}, [2]string{"whole", whole}) +
 		"try {\n" + m.hold(p.key.path) + swapWindows
 	up, err := m.upload(append(parts, uploadPart{uploadScript, []byte(script)})...)
 	if err != nil {

@@ -71,7 +71,7 @@ func TestLocalRemoteFiles(t *testing.T) {
 		t.Errorf("another file than the one that was read: %v", err)
 	}
 	want(path, "old")
-	f.data = []byte("old")
+	f.data, m.seen = []byte("old"), "10.0.0.1:4647"
 	free := holdOpen(t, path)
 	if err := m.replace(f, []byte("new"), ""); err == nil {
 		t.Error("a file that a program has open was replaced")
@@ -83,6 +83,7 @@ func TestLocalRemoteFiles(t *testing.T) {
 	if err := errors.Join(m.keep(path), m.replace(f, []byte("new"), f.mark()), m.replace(f, []byte("new"), f.mark())); err == nil {
 		t.Error("the same change a second time is no error")
 	}
+	want(f.mark(), "10.0.0.1:4647")
 	want(path, "new")
 	want(path+keptSuffix, "old")
 	for _, p := range []string{path, path + keptSuffix} {

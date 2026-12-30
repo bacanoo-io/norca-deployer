@@ -34,6 +34,9 @@ type remoteFiles struct {
 	windows bool
 	// temp is the directory for uploads, "" for the usual one.
 	temp string
+	// seen is the server that an agent saw as the leader before its files change. The mark for the
+	// restart has it, so a later run knows of which cluster the client is.
+	seen string
 }
 
 func (m remoteFiles) quote(s string) string {
@@ -92,7 +95,7 @@ const putWindows = ownerWindows + `function Put($from, $to, $like, $owner) {
 `
 
 // markWindows makes the mark for the restart, as norca_set_mark does it.
-const markWindows = "if ($mark) { Drop $mark; New-Item -ItemType File -Path $mark | Out-Null }\n"
+const markWindows = "if ($mark) { Drop $mark; New-Item -ItemType File -Path $mark -Value $seen | Out-Null }\n"
 
 // uploadPlace is the start of the name of the directory of an upload. uploadSuffix is that of the
 // directory in which a change is prepared, beside its file, and the parts of it.
@@ -152,7 +155,7 @@ norca_ids() ( set -f; set -- $(ls -ldn "$1"); echo "$3:$4" )
 norca_give() {
   if [ "$(norca_ids "$2")" != "$1" ]; then chown -h "$1" "$2" || norca_fail "$3"; fi
 }
-norca_set_mark() ( norca_in "$1"; rm -f "./$2"; set -C; : >"./$2" )
+norca_set_mark() ( norca_in "$1"; rm -f "./$2"; set -C; printf %s "$norca_seen" >"./$2" )
 trap 'exit 1' HUP INT TERM
 `
 
@@ -449,7 +452,7 @@ func (m remoteFiles) replaceNow(f remoteFile, content []byte, mark string) error
 	}
 	if m.windows {
 		script := holdWindows + putWindows + m.vars([2]string{"path", f.path}, [2]string{"new", f.path + uploadSuffix + callName()},
-			[2]string{"there", there}, [2]string{"mark", mark}) + "try {\n" + m.hold(f.path) + replaceWindows
+			[2]string{"there", there}, [2]string{"mark", mark}, [2]string{"seen", m.seen}) + "try {\n" + m.hold(f.path) + replaceWindows
 		up, err := m.upload(append(parts, uploadPart{uploadScript, []byte(script)})...)
 		if err != nil {
 			return err
@@ -463,7 +466,7 @@ func (m remoteFiles) replaceNow(f remoteFile, content []byte, mark string) error
 	dir, name := place(f.path)
 	markDir, markName := place(mark)
 	cmd := safePosix + m.vars([2]string{"dir", dir}, [2]string{"name", name}, [2]string{"there", there}, [2]string{"up", up},
-		[2]string{"mark_dir", markDir}, [2]string{"mark", markName}, [2]string{"stage", name + uploadSuffix + callName()}) + replacePosix
+		[2]string{"mark_dir", markDir}, [2]string{"mark", markName}, [2]string{"seen", m.seen}, [2]string{"stage", name + uploadSuffix + callName()}) + replacePosix
 	if out, err := connector.Change(m.conn, f.path+" is written", cmd); err != nil {
 		return errors.Join(fmt.Errorf("%w (output: %s)", err, strings.TrimSpace(out)), m.removeUpload(up))
 	}
