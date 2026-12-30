@@ -108,3 +108,26 @@ func TestChangeWindow_OfABinding(t *testing.T) {
 		t.Fatalf("WithMode: %+v, %+v", c.Policy, b.Policy)
 	}
 }
+
+// A window without a zone is in the local time of the machine, so a message about it
+// says which zone that is.
+func TestGitOpsBinding_WindowText(t *testing.T) {
+	was := time.Local
+	time.Local = time.FixedZone("CET", 3600)
+	t.Cleanup(func() { time.Local = was })
+	const local = " (in the local time of this machine, CET +01:00)"
+	for window, want := range map[string]string{
+		"":                        "",
+		"Mon-Fri 07:00-19:00 UTC": "Mon-Fri 07:00-19:00 UTC",
+		"Mon-Fri 07:00-19:00":     "Mon-Fri 07:00-19:00" + local,
+		"Mon-Fri 07:00-19:00 UTC; Sat 10:00-12:00": "Mon-Fri 07:00-19:00 UTC; Sat 10:00-12:00" + local,
+	} {
+		b := &GitOpsBinding{Policy: &GitOpsPolicy{Window: window}}
+		if got := b.WindowText(time.Date(2026, 12, 5, 6, 30, 0, 0, time.UTC)); got != want {
+			t.Errorf("%q: %q, want %q", window, got, want)
+		}
+	}
+	if got := (&GitOpsBinding{}).WindowText(time.Now()); got != "" {
+		t.Errorf("no policy: %q", got)
+	}
+}

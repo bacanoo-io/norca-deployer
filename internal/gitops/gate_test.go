@@ -195,16 +195,16 @@ func TestReconciler_ASupersededDeploymentIsNotRetried(t *testing.T) {
 		t.Fatalf("after the supersede: %+v", st)
 	}
 	if got := g.events(t); len(got) != 2 || got[1] != "rejected: the deployment of production/cache (Superseded: cancelled by a newer version) "+
-		"was replaced by a newer version: a new commit or gitops sync submits it again" {
+		"was replaced by a newer version: the binding waits for a new commit or gitops sync, which runs the branch or ref of the binding" {
 		t.Fatalf("notifications %q", got)
 	}
 	g.noRunScheduled(t)
 	g.run(t, triggerWebhook)
 	g.noRunScheduled(t)
-	if why := healHeld(&g.b, st, time.Now()); !strings.Contains(why, "was replaced by a newer version") || strings.Contains(why, "approved") {
+	if why := healHeld(&g.b, st, time.Now()); !strings.HasSuffix(why, "was replaced by a newer version; the binding waits for a new commit or gitops sync, which runs the branch or ref of the binding") {
 		t.Fatalf("heal held: %q", why)
 	}
-	if _, why := st.ShouldRun(sha, 3, time.Now()); !strings.Contains(why, "was replaced by a newer version") || strings.Contains(why, "approved") {
+	if _, why := st.ShouldRun(sha, 3, time.Now()); !strings.HasSuffix(why, "was replaced by a newer version: the binding waits for a new commit or gitops sync, which runs the branch or ref of the binding") {
 		t.Fatalf("run refused: %q", why)
 	}
 }
@@ -581,7 +581,7 @@ func TestReconciler_ARejectedDeploymentIsNotRetried(t *testing.T) {
 		t.Fatalf("after the rejection: %+v", st)
 	}
 	if got := g.events(t); len(got) != 2 || got[1] != "rejected: the deployment of production/cache (Rejected: Deployment rejected) was not approved: "+
-		"a new commit or gitops sync submits it again" {
+		"the binding waits for a new commit or gitops sync, which runs the branch or ref of the binding" {
 		t.Fatalf("notifications %q", got)
 	}
 
@@ -622,7 +622,7 @@ func TestReconciler_ADeploymentThatFailsAfterTheApprovalFails(t *testing.T) {
 
 	// M16: the release's deployed revision is the version that failed; a
 	// heal would submit it for approval again.
-	if why := healHeld(&g.b, g.status(t), time.Now()); !strings.Contains(why, "failed after the approval") {
+	if why := healHeld(&g.b, g.status(t), time.Now()); !strings.HasSuffix(why, "failed after the approval; the binding waits for a new commit or gitops resume") {
 		t.Fatalf("heal held: %q", why)
 	}
 }
@@ -800,6 +800,13 @@ func (s *unreadableStore) Load(ctx context.Context, b *config.GitOpsBinding) (*B
 	return s.MemoryStore.Load(ctx, b)
 }
 
+func (s *unreadableStore) Change(ctx context.Context, b *config.GitOpsBinding, change func(*BindingStatus)) (*BindingStatus, error) {
+	if _, err := s.Load(ctx, b); err != nil {
+		return nil, err
+	}
+	return s.MemoryStore.Change(ctx, b, change)
+}
+
 // A run whose status cannot be read does not start: the status says
 // whether it may (a paused binding, a failed commit before its retry), as
 // the poll stops too (doc/errors.md 2.14).
@@ -892,4 +899,44 @@ func TestReconciler_TheStackIsInTheStatusDuringTheFirstApply(t *testing.T) {
 	if during != "demo" {
 		t.Fatalf("the status named the stack %q during the apply", during)
 	}
+}
+
+// The writes of the reconciler that another writer came before are made again, and
+// what the check says and sends follows the status of the write that counts.
+func TestReconciler_ApprovalsAfterAnotherWriter(t *testing.T) {
+	const reads = "GET /v1/rigger/releases/cache"
+	t.Run("the other writer brought the deployments", func(t *testing.T) {
+		g := newGateFixture(t)
+		g.run(t, triggerPoll)
+		waits := g.status(t)
+		if _, err := g.store.Change(t.Context(), &g.b, func(st *BindingStatus) { st.ApprovalCommit = "older" }); err != nil {
+			t.Fatal(err)
+		}
+		g.r.SetStore(&racingStore{MemoryStore: g.store, other: func(st *BindingStatus) { st.ApprovalCommit = sha }})
+		g.f.setRelease("cache", deployed)
+		g.r.checkApproval(t.Context(), g.r.prepare(t.Context(), g.b), waits, triggerApproval)
+		if got := g.events(t); len(got) != 2 || !strings.HasPrefix(got[1], "applied: ") || g.status(t).Phase != PhaseInSync {
+			t.Fatalf("notifications %q, status %+v", got, g.status(t))
+		}
+	})
+	t.Run("the other writer decided before the poll", func(t *testing.T) {
+		g := newGateFixture(t)
+		g.run(t, triggerPoll)
+		g.r.SetStore(&racingStore{MemoryStore: g.store, other: (*BindingStatus).Approved})
+		before := g.f.count(reads)
+		g.r.PollOnce(t.Context(), g.b.Name)
+		if n := g.f.count(reads) - before; n != 0 || g.status(t).Phase != PhaseInSync {
+			t.Fatalf("%d reads of a release that waits no more, status %+v", n, g.status(t))
+		}
+	})
+	t.Run("the other writer started a run before the drift check", func(t *testing.T) {
+		r, api, store, b, rc := driftGateFixture(t, cacheListed("Unknown", reasonAwaitingApproval))
+		api.setRelease("cache", awaiting)
+		r.SetStore(&racingStore{MemoryStore: store, other: func(st *BindingStatus) { st.Phase = PhaseApplying }})
+		r.CheckDrift(t.Context(), b.Name)
+		r.notifier.Wait(t.Context())
+		if got := rc.received(); len(got) != 0 {
+			t.Fatalf("notifications %q", got)
+		}
+	})
 }

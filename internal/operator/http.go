@@ -259,7 +259,7 @@ func (c *bindingController) handleWebhook(w http.ResponseWriter, r *http.Request
 
 	if gitops.WebhookRunsBinding(event, &b) {
 		answer.Status, answer.MatchedBindings = "accepted", 1
-		rec.Schedule(name, event)
+		rec.AwaitRecords(r.Context(), rec.Schedule(name, event))
 		w.WriteHeader(http.StatusAccepted)
 	}
 

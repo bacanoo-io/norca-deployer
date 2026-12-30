@@ -354,7 +354,12 @@ func (a *BindingApplier) ApplyFS(ctx context.Context, b *config.GitOpsBinding, r
 	runner.RollbackTests = runner.TestAfterApply && cfg.Limits.OnFailure != OnFailureStop
 
 	orphans, err := runner.Orphans(ctx, stacks, region)
-	if err != nil {
+	switch {
+	case err != nil && b.Prune():
+		// Without the search the commit would count as applied, and nothing
+		// would remove the releases later.
+		return nil, fmt.Errorf("prune: the releases of removed namespace directories were not looked for: %w", err)
+	case err != nil:
 		say(gitops.PhasePlan, "warning: the releases of removed namespace directories were not looked for: %v", err)
 	}
 

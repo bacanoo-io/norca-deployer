@@ -367,6 +367,70 @@ func TestBindingStatus_PauseUntilNewCommit(t *testing.T) {
 	}
 }
 
+// A rollback pauses the binding until a new commit, but not one that somebody
+// paused before: that pause stays, with its reason, until gitops resume.
+func TestBindingStatus_ARollbackKeepsThePause(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	const head, next = "b2b2b2", "c3c3c3"
+	const again = "rolled back to a1a1a1 by gitops rollback: paused until a commit other than " + head
+	for _, tc := range []struct {
+		name   string
+		before func(*BindingStatus)
+		reason string
+		runs   bool // a new commit runs
+	}{
+		{"no pause", func(*BindingStatus) {}, again, true},
+		{"the pause of a rollback", func(st *BindingStatus) { st.RolledBack("a0a0a0", "b1b1b1") }, again, true},
+		{"the pause of a rollback, now to its head", func(st *BindingStatus) { st.RolledBack("a0a0a0", "a1a1a1") }, again, true},
+		{"a pause", func(st *BindingStatus) { st.Pause("incident") }, "incident", false},
+		{"a pause without a reason", func(st *BindingStatus) { st.Pause("") }, "", false},
+		{"a pause after a rollback", func(st *BindingStatus) { st.RolledBack("a0a0a0", "b1b1b1"); st.Pause("incident") }, "incident", false},
+		{"destroyed", (*BindingStatus).Destroyed, "rolled back to a1a1a1 by gitops rollback after gitops destroy: paused until gitops resume", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &BindingStatus{}
+			st.Succeeded(&Result{Outcome: OutcomeApplied, Commit: head}, now)
+			tc.before(st)
+			st.Succeeded(&Result{Outcome: OutcomeApplied, Commit: "a1a1a1"}, now)
+			st.RolledBack("a1a1a1", head)
+
+			if !st.Paused || st.PauseReason != tc.reason || (st.PausedHead != "") != tc.runs {
+				t.Fatalf("after the rollback: paused %t (%q) until a commit other than %q", st.Paused, st.PauseReason, st.PausedHead)
+			}
+			if st.NeedsRun(head, 3, now) || st.NeedsRun(next, 3, now) != tc.runs {
+				t.Fatalf("the head runs %t, a new commit runs %t, want %t", st.NeedsRun(head, 3, now), st.NeedsRun(next, 3, now), tc.runs)
+			}
+			st.Resume()
+			if !st.NeedsRun(next, 3, now) {
+				t.Fatal("no run after gitops resume")
+			}
+		})
+	}
+}
+
+// gitops pause after a rollback holds the binding until gitops resume: the
+// pause of the rollback, which ends at a new commit, does not go on under it.
+func TestBindingStatus_PauseAfterARollback(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	head, next := strings.Repeat("h", 40), strings.Repeat("n", 40)
+	st := &BindingStatus{Paused: true, PausedHead: head, PauseReason: "rolled back"}
+
+	st.Pause("incident")
+
+	if ok, why := st.ShouldRun(next, 3, now); ok || !strings.Contains(why, "incident") {
+		t.Fatalf("a new commit runs (%v, %q), though a person paused the binding", ok, why)
+	}
+	st.endPause(next)
+	if !st.Paused {
+		t.Fatal("the run of another commit ended the pause of a person")
+	}
+
+	st.Resume()
+	if !st.NeedsRun(next, 3, now) {
+		t.Fatalf("the new commit does not run after gitops resume: %+v", st)
+	}
+}
+
 // gitops destroy sends a stack destroy per stack of the status, a tree's in
 // reverse order; the status lists the releases they own.
 func TestDestroyStacksAndOwnedReleases(t *testing.T) {

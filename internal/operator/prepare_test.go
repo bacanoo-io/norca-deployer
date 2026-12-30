@@ -407,6 +407,9 @@ func TestPrepare_WorkbookScopedTokens(t *testing.T) {
 	if setup.Binding.Values["replicas"] != float64(3) || setup.Binding.Values["password"] != "s3cret" {
 		t.Errorf("values = %v", setup.Binding.Values)
 	}
+	if got := fmt.Sprint(setup.Binding.WrittenValues); got != "map[values:map[replicas:3] values_secret:gitops/platform/values]" {
+		t.Errorf("written values = %s", got)
+	}
 
 	if len(setup.Notifications) != 1 || setup.Notifications[0].URL != "https://hooks.slack.com/services/T000/B000/XXXSECRET" ||
 		setup.Notifications[0].Format != "slack" || !slices.Equal(setup.Notifications[0].Events, []string{"failed"}) {

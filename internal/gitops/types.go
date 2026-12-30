@@ -51,6 +51,11 @@ type FetchOptions struct {
 	// it is always cloned.
 	VerifyKeys []string
 
+	// SigningTags are the patterns of the tags that may vouch for the commit
+	// CommitSHA beside a tag that the options name, as webhook.filter_tags
+	// writes them (PinnedOptions).
+	SigningTags []string
+
 	// RootFile is the file the subpath must have at its root: stack.hcl
 	// when empty, workbook.hcl for a tree binding.
 	RootFile string
@@ -114,6 +119,16 @@ type WebhookEvent struct {
 	RepoURL     string
 	RawPayload  []byte
 	DeliveredAt time.Time
+
+	// repo is the repository that the binding named when the push was accepted for
+	// it (Schedule), and accepted is when that was, also for a gitops sync.
+	repo     string
+	accepted time.Time
+	// gaveWay says that a sync request ran before the push already (giveWay).
+	gaveWay bool
+	// ofRequest says that the run is for the pending sync request of the status, which
+	// has the time of it.
+	ofRequest bool
 }
 
 // LogEntry represents an in-memory execution or audit event.

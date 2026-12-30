@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -61,8 +62,9 @@ type signedRepo struct {
 }
 
 // newSignedRepo has a commit signed by release (tags signed-tag, plain-tag and
-// tag-of-signed), an unsigned one (tags unsigned-tag and annotated-signed), and
-// a commit signed by another key at the head of the branch.
+// tag-of-signed), an unsigned one (tags unsigned-tag and annotated-signed, whose
+// tag object a9 and v9 name too), and a commit signed by another key at the head of the
+// branch.
 func newSignedRepo(t *testing.T, release, stranger *openpgp.Entity) *signedRepo {
 	t.Helper()
 	dir := t.TempDir()
@@ -108,6 +110,15 @@ func newSignedRepo(t *testing.T, release, stranger *openpgp.Entity) *signedRepo 
 	tag("unsigned-tag", unsigned, nil)
 	tag("annotated-signed", unsigned, release)
 	tag("annotated-stranger", unsigned, stranger)
+	ref, err := repo.Tag("annotated-signed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []plumbing.ReferenceName{"refs/tags/v9", "refs/tags/a9"} {
+		if err := repo.Storer.SetReference(plumbing.NewHashReference(name, ref.Hash())); err != nil {
+			t.Fatal(err)
+		}
+	}
 	other := commit("3.0.0", stranger)
 	return &signedRepo{dir: dir, signed: signed.String(), unsigned: unsigned.String(), other: other.String()}
 }
@@ -130,9 +141,14 @@ func TestVerify(t *testing.T) {
 		"commit of another key":    {FetchOptions{Branch: branch}, ""},
 		"signed annotated tag":     {FetchOptions{Tag: "annotated-signed"}, "tag annotated-signed signed by release"},
 		"annotated tag by another": {FetchOptions{Tag: "annotated-stranger"}, ""},
-		"light tag, signed commit": {FetchOptions{Tag: "plain-tag"}, "commit signed by release"},
-		"light tag, unsigned":      {FetchOptions{Tag: "unsigned-tag"}, ""},
-		"ref to a signed tag":      {FetchOptions{Ref: "annotated-signed"}, "tag annotated-signed signed by release"},
+		// The key signed the name too: under another name the tag says nothing.
+		"signed tag, another name":               {FetchOptions{Tag: "v9"}, ""},
+		"signed tag, another name, by a ref":     {FetchOptions{Ref: "refs/tags/v9", CommitSHA: r.unsigned}, ""},
+		"signed tag, another name, of a pattern": {FetchOptions{Branch: branch, CommitSHA: r.unsigned, SigningTags: []string{"v*"}}, ""},
+		"signed tag, both names, of a pattern":   {FetchOptions{Branch: branch, CommitSHA: r.unsigned, SigningTags: []string{"a9", "annotated-signed"}}, "tag annotated-signed signed by release"},
+		"light tag, signed commit":               {FetchOptions{Tag: "plain-tag"}, "commit signed by release"},
+		"light tag, unsigned":                    {FetchOptions{Tag: "unsigned-tag"}, ""},
+		"ref to a signed tag":                    {FetchOptions{Ref: "annotated-signed"}, "tag annotated-signed signed by release"},
 		// The ref by its full name is the same tag.
 		"full ref to a signed tag": {FetchOptions{Ref: "refs/tags/annotated-signed"}, "tag annotated-signed signed by release"},
 		// The poll, a heal and a rollback pin the commit the ref has: the
@@ -141,6 +157,11 @@ func TestVerify(t *testing.T) {
 		"full ref to a signed tag, commit pinned": {FetchOptions{Ref: "refs/tags/annotated-signed", CommitSHA: r.unsigned}, "tag annotated-signed signed by release"},
 		// A tag signs only the commit it points at.
 		"ref to a signed tag, other commit pinned": {FetchOptions{Ref: "annotated-signed", CommitSHA: r.other}, ""},
+		// The tags of a pattern: one of another key beside it takes nothing
+		// away, and each signs only its commit.
+		"tags of a pattern":                 {FetchOptions{Branch: branch, CommitSHA: r.unsigned, SigningTags: []string{"annotated-*"}}, "tag annotated-signed signed by release"},
+		"tags of a pattern, another commit": {FetchOptions{Branch: branch, CommitSHA: r.other, SigningTags: []string{"annotated-*"}}, ""},
+		"tags of another pattern":           {FetchOptions{Branch: branch, CommitSHA: r.unsigned, SigningTags: []string{"unsigned-*", "*-stranger"}}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			opts := tc.opts
@@ -151,6 +172,9 @@ func TestVerify(t *testing.T) {
 					t.Fatalf("must be refused, got %s", res.Signature())
 				}
 				if !strings.Contains(err.Error(), "signature") {
+					t.Fatalf("got %v", err)
+				}
+				if strings.Contains(name, "another name") && !strings.Contains(err.Error(), `the tag v9 is a signed tag with the name "annotated-signed"`) {
 					t.Fatalf("got %v", err)
 				}
 				// What the log and the status keep of it reads as written.
@@ -227,6 +251,27 @@ func TestVerify_FetchOptionsOfABinding(t *testing.T) {
 	b.Verify = nil
 	if got := FetchOptionsFor(b).VerifyKeys; got != nil {
 		t.Fatalf("got %v", got)
+	}
+}
+
+// The tags of filter_tags vouch for a commit that ran before. A binding with a
+// ref takes no other tag, so its filters do not count.
+func TestVerify_PinnedOptionsOfABinding(t *testing.T) {
+	filters := &config.WebhookConfig{FilterTags: []string{"v*"}, FilterBranches: []string{"release-*"}}
+	for name, tc := range map[string]struct {
+		b    config.GitOpsBinding
+		want []string
+	}{
+		"filters":           {config.GitOpsBinding{Forgejo: &config.RepoConfig{Branch: "main"}, Webhook: filters}, []string{"v*"}},
+		"filters and a ref": {config.GitOpsBinding{Forgejo: &config.RepoConfig{Ref: "v1"}, Webhook: filters}, nil},
+		"no filters":        {config.GitOpsBinding{Forgejo: &config.RepoConfig{Branch: "main"}}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := PinnedOptions(&tc.b, sha)
+			if opts.CommitSHA != sha || !slices.Equal(opts.SigningTags, tc.want) {
+				t.Fatalf("commit %s, tags %q, want %q", opts.CommitSHA, opts.SigningTags, tc.want)
+			}
+		})
 	}
 }
 

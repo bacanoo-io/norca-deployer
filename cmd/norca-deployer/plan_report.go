@@ -102,7 +102,7 @@ type readNode struct {
 }
 
 // clusterChange is a change of the cluster. Its kind is create, update, delete, run
-// (at each apply, so it is no difference), unknown (not compared) or refused (an apply
+// (at each apply, or a binding that it skips: no difference), unknown (not compared) or refused (an apply
 // stops there).
 type clusterChange struct {
 	Kind   string `json:"kind"`

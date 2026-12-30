@@ -21,7 +21,8 @@ import (
 // DAYS is "*" or a list of days and ranges of days (Mon, Tue, ..., Sun;
 // Fri-Mon wraps). A span whose end is not after its start runs over
 // midnight and belongs to the day it starts on; 24:00 is the end of a day.
-// Without a ZONE the time is the local time of the daemon.
+// Without a ZONE the time is the local time of the machine: of the daemon, or of the
+// one that apply and gitops run run on (WindowText).
 type ChangeWindow struct {
 	spans []windowSpan
 }
@@ -30,6 +31,7 @@ type windowSpan struct {
 	days       [7]bool // by time.Weekday
 	start, end int     // minutes of the day; end may be 1440
 	loc        *time.Location
+	local      bool // the span names no zone
 }
 
 var weekdays = map[string]time.Weekday{
@@ -75,8 +77,9 @@ func parseSpan(fields []string) (windowSpan, error) {
 	if span.start == span.end {
 		return span, fmt.Errorf("%q is empty", fields[1])
 	}
-	span.loc = time.Local
+	span.loc, span.local = time.Local, true
 	if len(fields) == 3 {
+		span.local = false
 		if span.loc, err = time.LoadLocation(fields[2]); err != nil {
 			return span, fmt.Errorf("the zone %q: %w", fields[2], err)
 		}
@@ -176,6 +179,22 @@ func (w *ChangeWindow) Next(t time.Time) time.Time {
 		}
 	}
 	return best
+}
+
+// WindowText is the change window of the binding for a message. A span without a zone
+// is in the local time of the machine that asks, so the text says which zone that is
+// now: the daemon and a person at another machine may see the window differently.
+func (b *GitOpsBinding) WindowText(now time.Time) string {
+	w := b.ChangeWindow()
+	if w == nil {
+		return ""
+	}
+	for _, s := range w.spans {
+		if s.local {
+			return b.Policy.Window + " (in the local time of this machine, " + now.In(s.loc).Format("MST -07:00") + ")"
+		}
+	}
+	return b.Policy.Window
 }
 
 // ChangeWindow is the window of the binding's policy; nil when it has none

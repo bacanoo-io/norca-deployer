@@ -4,6 +4,7 @@
 package operator
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,10 +27,12 @@ import (
 	"github.com/bacanoo-io/norca/norca/controller"
 	"github.com/bacanoo-io/norca/norca/controller/fake"
 	"github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/object"
 
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
 	"github.com/bacanoo-io/norca-deployer/internal/tree"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 // operatorToken is the operator's own token in the tests: no run applies
@@ -1295,6 +1298,46 @@ func TestReconcile_SpecChangedWhilePausedRunsAtTheUnpause(t *testing.T) {
 	})
 }
 
+// A changed spec runs the tag that a push of filter_tags chose, not the head
+// of the branch, which nobody released: a changed value is no word about the
+// version. A sync_request goes to the branch.
+func TestReconcile_AChangedSpecKeepsTheTagThatRuns(t *testing.T) {
+	t.Parallel()
+
+	repo := newTestRepo(t)
+	released := repo.commit(stackFiles("team-a", "1.0.0"))
+	if _, err := repo.repo.CreateTag("v1", plumbing.NewHash(released), nil); err != nil {
+		t.Fatal(err)
+	}
+
+	backend := fake.New()
+	h := newHarness(t, backend, "team-a", teamSecrets())
+	h.start()
+
+	const webhook = `"webhook": {"secret": "gitops/web/webhook", "events": ["push"], "filter_tags": ["v*"]}`
+	putBinding(t, backend, "team-a", "web", stackDoc(repo, webhook))
+	waitStatus(t, backend, "team-a", "web", "the first commit applied", func(s Status) bool { return s.LastAppliedCommit == released })
+	h.settled("team-a.web")
+
+	h.c.loop().Schedule("team-a.web", &gitops.WebhookEvent{Event: "push", Ref: "refs/tags/v1", Tag: "v1"})
+	waitStatus(t, backend, "team-a", "web", "the tag followed", func(s Status) bool { return s.FollowedRef == "refs/tags/v1" })
+	h.settled("team-a.web")
+
+	unreleased := repo.commit(stackFiles("team-a", "2.0.0"))
+	plans := len(h.cluster.asked("/v1/rigger/stack/plan"))
+	putBinding(t, backend, "team-a", "web", stackDoc(repo, webhook+`, "values": {"replicas": 2}`))
+	waitFor(t, "the run of the changed spec", func() bool { return len(h.cluster.asked("/v1/rigger/stack/plan")) > plans })
+	h.settled("team-a.web")
+	if st, _ := statusOf(t, backend, "team-a", "web"); st.LastSeenCommit != released || st.LastGoodCommit != released || st.FollowedRef != "refs/tags/v1" {
+		t.Fatalf("the changed spec ran another commit than %s: %+v", released, st)
+	}
+
+	putBinding(t, backend, "team-a", "web", stackDoc(repo, webhook+`, "values": {"replicas": 2}, "sync_request": "1"`))
+	waitStatus(t, backend, "team-a", "web", "the sync of the branch", func(s Status) bool {
+		return s.LastGoodCommit == unreleased && s.FollowedRef == "" && s.SyncRequestServed == "1"
+	})
+}
+
 // The error of an invalid spec is gone when the spec is corrected and paused
 // in one edit: the pause the operator sets writes the status first, and the
 // Degraded it leaves no longer names InvalidSpec (doc/errors.md 5.5).
@@ -1318,5 +1361,30 @@ func TestReconcile_InvalidSpecCorrectedAndPaused(t *testing.T) {
 	st, _ := statusOf(t, backend, "team-a", "web")
 	if st.Phase == gitops.PhaseDegraded || st.LastError != "" || st.IsTrue(controller.ConditionDegraded) {
 		t.Fatalf("the corrected binding keeps the error of the invalid spec: phase %s, %q", st.Phase, st.LastError)
+	}
+}
+
+// What a loop loses at its end is in the log of the program: the log of the runs was
+// written out before.
+func TestController_ALostChoiceIsLogged(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+	repo, backend := newTestRepo(t), fake.New()
+	repo.commit(stackFiles("team-a", "1.0.0"))
+	putBinding(t, backend, "team-a", "web", stackDoc(repo, ""))
+	h := newHarness(t, backend, "team-a", nil, func(cfg *controllerConfig) {
+		cfg.Logger, cfg.Debounce = slog.New(slog.NewTextHandler(&out, nil)), time.Hour
+	})
+	h.c.specs["team-a.web"] = registration{key: controller.ObjectKey{Namespace: "team-a", Name: "web"}}
+	// As when another instance leads.
+	h.c.status.Fence = func(context.Context) error { return errors.New("not the leader") }
+	rec := h.c.newLoop()
+	rec.RegisterBinding(config.GitOpsBinding{Name: "team-a.web", Webhook: &config.WebhookConfig{FilterTags: []string{"v*"}}})
+	rec.AwaitRecords(t.Context(), rec.Schedule("team-a.web", &gitops.WebhookEvent{Event: "push", Tag: "v1"}))
+	rec.Close()
+
+	if log := out.String(); !strings.Contains(log, "level=WARN") || !strings.Contains(log, "gitops binding team-a.web: The tag or branch of the last push was not written into the status") {
+		t.Fatalf("the log is %q", log)
 	}
 }

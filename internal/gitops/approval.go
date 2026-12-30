@@ -91,18 +91,26 @@ func (l *approvalLook) notAppliedText() string {
 }
 
 // lookAtGates reads the Ready condition of each release of st that waits
-// for approval, each with the client of its stack. An error stops the look:
-// nothing is decided on a part of them.
+// for approval, each with the client of its stack. With an error, which names each
+// release that was not read, the look has the others.
 func lookAtGates(ctx context.Context, env *runEnv, st *BindingStatus) (*approvalLook, error) {
 	b := &env.binding
 	look := &approvalLook{}
+	var unread error
+	missed := func(err error) {
+		if unread != nil {
+			err = fmt.Errorf("%w; %w", unread, err)
+		}
+		unread = err
+	}
 
 	for _, g := range st.AwaitingApproval {
 		name := g.Namespace + "/" + g.Release
 
 		client, err := env.stackClient(b, g.Stack)
 		if err != nil {
-			return nil, err
+			missed(err)
+			continue
 		}
 
 		rr, err := readReadiness(ctx, client, ReleaseRef{Namespace: g.Namespace, Name: g.Release}, b.Region)
@@ -113,7 +121,8 @@ func lookAtGates(ctx context.Context, env *runEnv, st *BindingStatus) (*approval
 
 			continue
 		case err != nil:
-			return nil, err
+			missed(err)
+			continue
 		}
 
 		switch state, why := rr.state(); state {
@@ -130,7 +139,7 @@ func lookAtGates(ctx context.Context, env *runEnv, st *BindingStatus) (*approval
 		}
 	}
 
-	return look, nil
+	return look, unread
 }
 
 // checkApproval is the approval check of a binding whose status st has
@@ -156,6 +165,7 @@ func (r *Reconciler) checkApproval(ctx context.Context, env *runEnv, st *Binding
 	case unregistered(ctx):
 		return
 	case err != nil:
+		// Nothing is decided on a part of them.
 		log("WARN", "The deployments that wait for approval were not looked at", err)
 
 		return
@@ -177,6 +187,7 @@ func (r *Reconciler) checkApproval(ctx context.Context, env *runEnv, st *Binding
 	}
 
 	r.saveStatus(ctx, b, log, func(cur *BindingStatus) {
+		applied, degraded, stale = false, false, false
 		if cur.ApprovalCommit != commit || len(cur.AwaitingApproval) == 0 {
 			// A run changed them meanwhile: it decided.
 			stale = true
@@ -189,12 +200,12 @@ func (r *Reconciler) checkApproval(ctx context.Context, env *runEnv, st *Binding
 			cur.Rejected(look.notAppliedReason())
 		case len(look.failed) > 0:
 			if cur.Phase == PhaseAwaitingApproval {
-				// A failed apply: not retried until a new commit.
+				// A failed apply: not retried by itself.
 				cur.Failed(commit, decided, b.MaxFailures(), r.now())
-				cur.FailedApprovalCommit = commit
+				cur.FailedApprovalCommit, cur.FailedSpec = commit, cur.ApprovalSpec
 				degraded = cur.Phase == PhaseDegraded
 			}
-			cur.AwaitingApproval, cur.ApprovalCommit = nil, ""
+			cur.AwaitingApproval, cur.ApprovalCommit, cur.ApprovalSpec = nil, "", ""
 		case len(look.waiting) == 0:
 			applied = cur.Phase == PhaseAwaitingApproval
 			cur.Approved()
@@ -210,9 +221,9 @@ func (r *Reconciler) checkApproval(ctx context.Context, env *runEnv, st *Binding
 	notifier := env.notifier
 	switch {
 	case look.notApplied():
-		log("APPROVAL", "Not applied: "+decided.Error()+"; the binding is OutOfSync until a new commit or gitops sync submits it again", nil)
+		log("APPROVAL", "Not applied: "+decided.Error()+"; the binding is OutOfSync and waits for "+UntilSync, nil)
 		notifier.Notify(Notification{Event: config.NotifyRejected, Binding: b.Name, Commit: commit,
-			Summary: safeError(decided) + ": a new commit or gitops sync submits it again"})
+			Summary: safeError(decided) + ": the binding waits for " + UntilSync})
 		r.settleImages(ctx, env, b, commit, decided, log)
 	case decided != nil:
 		log("FAILED", "The approved deployments failed", decided)
@@ -220,7 +231,7 @@ func (r *Reconciler) checkApproval(ctx context.Context, env *runEnv, st *Binding
 		notifier.Notify(note)
 		if degraded {
 			note.Event = config.NotifyDegraded
-			note.Summary = fmt.Sprintf("the binding is Degraded (max_failures = %d reached): it waits for a new commit or gitops sync", b.MaxFailures())
+			note.Summary = degradedText(b, decided)
 			notifier.Notify(note)
 		}
 		r.settleImages(ctx, env, b, commit, decided, log)

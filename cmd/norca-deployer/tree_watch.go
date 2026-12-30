@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -175,6 +174,7 @@ func (f *watchFlags) run(cmd *cobra.Command) error {
 		TLSCertFile:   tlsCert,
 		TLSKeyFile:    tlsKey,
 		Store:         &gitops.VariableStore{Client: s.client},
+		ErrOut:        cmd.ErrOrStderr(),
 		NoPoll:        f.noPoll,
 		Tree:          applier,
 		Notifications: s.notifications,
@@ -337,10 +337,14 @@ func newTreeSyncCmd() *cobra.Command {
 		Short: "Have the running workbook watch run now",
 		Long: `Have the running workbook watch run now, as a push would. It runs a Degraded
 binding and a failed commit before its retry; a paused watcher does not run
-(workbook resume first). With --object the Binding object of a workbook (in
-norca-system) gets a new sync_request, which the operator norca-gitops serves;
-the API is reached as the other workbook commands reach it, through the region
-block of the startup configuration (--config, --region) and its placement.`,
+(workbook resume first). It runs the branch or ref that the watch block names.
+When the watch follows a tag or another branch that was pushed, use workbook
+resume to run a failed version of it again.
+
+With --object the Binding object of a workbook (in norca-system) gets a new
+sync_request, which the operator norca-gitops serves; the API is reached as the
+other workbook commands reach it, through the region block of the startup
+configuration (--config, --region) and its placement.`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if object.set() {
@@ -433,6 +437,8 @@ func newTreePauseCmd(pause bool) *cobra.Command {
 				path = "/v1/workbook/pause?" + url.Values{"reason": {why}}.Encode()
 			}
 			var st gitops.BindingStatus
+			// A running watcher does not say whether it polls.
+			next := "its next poll runs it, or its next push if its polls are off"
 			if f.addr != "" {
 				body, err := f.call(cmd, http.MethodPost, path, http.StatusOK)
 				if err != nil {
@@ -441,13 +447,20 @@ func newTreePauseCmd(pause bool) *cobra.Command {
 				if err := json.Unmarshal(body, &st); err != nil {
 					return fmt.Errorf("the answer of the watcher: %w", err)
 				}
-			} else if err := pauseInCluster(cmd, &conn, pause, why, &st); err != nil {
-				return err
+				if st.RejectedCommit != "" {
+					next = "a deployment of the commit " + shortSHA(st.RejectedCommit) + " was " + st.RejectedText() + ", so it runs only when there is another one"
+				}
+			} else {
+				b, err := pauseInCluster(cmd, &conn, pause, why, &st)
+				if err != nil {
+					return err
+				}
+				next = nextRun(b, &st, syncsAgain("workbook sync", b, &st))
 			}
 			if pause {
 				fmt.Fprintf(cmd.OutOrStdout(), "workbook watch %s paused: it keeps watching and reporting\n", st.Binding)
 			} else {
-				fmt.Fprintf(cmd.OutOrStdout(), "workbook watch %s resumed: its next poll or push runs it (workbook sync runs it now)\n", st.Binding)
+				fmt.Fprintf(cmd.OutOrStdout(), "workbook watch %s resumed: %s (workbook sync runs its branch or ref now)\n", st.Binding, next)
 			}
 			return nil
 		},
@@ -465,39 +478,35 @@ func newTreePauseCmd(pause bool) *cobra.Command {
 // pauseInCluster pauses or resumes the binding of the watch block in its
 // status in the cluster, reached through the region of the binding (the
 // endpoint flags of tf winning).
-func pauseInCluster(cmd *cobra.Command, tf *treeFlags, pause bool, why string, st *gitops.BindingStatus) error {
+func pauseInCluster(cmd *cobra.Command, tf *treeFlags, pause bool, why string, st *gitops.BindingStatus) (*config.GitOpsBinding, error) {
 	cfg, _, err := tree.LoadConfig(tf.config, "")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if cfg.Watch == nil {
-		return usageError{errors.New("give --addr of the running watcher, or a startup configuration with a watch block")}
+		return nil, usageError{errors.New("give --addr of the running watcher, or a startup configuration with a watch block")}
 	}
 	b := cfg.Watch.Binding()
 	region, err := cfg.Region(b.Region)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	client, err := tf.client(&treeSetup{cfg: cfg, region: region}, region.TokenSource())
 	if err != nil {
-		return err
+		return nil, err
 	}
-	store := &gitops.VariableStore{Client: client}
-	cur, err := store.Load(cmd.Context(), &b)
+	cur, err := gitops.UpdateStatus(cmd.Context(), &gitops.VariableStore{Client: client}, &b, func(st *gitops.BindingStatus) {
+		if pause {
+			st.Pause(why)
+		} else {
+			st.Resume()
+		}
+	})
 	if err != nil {
-		return err
-	}
-	if pause {
-		cur.Pause(why)
-	} else {
-		cur.Resume()
-	}
-	cur.Updated = time.Now()
-	if err := store.Save(cmd.Context(), &b, cur); err != nil {
-		return err
+		return nil, err
 	}
 	*st = *cur
-	return nil
+	return &b, nil
 }
 
 // watchStatus shows the state of a running tree watch.
@@ -533,6 +542,12 @@ func watchStatus(cmd *cobra.Command, f *watchClientFlags, format string) error {
 	if line := windowLine(st); line != "" {
 		fmt.Fprintf(out, "Waiting: %s\n", line)
 	}
+	if ref := st.Followed(); ref != "" {
+		fmt.Fprintf(out, "Follows: %s, which a push chose\n", ref)
+	}
+	if st.LastPollError != "" {
+		fmt.Fprintf(out, "Last poll: %s\n", st.LastPollError)
+	}
 	fmt.Fprintf(out, "Phase %s; last seen %s, last applied %s, last good %s\n",
 		firstOf(st.Phase, "-"), shortSHA(st.LastSeenCommit), shortSHA(st.LastAppliedCommit), shortSHA(st.LastGoodCommit))
 	if st.LastError != "" {
@@ -542,7 +557,7 @@ func watchStatus(cmd *cobra.Command, f *watchClientFlags, format string) error {
 		fmt.Fprintf(out, "Awaiting approval: %s (commit %s)\n", st.AwaitingApproval[i].String(), shortSHA(st.ApprovalCommit))
 	}
 	if st.RejectedCommit != "" {
-		fmt.Fprintf(out, "Not applied: a deployment of the commit %s was %s; a new commit or workbook sync applies it again\n",
+		fmt.Fprintf(out, "Not applied: a deployment of the commit %s was %s; the watch waits for a new commit or workbook sync, which runs its branch or ref\n",
 			shortSHA(st.RejectedCommit), st.RejectedText())
 	}
 	for _, so := range st.Stacks {

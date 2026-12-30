@@ -64,12 +64,19 @@ func verifyAny(v verifier, keys []string) (*openpgp.Entity, error) {
 	return nil, last
 }
 
-// verifySignature accepts a signed annotated tag that points at the commit, or
-// a signed commit. It returns who signed, and what: "commit" or "tag <name>".
-func verifySignature(repo *git.Repository, commit *object.Commit, tagName string, keys []string) (signer, signed string, err error) {
-	if tagName != "" {
+// verifySignature accepts a signed annotated tag of tagNames that points at
+// the commit, or a signed commit. The name in the signed tag must be the name of
+// the reference: who may push but has no key can put an old signed tag under a
+// new name. It returns who signed, and what: "commit" or "tag <name>".
+func verifySignature(repo *git.Repository, commit *object.Commit, tagNames, keys []string) (signer, signed string, err error) {
+	var renamed string
+	for _, tagName := range tagNames {
 		if ref, err := repo.Tag(tagName); err == nil {
 			if tag, err := repo.TagObject(ref.Hash()); err == nil && tag.Target == commit.Hash && tag.Signature != "" {
+				if tag.Name != tagName {
+					renamed = fmt.Sprintf("; the tag %s is a signed tag with the name %q", tagName, tag.Name)
+					continue
+				}
 				if e, err := verifyAny(tag, keys); err == nil {
 					return signerName(e), "tag " + tagName, nil
 				}
@@ -77,12 +84,12 @@ func verifySignature(repo *git.Repository, commit *object.Commit, tagName string
 		}
 	}
 	if commit.Signature == "" {
-		return "", "", fmt.Errorf("commit %s has no signature", commit.Hash)
+		return "", "", fmt.Errorf("commit %s has no signature%s", commit.Hash, renamed)
 	}
 	e, err := verifyAny(commit, keys)
 	if err != nil {
 		// Not "key: <error>": the log would read it as a credential.
-		return "", "", fmt.Errorf("commit %s is not signed by any trusted key (%w)", commit.Hash, err)
+		return "", "", fmt.Errorf("commit %s is not signed by any trusted key (%w)%s", commit.Hash, err, renamed)
 	}
 	return signerName(e), "commit", nil
 }

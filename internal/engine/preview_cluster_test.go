@@ -24,6 +24,7 @@ import (
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/crypto"
+	"github.com/bacanoo-io/norca-deployer/internal/gitops"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -220,6 +221,157 @@ func changePlan(t *testing.T, c *readCluster, from, to string) {
 	c.plan.Release, c.plan.CNI, c.plan.Upgrade = old.Release, old.CNI, old.Upgrade
 }
 
+// A plan says which GitOps bindings an apply leaves out, and why. It asks the Git
+// host only after a rollback or a rejection, and it syncs no registry.
+func TestPreviewCluster_GitOpsBindings(t *testing.T) {
+	const (
+		name     = "run GitOps binding web: not compared: "
+		runs     = name + "it runs at every apply"
+		leftOut  = name + "an apply leaves it out now: "
+		notHere  = ", auth_secret: \"!file:not-on-this-machine\""
+		filter   = ", webhook: {secret_key: s, filter_tags: [\"v*\"]}"
+		read     = "GET /v1/var/gitops/web/status"
+		rollback = "it is paused: rolled back to a1a1a1 by gitops rollback: paused until a commit other than "
+		sync     = "gitops sync or gitops run --force runs this one again"
+	)
+	url, _, commit := signedStackRepo(t)
+	gone := "file://" + filepath.ToSlash(filepath.Join(t.TempDir(), "gone-Zq7Mark"))
+	git := func(url, more string) string { return "forgejo: {url: \"" + url + "\"" + more + "}" }
+	paused := func(st *gitops.BindingStatus) { st.Pause("incident") }
+	rolledBack := func(head string) func(*gitops.BindingStatus) {
+		return func(st *gitops.BindingStatus) { st.RolledBack("a1a1a1", head) }
+	}
+	reject := func(commit, reason string) func(*gitops.BindingStatus) {
+		return func(st *gitops.BindingStatus) { rejected(st, commit, reason) }
+	}
+	window := func(w string) string { return ", policy: {window: \"" + w + "\"}" }
+	for name, tc := range map[string]struct {
+		binding string
+		set     func(*gitops.BindingStatus)
+		answer  string // in place of a status
+		release string // the answer for the release cache
+		want    string
+	}{
+		"no status":          {binding: git(url, notHere), answer: "< HTTP/1.1 404 Not Found\nno variable", want: runs},
+		"paused":             {binding: git(url, notHere), set: paused, want: leftOut + "it is paused: incident; gitops resume ends the pause"},
+		"destroyed":          {binding: git(url, notHere), set: (*gitops.BindingStatus).Destroyed, want: leftOut + "it is paused: destroyed by gitops destroy"},
+		"outside the window": {binding: git(url, notHere) + window(closedWindow()), want: leftOut + "it is outside its change window " + closedWindow() + ", which opens at "},
+		"inside the window":  {binding: git(url, notHere) + window(openWindow), want: runs},
+		"rolled back":        {binding: git(url, ""), set: rolledBack(commit), want: leftOut + rollback + commit + "; a new commit or gitops resume ends the pause"},
+		"a new commit":       {binding: git(url, ""), set: rolledBack("b2b2b2"), want: runs},
+		"rolled back, no host": {binding: git(gone, ", auth_secret: \"!file:git-token\""), set: rolledBack("b2b2b2"),
+			want: "unknown GitOps binding web: not compared: gitops binding web: listing the references of "},
+		"rolled back, a published stack": {binding: "source: norca/web, version: \"~> 1.0\", sync_registries: [global]", set: rolledBack("1.0.2"),
+			want: name + "it is paused after a rollback, and runs when the registry has another version than 1.0.2"},
+		"rejected": {binding: git(url, ""), set: reject(commit, "Rejected"),
+			want: leftOut + "a deployment of the commit " + commit[:12] + " was rejected; a new commit runs, and " + sync},
+		"rejected, a new commit": {binding: git(url, ""), set: reject("b2b2b2", "Rejected"), want: runs},
+		"rejected, the tag is gone": {binding: git(url, "") + filter, set: func(st *gitops.BindingStatus) {
+			st.FollowedRef = "refs/tags/v2"
+			rejected(st, commit, "Rejected")
+		}, want: "unknown GitOps binding web: not compared: gitops binding web: tag v2: not in the repository"},
+		"replaced by a newer version": {binding: git(url, notHere), set: reject(commit, "Superseded"), want: runs},
+		"rejected, a published stack": {binding: "source: norca/web, version: \"~> 1.0\", sync_registries: [global]", set: reject("1.0.2", "Rejected"),
+			want: name + "a deployment of the version 1.0.2 was rejected; it runs when the registry has another version, and " + sync},
+		"a rejection that the status does not have": {binding: git(url, ""), set: func(st *gitops.BindingStatus) { *st = waits(commit) }, release: releaseReady("False", "Rejected"),
+			want: leftOut + "a deployment of the commit " + commit[:12] + " was rejected; a new commit runs, and " + sync},
+		"a version that waits": {binding: git(url, notHere), set: func(st *gitops.BindingStatus) { *st = waits(commit) }, release: releaseReady("Unknown", "AwaitingApproval"), want: runs},
+		"a version that waits, no answer": {binding: git(url, notHere), set: func(st *gitops.BindingStatus) { *st = waits(commit) }, release: "< HTTP/1.1 500 Internal Server Error\nno leader",
+			want: runs + " unless a person rejected its version, but the deployments that wait for approval were not looked at: the release production/cache: HTTP 500: no leader"},
+		"a version that waits, no right": {binding: git(url, notHere), set: func(st *gitops.BindingStatus) { *st = waits(commit) }, release: "< HTTP/1.1 403 Forbidden\nPermission denied",
+			want: runs + " unless a person rejected its version, but the deployments that wait for approval were not looked at: the release production/cache: the token has no right to read it"},
+		"a pushed tag": {binding: git(url, notHere) + filter, set: func(st *gitops.BindingStatus) { st.FollowedRef = "refs/tags/v2" },
+			want: runs + ", with the tag v2, which a push chose"},
+		"a tag that the filters no longer let in": {binding: git(url, notHere) + filter, set: func(st *gitops.BindingStatus) { st.FollowedRef = "refs/tags/rel-1" },
+			want: leftOut + "it follows the tag rel-1, which its webhook filters no longer let in; a push that its webhook filters let in, or gitops sync, ends that"},
+		"no right": {binding: git(url, notHere), answer: "< HTTP/1.1 403 Forbidden\nPermission denied",
+			want: "unknown GitOps binding web: not compared: the token has no right to read the Variable gitops/web/status in the namespace web"},
+		"a broken server": {binding: git(url, notHere), answer: "< HTTP/1.1 500 Internal Server Error\nno leader",
+			want: "unknown GitOps binding web: not compared: reading the status of the binding web: HTTP 500: no leader"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, f := appliedClusterRead(t, clusterPlan)
+			writeFiles(t, c.plan.BaseDir(), map[string]string{"git-token": "gone-Zq7Mark\n"})
+			changePlan(t, c, "  vars: {password:", "  gitops: {enabled: true, bindings: [{name: web, namespace: web, "+tc.binding+"}]}\n  vars: {password:")
+			if f.answers[read] = tc.answer; tc.answer == "" {
+				var st gitops.BindingStatus
+				if tc.set != nil {
+					tc.set(&st)
+				}
+				f.answers[read] = bindingStatus(t, st)
+			}
+			if tc.release != "" {
+				f.answers["GET /v1/release/cache"] = tc.release
+			}
+			got := clusterOf(t, c, c.runner(), "")
+			if len(got) != 1 || !strings.HasPrefix(got[0], tc.want) || (tc.want == runs && got[0] != runs) {
+				t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), tc.want)
+			}
+			if strings.Contains(strings.Join(got, "\n"), "Zq7Mark") {
+				t.Errorf("the token of the Git host is in the plan: %s", got)
+			}
+		})
+	}
+}
+
+// Servers that do not answer leave the window, which is in the plan.
+func TestPreviewCluster_GitOpsBindingsWithoutAnswer(t *testing.T) {
+	c, f := appliedClusterRead(t, clusterPlan)
+	changePlan(t, c, "  vars: {password:", "  gitops: {enabled: true, bindings: [{name: web, namespace: web, source: norca/web}, "+
+		"{name: shop, namespace: shop, source: norca/shop, policy: {window: \""+closedWindow()+"\"}}]}\n  vars: {password:")
+	f.answers["GET /v1/regions"] = "< HTTP/1.1 500 Internal Server Error\nno leader"
+	got := clusterOf(t, c, c.runner(), "")
+	for _, want := range []string{
+		"run GitOps binding web: not compared: it runs at every apply unless it is paused or its version was rejected, which only the servers know",
+		"run GitOps binding shop: not compared: an apply leaves it out now: it is outside its change window ",
+	} {
+		if !slices.ContainsFunc(got, func(line string) bool { return strings.HasPrefix(line, want) }) {
+			t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), want)
+		}
+	}
+}
+
+// An apply that only adds a node does not submit a rejected version for approval
+// again. A new commit runs in the same apply.
+func TestApply_ANewNodeAndARejectedVersion(t *testing.T) {
+	url, _, commit := signedStackRepo(t)
+	for name, tc := range map[string]struct {
+		rejected string
+		runs     bool
+	}{
+		"the version of the plan": {commit, false},
+		"an older version":        {"b2b2b2", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, f := appliedClusterRead(t, clusterPlan)
+			changePlan(t, c, "  vars: {password:", "  gitops: {enabled: true, bindings: [{name: web, namespace: web, forgejo: {url: \""+url+"\", subpath: stacks/platform}}]}\n  vars: {password:")
+			c.plan.Inventory.Clients = append(c.plan.Inventory.Clients, c.plan.Inventory.Clients[0])
+			added := &c.plan.Inventory.Clients[1]
+			added.Host, added.Hostname = "10.0.0.5", "c2"
+			h := newPreviewHost(c.plan, added.Arch, debianProbe)
+			h.fresh, h.answer = true, healthyAgent
+			agreeHost(h)
+			c.hosts[added.Host] = h
+			var st gitops.BindingStatus
+			rejected(&st, tc.rejected, "Rejected")
+			f.answers["GET /v1/var/gitops/web/status"] = bindingStatus(t, st)
+			f.answers["GET /v1/rigger/info"] = answer200 + `{"Evaluation":{"Mode":"process","MaxMemory":1073741824,"MemoryEnforced":true,"MaxTime":300000000000}}`
+			f.answers["PUT /v1/rigger/stack/plan"] = answer200 + strings.Replace(gitopsPlanAnswer, `"install"`, `"unchanged"`, 1)
+
+			f.applies = true
+			out := c.applyKeep(t)
+			if hcl := string(h.files["/etc/norca.d/norca.hcl"]); hcl == "" {
+				t.Errorf("the new node was not set up:\n%s", out)
+			}
+			sent := slices.ContainsFunc(f.calls, func(call string) bool { return strings.HasPrefix(call, "PUT /v1/rigger/stack/plan?namespace=web") })
+			left := strings.Contains(out, "GitOps binding web is left out: a deployment of the commit "+commit[:12]+" was rejected; ")
+			if sent != tc.runs || left == tc.runs {
+				t.Errorf("sent %t, left out %t, calls %q\n%s", sent, left, f.calls, out)
+			}
+		})
+	}
+}
+
 func TestPreviewCluster(t *testing.T) {
 	const (
 		pathNS    = "GET /v1/namespace/shop"
@@ -273,6 +425,10 @@ func TestPreviewCluster(t *testing.T) {
 		{"servers without the check", answer(check, "< HTTP/1.1 404 Not Found\nunknown Rigger stack path"), []string{"unknown Rigger stack platform: not compared: these servers can't say whether a stack changed"}},
 		{"what runs every time", replace("  vars: {password:", "  gitops: {enabled: true, bindings: [{name: web, namespace: web, source: norca/web, version: \"~> 1.0\"}]}\n  vars: {password:"),
 			[]string{"run GitOps binding web: not compared: it runs at every apply"}},
+		{"a workbook binding", replace("  vars: {password:", "  gitops: {enabled: true, bindings: [{name: all, workbook: {}, forgejo: {url: \"https://git.example/all.git\"}}, "+
+			"{name: web, namespace: web, source: norca/web, version: \"~> 1.0\"}]}\n  vars: {password:"),
+			[]string{"run GitOps binding all: not compared: an apply skips a workbook binding; gitops daemon or gitops run applies it",
+				"run GitOps binding web: not compared: it runs at every apply"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c, f := appliedClusterRead(t, clusterPlan)
@@ -592,6 +748,9 @@ func TestClusterReads(t *testing.T) {
 		"GET /v1/client/gc?node_id=a": false, "GET /v1/secret/a": false, "GET /v1/var/a": false, "PUT /v1/namespace/a": false, "DELETE /v1/namespace/a": false,
 		"POST /v1/regions": false, "PUT /v1/rigger/stack/apply": false, "PUT /v1/rigger/registry/a/sync": false, "GET /v1/namespace/../client/gc": false,
 		"GET /v1/node/a": true, "GET /v1/node/a/drain": false, "POST /v1/node/a": false,
+		"GET /v1/var/gitops/a/status?namespace=b": true, "PUT /v1/var/gitops/a/status": false, "GET /v1/var/gitops/a": false, "GET /v1/var/gitops//status": false,
+		"GET /v1/release/a?namespace=b": true, "PUT /v1/release/a": false, "GET /v1/release/a/values": false, "GET /v1/release/": false,
+		"GET /v1/var/gitops/a/b/status": false, "GET /v1/var/gitops/../../status": false,
 	} {
 		method, path, _ := strings.Cut(call, " ")
 		if got := clusterReads(false)(method, path); got != want {

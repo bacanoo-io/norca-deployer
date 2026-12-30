@@ -1076,8 +1076,8 @@ func TestReconciler_DebounceKeepsTheStrongerTrigger(t *testing.T) {
 
 	r.ScheduleTrigger("a", TriggerManual, nil)
 	r.ScheduleTrigger("a", triggerWebhook, &WebhookEvent{CommitSHA: "c2"})
-	if trigger, commit := pending("a"); trigger != TriggerManual || commit != "c2" {
-		t.Errorf("manual, then a push: %s at %q, want manual at the pushed commit", trigger, commit)
+	if trigger, commit := pending("a"); trigger != TriggerManual || commit != "" {
+		t.Errorf("manual, then a push: %s at %q, want manual at the head", trigger, commit)
 	}
 
 	r.ScheduleTrigger("b", triggerWebhook, &WebhookEvent{CommitSHA: "c2"})
@@ -1092,31 +1092,11 @@ func TestReconciler_DebounceKeepsTheStrongerTrigger(t *testing.T) {
 		t.Errorf("a poll, then a push: %s at %q, want the push", trigger, commit)
 	}
 
-	// A poll of the last good branch does not replace a push to another
-	// one that waits: that push would be lost, as the poll watches the
-	// last good branch only. Of the same branch the newer commit wins.
+	// A poll does not replace a push that waits. The run of the push takes the
+	// head as it is then, so a newer commit is not lost.
 	r.ScheduleTrigger("d", triggerWebhook, &WebhookEvent{Branch: "release-2", CommitSHA: "c2"})
 	r.ScheduleTrigger("d", triggerPoll, &WebhookEvent{Event: "poll", Branch: "release-1", CommitSHA: "c3"})
 	if trigger, commit := pending("d"); trigger != triggerWebhook || commit != "c2" {
 		t.Errorf("a push to release-2, then a poll of release-1: %s at %q, want the push", trigger, commit)
-	}
-
-	r.ScheduleTrigger("e", triggerWebhook, &WebhookEvent{Branch: "main", CommitSHA: "c2"})
-	r.ScheduleTrigger("e", triggerPoll, &WebhookEvent{Event: "poll", Branch: "main", CommitSHA: "c3"})
-	if trigger, commit := pending("e"); trigger != triggerWebhook || commit != "c3" {
-		t.Errorf("a push to main, then a poll of main: %s at %q, want the webhook run at the newer c3", trigger, commit)
-	}
-
-	// A binding of ref = "refs/heads/main": its poll names the ref as it is
-	// written, the push the branch; one branch all the same.
-	r.ScheduleTrigger("f", triggerWebhook, &WebhookEvent{Ref: "refs/heads/main", Branch: "main", CommitSHA: "c2"})
-	r.ScheduleTrigger("f", triggerPoll, &WebhookEvent{Event: "poll", Branch: "refs/heads/main", CommitSHA: "c3"})
-	if trigger, commit := pending("f"); trigger != triggerWebhook || commit != "c3" {
-		t.Errorf("a push to main, then a poll of refs/heads/main: %s at %q, want the webhook run at the newer c3", trigger, commit)
-	}
-	r.ScheduleTrigger("g", triggerWebhook, &WebhookEvent{Ref: "refs/tags/v2", Tag: "v2", CommitSHA: "c2"})
-	r.ScheduleTrigger("g", triggerPoll, &WebhookEvent{Event: "poll", Tag: "refs/tags/v2", CommitSHA: "c3"})
-	if trigger, commit := pending("g"); trigger != triggerWebhook || commit != "c3" {
-		t.Errorf("a push of v2, then a poll of refs/tags/v2: %s at %q, want the webhook run at the newer c3", trigger, commit)
 	}
 }

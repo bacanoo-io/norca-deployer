@@ -64,6 +64,8 @@ type DaemonConfig struct {
 	TLSKeyFile  string
 	// Store keeps the status of the bindings; nil keeps it in memory.
 	Store StatusStore
+	// ErrOut is the error output of the program (Reconciler.SetErrorOutput).
+	ErrOut io.Writer
 	// NoPoll turns the polls of all bindings off.
 	NoPoll bool
 	// Tree runs the tree bindings.
@@ -143,6 +145,9 @@ func NewDaemon(cfg DaemonConfig) *Daemon {
 	reconciler := NewReconciler(cfg.Logger, cfg.Client, cfg.Debounce)
 	if cfg.Store != nil {
 		reconciler.SetStore(cfg.Store)
+	}
+	if cfg.ErrOut != nil {
+		reconciler.SetErrorOutput(cfg.ErrOut)
 	}
 	if cfg.Tree != nil {
 		reconciler.SetTreeApplier(cfg.Tree)
@@ -433,13 +438,15 @@ func (d *Daemon) handleWebhook(w http.ResponseWriter, r *http.Request) {
 			Details:  fmt.Sprintf("A %s event that names no repository was ignored", event.Event),
 		})
 	}
+	var recorded []<-chan struct{}
 	for i := range signed {
 		b := &signed[i]
 		if WebhookRunsBinding(event, b) {
 			matched++
-			d.reconciler.Schedule(b.Name, event)
+			recorded = append(recorded, d.reconciler.Schedule(b.Name, event))
 		}
 	}
+	d.reconciler.AwaitRecords(r.Context(), recorded...)
 
 	if matched > 0 {
 		d.metrics.Webhook(provider, "accepted")

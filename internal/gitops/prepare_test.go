@@ -143,7 +143,8 @@ func TestPreparer_ErrorFailsRun(t *testing.T) {
 	if serr != nil {
 		t.Fatal(serr)
 	}
-	if st.Phase != PhaseFailed || st.LastError != "no token for stack x" || st.Retryable {
+	// The run did not come to its commit: it is tried again.
+	if st.Phase != PhaseFailed || st.LastError != "no token for stack x" || !st.Retryable || st.LastFailedCommit != "" {
 		t.Fatalf("status %+v", st)
 	}
 
@@ -161,6 +162,11 @@ func TestPreparer_ErrorFailsRun(t *testing.T) {
 // change of the binding.
 func TestPreparer_DegradedError(t *testing.T) {
 	rec, repo, _, branch := signedFixture(t, time.Hour)
+	rc := &receiver{}
+	srv := httptest.NewServer(rc)
+	t.Cleanup(srv.Close)
+	notifier := newNotifier([]config.GitOpsNotification{{Name: "chat", URL: srv.URL, Events: []string{config.NotifyDegraded}}}, nil, nil)
+	rec.SetNotifier(notifier)
 	rec.SetPreparer(func(context.Context, config.GitOpsBinding) (*RunSetup, error) {
 		return nil, Degraded(errors.New("no token for stack x"))
 	})
@@ -176,6 +182,10 @@ func TestPreparer_DegradedError(t *testing.T) {
 	}
 	if st.Phase != PhaseDegraded || st.LastError != "no token for stack x" || st.Retryable || !st.NextRetry.IsZero() || st.ConsecutiveFailures != 1 {
 		t.Fatalf("status %+v", st)
+	}
+	notifier.Wait(ctx)
+	if got := rc.received(); len(got) != 1 || !strings.Contains(got[0], "the binding is Degraded: it does not run until it is changed") {
+		t.Fatalf("notifications %q", got)
 	}
 }
 
@@ -262,9 +272,9 @@ type countingStore struct {
 	saves atomic.Int32
 }
 
-func (c *countingStore) Save(ctx context.Context, b *config.GitOpsBinding, st *BindingStatus) error {
+func (c *countingStore) Change(ctx context.Context, b *config.GitOpsBinding, change func(*BindingStatus)) (*BindingStatus, error) {
 	c.saves.Add(1)
-	return c.StatusStore.Save(ctx, b, st)
+	return c.StatusStore.Change(ctx, b, change)
 }
 
 // The wait of UnregisterBinding ends after the cancelled run has ended, and

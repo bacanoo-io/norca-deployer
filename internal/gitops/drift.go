@@ -324,14 +324,14 @@ func (r *Reconciler) CheckDrift(ctx context.Context, name string) {
 
 	pending := st.HealPending
 	st, err = r.updateStatus(ctx, &b, func(st *BindingStatus) {
-		before = driftText(st.Drifted)
+		before, entered = driftText(st.Drifted), false
 		st.Drifted, st.LastDriftCheck = drifted, r.now()
 		if len(drifted) == 0 {
 			st.HealPending = false
 		}
 		if len(gated) > 0 && st.Phase == PhaseInSync {
 			st.Phase, entered = PhaseAwaitingApproval, true
-			st.AwaitingApproval, st.ApprovalCommit = gated, st.LastGoodCommit
+			st.AwaitingApproval, st.ApprovalCommit, st.ApprovalSpec = gated, st.LastGoodCommit, deployPrint(&b)
 		}
 	})
 	if unregistered(ctx) {

@@ -797,6 +797,9 @@ func (p *DeploymentPlan) ResolvedGitOpsBindings(resolve func(string) (string, er
 		if err != nil {
 			return nil, fmt.Errorf("gitops binding %s values: %w", b.Name, err)
 		}
+		if b.WrittenValues == nil {
+			b.WrittenValues = b.Values
+		}
 		b.Values, _ = values.(map[string]any)
 		b.SecretValues = secrets
 	}

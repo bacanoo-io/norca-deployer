@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
 	"github.com/bacanoo-io/norca-deployer/internal/state"
@@ -426,17 +427,27 @@ func namespaceMatches(live map[string]any, want *config.NamespaceConfig) bool {
 	return true
 }
 
+// workbookBindingSkipped is what an apply and a plan say about a workbook binding.
+const workbookBindingSkipped = "an apply skips a workbook binding; gitops daemon or gitops run applies it"
+
 // deployGitOps runs the GitOps bindings: every apply fetches the stack of
 // each and has the servers plan it. They compare it with the releases of
 // the cluster, so the deployer keeps no marker: a stack that is in sync is
-// left alone, another is applied (or, by its policy, only planned).
+// left alone, another is applied (or, by its policy, only planned). A whole
+// workbook is left to the commands that run bindings only. A binding that is
+// paused, at a rejected version or outside its change window is left out, as the
+// daemon does it.
 func (r *Runner) deployGitOps(first *target, token string) error {
-	if len(r.plan.AllGitOpsBindings()) == 0 {
-		return nil
+	var bindings []config.GitOpsBinding
+	for _, b := range r.plan.AllGitOpsBindings() {
+		if b.IsTree() {
+			r.printf("    GitOps binding %s: %s\n", b.Name, workbookBindingSkipped)
+			continue
+		}
+		bindings = append(bindings, b)
 	}
-	bindings, err := r.plan.ResolvedGitOpsBindings(r.resolveSecret)
-	if err != nil {
-		return err
+	if len(bindings) == 0 {
+		return nil
 	}
 	if r.plan.Security.ACL != nil && r.plan.Security.ACL.Enabled && token == "" {
 		r.printf("    [WARN] No management token: %d GitOps binding(s) not run\n", len(bindings))
@@ -450,8 +461,44 @@ func (r *Runner) deployGitOps(first *target, token string) error {
 		r.printf("    [%s] %s\n", e.Phase, e.Details)
 	}}
 
+	// state is the status of a binding, and whether the apply runs it. It says
+	// why it does not.
+	state := func(b *config.GitOpsBinding) (*gitops.BindingStatus, bool, error) {
+		st, held, err := r.bindingState(r.abortCtx(), &runner, b)
+		if err == nil && held != "" {
+			r.printf("    GitOps binding %s is left out: %s\n", b.Name, held)
+		}
+		return st, held == "", err
+	}
+	// Only the secrets of the ones that run are read: those of the others may be
+	// on the machine of the daemon only.
+	var runs []config.GitOpsBinding
+	var statuses []*gitops.BindingStatus
 	for i := range bindings {
-		b := &bindings[i]
+		st, run, err := state(&bindings[i])
+		if err != nil {
+			return err
+		}
+		if run {
+			runs, statuses = append(runs, bindings[i]), append(statuses, st)
+		}
+	}
+	runs, _, err := config.ResolveGitOps(r.plan.BaseDir(), runs, nil, r.resolveSecret)
+	if err != nil {
+		return err
+	}
+
+	for i := range runs {
+		b, st := &runs[i], statuses[i]
+		if i > 0 {
+			// The runs before it take their time, in which somebody may pause it.
+			var run bool
+			if st, run, err = state(b); err != nil {
+				return err
+			} else if !run {
+				continue
+			}
+		}
 		resolved, err := r.resolveValues(b.Values)
 		if err != nil {
 			return fmt.Errorf("gitops binding %s: values: %w", b.Name, err)
@@ -461,18 +508,57 @@ func (r *Runner) deployGitOps(first *target, token string) error {
 		if err := gitops.CheckBinding(b); err != nil {
 			return err
 		}
+		source := gitops.BindingSource(b)
+		if ref := gitops.Following(b, st); ref != "" {
+			source += ", " + ref
+		}
 		r.printf("    Running the GitOps binding %s (%s, %s, mode %s)...\n",
-			b.Name, b.EffectiveProvider(), gitops.BindingSource(b), b.Mode())
+			b.Name, b.EffectiveProvider(), source, b.Mode())
 		// The errors of a run name the binding, the stack, the commit and
 		// the operation.
-		res, err := runner.Run(r.abortCtx(), b, gitops.FetchOptionsFor(b), values)
+		opts := gitops.FollowOptions(b, st)
+		res, err := runner.Run(r.abortCtx(), b, opts, values)
 		if err != nil {
-			return err
+			return gitops.ExplainGone(r.abortCtx(), b, st, opts, err)
 		}
 		r.printf("    [OK] GitOps binding %s: %s\n", b.Name, res)
 	}
 
 	return nil
+}
+
+// bindingState reads the status of a binding, and says why an apply leaves the
+// binding out, "" when it runs it.
+func (r *Runner) bindingState(ctx context.Context, runner *gitops.Runner, b *config.GitOpsBinding) (*gitops.BindingStatus, string, error) {
+	st, err := runner.LoadStatus(ctx, b)
+	if err != nil {
+		return nil, "", err
+	}
+	st, err = runner.AsDecided(ctx, b, st)
+	if err != nil {
+		r.printf("    [WARN] GitOps binding %s: %v. The apply goes by the status of the binding, which may not have a rejection yet\n", b.Name, err)
+	}
+	held, err := st.LeftOut(b, time.Now(), func() (string, error) { return r.bindingHead(ctx, runner, b, st) })
+	return st, held, err
+}
+
+// bindingHead is the commit that an apply takes of a binding, whose secrets are
+// not resolved yet.
+func (r *Runner) bindingHead(ctx context.Context, runner *gitops.Runner, b *config.GitOpsBinding, st *gitops.BindingStatus) (string, error) {
+	resolved, _, err := config.ResolveGitOps(r.plan.BaseDir(), []config.GitOpsBinding{*b}, nil, r.resolveSecret)
+	if err != nil {
+		return "", err
+	}
+	if r.reading != nil {
+		// One of a file is not decrypted, so nobody has noted it yet.
+		r.reading.keepSecret(resolved[0].EffectiveRepo().AuthSecret)
+	}
+	opts := gitops.FollowOptions(&resolved[0], st)
+	head, err := runner.Head(ctx, &resolved[0], opts)
+	if err != nil {
+		return "", fmt.Errorf("gitops binding %s: %w", b.Name, gitops.ExplainGone(ctx, b, st, opts, err))
+	}
+	return head, nil
 }
 
 // remoteAPI calls the cluster through the CLI of a server. A call that has

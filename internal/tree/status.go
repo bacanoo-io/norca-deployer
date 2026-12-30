@@ -241,7 +241,7 @@ func getJSON(ctx context.Context, c gitops.APIClient, path string, out any) erro
 	}
 
 	if status != http.StatusOK {
-		return fmt.Errorf("HTTP %d: %s", status, strings.TrimSpace(body))
+		return gitops.StatusError(status, body)
 	}
 
 	return json.Unmarshal([]byte(body), out)

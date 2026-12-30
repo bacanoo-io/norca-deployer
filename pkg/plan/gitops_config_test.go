@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -568,6 +569,18 @@ func TestGitOpsResolvedBindings(t *testing.T) {
 	slices.Sort(b.SecretValues)
 	if strings.Join(b.SecretValues, ",") != "plain-item,plain-value" {
 		t.Fatalf("secret values %q", b.SecretValues)
+	}
+	// What was written stays, also when the binding is resolved again.
+	written, _ := b.WrittenValues.(map[string]any)
+	if written["password"] != "!enc:value" {
+		t.Fatalf("written values %v", b.WrittenValues)
+	}
+	again, _, err := ResolveGitOps("", []GitOpsBinding{b}, nil, resolve)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(again[0].WrittenValues, b.WrittenValues) {
+		t.Fatalf("written values %v", again[0].WrittenValues)
 	}
 	if plan.GitOpsDebounce() != 2*time.Second || plan.GitOpsLogBufferSize() != 9 {
 		t.Fatalf("settings %s %d", plan.GitOpsDebounce(), plan.GitOpsLogBufferSize())

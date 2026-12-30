@@ -358,6 +358,29 @@ GitHub release.
 
 ### Changed
 
+- A GitOps version whose deployment was rejected is not submitted for approval again by an `apply` or by `gitops run`.
+  Until now an `apply` that only added a node asked the operators again for what they had rejected. `apply` leaves the
+  binding out, names the commit and what runs it, and goes on. `gitops run` ends with the exit code 3, also when
+  `--tag`, `--branch`, `--ref` or `--commit` names the rejected version, and runs it with `--force`. `plan` says it
+  before. A new commit runs as before, and so does a version whose deployment a newer version replaced. The commands
+  ask the Git host for the commit of the binding first when its status names a rejected one.
+- `norca-deployer plan` says which GitOps bindings an `apply` leaves out now, and why: a pause, or a closed change
+  window. It names the tag or branch that a push chose for a binding. After a rollback it asks the Git host for the head
+  of the binding, as a new commit ends that pause. A token of `--token-file` needs to read the Variables
+  `gitops/<binding>/status` for it.
+- `gitops run` does not run a binding of the plan that is paused or outside its change window. It says why and what
+  ends that, and ends with the exit code 3. The new flag `--force` runs the binding anyway. It ends no pause, and a
+  freeze file, the mode `plan-only` and the limits of the policy still count. A run with `--mode plan-only` is not
+  stopped, and a run with `--url` has no status. A binding whose webhook filters let in a tag or branch runs at that
+  one; `--branch`, `--tag`, `--ref` and `--commit` count before it. The token needs to read the Variable
+  `gitops/<binding>/status`: without this right the command prints a warning and runs the binding, and any other error
+  of the read ends it. The command reads only the secrets of the binding that it runs.
+- `apply` reads the status of each GitOps binding before it runs it. It leaves out a binding that is paused, by
+  `gitops pause`, `gitops rollback` or `gitops destroy`, and one that is outside its change window. It prints why, and
+  what ends that, and goes on. Until now an `apply` that only added a node undid a rollback, installed a destroyed
+  binding again, and applied outside the window. After a rollback a new commit runs, as in the daemon. A binding whose
+  webhook filters let in a tag or branch runs at that one, and no longer at the branch of the plan. `apply` reads only
+  the secrets of the bindings that it runs.
 - A node whose CA file has several certificates belongs to the cluster when one of them is a CA of the plan. `apply`
   and `plan` compared only the first one, and stopped at such a node.
 - `norca-deployer plan` connects to the nodes and needs the SSH keys and the master key as `apply` does. In a CI job
@@ -522,6 +545,129 @@ GitHub release.
 
 ### Fixed
 
+- A push of a version that was rejected, and a changed `Binding` at one, no longer hold up a sync request that waits
+  for its run. They run nothing, so the sync runs in their place, and not only at the next poll.
+- A sync request of a `Binding` that could run only later, for example because the Git host was away, no longer takes
+  back a tag or branch that was pushed after the request. It runs the branch of the plan once, and the binding goes on
+  with the push. The status has a new field `syncRequestedAt`.
+- `gitops resume` and `workbook resume` say what is true for a binding that waits: a rejected version runs only after
+  `gitops sync` or `gitops run --force`, and a binding whose followed tag the webhook filters no longer let in runs
+  nothing by itself. They said that the next poll runs it.
+- `apply`, its plan and `gitops run` ask the servers whether the deployment of the last submitted version of a GitOps
+  binding was rejected. Until the daemon had looked, they submitted a rejected version again. When nothing was rejected
+  and a release was not read, a warning names the release, and the right that the token lacks. Then the status of the
+  binding decides.
+- A rejection of a GitOps version counts only for what the binding deployed then: its source, subpath, values and
+  target. After a change of one of them the commit runs again, in the daemon, `apply` and `gitops run`. A changed poll
+  interval, change window, webhook or notification of a `Binding` object no longer submits the rejected version again.
+  The same holds for a version that failed and is not retried.
+- A daemon that writes the tag or branch of a push late, after its servers were away, no longer replaces a newer one
+  that another daemon recorded in the meantime.
+- Only a run that applies the branch or ref of the plan serves the `sync_request` of a `Binding` object. After a
+  restart of the operator, a push of a tag or a run outside the change window ended the request, and the branch
+  was never applied. The sync runs first now, and a push after it.
+- A push to a GitOps binding runs nothing when the plan changed before its turn and no longer takes it: another
+  repository, other filters or events, or no webhook. The status says why. The push ran its tag or branch in the new
+  repository, where nobody had pushed it.
+- A changed `Binding` object runs also when a push or another run comes first, and when its version failed before. The
+  push took the place of the run and was then left out, so a repaired `Binding` stayed `Failed`.
+- When the change window of a GitOps binding opens and the Git host or the status cannot be read, the run waits for the
+  next poll, or for one minute. The run applied the tip of the branch or tag, also when its version was rejected.
+- A run of a GitOps binding that ends before it knows its commit is tried again. The Git host was away, a secret or
+  the status was not read, or the daemon stopped. When `gitops sync` or `gitops resume` had asked for such a run at the
+  last good commit, nothing ran it later. Such a run is no failure of the commit any more: it does not make the
+  binding `Degraded`, and it does not end a sync request. A request for a commit that can never work, for example one
+  without a valid signature, ends with its second failure. A request for a branch that does not exist ends after
+  `max_failures` failures, and the status says so.
+- A `gitops sync` that ended before it knew its commit runs again as a sync: also a version that was rejected, and also
+  outside the change window. The next poll took it for a run that nobody asked for, so a rejected version never ran.
+  The status has a new field `syncDue`.
+- A GitOps binding that goes back to its last good commit runs it, when a later version waits for its approval or was
+  rejected. When only a poll saw the change, nothing ran: values that had changed since were not applied, and a
+  person could still approve the later version. The status has a new field `goodSpec`.
+- A push whose head the daemon cannot read does not run while the last version that the binding saw is a rejected one.
+- When a run of a GitOps binding failed, a person resumed the binding, and its branch or plan then went back to the
+  version before, that version runs again. The binding stayed `OutOfSync` and ran nothing until the next commit.
+- The run at the opening of the change window of a GitOps binding does not submit a version again whose deployment was
+  rejected, or that failed and waits for a new commit or `gitops resume`.
+- `gitops run --commit` takes a commit that only its tag signs, when the `filter_tags` of the binding let the tag in, as
+  `gitops rollback --commit` does.
+- `gitops resume` and `workbook resume` say when the next run comes: at the next poll, or at the next push if the plan
+  turns the polls off. Until now they named both, and without polls nothing ran.
+- `gitops status` names the tag or branch that a push chose for a GitOps binding, and what the binding waits for when its
+  filters no longer let the tag in. `workbook status` of a running watch does too, and it shows the error of the last
+  poll.
+- The error of `apply` and `gitops run` for a GitOps binding whose followed tag or branch was deleted on the Git host
+  says that it is gone, and that `gitops sync` goes back to the branch of the plan. Until now it was only the error of
+  the fetch.
+- The messages that name a change window (`policy.window`) without a zone say which zone counted, with its offset.
+  Such a window is in the local time of the machine that asks, which can be another one for the daemon than for
+  `apply` and `gitops run`.
+- `gitops run`, its warning with `--force`, `apply` and `plan` name each reason that holds a GitOps binding. Until now
+  they named the first one only, so a person who gave `--force` for a closed change window also ended up with a commit
+  that was rolled back, and did not read about it.
+- The tag or branch that a push chose for a GitOps binding is written into the status when its webhook is accepted, before
+  the debounce time, and the answer of the webhook waits up to three seconds for it. Until now a daemon that was killed
+  before the run lost the push. When the servers do not answer, the daemon keeps the choice, tries again every
+  30 seconds, also for a binding without polls, and warns once. A daemon that stops while the servers do not answer also
+  prints the warning to its error output. A push whose turn comes after a change of the plan runs only if the plan still
+  lets it in, and not when another daemon recorded a newer choice.
+- When events of a GitOps binding come within the debounce time, a `gitops sync` comes first, then a push, then a changed
+  Binding, then the change window or a poll. Until now a changed Binding could take the place of the sync that a person
+  asked for, and an event after it could take the place of a push. A push to another tag or branch after the sync runs
+  after it, and the commit of a push is never run in place of the head.
+- A GitOps binding follows the tag or branch of a push only while its present webhook filters let it in, and only in the
+  repository of that push, which the status names in the new field `followedRepo`. Until now an old tag came back when
+  a `ref` or a change of the filters was taken back, and a branch that the filters no longer let in still ran. A branch
+  that no longer counts gives way to the branch of the plan, and so does a tag when the plan has no `filter_tags` any
+  more. While there are tag filters that do not let the followed tag in, the binding runs nothing by itself. The status
+  says so in `lastPollError`, `apply` leaves the binding out, and `gitops run` ends with the exit code 3 and runs the tag
+  with `--force`. A push that the filters let in, or `gitops sync`, ends that.
+- The status of a GitOps binding is written with check-and-set, by the daemon, the operator and the commands. Two
+  writers at the same time lost one of the two changes: a `gitops pause` could take back the tag that the daemon had
+  just recorded, and the binding then went to the head of its branch. A write that other writers come before five times
+  is an error.
+- `gitops resume` runs a failed commit again also when an earlier run of the same commit had succeeded. The binding
+  stayed `OutOfSync` until a new commit or `gitops sync`.
+- A GitOps binding with `verify` accepts a signed tag only under the name that was signed. A signed tag that was pushed
+  again under another name counted as the signature of its commit, so it could pass `filter_tags`.
+- `gitops rollback` of a binding that `gitops pause` or `gitops destroy` had paused leaves this pause: only
+  `gitops resume` ends it, and the command says so. The pause became one that the next commit ended.
+- The texts about a binding that has stopped name the command that runs the same version again. A failed or Degraded
+  binding waits for a new commit or `gitops resume`. The texts said `gitops sync`, which runs the branch or ref that the
+  binding names: for a binding that follows a pushed tag this is a version that nobody released. A commit whose
+  deployment was rejected waits for a new commit or `gitops sync`, and the texts say what the sync runs. The
+  notification about a binding that does not run until it is changed no longer names `max_failures`.
+- `workbook apply PLAN_FILE` with other prune flags than the saved plan was made with is a usage error (exit code 2),
+  which names the flags of the plan. Without `--prune` it left out a release that the approved plan removes, said that
+  there is nothing to do and ended with 0, and `--replan` said that the plan still holds. A flag that the plan did not
+  have was a stale plan (exit code 3) before.
+- A run of a workbook binding with `prune = true`, and of the `workbook` block of a plan with `prune: true`, fails when
+  it cannot look for the releases of removed namespace directories, as `workbook apply --prune` does. It only warned, so
+  the commit counted as applied and the releases stayed. A run that failed because the servers answered with an error of
+  their own, here or at the check of the versions, is tried again.
+- `apply` leaves a workbook binding to `gitops daemon` and `gitops run`, prints one line that says so, and goes on with
+  the bindings after it and the workbook of the plan. It stopped there with an error, after the nodes were done. `plan`
+  says the same of such a binding, and no longer that it runs at every apply.
+- `gitops rollback` and the heal of a workbook binding accept a commit that only its tag signs, when `filter_tags` lets
+  the tag in, as the webhook and the poll do. They refused it with `commit ... has no signature`, so a project that signs
+  its tags and not its commits could not roll back.
+- GitOps: a binding with `filter_tags` or `filter_branches` keeps to the tag or branch of the last push that they let in.
+  The status names it in the new field `followedRef`, whatever became of its run, and the poll, the retry of a failed
+  run, the run at the opening of the change window and `gitops rollback` all look at it. Only the poll did, and only
+  after a run that succeeded, so the others took the head of the binding's branch, which nobody had released:
+  - The opening of the change window applied the head of the branch in place of the tag that was pushed.
+  - The next poll after a `gitops rollback` applied the version again that was rolled back.
+  - When the first run of a new tag failed, or its deployments waited for an approval, the next poll applied the version
+    before it. The tag was not tried again, and the failure was gone from the status.
+  - A tag that was pushed while the binding was paused, or shortly before the daemon stopped, was never applied.
+  - After `gitops destroy` and `gitops resume`, or after a change of the spec of a `Binding` object, the head of the
+    branch was applied.
+
+  A poll that cannot read the status of such a binding looks at nothing and reports it. `gitops sync` still goes back to
+  the branch of the plan, and one that a pause skips changes nothing.
+- `gitops pause` after a `gitops rollback` holds the binding until `gitops resume`. The next commit ended the pause, as
+  it ends the pause of a rollback.
 - `gitops run --mode plan-only` writes nothing into the `ca_dir` of the region links. When an earlier run had stopped in
   the middle of a change of the link root, it finished this change, although it says that it only plans. Now it reports
   the open change, which the next `apply` finishes.

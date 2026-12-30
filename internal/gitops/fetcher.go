@@ -933,14 +933,11 @@ func fetchWithGoGit(ctx context.Context, opts *FetchOptions, filter fetchFilter)
 	res.commit = commit.Hash.String()
 
 	if len(opts.VerifyKeys) > 0 {
-		// A ref that names a tag lets the tag sign, also when the commit
-		// is pinned (the poll, a heal, a rollback): the tag signs only the
-		// commit it points at.
-		tagName := opts.Tag
-		if tagName == "" && opts.Ref != "" {
-			tagName = clonedTag(repo, opts.Ref)
+		tags, err := signingTags(repo, opts)
+		if err != nil {
+			return nil, err
 		}
-		if res.signer, res.signed, err = verifySignature(repo, commit, tagName, opts.VerifyKeys); err != nil {
+		if res.signer, res.signed, err = verifySignature(repo, commit, tags, opts.VerifyKeys); err != nil {
 			return nil, fmt.Errorf("signature verification failed: %w", err)
 		}
 	}
@@ -1029,6 +1026,39 @@ func clonedTag(repo *git.Repository, ref string) string {
 	return ""
 }
 
+// signingTags are the tags of a clone whose signature counts for a fetch: the
+// tag that the options name, by itself or as their ref, also when the commit
+// is pinned (the poll, a heal, a rollback), and those of SigningTags. A tag
+// signs only the commit it points at (verifySignature).
+func signingTags(repo *git.Repository, opts *FetchOptions) ([]string, error) {
+	var names []string
+	if opts.Tag != "" {
+		names = append(names, opts.Tag)
+	} else if opts.Ref != "" {
+		if tag := clonedTag(repo, opts.Ref); tag != "" {
+			names = append(names, tag)
+		}
+	}
+	if len(opts.SigningTags) == 0 {
+		return names, nil
+	}
+
+	refs, err := repo.Tags()
+	if err != nil {
+		return nil, fmt.Errorf("listing the tags of the clone: %w", err)
+	}
+	err = refs.ForEach(func(ref *plumbing.Reference) error {
+		if name := ref.Name().Short(); matchAny(opts.SigningTags, name) {
+			names = append(names, name)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("listing the tags of the clone: %w", err)
+	}
+	return names, nil
+}
+
 func buildFetchResult(provider, ref, subpath, commit string, files map[string][]byte, rootFile string) (*FetchResult, error) {
 	if len(files) == 0 {
 		return nil, errors.New("no files found in the repository or its subpath")
@@ -1076,6 +1106,19 @@ func FetchOptionsFor(b *config.GitOpsBinding) *FetchOptions {
 	}
 	if b.Verify.Active() {
 		opts.VerifyKeys = b.Verify.PublicKeys
+	}
+	return opts
+}
+
+// PinnedOptions returns the fetch options of a commit that ran before
+// (gitops rollback, the heal of a workbook). The tag it came with may be
+// another one than the binding follows now, so every tag that filter_tags
+// lets in may vouch for the commit: a push of the tag would run it too.
+func PinnedOptions(b *config.GitOpsBinding, commit string) *FetchOptions {
+	opts := FetchOptionsFor(b)
+	opts.CommitSHA = commit
+	if filtersChoose(b) {
+		opts.SigningTags = b.Webhook.FilterTags
 	}
 	return opts
 }
