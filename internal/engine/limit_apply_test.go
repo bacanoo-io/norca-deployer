@@ -686,7 +686,7 @@ func TestApplyLimit_ReleaseThatServersTell(t *testing.T) {
 func (c *readCluster) leaveByName(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{"lost", "done"} {
-		c.plan.Inventory.Decommission = append(c.plan.Inventory.Decommission, config.DecommissionNode{NodeConfig: config.NodeConfig{Hostname: name}, Unreachable: true})
+		c.plan.Inventory.Decommission = append(c.plan.Inventory.Decommission, config.DecommissionNode{Hostname: name, Unreachable: true})
 	}
 	c.changeInstalled(t, func(inst *state.Installed) { inst.Removed = append(inst.Removed, state.RemovedNode{Name: "done"}) })
 }

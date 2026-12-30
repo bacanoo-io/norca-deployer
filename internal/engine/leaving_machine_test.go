@@ -292,7 +292,7 @@ func TestCheckMachine_Windows(t *testing.T) {
 	d := &config.DecommissionNode{Hostname: "w2", Host: "10.9.0.2", PurgeData: true}
 	d.Platform = "windows"
 	plan := loadPlan(t, restartPendingPlan)
-	const agent = `"D:\other place\norca.exe" agent -config="D:\other place\norca.hcl"` + "\r\n"
+	const agent = `"D:\second place\norca.exe" agent -config="D:\second place\norca.hcl"` + "\r\n"
 	for _, tt := range []struct {
 		name, program, service, processes string
 		noNorca                           bool
@@ -301,7 +301,7 @@ func TestCheckMachine_Windows(t *testing.T) {
 		{"nothing", "", "absent", "norca-end\r\n", true, ""},
 		{"the program", "norca.exe", "absent", "norca-end\r\n", false, ""},
 		{"the service", "", "present", "norca-end\r\n", false, "there is the service norca, and "},
-		{"an agent", "", "absent", agent + "norca-end\r\n", false, `there is a running agent with the configuration D:\other place\norca.hcl, and `},
+		{"an agent", "", "absent", agent + "norca-end\r\n", false, `there is a running agent with the configuration D:\second place\norca.hcl, and `},
 		{"no answer about the service", "", "", "norca-end\r\n", false, "unexpected output"},
 		{"no answer about the processes", "", "absent", "", false, "the answer has no end"},
 	} {
@@ -370,8 +370,8 @@ func TestUninstall_ServiceFirstAndConfigurationLast(t *testing.T) {
 func TestDecommission_OtherDirectories(t *testing.T) {
 	ours, other := testCA(t, "ours"), testCA(t, "other")
 	for name, ca := range map[string]*pki.CertificateAuthority{"": ours, "belongs to another cluster": other} {
-		d := config.DecommissionNode{Hostname: "w2", PurgeData: true}
-		d.PathOverrides = &config.PathConfig{ConfigDir: "/srv/norca/etc", TLSDir: "/srv/norca/etc/tls", DataDir: "/srv/norca/data"}
+		d := config.DecommissionNode{Hostname: "w2", PurgeData: true,
+			PathOverrides: &config.PathConfig{ConfigDir: "/srv/norca/etc", TLSDir: "/srv/norca/etc/tls", DataDir: "/srv/norca/data"}}
 		api := &fakeAPI{servers: []string{"s1"}}
 		r, first, nodes := machineRunner(t, planWith([]string{"s1"}, nil, d), config.RoleClient, api, ours, map[string]string{
 			fakeHCL: "", service.UnitPath: "x", "/srv/norca/etc/norca.hcl": agentHCL("global", "w2"), "/srv/norca/etc/tls/ca.pem": string(ca.CertPEM)}, "")
