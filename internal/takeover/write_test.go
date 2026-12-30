@@ -504,6 +504,18 @@ func TestTogether(t *testing.T) {
 }
 
 // What the report says about a cluster that has something special.
+func TestIsLogin(t *testing.T) {
+	for name, want := range map[string]bool{"AWS_ACCESS_KEY_ID": true, "AWS_SECRET_ACCESS_KEY": true, "AWS_SESSION_TOKEN": true, "AWS_PROFILE": true,
+		"AWS_SHARED_CREDENTIALS_FILE": true, "AWS_WEB_IDENTITY_TOKEN_FILE": true, "AWS_REGION": false, "NORCA_TOKEN_FILE": false} {
+		if got := isLogin("the variable " + name + " of the service"); got != want {
+			t.Errorf("%s: %t", name, got)
+		}
+	}
+	if isLogin("AWS_PROFILE") {
+		t.Error("a key of the configuration is no variable")
+	}
+}
+
 func TestReport_Special(t *testing.T) {
 	plain := func() *writer {
 		w := &writer{cluster: &Cluster{Region: "eu"}, plan: &config.DeploymentPlan{}, res: &Written{}}
@@ -526,6 +538,11 @@ func TestReport_Special(t *testing.T) {
 			w.plan.Backup = &config.BackupConfig{Enabled: true, Destination: config.BackupDestinationConfig{Name: "far", Type: "s3"}}
 			w.rest = []Rest{{Node: "s1", Key: "the variable AWS_SECRET_ACCESS_KEY of the service"}, {Node: "c1", Key: "the variable AWS_SECRET_ACCESS_KEY of the service"}}
 		}, "- The login of the backup destination `far` goes on s1 with"},
+		"a setting of AWS": {func(w *writer) {
+			w.cluster.Nodes = []Node{{Name: "s1", Role: RoleServer}}
+			w.plan.Backup = &config.BackupConfig{Enabled: true, Destination: config.BackupDestinationConfig{Name: "far", Type: "s3"}}
+			w.rest = []Rest{{Node: "s1", Key: "the variable AWS_REGION of the service"}, {Node: "s1", Key: "the variable AWS_EC2_METADATA_DISABLED of the service"}}
+		}, ""},
 		"place in clear": {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "x", Secret: true, Place: "a[].b"}} }, "on s1. Its place in the plan is `a[].b`, in clear text\n"},
 		"place in a file": {func(w *writer) {
 			w.rest = []Rest{{Node: "s1", Key: "consul.token", Secret: true, Place: "consul.token_file"}}

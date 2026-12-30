@@ -319,7 +319,7 @@ func (w *writer) backupLogin(r *reportWriter) {
 		role[n.Name] = n.Role
 	}
 	for _, s := range w.rest {
-		if b := w.plan.Backup; b != nil && b.Destination.Type != "directory" && role[s.Node] == RoleServer && strings.HasPrefix(s.Key, "the variable AWS_") {
+		if b := w.plan.Backup; b != nil && b.Destination.Type != "directory" && role[s.Node] == RoleServer && isLogin(s.Key) {
 			logins = append(logins, Rest{Node: s.Node, Key: b.Destination.Name})
 		}
 		name, ok := strings.CutPrefix(s.Key, "server.backup.destination.")
@@ -332,6 +332,15 @@ func (w *writer) backupLogin(r *reportWriter) {
 			"unless the service finds a login elsewhere. Give it one before: the variables `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` with `EnvironmentFile=` in a drop-in of systemd, from a file that only root can read, "+
 			"or the role of the machine. After the apply, look if a new backup is there.", someNodes(s.nodes), inCode(s.Key))
 	}
+}
+
+// isLogin says that a line is about a variable with which the servers log in to a store of backups.
+// The others, such as AWS_REGION, are no login: a server can have the role of its machine.
+func isLogin(key string) bool {
+	name, ok := strings.CutPrefix(key, "the variable ")
+	name = strings.TrimSuffix(name, " of the service")
+	return ok && (slices.Contains([]string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE"}, name) ||
+		strings.HasPrefix(name, "AWS_") && strings.HasSuffix(name, "_FILE"))
 }
 
 // leaving names the agents that leave the cluster when the first apply restarts them, because of
