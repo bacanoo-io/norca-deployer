@@ -430,6 +430,12 @@ func keptOutputs(outputs map[string]json.RawMessage) map[string]json.RawMessage 
 	return out
 }
 
+// requestDue reports whether a request of a person waits for a run, and not only
+// for the time of its retry.
+func (st *BindingStatus) requestDue(now time.Time) bool {
+	return st.pendingRequest().asks() && !st.Paused && (!st.retried() || !now.Before(st.NextRetry))
+}
+
 // NeedsRun says whether a poll that found head should start a run: not
 // for the good commit while the last run was good. After a failed run of
 // another commit the good one runs again (a branch reset to it), as the

@@ -123,6 +123,8 @@ type WebhookEvent struct {
 	// repo is the repository that the binding named when the push was accepted for
 	// it (Schedule).
 	repo string
+	// gaveWay says that a sync request ran before the push already (giveWay).
+	gaveWay bool
 }
 
 // LogEntry represents an in-memory execution or audit event.

@@ -485,6 +485,9 @@ GitHub release.
 
 ### Fixed
 
+- Only a run that applies the branch or ref of the plan serves the `sync_request` of a `Binding` object. After a
+  restart of the operator, a push of a tag or a run outside the change window ended the request, and the branch
+  was never applied. The sync runs first now, and a push after it.
 - A push to a GitOps binding runs nothing when the plan changed before its turn and no longer takes it: another
   repository, other filters or events, or no webhook. The status says why. The push ran its tag or branch in the new
   repository, where nobody had pushed it.

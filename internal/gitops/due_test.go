@@ -560,3 +560,103 @@ func TestDue_PushThatNoLongerFitsAtItsRun(t *testing.T) {
 		t.Fatalf("status %+v", st)
 	}
 }
+
+// Only a run that does what a sync request asks for ends it. The request here is of an
+// earlier process, so no event of it waits in this one.
+func TestDue_RequestOfAnEarlierProcess(t *testing.T) {
+	const head = "the head of the branch"
+	closed := time.Date(2026, 12, 2, 3, 0, 0, 0, time.UTC)
+	tag := &WebhookEvent{Event: "push", Ref: "refs/tags/v2", Tag: "v2"}
+	noTags := func(b *config.GitOpsBinding) { b.Webhook.FilterTags = nil }
+	for _, tc := range []struct {
+		name   string
+		change func(b *config.GitOpsBinding)
+		event  func(t *testing.T, f *follower)
+		want   []string
+	}{
+		{"a push of a tag", nil, func(_ *testing.T, f *follower) { f.Schedule("b", tag) }, []string{head, "v2"}},
+		{"a poll", nil, func(t *testing.T, f *follower) { f.poll(t) }, []string{head}},
+		{"an earlier look of a poll", noTags, func(t *testing.T, f *follower) {
+			f.ScheduleTrigger("b", triggerPoll, &WebhookEvent{Event: "poll", Branch: f.repo.branch, CommitSHA: f.repo.v1})
+		}, []string{head}},
+		{"a changed binding", nil, func(t *testing.T, f *follower) { f.changed(t) }, []string{head}},
+		{"a push outside the change window", func(b *config.GitOpsBinding) { noTags(b); b.Policy.Window = "Mon-Fri 07:00-19:00 UTC" },
+			func(_ *testing.T, f *follower) {
+				f.at(closed)
+				f.Schedule("b", &WebhookEvent{Event: "push", Ref: "refs/heads/" + f.repo.branch, Branch: f.repo.branch})
+			}, []string{head}},
+		{"a push of the branch", noTags, func(_ *testing.T, f *follower) {
+			f.Schedule("b", &WebhookEvent{Event: "push", Ref: "refs/heads/" + f.repo.branch, Branch: f.repo.branch})
+		}, []string{head}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFollower(t)
+			f.push(t, "v1")
+			f.debounce = time.Hour
+			ask(t, f.Reconciler, &f.b, RunRequest{Sync: "s1"})
+			f.kill()
+			if tc.change != nil {
+				tc.change(&f.b)
+			}
+			f.start(t)
+			tc.event(t, f)
+			f.settle(t)
+			f.wantApplied(t, "the runs", append([]string{"v1"}, tc.want...)...)
+			if st := f.status(t); st.SyncRequestPending != "" || st.SyncRequestServed != "s1" {
+				t.Fatalf("the request is not served: %+v", st)
+			}
+			f.poll(t)
+			f.wantApplied(t, "the next poll", append([]string{"v1"}, tc.want...)...)
+		})
+	}
+}
+
+// Events that arrive while the push of a tag starts, which a pending request has to
+// go before: a newer push takes the place of the older one, and so does a sync.
+func TestDue_NewerEventsBesideARequest(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		event func(f *follower)
+		want  []string
+	}{
+		{"a push", func(f *follower) { f.Schedule("b", &WebhookEvent{Event: "push", Ref: "refs/tags/v2", Tag: "v2"}) }, []string{"the head of the branch", "v2"}},
+		{"a sync", func(f *follower) { f.ScheduleTrigger("b", TriggerManual, nil) }, []string{"the head of the branch"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFollower(t)
+			f.debounce = time.Hour
+			ask(t, f.Reconciler, &f.b, RunRequest{Sync: "s1"})
+			f.kill()
+			f.start(t)
+			var once sync.Once
+			f.SetPreparer(func(_ context.Context, b config.GitOpsBinding) (*RunSetup, error) {
+				once.Do(func() { tc.event(f) })
+				return &RunSetup{Binding: b, Client: f.norca}, nil
+			})
+			f.Schedule("b", &WebhookEvent{Event: "push", Ref: "refs/tags/v1", Tag: "v1"})
+			f.settle(t)
+			f.wantApplied(t, "the runs", tc.want...)
+		})
+	}
+}
+
+// A sync that waits for its retry holds no push up. The push does not end the request,
+// and the poll runs the sync at its time.
+func TestDue_APushBeforeTheRetryOfARequest(t *testing.T) {
+	const head = "the head of the branch"
+	f := newFollower(t)
+	f.norca.applies = []fakeAnswer{{status: http.StatusServiceUnavailable, body: "no leader"}, {}}
+	ask(t, f.Reconciler, &f.b, RunRequest{Sync: "s1"})
+	f.settle(t)
+	f.push(t, "v2")
+	f.wantApplied(t, "the push", head, "v2")
+	if st := f.status(t); st.SyncRequestPending != "s1" {
+		t.Fatalf("status %+v", st)
+	}
+	f.later(time.Hour)
+	f.poll(t)
+	f.wantApplied(t, "the poll", head, "v2", head)
+	if st := f.status(t); st.SyncRequestPending != "" || st.SyncRequestServed != "s1" {
+		t.Fatalf("status %+v", st)
+	}
+}

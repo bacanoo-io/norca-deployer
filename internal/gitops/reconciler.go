@@ -503,13 +503,16 @@ const (
 	triggerWindow = "window"
 )
 
+// rankSync is the triggerRank of gitops sync and of a sync request.
+const rankSync = 5
+
 // triggerRank orders the events of a binding that become one run: what a person
 // asked for, then a push, then a changed Binding (ScheduleFollowed), then the
 // opening of the change window, a poll and a heal.
 func triggerRank(trigger string, event *WebhookEvent) int {
 	switch {
 	case trigger == TriggerManual && (event == nil || event.Event != eventFollowed):
-		return 5
+		return rankSync
 	case trigger == triggerWebhook:
 		return 4
 	case trigger == TriggerManual:
@@ -600,6 +603,69 @@ func (r *Reconciler) ScheduleRequest(ctx context.Context, name string, req RunRe
 	return true, nil
 }
 
+// servesRequest reports whether a run does what a sync request asks for: it
+// applies the head of the branch or ref of the plan, read after the request was
+// recorded. A poll read the head before, and outside the change window a run that
+// no person started only plans.
+func (r *Reconciler) servesRequest(b *config.GitOpsBinding, trigger string, event *WebhookEvent) bool {
+	if trigger == TriggerManual && (event == nil || event.Event != eventFollowed) {
+		return true
+	}
+	if ref, _ := chosenRef(b, event); ref != "" || trigger == triggerPoll {
+		return false
+	}
+	_, closed := windowOpens(b, r.now())
+	return trigger == TriggerManual || !closed
+}
+
+// giveWay schedules the sync that a pending request asks for in the place of a run
+// that does not serve it. A push that chose another tag or branch runs after it,
+// unless a newer event came.
+func (r *Reconciler) giveWay(b *config.GitOpsBinding, trigger string, event *WebhookEvent) {
+	var after *WebhookEvent
+	if ref, _ := chosenRef(b, event); trigger == triggerWebhook && ref != "" {
+		push := *event
+		push.gaveWay = true
+		after = &push
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	d := r.debouncer(b.Name)
+	switch {
+	case r.closed || (d.pending != nil && triggerRank(d.trigger, d.pending) == rankSync):
+		return // the sync there is newer than the push
+	case d.pending != nil && d.trigger == triggerWebhook:
+		// It is newer than the push of the run.
+		if after = nil; d.pushed {
+			if ref, _ := chosenRef(b, d.pending); ref != "" {
+				after = d.pending
+			}
+		}
+	}
+	d.pending, d.trigger, d.recheck, d.next = &WebhookEvent{}, TriggerManual, false, after
+	d.pushed = after != nil
+	r.arm(b.Name, d)
+}
+
+// debouncer is the debouncer of a binding. r.mu is held.
+func (r *Reconciler) debouncer(name string) *debouncer {
+	d, ok := r.debouncers[name]
+	if !ok {
+		d = &debouncer{}
+		r.debouncers[name] = d
+	}
+	return d
+}
+
+// arm starts the debounce time of the pending event. r.mu is held.
+func (r *Reconciler) arm(name string, d *debouncer) {
+	if d.timer != nil {
+		d.timer.Stop()
+	}
+	d.waiting = true
+	d.timer = time.AfterFunc(r.debounce, func() { r.fire(name, d) })
+}
+
 // ScheduleTrigger is Schedule with the name of what the event came from.
 func (r *Reconciler) ScheduleTrigger(name, trigger string, event *WebhookEvent) {
 	r.schedule(name, trigger, event)
@@ -614,11 +680,7 @@ func (r *Reconciler) schedule(name, trigger string, event *WebhookEvent) <-chan 
 	if r.closed {
 		return recorded
 	}
-	d, ok := r.debouncers[name]
-	if !ok {
-		d = &debouncer{}
-		r.debouncers[name] = d
-	}
+	d := r.debouncer(name)
 	if event == nil {
 		event = &WebhookEvent{}
 	}
@@ -648,11 +710,7 @@ func (r *Reconciler) schedule(name, trigger string, event *WebhookEvent) <-chan 
 	d.next = nil
 	d.pending, d.trigger = event, trigger
 	d.recheck = trigger == triggerPoll && d.running
-	if d.timer != nil {
-		d.timer.Stop()
-	}
-	d.waiting = true
-	d.timer = time.AfterFunc(r.debounce, func() { r.fire(name, d) })
+	r.arm(name, d)
 	return recorded
 }
 
@@ -718,11 +776,12 @@ func (r *Reconciler) stillNeeded(ctx context.Context, name string, event *Webhoo
 // ReconcileBinding runs a binding: it fetches its stack directory and has
 // the servers plan and apply it. The event selects what to fetch: its
 // branch or tag at the commit the poll saw, or, for a webhook, at the head
-// they have when the run starts. The run carries the requests of a person
-// the status holds as pending (RunRequest), whatever started it, and ends
-// them: they are served when it succeeds, when it fails and is not retried,
-// and when the binding is paused; a failure that is retried and a run that
-// is stopped leave them pending for the next run.
+// they have when the run starts. When the status holds a request of a person as
+// pending (RunRequest), the run carries it if it applies what the request asks for
+// (servesRequest), and otherwise the sync of the request runs first. A request is
+// served when such a run succeeds, when it fails and is not retried, and when
+// the binding is paused; a failure that is retried and a run that is stopped leave
+// it pending for the next run.
 func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, trigger string, event *WebhookEvent) error {
 	if b, ok := r.binding(bindingName); ok && trigger == triggerWebhook {
 		if ref, chooses := chosenRef(&b, event); chooses {
@@ -778,15 +837,6 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 		return nil
 	}
 
-	// A webhook is a trigger only: the run takes the head of the branch or
-	// the tag as the Git host has it now, never the commit of the payload,
-	// so a replayed or redelivered old push deploys nothing old.
-	var headErr error // why the commit of this run is not known
-	if trigger == triggerWebhook && event != nil && !binding.IsSource() && env.err == nil {
-		event, headErr = r.currentHead(ctx, &binding, event)
-		entry.CommitSHA = event.CommitSHA
-	}
-
 	// The status decides whether this run may start: a paused binding, a
 	// failed commit before its retry or a Degraded one do not run.
 	// Without it the run does not start, as the poll does not: it may be
@@ -822,6 +872,15 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 		asked = st.RunTaken
 	}
 	metrics, _ := r.observers()
+	// A webhook is a trigger only: the run takes the head of the branch or
+	// the tag as the Git host has it now, never the commit of the payload,
+	// so a replayed or redelivered old push deploys nothing old. It is read after
+	// the status, whose request of a person the run may serve.
+	var headErr error // why the commit of this run is not known
+	if trigger == triggerWebhook && event != nil && !binding.IsSource() && env.err == nil {
+		event, headErr = r.currentHead(ctx, &binding, event)
+		entry.CommitSHA = event.CommitSHA
+	}
 	// The opening of the change window and a changed Binding name no tag or
 	// branch: the run takes the one that the binding follows.
 	if trigger == triggerWindow || (event != nil && event.Event == eventFollowed) {
@@ -861,10 +920,17 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 		return nil
 	}
 	notifier := env.notifier
-	// What a person asked of the binding and no run has ended yet: the run
-	// carries it, whatever started it. It is read from the status only, so
-	// nothing is asked of the servers for a request that is not recorded.
+	// What a person asked of the binding and no run has ended yet. It is read from
+	// the status only, so nothing is asked of the servers for a request that is not
+	// recorded. A run of something else than the request asks for does not serve it:
+	// the run of the request goes first.
 	req := st.pendingRequest()
+	serves := r.servesRequest(&binding, trigger, event)
+	if !serves && trigger != triggerHeal && st.requestDue(r.now()) && (event == nil || !event.gaveWay) {
+		log("TRIGGER", "The pending "+req.String()+" runs first", nil)
+		r.giveWay(&binding, trigger, event)
+		return nil
+	}
 	if ok, why := st.ShouldRun(getEventCommit(event), binding.MaxFailures(), r.now()); !ok {
 		if trigger != TriggerManual || st.Paused {
 			log("SKIPPED", why, nil)
@@ -878,6 +944,9 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 			return nil
 		}
 		log("TRIGGER", "gitops sync runs it anyway: "+why, nil)
+	}
+	if !serves {
+		req = RunRequest{} // it stays pending
 	}
 	// gitops sync goes back to the branch of the plan, once it runs: one that
 	// a pause skips changes nothing.
@@ -1431,8 +1500,8 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 	}
 
 	var (
-		run   bool
-		gated *BindingStatus
+		run, asked bool
+		gated      *BindingStatus
 	)
 	_, serr := r.updateStatus(ctx, &b, func(st *BindingStatus) {
 		run, gated = false, nil
@@ -1441,6 +1510,7 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 			gated = &cp
 		}
 		st.LastPoll = r.now()
+		asked = st.requestDue(r.now())
 		if err != nil {
 			st.LastPollError = safeError(err)
 			return
@@ -1465,6 +1535,12 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 	// binding is InSync when they succeed.
 	if gated != nil && env.err == nil && !r.active(name) {
 		r.checkApproval(ctx, env, gated, triggerApproval)
+	}
+	if asked && serr == nil && !r.active(name) {
+		// The process that took the request is gone, or a run of something else came
+		// first. What the poll saw is not what the request asks for.
+		r.ScheduleTrigger(name, TriggerManual, nil)
+		run = false
 	}
 	metrics, _ := r.observers()
 	switch {
