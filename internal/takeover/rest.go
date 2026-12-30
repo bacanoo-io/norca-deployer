@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"fmt"
 	"net"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -161,10 +162,62 @@ func secretAt(path string, v *yaml.Node) bool {
 		return true
 	case strings.HasPrefix(path, "client.chroot_env."): // paths
 		return false
-	case unknown != "" && !isBool(v) && secretNameRe.MatchString(unknown):
+	case unknown != "" && !isBool(v) && !optionOfPlan(path) && secretNameRe.MatchString(unknown):
 		return true
 	}
 	return v.Kind != yaml.MappingNode && hasSecret(v)
+}
+
+// optionOfPlan says that a key of the config of a plugin is one that the plan has too, and
+// not a secret by its name alone.
+func optionOfPlan(path string) bool {
+	path, ok := strings.CutPrefix(path, "plugin.config.")
+	all := reflect.ValueOf(&config.DriverOptions{}).Elem()
+	return ok && slices.ContainsFunc([]string{"docker", "exec", "qemu"}, func(driver string) bool {
+		return fieldAt(all, driver+"."+path).IsValid()
+	})
+}
+
+// withoutSecrets is a configuration without the values that nobody may see, but with the
+// gossip key.
+func withoutSecrets(tree *yaml.Node) *yaml.Node {
+	var copied func(path string, k *agentKey, v *yaml.Node) *yaml.Node
+	copied = func(path string, k *agentKey, v *yaml.Node) *yaml.Node {
+		if k == nil {
+			v = unlisted(v)
+		}
+		if v.Kind != yaml.MappingNode {
+			if path != "server.encrypt" && secretAt(path, v) {
+				return nil
+			}
+			return v
+		}
+		res := *v
+		res.Content = nil
+		for i := 0; i < len(v.Content); i += 2 {
+			name := strings.TrimPrefix(path+"."+v.Content[i].Value, ".")
+			var known *agentKey
+			if k != nil {
+				known = k.keys[strings.ToLower(v.Content[i].Value)]
+			}
+			c := v.Content[i+1]
+			if known == nil || known.kind != "labeled" {
+				c = copied(name, known, c)
+			} else {
+				labels := *c
+				labels.Content = slices.Clone(c.Content)
+				for j := 1; j < len(labels.Content); j += 2 {
+					labels.Content[j] = copied(name, known, labels.Content[j])
+				}
+				c = &labels
+			}
+			if c != nil {
+				res.Content = append(res.Content, v.Content[i], c)
+			}
+		}
+		return &res
+	}
+	return copied("", agentKeys(), tree)
 }
 
 func isBool(v *yaml.Node) bool { return v.Kind == yaml.ScalarNode && v.Tag == "!!bool" }

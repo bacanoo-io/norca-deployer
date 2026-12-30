@@ -113,8 +113,10 @@ var agentDrivers = []string{"docker", "exec", "exec2", "java", "qemu"}
 // today.
 //
 // A machine that was not read or that node scaling made is not in the plan. A node with a
-// value that the deployer cannot write gets an Error and is not in the plan either. The
-// values of secrets are in the plan and in the rest in clear.
+// value that the deployer cannot write gets an Error and is not in the plan either.
+//
+// The gossip key is the only secret in the plan. The deployer has no way to keep the
+// others there in secret, so they are in the rest alone. Both have them in clear.
 func Map(c *Cluster) (*config.DeploymentPlan, []Rest, error) {
 	for {
 		m := &mapper{cluster: c}
@@ -143,7 +145,7 @@ func (m *mapper) make() (*config.DeploymentPlan, []Rest, error) {
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", n.Name, err)
 		}
-		m.nodes = append(m.nodes, &nodePlan{Node: n, tree: tree, leaves: leavesOf(tree), inExtra: map[string]bool{}, homeless: map[*yaml.Node]bool{}})
+		m.nodes = append(m.nodes, &nodePlan{Node: n, tree: withoutSecrets(tree), leaves: leavesOf(tree), inExtra: map[string]bool{}, homeless: map[*yaml.Node]bool{}})
 	}
 	if !slices.ContainsFunc(m.nodes, func(n *nodePlan) bool { return n.Role == RoleServer }) {
 		return nil, nil, errors.New(strings.Join(append([]string{"no server was read, and a plan needs one"}, errs...), "\n"))
@@ -197,6 +199,7 @@ type mapper struct {
 type nodePlan struct {
 	*Node
 
+	// tree is the configuration without its secrets, and leaves has them too.
 	tree   *yaml.Node
 	leaves []leaf
 	// inExtra are the blocks (leaf.unit) that go into extra as they are, and homeless

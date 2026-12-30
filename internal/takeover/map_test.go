@@ -1035,7 +1035,7 @@ client {
 }
 
 func TestMap_SecretIsNotInThePlan(t *testing.T) {
-	p, _ := mapNodes(t, aNode("s1", RoleServer, "10.0.0.11", `server {
+	p, rest := mapNodes(t, aNode("s1", RoleServer, "10.0.0.11", `server {
   enabled = true
   bootstrap_expect = 1
   encrypt = "gossip"
@@ -1045,7 +1045,18 @@ func TestMap_SecretIsNotInThePlan(t *testing.T) {
     schedule = "@daily"
     destination "s3" { type = "s3", bucket = "b", secret_key = "hunter2" }
   }
+  admission { webhook "w" { url = "https://u:hunter2@h", timeout = "3s" } }
+  autoscaler {
+    enabled = true
+    apm "prom" { driver = "prometheus", config = { address = "http://h", basic_auth_password = "hunter2" } }
+  }
 }
+consul { address = "u:hunter2@h:8500", auto_advertise = true }
+client {
+  enabled = true
+  meta { rack = "7", api_token = "hunter2" }
+}
+plugin "docker" { config { allow_credential_specs = ["a"], pull_activity_timeout = "3m" } }
 `))
 	if p.Backup == nil || p.Inventory.Masters[0].ServerSettings.Extra != "" {
 		t.Errorf("a secret alone moves its block: %+v", p.Backup)
@@ -1057,6 +1068,23 @@ func TestMap_SecretIsNotInThePlan(t *testing.T) {
 	}
 	if p.Security.GossipEncryptionKey != "gossip" {
 		t.Errorf("gossip key %q", p.Security.GossipEncryptionKey)
+	}
+	// Only the secret itself is left out.
+	if len(p.Admission.Webhooks) != 1 || p.Admission.Webhooks[0].Timeout != "3s" || p.Autoscaler.APMs[0].Config["address"] != "http://h" || p.Consul.Address != "" || !*p.Consul.AutoAdvertise {
+		t.Errorf("%+v %+v %+v", p.Admission, p.Autoscaler, p.Consul)
+	}
+	cs := p.Inventory.Masters[0].ClientSettings
+	if !maps.Equal(cs.Meta, map[string]string{"rack": "7"}) || !slices.Equal(cs.DriverOptions.Docker.AllowCredentialSpecs, []string{"a"}) {
+		t.Errorf("%+v %+v", cs.Meta, cs.DriverOptions.Docker)
+	}
+	secrets := 0
+	for _, r := range rest {
+		if r.Secret && strings.Contains(r.Value, "hunter2") {
+			secrets++
+		}
+	}
+	if secrets != 6 {
+		t.Errorf("%d secrets: %q", secrets, restOf(rest))
 	}
 }
 
