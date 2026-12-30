@@ -30,11 +30,8 @@ import (
 var goneTimeout = 2 * time.Minute
 
 // othersThatRun are the servers other than t that can say what they know of it.
-func othersThatRun(t *target, masters []*target, lost map[*target]string) []*target {
-	return slices.DeleteFunc(slices.Clone(masters), func(o *target) bool {
-		_, away := lost[o]
-		return o == t || away || !o.wasRunning && !o.settled
-	})
+func othersThatRun(t *target, masters []*target) []*target {
+	return slices.DeleteFunc(slices.Clone(masters), func(o *target) bool { return o == t || !o.wasRunning && !o.settled })
 }
 
 // addressesKept are the addresses other than its new one at which the others have t as a server that
@@ -88,8 +85,8 @@ func (r *Runner) answersAt(t *target, old string) bool {
 		bind = t.node.Address() // as the file of the agent has it (GenerateNorcaConfig)
 	}
 	at, one := plainAddr(bind)
-	before, known := plainAddr(old)
-	if !one || at.IsUnspecified() || !known || before == at {
+	before, _ := plainAddr(old) // no card has one that is no address
+	if !one || at.IsUnspecified() || before == at {
 		return true
 	}
 	have, err := readCards(t.conn, t.isWindows())
@@ -106,7 +103,7 @@ func (r *Runner) answersAt(t *target, old string) bool {
 // The marker of the restart is there first: if the run ends here, the next one starts the server before
 // it restarts another one.
 func (r *Runner) leaveOldAddress(t *target, masters []*target, lost map[*target]string, change addressChange) error {
-	others := othersThatRun(t, masters, lost)
+	others := othersThatRun(t, masters)
 	if _, away := lost[t]; away || !change.changed || len(others) == 0 {
 		return nil // nobody reaches it at the old address, or there is none, or nobody knows it
 	}

@@ -170,6 +170,7 @@ func TestApply_ServersBecomeVoters(t *testing.T) {
 			order: []string{"10.0.0.4", "10.0.0.1", "10.0.0.2", "10.0.0.3"}},
 		{name: "one voter becomes three", plan: role(two, "s2", "observer"), roles: map[string]string{"s2": "voter", "s3": "voter"},
 			order: []string{"10.0.0.2", "10.0.0.3", "10.0.0.1"}},
+		{name: "a standby that stays one", plan: standbyPlan, force: true, order: []string{"10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4"}},
 		{name: "after one that nobody reaches", plan: role(serversPlan(5), "s5", "standby"), roles: map[string]string{"s5": "voter"}, lost: "10.0.0.3",
 			order: []string{"10.0.0.3", "10.0.0.5", "10.0.0.1", "10.0.0.2", "10.0.0.4"}},
 	} {
@@ -182,7 +183,7 @@ func TestApply_ServersBecomeVoters(t *testing.T) {
 			run := c.limitedApply(t, func(r *Runner) { r.ForceRestart = tt.force })
 			f.restartsOnly(t, run, tt.order...)
 			for _, m := range c.plan.Inventory.Masters {
-				if e := f.entry(m.Host); e.voter != isVoter(&m) && m.Hostname != "s1" {
+				if e := f.entry(m.Host); e.voter != isVoter(&m) && tt.roles != nil && m.Hostname != "s1" {
 					t.Errorf("Raft has %+v", e)
 				}
 			}
@@ -207,7 +208,7 @@ func TestApply_VotersWithoutVoteUnread(t *testing.T) {
 func TestApply_VoterOutsideThePlan(t *testing.T) {
 	c, f := appliedRaftServers(t, serversPlan(4))
 	c.plan.Inventory.Masters = c.plan.Inventory.Masters[:3]
-	c.plan.Inventory.Decommission = []config.DecommissionNode{{NodeConfig: config.NodeConfig{Host: "10.0.0.4", Hostname: "s4"}, Role: config.RoleMaster, Unreachable: true}}
+	c.plan.Inventory.Decommission = []config.DecommissionNode{{Host: "10.0.0.4", Hostname: "s4", Role: config.RoleMaster, Unreachable: true}}
 	f.entry("10.0.0.4").down = true
 	patience := noPatience(t, c)
 	run := c.limitedApply(t, nil)
@@ -441,6 +442,18 @@ func TestApplyLimit_InterruptedWhileWaiting(t *testing.T) {
 				t.Errorf("want one line %q in\n%s", tt.says, run.out)
 			}
 		})
+	}
+}
+
+// Another server needs some time to see a leader. The run says once that it waits for it.
+func TestApplyLimit_OtherServerSeesLeaderLater(t *testing.T) {
+	c, f := appliedRaftServers(t, serversPlan(3))
+	c.hosts["10.0.0.1"].remove(agentConfig)
+	f.starting["10.0.0.2"] = 10
+	run := c.limitedApply(t, nil, "s1")
+	f.restartsOnly(t, run, "10.0.0.1")
+	if want := "    [10.0.0.1] not restarted yet: server [10.0.0.2] is not healthy (no leader elected yet)\n"; strings.Count(run.out, want) != 1 || strings.Count(run.out, notRestartedYet) != 1 {
+		t.Errorf("want once %q in\n%s", want, run.out)
 	}
 }
 

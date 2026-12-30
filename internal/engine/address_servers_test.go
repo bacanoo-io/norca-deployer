@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -54,6 +55,7 @@ type raftServers struct {
 	// the others have them as failed. gives is that number at the stop.
 	stopped map[string]int
 	gives   int
+	gone    string // the status that they have it with then, "" for failed
 	// healthFails: nobody can read what autopilot knows.
 	healthFails bool
 	// votes says whether autopilot gives the vote to a server now.
@@ -219,7 +221,7 @@ func (f *raftServers) answer(host string, h *previewHost, cmd string) (string, e
 		}
 		var members []map[string]string
 		for _, e := range f.entries {
-			status := "failed"
+			status := cmp.Or(f.gone, "failed")
 			if left := f.stopped[e.host]; left > 0 {
 				f.stopped[e.host], status = left-1, "alive"
 			} else if f.reached(e.host) {
@@ -896,6 +898,111 @@ func TestApply_InterruptedWhileServerStandsStill(t *testing.T) {
 	}
 }
 
+// The marker of the restart is there before the agent stops, so that a run that ends at any time after the
+// stop leaves it to the next one.
+func TestApply_MarkedBeforeServerStandsStill(t *testing.T) {
+	c, f := appliedRaftServers(t, serversPlan(3))
+	c.behindNAT()
+	h := c.hosts["10.0.0.2"]
+	hasCards(h, "10.8.0.72 wg0")
+	f.next["10.0.0.2"], f.keeps = "10.8.0.72", forEver
+	marked := false
+	answerFirst(h, func(cmd string) (string, error, bool) {
+		if strings.Contains(cmd, "systemctl stop norca") {
+			_, marked = h.file("/var/lib/norca-deployer/restart-pending")
+		}
+		return "", nil, false
+	})
+	run := c.limitedApply(t, nil, "s2")
+	if run.err != nil || !marked || !slices.Equal(f.events, []string{"stop 10.0.0.2", "start 10.0.0.2"}) {
+		t.Errorf("err = %v, marked: %t, events %q\n%s", run.err, marked, f.events, run.out)
+	}
+}
+
+// The only server has nobody who could keep its old address.
+func TestApply_OnlyServerDoesNotStandStill(t *testing.T) {
+	plan := strings.Replace(addressPlan(1), "tls_enabled: true", "tls_enabled: true, acl: {enabled: true}", 1)
+	c, f := appliedRaftServers(t, plan)
+	f.token = "the-management-token"
+	c.storeToken(t, "")
+	shortGone(t)
+	noPatience(t, c)
+	c.plan.Inventory.Masters[0].ClusterAddress, f.next["10.0.0.1"] = "10.8.0.71", "10.8.0.71"
+	run := c.limitedApply(t, nil)
+	if len(f.events) != 1 || !strings.HasPrefix(f.events[0], "restart 10.0.0.1") {
+		t.Errorf("err = %v, events %q\n%s", run.err, f.events, run.out)
+	}
+}
+
+// The only other server did not run before, and the run started it. It knows the old address too.
+func TestApply_StandsStillForStartedServer(t *testing.T) {
+	c, f := appliedRaftServers(t, addressPlan(2))
+	stopAgent(c.hosts["10.0.0.1"])
+	noPatience(t, c) // the fake gives two servers no leader without one of them
+	c.plan.Inventory.Masters[1].ClusterAddress, f.next["10.0.0.2"] = "10.8.0.72", "10.8.0.72"
+	run := c.limitedApply(t, nil)
+	if !slices.ContainsFunc(f.events, func(e string) bool { return strings.HasPrefix(e, "stop 10.0.0.2") }) {
+		t.Errorf("err = %v, events %q\n%s", run.err, f.events, run.out)
+	}
+}
+
+// Two servers do not run, and the first one starts with another address. Only the third one can tell what the
+// others know.
+func TestApply_StoppedServerStandsStill(t *testing.T) {
+	c, f := appliedRaftServers(t, addressPlan(3))
+	stopAgent(c.hosts["10.0.0.1"])
+	stopAgent(c.hosts["10.0.0.2"])
+	answerFirst(c.hosts["10.0.0.2"], func(cmd string) (string, error, bool) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if len(f.events) < 2 && strings.Contains(cmd, membersPath) {
+			return "connection refused", errors.New("exit status 1"), true
+		}
+		return "", nil, false
+	})
+	f.stopped["10.0.0.1"] = 3
+	c.plan.Inventory.Masters[0].ClusterAddress, f.next["10.0.0.1"] = "10.8.0.71", "10.8.0.71"
+	run := c.limitedApply(t, nil)
+	const want = "[10.0.0.1] its agent stands still: the others would keep its address from before (10.8.0.1). "
+	if run.err != nil || len(f.events) == 0 || f.events[0] != "start 10.0.0.1" || !strings.Contains(run.out, want) {
+		t.Errorf("err = %v, events %q, want %q in\n%s", run.err, f.events, want, run.out)
+	}
+}
+
+// The servers no longer accept the token while the agent stands still, so nobody can tell when the others gave the
+// old address up. The agent stands still for the whole time.
+func TestApply_TokenRefusedWhileServerStandsStill(t *testing.T) {
+	const token = "the-management-token"
+	c, f := appliedRaftServers(t, strings.Replace(addressPlan(3), "tls_enabled: true", "tls_enabled: true, acl: {enabled: true}", 1))
+	f.token = token
+	c.storeToken(t, token)
+	shortGone(t)
+	shortVoteUnread(t)
+	noPatience(t, c)
+	c.plan.Inventory.Masters[1].ClusterAddress, f.next["10.0.0.2"] = "10.8.0.72", "10.8.0.72"
+	var stopped time.Time
+	var stood time.Duration
+	answerFirst(c.hosts["10.0.0.2"], func(cmd string) (string, error, bool) {
+		switch {
+		case strings.Contains(cmd, "systemctl stop norca"):
+			stopped = time.Now()
+			f.mu.Lock()
+			f.token = "another-token"
+			f.mu.Unlock()
+		case strings.Contains(cmd, "systemctl restart norca"):
+			stood = time.Since(stopped)
+		}
+		return "", nil, false
+	})
+	run := c.limitedApply(t, nil, "s2")
+	if stopped.IsZero() || stood < goneTimeout {
+		t.Errorf("err = %v, it stood still for %s, want at least %s\n%s", run.err, stood, goneTimeout, run.out)
+	}
+	if strings.Contains(run.out, "did not give up its address from before") {
+		t.Errorf("the run says what it cannot know:\n%s", run.out)
+	}
+}
+
 // The others do not give up the old address in time. The agent does not stand still for ever, and the run
 // stops at this server.
 func TestApply_OldAddressNotGivenUp(t *testing.T) {
@@ -911,6 +1018,19 @@ func TestApply_OldAddressNotGivenUp(t *testing.T) {
 	if want := "    [WARN] [10.0.0.1] the others did not give up its address from before (they have 10.8.0.1): it starts all the same\n"; !strings.Contains(run.out, want) {
 		t.Errorf("want %q in\n%s", want, run.out)
 	}
+}
+
+// withoutHostname takes the hostname of a server out of the plan, and out of the one before.
+func (c *readCluster) withoutHostname(t *testing.T, i int) {
+	t.Helper()
+	m := &c.plan.Inventory.Masters[i]
+	c.changeList(t, func(nodes map[string]*state.InstalledNode) {
+		e := nodes[m.Hostname]
+		delete(nodes, m.Hostname)
+		e.Node.Hostname = ""
+		nodes[m.Host] = e
+	})
+	m.Hostname = ""
 }
 
 // Whose agent has to stand still before it starts with another address.
@@ -947,8 +1067,19 @@ func TestLeaveOldAddress(t *testing.T) {
 		{name: "the others have it as failed", bind: "0.0.0.0", address: "10.8.0.72", change: func(_ *readCluster, f *raftServers) {
 			f.cards["10.0.0.2"] = "10.8.0.72"
 		}},
+		{name: "the others have it as one that left", bind: "0.0.0.0", address: "10.8.0.72", change: func(_ *readCluster, f *raftServers) {
+			f.cards["10.0.0.2"], f.gone = "10.8.0.72", "left"
+		}},
 		{name: "a new server in its place", bind: "0.0.0.0", address: "10.8.0.72", change: func(c *readCluster, _ *raftServers) {
 			c.changeList(t, func(nodes map[string]*state.InstalledNode) { delete(nodes, "s2") })
+		}},
+
+		{name: "the plan has no hostname", bind: "0.0.0.0", address: "10.8.0.72", stands: true, change: func(c *readCluster, _ *raftServers) {
+			c.withoutHostname(t, 1)
+		}},
+		{name: "the same, and the others have an address that nobody knows", bind: "0.0.0.0", address: "10.8.0.72", stands: true, change: func(c *readCluster, f *raftServers) {
+			c.withoutHostname(t, 1)
+			f.entry("10.0.0.2").addr, f.agents["10.0.0.2"], f.cards["10.0.0.2"] = "10.8.0.99", "10.8.0.99", "10.8.0.99"
 		}},
 
 		{name: "unread", bind: "0.0.0.0", address: "10.8.0.72", unread: true, stands: true},
@@ -1003,7 +1134,7 @@ func TestLeaveOldAddress(t *testing.T) {
 			if tt.change != nil {
 				tt.change(c, f)
 			}
-			run := c.limitedApply(t, nil, "s2")
+			run := c.limitedApply(t, nil, "10.0.0.2")
 			if got := strings.Contains(run.out, "[10.0.0.2] its agent stands still"); got != tt.stands || len(f.events) == 0 {
 				t.Errorf("err = %v, events %q, want that it stands still: %t\n%s", run.err, f.events, tt.stands, run.out)
 			}

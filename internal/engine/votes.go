@@ -157,7 +157,7 @@ func (r *Runner) votersWithoutVote(masters []*target, lost map[*target]string) m
 func (r *Runner) markDown(cli *remoteCLI, servers []raftServer, masters []*target) error {
 	var healthy map[string]bool
 	for i, s := range servers {
-		if !s.Voter || !s.named() || slices.ContainsFunc(masters, func(o *target) bool { return r.isRaftServer(s, o.node) }) {
+		if !s.Voter || slices.ContainsFunc(masters, func(o *target) bool { return r.isRaftServer(s, o.node) }) {
 			continue
 		}
 		if healthy == nil {
