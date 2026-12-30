@@ -2520,6 +2520,50 @@ func TestRestore_InRotation(t *testing.T) {
 	}
 }
 
+// A person moved the certificate of the old CA away and forgot its key, which is nowhere else.
+func TestRestore_KeepsAnOldKey(t *testing.T) {
+	c, _ := lostInRotation(t, caIssue, false, false)
+	certs := filepath.Join(c.plan.BaseDir(), "certs")
+	aside, moved := moveNamed(t, c.restore(nil).err, filesBelow(t, certs))
+	const name = "norca-ca-key.pem"
+	if err := os.Rename(filepath.Join(aside, name), filepath.Join(certs, name)); err != nil {
+		t.Fatal(err)
+	}
+	res := c.restore(nil)
+	if res.err != nil {
+		t.Fatal(res.err)
+	}
+	c.complete()
+	var kept string
+	for path, text := range filesBelow(t, certs) {
+		if text == moved[name] {
+			kept = path
+		}
+	}
+	if !strings.HasPrefix(filepath.Base(kept), name+".before-") || !strings.Contains(res.out, "It is kept in "+kept) {
+		t.Errorf("the old key is in %q\n%s", kept, res.out)
+	}
+}
+
+// The first name can be taken, by a run in the same second.
+func TestSetAside_WritesOverNothing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "key.pem")
+	names := map[string]bool{}
+	for i := range 20 {
+		if err := os.WriteFile(path, []byte(strconv.Itoa(i)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		aside, err := setAside(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names[aside] = true
+	}
+	if len(names) != 20 || len(filesBelow(t, filepath.Dir(path))) != 20 {
+		t.Errorf("names %v", names)
+	}
+}
+
 // leftClients are the lines of the report about clients that are not back.
 func (c *lostCluster) leftClients(out string) []string {
 	var res []string

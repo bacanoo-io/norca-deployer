@@ -166,6 +166,14 @@ func (r *Runner) savePKI() error {
 			return fmt.Errorf("failed to save CA key: %w", err)
 		}
 		if err := os.WriteFile(caCert, r.ca.CertPEM, 0644); err != nil { //nolint:gosec // G306: a certificate is public
+		// Such a key can also be the only one of an old CA whose certificate somebody moved away.
+		aside, err := setAside(caKey)
+		if err != nil {
+			return err
+		}
+		if aside != "" {
+			r.printf("    [WARN] %s had no certificate beside it, so it is not the key of the new CA. It is kept in %s\n", caKey, aside)
+		}
 			return fmt.Errorf("failed to save CA certificate: %w", err)
 		}
 		r.warnPlainCAKey(plain, caKey)

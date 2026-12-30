@@ -1873,12 +1873,15 @@ func (r *Runner) forgetEarlierCluster() error {
 }
 
 // setAside renames path to <path>.before-<time> and returns the new name, or
-// "" when there is no such file or directory.
+// "" when there is no such file or directory. It writes over nothing.
 func setAside(path string) (string, error) {
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}
 	aside := path + ".before-" + time.Now().UTC().Format("20060102T150405Z")
+	for base, i := aside, 2; !noLocalFile(aside); i++ {
+		aside = fmt.Sprintf("%s-%d", base, i)
+	}
 	if err := os.Rename(path, aside); err != nil {
 		return "", fmt.Errorf("set aside %s: %w", path, err)
 	}
