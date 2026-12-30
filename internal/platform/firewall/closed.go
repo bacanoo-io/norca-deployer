@@ -21,11 +21,15 @@ import (
 //
 // The rule stands beside those of Configure, whatever program filters the node. It is a table of
 // its own (nftables) or the first rule of INPUT (iptables), so a port that ufw, firewalld or the
-// deployer opens is closed all the same. Connections of the machine to itself, also those to its
-// cluster address, use the loopback interface and stay allowed.
+// deployer opened before is closed all the same. Connections of the machine to itself, also those
+// to its cluster address, use the loopback interface and stay allowed.
 //
-// On Linux the rule is gone after a restart of the machine. It is gone too when something else
-// empties the tables: a restart of nftables.service, and with iptables a reload of firewalld.
+// With nftables a rule that comes later opens nothing, as a packet has to pass each table. With
+// iptables the first rule that fits decides: one that the deployer, firewalld or a person puts
+// before ours opens the port again. On Linux the rule is also gone after a restart of the machine,
+// and when something empties the tables: a restart of nftables.service, and with iptables a reload
+// of firewalld. So while the firewall of the node can change, no agent may run there, and
+// ClosePort comes right before each start of the agent. It puts the rule back into the first place.
 
 // ErrPortNotClosed says that the node answered, and has nothing that closes a port.
 var ErrPortNotClosed = errors.New("no firewall program of the node can close the port")
