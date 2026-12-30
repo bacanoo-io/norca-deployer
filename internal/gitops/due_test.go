@@ -242,3 +242,68 @@ func TestDue_PushWithoutTheHead(t *testing.T) {
 	f.poll(t)
 	f.wantApplied(t, "with the head", "v1", "v2")
 }
+
+// When a change window opens and the head is not read, nothing runs: the version may
+// be a rejected one. The wait stays, and the poll or a timer tries again.
+func TestDue_WindowWithoutTheHead(t *testing.T) {
+	closed := time.Date(2026, 12, 2, 3, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name           string
+		rejected, poll bool
+	}{{"a poll", false, true}, {"the timer", false, false}, {"a poll, rejected", true, true}, {"the timer, rejected", true, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFollower(t)
+			f.push(t, "v1")
+			f.b.Policy.Window = "Mon-Fri 07:00-19:00 UTC"
+			f.RegisterBinding(f.b)
+			f.at(closed)
+			f.push(t, "v2")
+			if tc.rejected {
+				f.reject(t, f.repo.v2)
+			}
+			real := f.head
+			f.head = func(context.Context, *FetchOptions) (string, error) {
+				return "", errors.New("the Git host does not answer")
+			}
+			f.open(t, closed.Add(5*time.Hour))
+			f.wantApplied(t, "without the head", "v1")
+			if f.waited != time.Minute {
+				t.Fatalf("the timer waits %s", f.waited)
+			}
+			if st := f.status(t); st.WindowWait.IsZero() || !strings.Contains(st.LastPollError, "does not answer") || st.LastError != "" {
+				t.Fatalf("status %+v", st)
+			}
+
+			f.head = real
+			if tc.poll {
+				f.poll(t)
+			} else {
+				f.open(t, f.now().Add(time.Minute))
+			}
+			if tc.rejected {
+				f.wantApplied(t, "with the head", "v1")
+			} else {
+				f.wantApplied(t, "with the head", "v1", "v2")
+			}
+		})
+	}
+}
+
+// When the status is not read at the opening, the timer tries again too.
+func TestDue_WindowWithoutTheStatus(t *testing.T) {
+	closed := time.Date(2026, 12, 2, 3, 0, 0, 0, time.UTC)
+	f := newFollower(t)
+	f.b.Policy.Window = "Mon-Fri 07:00-19:00 UTC"
+	f.RegisterBinding(f.b)
+	f.at(closed)
+	f.push(t, "v2")
+	f.store.failLoad.Store(true)
+	f.open(t, closed.Add(5*time.Hour))
+	f.wantApplied(t, "without the status")
+	if f.waited != time.Minute {
+		t.Fatalf("the timer waits %s", f.waited)
+	}
+	f.store.failLoad.Store(false)
+	f.open(t, f.now().Add(time.Minute))
+	f.wantApplied(t, "with the status", "v2")
+}

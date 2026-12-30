@@ -485,6 +485,8 @@ GitHub release.
 
 ### Fixed
 
+- When the change window of a GitOps binding opens and the Git host or the status cannot be read, the run waits for the
+  next poll, or for one minute. The run applied the tip of the branch or tag, also when its version was rejected.
 - A run of a GitOps binding that ends before it knows its commit is tried again. The Git host was away, a secret or
   the status was not read, or the daemon stopped. When `gitops sync` or `gitops resume` had asked for such a run at the
   last good commit, nothing ran it later. Such a run is no failure of the commit any more: it does not make the

@@ -133,7 +133,8 @@ type follower struct {
 
 	mu     sync.Mutex
 	clock  time.Time
-	opened func() // the run at the opening of the change window
+	opened func()        // the run at the opening of the change window
+	waited time.Duration // the time until it
 }
 
 func newFollower(t *testing.T) *follower {
@@ -163,10 +164,10 @@ func (f *follower) start(t *testing.T) {
 	f.SetStore(f.store)
 	f.errOut = io.Discard
 	f.now = func() time.Time { f.mu.Lock(); defer f.mu.Unlock(); return f.clock }
-	f.afterFunc = func(_ time.Duration, run func()) *time.Timer {
+	f.afterFunc = func(wait time.Duration, run func()) *time.Timer {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		f.opened = run
+		f.opened, f.waited = run, wait
 		return time.NewTimer(time.Hour)
 	}
 	f.RegisterBinding(f.b)

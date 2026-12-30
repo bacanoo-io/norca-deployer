@@ -770,10 +770,13 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 	// paused. The next poll or push tries again.
 	st, err := r.updateStatus(ctx, &binding, nil)
 	if err != nil {
-		if trigger == TriggerManual {
+		switch trigger {
+		case TriggerManual:
 			// The head may be the good commit, which no poll runs: what a person
 			// asked for would be lost.
 			r.owe(&binding, event)
+		case triggerWindow:
+			r.armWindow(binding.Name, r.now().Add(windowRetry))
 		}
 		log("SKIPPED", "The binding status was not read: the run does not start", err)
 		metrics, _ := r.observers()
@@ -811,6 +814,15 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 				event, headErr = r.currentHead(ctx, &binding, event)
 			}
 			entry.CommitSHA = event.CommitSHA
+		}
+		if trigger == triggerWindow && headErr != nil && !stopped(ctx, headErr) {
+			// Nothing tells whether the commit may run. The wait stays in the status,
+			// and the next poll or the timer looks again.
+			log("SKIPPED", "The change window is open, but the head was not read: the run waits for the next try", headErr)
+			metrics.ran(binding.Name, "skipped", 0)
+			r.saveStatus(ctx, &binding, log, func(st *BindingStatus) { st.LastPollError = safeError(headErr) })
+			r.armWindow(binding.Name, r.now().Add(windowRetry))
+			return nil
 		}
 	}
 	// A poll looks at the tag or branch that the binding followed then. When
@@ -915,7 +927,7 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 	}
 	if headErr != nil {
 		// A run that fetched the tip would not see that the commit there was rejected.
-		if trigger == TriggerManual || st.RejectedCommit != "" || stopped(ctx, headErr) {
+		if trigger != triggerWebhook || st.RejectedCommit != "" || stopped(ctx, headErr) {
 			return fail(fmt.Errorf("gitops binding %s: the head was not read: %w", binding.Name, headErr))
 		}
 		log("WARN", "The head was not read; the run fetches the tip of the branch or tag", headErr)
@@ -1550,6 +1562,10 @@ func healHeld(b *config.GitOpsBinding, st *BindingStatus, now time.Time) string 
 	}
 	return ""
 }
+
+// windowRetry is the time until a run at the opening of a change window is tried
+// again, when it was not known what to run. A binding may have no polls.
+const windowRetry = time.Minute
 
 // armWindow starts a run of the binding at the opening of its change
 // window, in place of a timer set before.
