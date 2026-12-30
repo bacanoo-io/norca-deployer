@@ -28,6 +28,10 @@ type InstalledNode struct {
 	// State is StateInstalling from the first change of Norca on the node
 	// until its agent was healthy, then StateInstalled (empty: installed).
 	State string `json:"state,omitempty"`
+	// ClientID and ServerID are the IDs by which the cluster has the client and the server of the
+	// node: several nodes can have one name. They are empty when no apply could read them.
+	ClientID string `json:"client_id,omitempty"`
+	ServerID string `json:"server_id,omitempty"`
 	// ClusterAddress and MigrationAddress are the addresses that the last apply found for the
 	// node: that of the interface which the plan names for the cluster, and the one that VMs
 	// migrate over. A run that leaves the node out takes them from here. They are empty in the

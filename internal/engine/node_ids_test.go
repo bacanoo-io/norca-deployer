@@ -4,11 +4,19 @@
 package engine
 
 import (
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/crypto"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
+	"github.com/bacanoo-io/norca-deployer/internal/shelltest"
 	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -21,6 +29,135 @@ const (
 	elsewhereOr = "\n  If its data directory is at another place, set path_overrides on its inventory.decommission entry. If the node is gone for good, " + namelessBy
 	cannotTellW = "cannot tell whether the machine 10.9.0.2 is the node w2 of the cluster, as the node was installed without a hostname: "
 )
+
+// tellIDs lets the machines answer the question for the IDs from their files, and counts it.
+func tellIDs(c *readCluster) map[string]int {
+	var mu sync.Mutex
+	asked := map[string]int{}
+	for host, h := range c.hosts {
+		answerFirst(h, func(cmd string) (string, error, bool) {
+			if !strings.Contains(cmd, "node-id") {
+				return "", nil, false
+			}
+			mu.Lock()
+			asked[host]++
+			mu.Unlock()
+			client, _ := h.file(clientID)
+			server, _ := h.file(serverID)
+			return "client " + string(client) + "\nserver " + string(server) + "\n", nil, true
+		})
+	}
+	return asked
+}
+
+func listedIDs(t *testing.T, c *readCluster) map[string][2]string {
+	t.Helper()
+	res := map[string][2]string{}
+	c.changeList(t, func(nodes map[string]*state.InstalledNode) {
+		for key, e := range nodes {
+			res[key] = [2]string{e.ClientID, e.ServerID}
+		}
+	})
+	return res
+}
+
+// uuid is an ID as Norca makes it.
+func uuid(n int) string { return fmt.Sprintf("%08d-0000-4000-8000-000000000000", n) }
+
+// An apply keeps the IDs of each node whose agent runs, with one question for each. One that it
+// cannot read stays as it was, and a run for some nodes leaves the others alone.
+func TestApply_KeepsTheIDsOfTheNodes(t *testing.T) {
+	c, f := newThreeServers(t, strings.Replace(threeServersPlan, "{host: 10.0.0.5, hostname: c2}", "{host: 10.0.0.5}", 1))
+	f.applies = true
+	asked := tellIDs(c)
+	files := func(host, client, server string) {
+		c.hosts[host].files[clientID], c.hosts[host].files[serverID] = []byte(client), []byte(server)
+	}
+	same := func(when string, want map[string][2]string) {
+		t.Helper()
+		if got := listedIDs(t, c); !maps.Equal(got, want) {
+			t.Errorf("%s: the list has %q\nwant %q", when, got, want)
+		}
+	}
+	files("10.0.0.1", "", uuid(1))
+	files("10.0.0.2", "", uuid(2))
+	files("10.0.0.3", strings.ToUpper("abcdef00-0000-4000-8000-000000000003"), uuid(3)+"\n")
+	files("10.0.0.4", uuid(4), "")
+	files("10.0.0.5", uuid(5), "")
+	c.apply(t)
+	want := map[string][2]string{"s1": {"", uuid(1)}, "s2": {"", uuid(2)}, "s3": {"abcdef00-0000-4000-8000-000000000003", uuid(3)},
+		"c1": {uuid(4), ""}, "10.0.0.5": {uuid(5), ""}}
+	same("the first apply", want)
+	for host := range c.hosts {
+		if asked[host] != 1 {
+			t.Errorf("%s was asked %d times", host, asked[host])
+		}
+	}
+
+	// The agents run unchanged. One has a new ID, one has none, and one says something else.
+	files("10.0.0.1", "", "")
+	files("10.0.0.4", uuid(14), "")
+	files("10.0.0.5", uuid(15)+"/purge", "")
+	c.apply(t)
+	want["c1"] = [2]string{uuid(14), ""}
+	same("the second apply", want)
+
+	// A question that fails.
+	answerFirst(c.hosts["10.0.0.4"], func(cmd string) (string, error, bool) {
+		return "", errors.New("exit status 1"), strings.Contains(cmd, "node-id")
+	})
+	files("10.0.0.5", uuid(25), "")
+	if run := c.limitedApply(t, nil, "c1"); run.err != nil {
+		t.Fatal(run.err)
+	}
+	same("a run for c1", want)
+
+	// A plan reads nothing for the list.
+	before := maps.Clone(asked)
+	if _, err := c.runner().Preview(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+	same("a plan", want)
+	if !maps.Equal(asked, before) {
+		t.Errorf("a plan asked for the IDs: %v", asked)
+	}
+}
+
+// The question in the shells of the nodes. A file that is not there is no error.
+func TestAskIDs_InTheShell(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, "client"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "client", "client-id"), []byte(uuid(1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := shelltest.Run(t, shell, "", askIDs(&storage.ResolvedPaths{Platform: "linux", DataDir: shelltest.Path(dir)}))
+		if want := "client " + uuid(1) + "\nserver \n"; err != nil || out != want {
+			t.Errorf("%v, got %q, want %q", err, out, want)
+		}
+	})
+}
+
+func TestSettle_Windows(t *testing.T) {
+	conn := connector.NewFakeConnector()
+	conn.Responses[`'client ' + (Get-Content -Raw -ErrorAction SilentlyContinue -LiteralPath 'D:\norca\client\client-id'); 'server ' + (Get-Content -Raw -ErrorAction SilentlyContinue -LiteralPath 'D:\norca\server\node-id')`] = "client " + uuid(1) + "\r\nserver " + uuid(2) + "\r\n\r\n"
+	tg := &target{conn: conn, paths: &storage.ResolvedPaths{Platform: "windows", DataDir: `D:\norca`}}
+	(&Runner{}).settle(tg)
+	if !tg.settled || tg.clientID != uuid(1) || tg.serverID != uuid(2) {
+		t.Errorf("got %t, %q, %q", tg.settled, tg.clientID, tg.serverID)
+	}
+
+	// The agent runs all the same.
+	conn = connector.NewFakeConnector()
+	conn.Failures["Get-Content"] = errors.New("exit status 1")
+	tg = &target{conn: conn, paths: tg.paths}
+	(&Runner{}).settle(tg)
+	if !tg.settled || tg.clientID != "" || tg.serverID != "" {
+		t.Errorf("no answer: got %t, %q, %q", tg.settled, tg.clientID, tg.serverID)
+	}
+}
 
 // namelessNode is a list with the server s1 and a node that was installed without a hostname.
 func namelessNode(role string) *state.Installed {

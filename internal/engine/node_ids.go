@@ -13,7 +13,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/discovery"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
 	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -210,4 +212,38 @@ func (r *Runner) lookForOthers(cli *remoteCLI, n *decomNode, d *config.Decommiss
 	}
 	r.installed.Rename(nameless(r.installed, d), d.Hostname)
 	return r.saveInstalled()
+}
+
+// agentIDPaths are the files in which the agent keeps the ID of its client and that of its server.
+func agentIDPaths(p *storage.ResolvedPaths) (client, server string) {
+	return joinPath(p, joinPath(p, p.DataDir, "client"), "client-id"), joinPath(p, joinPath(p, p.DataDir, "server"), "node-id")
+}
+
+// askIDs is the question for both IDs of a node. An agent has only those of what it runs.
+func askIDs(p *storage.ResolvedPaths) string {
+	client, server := agentIDPaths(p)
+	if strings.EqualFold(p.Platform, "windows") {
+		const read = " + (Get-Content -Raw -ErrorAction SilentlyContinue -LiteralPath "
+		return "'client '" + read + connector.PSQuote(client) + "); 'server '" + read + connector.PSQuote(server) + ")"
+	}
+	return `printf 'client %s\nserver %s\n' "$(cat ` + connector.ShellQuote(client) + ` 2>/dev/null)" "$(cat ` + connector.ShellQuote(server) + ` 2>/dev/null)"`
+}
+
+var toldIDRe = regexp.MustCompile(`(?im)^(client|server)[ \t]+([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})[ \t\r]*$`)
+
+// settle is for a node whose agent runs what this apply wrote. The agent has its IDs by now. If they
+// cannot be read, the list keeps those that it has.
+func (r *Runner) settle(t *target) {
+	t.settled = true
+	out, err := connector.QueryStdout(t.conn, askIDs(t.paths))
+	if err != nil {
+		return
+	}
+	for _, m := range toldIDRe.FindAllStringSubmatch(out, -1) {
+		if id := strings.ToLower(m[2]); strings.EqualFold(m[1], "client") {
+			t.clientID = id
+		} else {
+			t.serverID = id
+		}
+	}
 }

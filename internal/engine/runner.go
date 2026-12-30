@@ -243,6 +243,8 @@ type target struct {
 	// settled: the agent runs what this apply wrote and was healthy
 	// (restarted and checked, or running and unchanged).
 	settled bool
+	// clientID and serverID are the IDs that its agent has then, "" for none.
+	clientID, serverID string
 	// wrote: a step of the apply changed something on the node (a file,
 	// a directory, a package), for the SELinux labels.
 	wrote      bool
@@ -1068,7 +1070,7 @@ func (r *Runner) beginNorcaChanges(t *target) error {
 // and is healthy. A marker that cannot be removed only costs a restart more
 // at the next apply.
 func (r *Runner) restartDone(t *target) {
-	t.settled = true
+	r.settle(t)
 	if err := removeDockerAuth(t.conn, t.paths, t.node); err != nil {
 		r.printf("    [WARN] [%s] %v: the next apply removes it\n", t.node.Host, err)
 	}
@@ -1179,7 +1181,7 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 			}
 			if !r.needsRestart(t) {
 				r.printf("    [%s] unchanged, not restarted\n", t.node.Host)
-				t.settled = true
+				r.settle(t)
 				continue
 			}
 			if err := r.othersHealthy(t, masters); err != nil {
@@ -1252,7 +1254,7 @@ func (r *Runner) restartClients(ctx context.Context, clients []*target) error {
 				defer wg.Done()
 				if !r.needsRestart(t) {
 					r.printf("    [%s] unchanged, not restarted\n", t.node.Host)
-					t.settled = true
+					r.settle(t)
 				} else {
 					r.printf("    [%s] restarting...\n", t.node.Host)
 					if err := t.serviceManager().Restart(t.conn, t.paths); err != nil {

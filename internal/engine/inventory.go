@@ -492,6 +492,7 @@ func (r *Runner) recordInstalled(ts []*target, role string) error {
 			// the libvirt removal of the node waits, its peers still have a rule for it.
 			key := config.NodeKey(t.node)
 			e := r.installed.Nodes[key]
+			e.ClientID, e.ServerID = cmp.Or(t.clientID, e.ClientID), cmp.Or(t.serverID, e.ServerID)
 			e.MigrationAddress = r.libvirtAddrs[key]
 			if rec := t.libvirtRecord; e.MigrationAddress == "" && rec != nil && rec.ListenerPending() {
 				e.MigrationAddress = rec.Address
