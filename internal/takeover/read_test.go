@@ -939,7 +939,18 @@ func TestArguments(t *testing.T) {
 	if _, file, err := arguments([]string{"-config=/a", "-dev=false"}, "/"); err != nil || file != nil {
 		t.Errorf("arguments with nothing but files: %v %v", file, err)
 	}
-	for _, bad := range [][]string{{"-dev"}, {"-dev-connect"}, {"-server=hunter2"}, {"-bootstrap-expect=hunter2"}, {"-region"}} {
+	// A newer agent can have a switch that this program does not know.
+	configs, file, err = arguments([]string{"-new-switch", "-config", "/a", "-new-value", "5"}, "/")
+	if err != nil || !slices.Equal(configs, []string{"/a"}) || string(file.Data) != `{"the argument -new-switch":"","the argument -new-value":"5"}` {
+		t.Errorf("%v %+v %v", configs, file, err)
+	}
+	if _, _, err := arguments([]string{"-new-switch", "/etc/norca.d"}, "/"); err == nil || !strings.Contains(err.Error(), "-new-switch") {
+		t.Errorf("an unknown argument in place of the configuration: %v", err)
+	}
+	if configs, _, err := arguments([]string{"-server", "-data-dir=/d", "-vault-namespace", "x"}, "/"); err != nil || configs != nil {
+		t.Errorf("only arguments: %v %v", configs, err)
+	}
+	for _, bad := range [][]string{{"-dev"}, {"-dev-connect"}, {"-server=hunter2"}, {"-bootstrap-expect=hunter2"}, {"-region"}, {"-config"}} {
 		if _, _, err := arguments(bad, "/"); err == nil || strings.Contains(err.Error(), "hunter2") {
 			t.Errorf("%v: %v", bad, err)
 		}

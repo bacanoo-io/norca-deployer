@@ -346,6 +346,7 @@ func arguments(args []string, dir string) (configs []string, file *ConfigFile, e
 		}
 		at[last] = v
 	}
+	unknown := ""
 	for len(args) > 0 {
 		name, ok := strings.CutPrefix(args[0], "-")
 		args = args[1:]
@@ -362,10 +363,14 @@ func arguments(args []string, dir string) (configs []string, file *ConfigFile, e
 		}
 		a, known := agentArguments[name]
 		if !hasValue && a.kind != "bool" {
-			if len(args) == 0 {
+			switch {
+			case !known && name != "config" && (len(args) == 0 || strings.HasPrefix(args[0], "-")):
+				// Nobody here knows if it has a value. Such a word is rather the next argument.
+			case len(args) == 0:
 				return nil, nil, fmt.Errorf("the argument -%s of the agent has no value", name)
+			default:
+				value, args = args[0], args[1:]
 			}
-			value, args = args[0], args[1:]
 		}
 		switch {
 		case name == "config":
@@ -376,6 +381,9 @@ func arguments(args []string, dir string) (configs []string, file *ConfigFile, e
 			continue
 		case !known || a.key == "":
 			settings["the argument -"+name] = value
+			if !known {
+				unknown = name
+			}
 			continue
 		}
 		switch a.kind {
@@ -401,6 +409,9 @@ func arguments(args []string, dir string) (configs []string, file *ConfigFile, e
 		default:
 			set(a.key, value)
 		}
+	}
+	if unknown != "" && len(configs) == 0 {
+		return nil, nil, fmt.Errorf("the agent has the argument -%s, which this program does not know, and no configuration was found among the others", unknown)
 	}
 	if len(settings) == 0 {
 		return configs, nil, nil
