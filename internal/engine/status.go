@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
 	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -172,8 +173,13 @@ type nodeState struct {
 	clockOff   time.Duration
 	pending    bool
 	pendingErr error
-	cert       *x509.Certificate
-	certErr    error
+	// port is what the server knows of an RPC port that a restore closed. portOurs: this
+	// directory knows that the restore is over.
+	port     *firewall.Closed
+	portOurs bool
+	portErr  error
+	cert     *x509.Certificate
+	certErr  error
 	// cards are the addresses of its network cards, if the plan names one for its address.
 	cards    []cardAddress
 	cardsErr error
@@ -354,6 +360,9 @@ func (s *statusRun) askNode(n *nodeState) {
 	n.running = n.drivers.Service.IsRunning(n.conn)
 	n.askProgram()
 	n.pending, n.pendingErr = n.conn.FileExists(restartMarker(n.target))
+	if n.isMaster {
+		n.port, n.portOurs, n.portErr = s.askClosedPort(n.conn, n.isWindows())
+	}
 	if s.plan.Security.TLSEnabled {
 		n.cert, n.certErr = nodeCertificate(n.target)
 	}
@@ -570,6 +579,14 @@ func (s *statusRun) nodeLine(n *nodeState) StatusLine {
 		if n.pending {
 			d.say(LevelWarn, "an apply left the restart of the agent open")
 		}
+	}
+	switch {
+	case n.portErr != nil:
+		d.say(LevelWarn, "%v", n.portErr)
+	case n.port != nil && n.portOurs:
+		d.say(LevelWarn, "%s, closed its RPC port, and the next apply opens it", n.port.Restore)
+	case n.port != nil:
+		d.say(LevelWarn, "%s, closed its RPC port", n.port.Restore)
 	}
 	return d.line()
 }

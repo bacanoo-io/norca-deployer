@@ -158,6 +158,58 @@ func TestApply_RestoreOfOtherDirectory(t *testing.T) {
 	}
 }
 
+// A run about clients does not open the port, so it says that the server is still closed.
+func TestApply_LimitedLeavesClosedPort(t *testing.T) {
+	const says = "The server s1 keeps its closed RPC port"
+	c := closedCluster(t)
+	c.endedRestore(t)
+	run := c.limitedApply(t, nil, "role=client")
+	if run.err != nil || !strings.Contains(run.out, says) || len(c.hosts["10.0.0.1"].files[closedPortFile]) == 0 {
+		t.Errorf("got %v\n%s", run.err, run.out)
+	}
+	delete(c.hosts["10.0.0.1"].files, closedPortFile)
+	if run := c.limitedApply(t, nil, "role=client"); run.err != nil || strings.Contains(run.out, "closed RPC port") {
+		t.Errorf("nothing is closed: %v\n%s", run.err, run.out)
+	}
+}
+
+// status says of a server that a restore closed it, and whether the next apply opens it.
+func TestStatus_ClosedPort(t *testing.T) {
+	c := closedCluster(t)
+	lines := func() map[string]StatusLine {
+		t.Helper()
+		rep, err := c.runner().Status(t.Context(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := map[string]StatusLine{}
+		for _, l := range rep.Nodes {
+			res[l.Host] = l
+		}
+		return res
+	}
+	const text = "closed its RPC port"
+	got := lines()
+	if l := got["10.0.0.1"]; l.Level != LevelWarn || !strings.Contains(l.Detail, "the restore 0a1b2c3d of the region eu-1") || !strings.Contains(l.Detail, text) || strings.Contains(l.Detail, "next apply") {
+		t.Errorf("the restore runs: %+v", l)
+	}
+	if l := got["10.0.0.4"]; strings.Contains(l.Detail, text) {
+		t.Errorf("a client: %+v", l)
+	}
+	c.endedRestore(t)
+	if l := lines()["10.0.0.1"]; l.Level != LevelWarn || !strings.Contains(l.Detail, text+", and the next apply opens it") {
+		t.Errorf("the restore is over: %+v", l)
+	}
+	c.hosts["10.0.0.1"].files[closedPortFile] = []byte("port")
+	if l := lines()["10.0.0.1"]; l.Level != LevelWarn || !strings.Contains(l.Detail, "is damaged") {
+		t.Errorf("a damaged file: %+v", l)
+	}
+	delete(c.hosts["10.0.0.1"].files, closedPortFile)
+	if l := lines()["10.0.0.1"]; strings.Contains(l.Detail, "RPC port") {
+		t.Errorf("nothing is closed: %+v", l)
+	}
+}
+
 // A file that nobody can read tells of a rule all the same.
 func TestApply_ClosedPortDamaged(t *testing.T) {
 	c := closedCluster(t)
