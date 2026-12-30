@@ -398,7 +398,7 @@ func (c *fakeCluster) answer(p, token string) (int, string) {
 			if c.scaling == "" {
 				return 200, "[]"
 			}
-			return 200, `[{"Namespace": "scaling", "Path": "nodescaler/bootstrap/eu"}, {"Namespace": "default", "Path": "nodescaler/bootstrap/eu-west"}]`
+			return 200, `[{"Namespace": "default", "Path": "nodescaler/bootstrap/eu-west"}, {"Namespace": "scaling", "Path": "nodescaler/bootstrap/eu"}]`
 		}
 		return 200, c.vars
 	case "/v1/var/nodescaler/bootstrap/eu":

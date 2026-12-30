@@ -382,16 +382,18 @@ type run struct {
 type machine struct {
 	Node
 
-	conn    connector.Connector
+	conn connector.Connector
+	// login is the connection below the preview, which conn leaves open.
+	login   connector.Connector
 	windows bool
 	tree    *yaml.Node
 }
 
-// close ends the connection. The preview leaves the one below it open. That one waits for
-// the removal of the token, which goes on in the background after an abort.
+// close ends the connection. It waits for the removal of the token, which goes on in the
+// background after an abort.
 func (m *machine) close() {
-	if m.conn != nil {
-		_ = connector.BelowPreview(m.conn).Close()
+	if m.login != nil {
+		_ = m.login.Close()
 	}
 }
 
@@ -405,7 +407,8 @@ func (r *run) open(m *machine, address, platform string) error {
 		if err != nil {
 			return err
 		}
-		m.conn = connector.Preview(connector.Limit(r.ctx, conn, r.options.Limit))
+		m.login = connector.Limit(r.ctx, conn, r.options.Limit)
+		m.conn = connector.Preview(m.login)
 		return nil
 	}
 	if err := login(); err != nil {
@@ -429,7 +432,7 @@ func (r *run) open(m *machine, address, platform string) error {
 		}
 		first = err
 		m.close()
-		m.conn = nil
+		m.conn, m.login = nil, nil
 		node.Platform = "windows"
 		if err := login(); err != nil {
 			return first
