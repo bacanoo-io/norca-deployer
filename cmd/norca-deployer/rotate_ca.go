@@ -57,7 +57,9 @@ func newRotateCACmd() *cobra.Command {
 			"then: no new node, and no certificate for a server with another address. An apply that needs one\n" +
 			"stops before the first change. A certificate that is still valid stays in use, so the step issue\n" +
 			"has to be done before the first one ends. The command reads that time from the nodes. plan, apply,\n" +
-			"status and --show name it too.\n\n" +
+			"status and --show name it too. A node whose certificate ended can leave the cluster and come back at\n" +
+			"the step issue: apply says how. The cluster stops when the certificates of most servers end. Only\n" +
+			"the key of the old CA or a new cluster is left then.\n\n" +
 			"--immediately is for a stolen key: one\n" +
 			"apply does all steps that are left, and it waits for no machine that is not in the plan. If an\n" +
 			"apply stops, the next one goes on in the same way. The command looks at the cluster, says which\n" +

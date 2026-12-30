@@ -198,6 +198,7 @@ func (r *Runner) checkCAKey(ts []*target) error {
 	r.certsCheckedAt = time.Now().Round(0)
 	var due, unknown []string
 	var ends []certEnd
+	ended, endedServers := 0, 0
 	for _, t := range ts {
 		if t.conn == nil || t.err != nil || t.leftOut {
 			continue // not reached, or not of a limited run: this apply does not change it either
@@ -213,6 +214,12 @@ func (r *Runner) checkCAKey(ts []*target) error {
 			unknown = append(unknown, fmt.Sprintf("node [%s]: %v", t.node.Host, err))
 		case why != "":
 			due = append(due, fmt.Sprintf("node [%s]: %s", t.node.Host, why))
+			if !t.certEnd.IsZero() && !time.Now().Before(t.certEnd) {
+				ended++
+				if t.isMaster {
+					endedServers++
+				}
+			}
 		default:
 			ends = append(ends, nodeCertEnd(t.node, t.certEnd))
 		}
@@ -250,16 +257,15 @@ func (r *Runner) checkCAKey(ts []*target) error {
 	}
 	caCert, caKey := r.signerPaths()
 	if r.withoutKey() {
-		more := ""
+		more := endedText(ended, endedServers, len(r.plan.Inventory.Masters))
 		if r.onlyMachinesMissing(ts) {
-			more = ". The rotation waits only for machines outside the plan now. `norca-deployer pki rotate-ca --immediately` goes on to the " +
+			more += ". The rotation waits only for machines outside the plan now. `norca-deployer pki rotate-ca --immediately` goes on to the " +
 				"step \"issue\" without them, and they lose the cluster"
 		}
 		return fmt.Errorf("%w, and a new certificate must be issued (nothing was changed):\n - %s\n"+
 			"The CA is %s, and its key %s is lost. Only the next CA can issue these certificates, from the step %q of the rotation on. "+
 			"The step %q has to end before that, and it keeps the certificates of today. So take a new node out of the plan, give a server "+
-			"its old addresses and names back, and apply again. After the step %q, change the plan as you want it. "+
-			"For a node whose certificate ended, only the key helps: put it there if somebody finds it%s",
+			"its old addresses and names back, and apply again. After the step %q, change the plan as you want it%s",
 			errNoCAKey, strings.Join(due, "\n - "), caCert, caKey, caIssue, caTrust, caIssue, more)
 	}
 	return fmt.Errorf("%w, and a new certificate must be issued (nothing was changed):\n - %s\n"+

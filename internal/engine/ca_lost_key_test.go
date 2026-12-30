@@ -159,8 +159,81 @@ func TestLostKey_CertificateThatEnded(t *testing.T) {
 	if !errors.Is(err, errNoCAKey) || len(c.starts) > 0 {
 		t.Fatalf("%v, %q started\n%s", err, c.starts, out)
 	}
-	contains(t, err.Error(), "node [10.0.0.11]", "ended on", "only the key helps", "nothing was changed")
+	contains(t, err.Error(), "node [10.0.0.11]", "ended on", "nothing was changed", "inventory.decommission with unreachable: true", `until the rotation is at the step "issue"`)
+	for _, no := range []string{"goes on to the step", "for a leader", "new cluster"} {
+		if strings.Contains(err.Error(), no) {
+			t.Errorf("%q does not count here: %v", no, err)
+		}
+	}
 	c.want(caPrepared)
+}
+
+const serverCert = "/etc/norca.d/tls/server.pem"
+
+// A node whose certificate ended leaves the cluster and comes back once the next CA signs, a server
+// too, while enough others stay.
+func TestLostKey_EndedNodeOutAndIn(t *testing.T) {
+	quickPolls(t)
+	for _, server := range []bool{false, true} {
+		c := newCACluster(t)
+		host, path, name := "10.0.0.12", clientCert, "c2"
+		if server {
+			host, path, name = "10.0.0.3", serverCert, "s3"
+		}
+		h, plan := c.hosts[host], c.plan.Inventory
+		h.files[path] = c.ending(h.files[path], -time.Hour)
+		c.loses()
+		c.rotate(RotateCAOptions{LostKey: true})
+		_, err := c.run()
+		if !errors.Is(err, errNoCAKey) || strings.Contains(err.Error(), "enough other servers have to stay for a leader") != server {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if server {
+			c.plan.Inventory.Masters = plan.Masters[:2]
+		} else {
+			c.plan.Inventory.Clients = plan.Clients[:1]
+		}
+		c.plan.Inventory.Decommission = []config.DecommissionNode{{Hostname: name, Unreachable: true}}
+		c.down[host] = true
+		delete(c.agents, host)
+		c.applied()
+		c.want(caTrust)
+		c.applied()
+		c.want(caIssue)
+
+		c.plan.Inventory = plan
+		c.down[host] = false
+		c.applied()
+		if string(h.files[path]) == "" || !time.Now().Before(parseCertPEM(t, h.files[path]).NotAfter) {
+			t.Errorf("%s has no new certificate", name)
+		}
+		c.applied()
+		c.want("")
+	}
+}
+
+// When the certificates of most servers ended, no node can leave any more.
+func TestLostKey_MostServersEnded(t *testing.T) {
+	c := newCACluster(t)
+	for _, host := range []string{"10.0.0.1", "10.0.0.3"} {
+		h := c.hosts[host]
+		h.files[serverCert] = c.ending(h.files[serverCert], -time.Hour)
+	}
+	c.loses()
+	r, _ := c.newRun()
+	var said []string
+	if _, err := r.RotateCA(t.Context(), RotateCAOptions{LostKey: true}, time.Now(), func(found []string, _ string) bool { said = found; return true }); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, strings.Join(said, "\n"), "The cluster stops when the certificates of most servers end", "Only the key of the old CA or a new cluster is left then")
+	_, err := c.run()
+	if err == nil {
+		t.Fatal("no error")
+	}
+	contains(t, err.Error(), "The certificates of 2 of 3 servers ended", "Only the key of the old CA helps now, or a new cluster")
+	if strings.Contains(err.Error(), "inventory.decommission") {
+		t.Errorf("no node can leave: %v", err)
+	}
 }
 
 // The machines outside the plan can take longer than the certificate. The apply and the other
@@ -391,6 +464,9 @@ func TestLostKey_ServerWithAnotherAddress(t *testing.T) {
 		t.Fatalf("%v, %q started", err, c.starts)
 	}
 	contains(t, err.Error(), "node [10.0.0.1]", "give a server its old addresses", `from the step "issue"`, "nothing was changed")
+	if strings.Contains(err.Error(), "ended") || strings.Contains(err.Error(), "goes on to the step") {
+		t.Errorf("no certificate ended, and the step did not begin: %v", err)
+	}
 	c.want(caPrepared)
 	c.plan.Security.PKI = nil
 	c.applied()

@@ -135,6 +135,26 @@ func (r *Runner) saySlowMachines(can time.Time) {
 		"goes on without them, and they lose the cluster\n", e.Of)
 }
 
+// endedText says what is left when certificates of nodes ended, and nobody can issue new ones.
+func endedText(nodes, ended, servers int) string {
+	switch {
+	case nodes == 0:
+		return ""
+	case servers-ended < servers/2+1:
+		return fmt.Sprintf(". The certificates of %d of %d servers ended, so the cluster has no leader and no node can leave it. "+
+			"Only the key of the old CA helps now, or a new cluster", ended, servers)
+	}
+	text := fmt.Sprintf(". A node whose certificate ended can leave the cluster and come back: take it out of the inventory, put it into "+
+		"inventory.decommission with unreachable: true, and apply until the rotation is at the step %q. Then put it back", caIssue)
+	if ended > 0 {
+		text += ". If it is a server, enough other servers have to stay for a leader"
+	}
+	return text
+}
+
+// clusterStops is what a user has to know before a rotation with a lost key begins.
+const clusterStops = "The cluster stops when the certificates of most servers end. Only the key of the old CA or a new cluster is left then"
+
 // sayCertEnded warns once when a certificate ends while an apply waits.
 func (r *Runner) sayCertEnded() {
 	if e := r.firstCertEnd; e != nil && !r.certEndSaid && e.ended() {
@@ -160,7 +180,7 @@ func (r *Runner) certEndsOf(nodes []*caNode) (ends []certEnd, unread []string) {
 // lostKeyLines say before a rotation with a lost key how much time it has.
 func (r *Runner) lostKeyLines(nodes []*caNode, err error) []string {
 	if err != nil {
-		return []string{fmt.Sprintf("Nobody can tell when the first certificate of the nodes ends, and none can be renewed before the step %q: %v", caIssue, err)}
+		return []string{fmt.Sprintf("Nobody can tell when the first certificate of the nodes ends, and none can be renewed before the step %q: %v", caIssue, err), clusterStops}
 	}
 	ends, unread := r.certEndsOf(nodes)
 	lines := certEndLines(ends)
@@ -168,7 +188,7 @@ func (r *Runner) lostKeyLines(nodes []*caNode, err error) []string {
 		lines = append(lines, fmt.Sprintf("Nobody could read the end of the certificate of these nodes, and it cannot be renewed before the step %q: %s",
 			caIssue, fewNames(unread)))
 	}
-	return append(lines, r.localCertLines()...)
+	return slices.Concat(lines, []string{clusterStops}, r.localCertLines())
 }
 
 // certEndOf is the first end that a status found, nil when the rotation can issue certificates.
