@@ -223,6 +223,9 @@ type caRotationFiles struct {
 	cert, key         string
 	planCert, planKey string
 	planNames         bool
+	// laterPlan: the plan can name the next CA before the state says that it signs. That is right
+	// for an older copy of the directory whose nodes are at a later step.
+	laterPlan         bool
 	nextCert, nextKey string
 	retired           string
 	// region is that of the plan.
@@ -315,7 +318,11 @@ func (f caRotationFiles) readEnded() (*caRotation, error) {
 	case err != nil:
 		return nil, fmt.Errorf("the rotation of the cluster CA %s is broken: %w. %s", f.state, err, f.withoutState())
 	}
-	if rot.other, err = f.ofAnotherCA(rot); err != nil || rot.other || f.readOnly {
+	rot.other, err = f.ofAnotherCA(rot)
+	if errors.Is(err, errPlanAhead) {
+		err = fmt.Errorf("%w. If this directory is an older copy and all that is left, leave the plan as it is, and %s", err, stepFromNodesHint(f))
+	}
+	if err != nil || rot.other || f.readOnly {
 		return rot, err
 	}
 	if err := f.settle(rot); err != nil {
@@ -395,6 +402,8 @@ func (rot *caRotation) check() error {
 	return nil
 }
 
+var errPlanAhead = errors.New("the plan names the next CA too early")
+
 // ofAnotherCA says whether the plan uses another CA than the two of the rotation. A plan that
 // uses one of them in a way that does not go with the step is an error.
 func (f caRotationFiles) ofAnotherCA(rot *caRotation) (bool, error) {
@@ -426,9 +435,9 @@ func (f caRotationFiles) ofAnotherCA(rot *caRotation) (bool, error) {
 	case !f.planNames:
 		return false, fmt.Errorf("the rotation in %s is of a CA that a plan names, and this plan names none: set %s to its files",
 			f.state, names)
-	case isNext && !rot.Step.nextSigns():
-		return false, fmt.Errorf("the plan names the next CA too early (%s): at the step %q of the rotation the old CA signs. "+
-			"Set %s to the files of %s", path, rot.Step, names, describeCA(rot.old))
+	case isNext && !rot.Step.nextSigns() && !f.laterPlan:
+		return false, fmt.Errorf("%w (%s): at the step %q of the rotation the old CA signs. Set %s to the files of %s",
+			errPlanAhead, path, rot.Step, names, describeCA(rot.old))
 	case isOld && rot.Step == caDrop:
 		return false, fmt.Errorf("the plan names the old CA (%s), which the nodes do not trust any more: set %s to the files of %s",
 			path, names, describeCA(rot.next))
@@ -628,7 +637,12 @@ func (f caRotationFiles) canJump(rot *caRotation, to caStep) error {
 	if to == caDrop && rot.Configured {
 		return f.planHasNext(rot)
 	}
-	return nil
+	// The next command reads the state with this step, and then the plan has to go with it.
+	f.laterPlan = false
+	later := *rot
+	later.Step = to
+	_, err := f.ofAnotherCA(&later)
+	return err
 }
 
 // jump goes to a later step that the nodes have, also over a step that this copy of the directory

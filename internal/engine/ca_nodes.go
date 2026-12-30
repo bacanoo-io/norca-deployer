@@ -40,9 +40,11 @@ type caNode struct {
 }
 
 // changeRotation is the frame of a change that looks at the nodes. It has the lock alone from before the
-// look until its end, so no apply can make the answer of the nodes an old one.
-func (r *Runner) changeRotation(do func(files caRotationFiles, rot *caRotation) (*CARotationReport, error)) (*CARotationReport, error) {
+// look until its end, so no apply can make the answer of the nodes an old one. laterPlan: the plan can
+// name the CA of a later step than that of the state.
+func (r *Runner) changeRotation(laterPlan bool, do func(files caRotationFiles, rot *caRotation) (*CARotationReport, error)) (*CARotationReport, error) {
 	files := newCARotationFiles(r.plan, state.New(r.plan, r.vault), false)
+	files.laterPlan = laterPlan
 	if r.caDisk != nil {
 		files.disk = r.caDisk
 	}
@@ -73,7 +75,7 @@ func (r *Runner) changeRotation(do func(files caRotationFiles, rot *caRotation) 
 // be older than the cluster, so it looks for an agent that uses the next CA already. If it cannot
 // look, it asks.
 func (r *Runner) CancelCARotation(ctx context.Context, ask AskUser) (*CARotationReport, error) {
-	return r.changeRotation(func(files caRotationFiles, rot *caRotation) (*CARotationReport, error) {
+	return r.changeRotation(false, func(files caRotationFiles, rot *caRotation) (*CARotationReport, error) {
 		switch {
 		case rot.ended:
 			return files.reportCancel(rot)
@@ -132,7 +134,7 @@ func (r *Runner) CancelCARotation(ctx context.Context, ask AskUser) (*CARotation
 // StepFromNodes writes the step of the nodes into the state, for a directory that is an older copy
 // and the only one that is left. It goes only forward: the nodes know no step that begins later.
 func (r *Runner) StepFromNodes(ctx context.Context, ask AskUser) (*CARotationReport, error) {
-	return r.changeRotation(func(files caRotationFiles, rot *caRotation) (*CARotationReport, error) {
+	return r.changeRotation(true, func(files caRotationFiles, rot *caRotation) (*CARotationReport, error) {
 		switch {
 		case rot.ended || rot.Step == caCancel:
 			return nil, fmt.Errorf("the rotation of the cluster CA is given up in this directory (%s), and no step follows. If the nodes "+

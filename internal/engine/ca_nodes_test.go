@@ -367,6 +367,80 @@ func stopsAfter(c *caCluster, host string) {
 	h.answer = answer
 }
 
+// With a CA of the user the plan names the CA that signs at the step of the nodes. So the command
+// works from a backup of each step, and no error sends the user from one CA to the other for ever.
+func TestStepFromNodes_CAOfTheUser(t *testing.T) {
+	ofNext := &config.PKIConfig{CACertPath: "pki/next.pem", CAKeyPath: "pki/next-key.pem"}
+	for _, backup := range []caStep{caPrepared, caTrust, caIssue} {
+		for _, at := range []caStep{caTrust, caIssue, caDrop} {
+			if backup == at || backup == caIssue && at == caTrust {
+				continue
+			}
+			c := caClusterOf(t, loadPlan(t, caPlanEU))
+			o, _ := c.ownCA()
+			ofOld := c.plan.Security.PKI
+			c.applied()
+			us := c.beside(strings.Replace(caPlanUS, "tls_enabled: true",
+				fmt.Sprintf("tls_enabled: true, pki: {ca_cert_path: %s, ca_key_path: %s}", ownCACert, ownCAKey), 1))
+			c.rotate(o)
+			var dir string
+			for {
+				if c.step() == backup && dir == "" {
+					dir = t.TempDir()
+					if err := os.CopyFS(dir, os.DirFS(c.plan.BaseDir())); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if c.step() == at {
+					break
+				}
+				if c.step() == caIssue {
+					c.plan.Security.PKI, us.plan.Security.PKI = ofNext, ofNext
+				}
+				c.applied()
+				if c.step() != at {
+					us.applied()
+				}
+			}
+			plan := *c.plan
+			c.plan = loadPlanFile(t, filepath.Join(dir, "plan.yaml"))
+			c.plan.Release, c.plan.Upgrade = plan.Release, plan.Upgrade
+			from := func(pki *config.PKIConfig) error {
+				c.plan.Security.PKI = pki
+				r, _ := c.newRun()
+				ask, _ := answering(true)
+				_, err := r.StepFromNodes(t.Context(), ask)
+				return err
+			}
+			what := fmt.Sprintf("backup %s, nodes %s", backup, at)
+			good, bad, hint := ofNext, ofOld, "before the plan names the next one"
+			if at == caTrust {
+				good, bad, hint = ofOld, ofNext, "too early"
+			}
+			if at != caIssue { // both CAs go with this step
+				err := from(bad)
+				if err == nil || !strings.Contains(err.Error(), hint) || !strings.Contains(err.Error(), "set security.pki") &&
+					!strings.Contains(err.Error(), "Set security.pki") || strings.Contains(err.Error(), "--step-from-nodes") {
+					t.Errorf("%s, the wrong CA in the plan: %v", what, err)
+				}
+			}
+			if backup != caIssue {
+				c.plan.Security.PKI = ofNext
+				if _, err := c.run(); err == nil || !strings.Contains(err.Error(), "--step-from-nodes") {
+					t.Errorf("%s: the apply does not name the command: %v", what, err)
+				}
+			}
+			if err := from(good); err != nil {
+				t.Errorf("%s: %v", what, err)
+				continue
+			}
+			if c.want(at); at == caDrop {
+				c.applied()
+			}
+		}
+	}
+}
+
 // The last step needs the files of the next CA in the plan, if the CA is one of the user.
 func TestCARotationFiles_CanJump(t *testing.T) {
 	c := newRotationCase(t, nil, true).at(t, caPrepared)

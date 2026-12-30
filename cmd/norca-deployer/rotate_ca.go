@@ -51,7 +51,8 @@ func newRotateCACmd() *cobra.Command {
 			"--replace-machines and --ca-rotation-confirm.\n\n" +
 			"If the plan names the CA with security.pki.ca_cert_path, the next CA is yours too: name its\n" +
 			"files with --ca-cert and --ca-key. They are copied, and the files that the plan names are\n" +
-			"never changed.\n\n" +
+			"never changed. The plan names the old CA up to the step trust, either of the two at issue, and\n" +
+			"the next one at drop. This also counts for the step that --step-from-nodes finds.\n\n" +
 			"--lost-key is for a CA whose key nobody has any more. Nothing can be issued before the step issue\n" +
 			"then: no new node, and no certificate for a server with another address. An apply that needs one\n" +
 			"stops before the first change. --immediately is for a stolen key: one\n" +
