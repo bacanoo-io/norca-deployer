@@ -583,7 +583,7 @@ func (r *Reconciler) ScheduleRequest(ctx context.Context, name string, req RunRe
 		// not carry what was taken back.
 		if st, err = r.updateStatus(ctx, &b, func(cur *BindingStatus) {
 			cur.withdrawRequest(req)
-			left = cur.takeRequest(req)
+			left = cur.takeRequest(req, r.now())
 		}); err != nil {
 			return false, fmt.Errorf("gitops binding %s: %s is not recorded, so no run is started for it: %w", name, req, err)
 		}
@@ -598,7 +598,7 @@ func (r *Reconciler) ScheduleRequest(ctx context.Context, name string, req RunRe
 		return false, nil
 	}
 
-	r.ScheduleTrigger(name, TriggerManual, nil)
+	r.ScheduleTrigger(name, TriggerManual, &WebhookEvent{ofRequest: true})
 
 	return true, nil
 }
@@ -642,7 +642,7 @@ func (r *Reconciler) giveWay(b *config.GitOpsBinding, trigger string, event *Web
 			}
 		}
 	}
-	d.pending, d.trigger, d.recheck, d.next = &WebhookEvent{}, TriggerManual, false, after
+	d.pending, d.trigger, d.recheck, d.next = &WebhookEvent{ofRequest: true}, TriggerManual, false, after
 	d.pushed = after != nil
 	r.arm(b.Name, d)
 }
@@ -955,6 +955,9 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 	// gitops sync goes back to the branch of the plan, once it runs: one that
 	// a pause skips changes nothing.
 	if trigger == TriggerManual && !event.isFollowed() {
+		if event != nil && event.ofRequest && !st.SyncRequestedAt.IsZero() {
+			event.accepted = st.SyncRequestedAt
+		}
 		ref, _ := chosenRef(&binding, event)
 		r.chooseForRun(&binding, event, ref)
 	}
@@ -1137,7 +1140,13 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 	log("SUCCESS", fmt.Sprintf("%s, in %dms", res, time.Since(start).Milliseconds()), nil)
 	r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
 		res.spec = deployPrint(&registered) // as the polls and the next runs see the binding
+		refused := *st
 		st.Succeeded(res, r.now())
+		if ran, _ := chosenRef(&binding, event); ran != followedRef(&binding, st) && refused.RejectedCommit != res.Commit {
+			// A sync that ran late: the binding goes on with a newer push, and what was
+			// rejected of that stays so.
+			st.RejectedCommit, st.RejectedReason, st.RejectedSpec = refused.RejectedCommit, refused.RejectedReason, refused.RejectedSpec
+		}
 		st.take(asked)
 		st.endRequest(req)
 		if !windowWait.IsZero() {
@@ -1548,7 +1557,7 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 	if asked && serr == nil && !r.active(name) {
 		// The process that took the request is gone, or a run of something else came
 		// first. What the poll saw is not what the request asks for.
-		r.ScheduleTrigger(name, TriggerManual, nil)
+		r.ScheduleTrigger(name, TriggerManual, &WebhookEvent{ofRequest: true})
 		run = false
 	}
 	metrics, _ := r.observers()

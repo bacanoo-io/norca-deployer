@@ -126,6 +126,9 @@ type WebhookEvent struct {
 	accepted time.Time
 	// gaveWay says that a sync request ran before the push already (giveWay).
 	gaveWay bool
+	// ofRequest says that the run is for the pending sync request of the status, which
+	// has the time of it.
+	ofRequest bool
 }
 
 // LogEntry represents an in-memory execution or audit event.

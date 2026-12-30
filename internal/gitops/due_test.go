@@ -667,6 +667,7 @@ func TestDue_APushBeforeTheRetryOfARequest(t *testing.T) {
 	f.norca.applies = []fakeAnswer{{status: http.StatusServiceUnavailable, body: "no leader"}, {}}
 	ask(t, f.Reconciler, &f.b, RunRequest{Sync: "s1"})
 	f.settle(t)
+	f.later(time.Second)
 	f.push(t, "v2")
 	f.wantApplied(t, "the push", head, "v2")
 	if st := f.status(t); st.SyncRequestPending != "s1" {
@@ -677,6 +678,92 @@ func TestDue_APushBeforeTheRetryOfARequest(t *testing.T) {
 	f.wantApplied(t, "the poll", head, "v2", head)
 	if st := f.status(t); st.SyncRequestPending != "" || st.SyncRequestServed != "s1" {
 		t.Fatalf("status %+v", st)
+	}
+	f.poll(t)
+	f.wantApplied(t, "the next poll", head, "v2", head, "v2")
+}
+
+// The rejected version of a push is not submitted again after a sync that ran late: the
+// sync ran the branch, and the binding still follows the push.
+func TestDue_ALateRequestAndARejectedPush(t *testing.T) {
+	const head = "the head of the branch"
+	f := newFollower(t)
+	f.repo.away(t, true)
+	ask(t, f.Reconciler, &f.b, RunRequest{Sync: "s1"})
+	f.settle(t)
+	f.later(time.Second)
+	f.push(t, "v2")
+	f.reject(t, f.repo.v2)
+	f.repo.away(t, false)
+	for range 3 {
+		f.later(time.Hour)
+		f.poll(t)
+	}
+	f.wantApplied(t, "the polls", head)
+	if st := f.status(t); st.RejectedCommit != f.repo.v2 || st.RejectedReason != reasonRejected || st.SyncRequestPending != "" {
+		t.Fatalf("status %+v", st)
+	}
+
+	// A sync that a person asks for now ends it.
+	f.later(time.Second)
+	f.sync(t)
+	f.poll(t)
+	f.wantApplied(t, "a sync", head, head)
+	if st := f.status(t); st.RejectedCommit != "" || st.FollowedRef != "" {
+		t.Fatalf("status %+v", st)
+	}
+}
+
+// A sync request that runs late does what it asked for, and the binding goes on with
+// what was chosen last: a push after the request, or the sync itself.
+func TestDue_ARequestRunsLate(t *testing.T) {
+	const head = "the head of the branch"
+	push := func(t *testing.T, f *follower) { t.Helper(); f.push(t, "v2") }
+	restart := func(t *testing.T, f *follower) { t.Helper(); f.kill(); f.start(t) }
+	for _, tc := range []struct {
+		name  string
+		after []func(t *testing.T, f *follower) // what happens after the request
+		want  []string
+	}{
+		{"nothing else", nil, []string{"v1", head}},
+		{"a push", []func(*testing.T, *follower){push}, []string{"v1", head, "v2"}},
+		{"a push, a new process", []func(*testing.T, *follower){push, restart}, []string{"v1", head, "v2"}},
+		{"a push, a sync of the daemon", []func(*testing.T, *follower){push, func(t *testing.T, f *follower) { t.Helper(); f.later(time.Second); f.sync(t) }}, []string{"v1", head}},
+		{"another request, a push", []func(*testing.T, *follower){func(t *testing.T, f *follower) {
+			t.Helper()
+			ask(t, f.Reconciler, &f.b, RunRequest{Sync: "s2"})
+			f.settle(t)
+			f.later(time.Second)
+		}, push}, []string{"v1", head, "v2"}},
+		{"a push, another request", []func(*testing.T, *follower){push, func(t *testing.T, f *follower) {
+			t.Helper()
+			f.later(time.Second)
+			ask(t, f.Reconciler, &f.b, RunRequest{Sync: "s2"})
+			f.settle(t)
+		}}, []string{"v1", head}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFollower(t)
+			f.push(t, "v1")
+			f.later(time.Second)
+			f.repo.away(t, true)
+			ask(t, f.Reconciler, &f.b, RunRequest{Sync: "s1"})
+			f.settle(t)
+			f.later(time.Second)
+			for _, after := range tc.after {
+				after(t, f)
+			}
+			f.wantApplied(t, "without the Git host", "v1")
+			f.repo.away(t, false)
+			for range 3 {
+				f.later(time.Hour)
+				f.poll(t)
+			}
+			f.wantApplied(t, "with the Git host", tc.want...)
+			if st := f.status(t); st.SyncRequestPending != "" || !st.SyncRequestedAt.IsZero() {
+				t.Fatalf("status %+v", st)
+			}
+		})
 	}
 }
 

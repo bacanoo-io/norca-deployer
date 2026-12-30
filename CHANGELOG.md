@@ -485,6 +485,9 @@ GitHub release.
 
 ### Fixed
 
+- A sync request of a `Binding` that could run only later, for example because the Git host was away, no longer takes
+  back a tag or branch that was pushed after the request. It runs the branch of the plan once, and the binding goes on
+  with the push. The status has a new field `syncRequestedAt`.
 - `gitops resume` and `workbook resume` say what is true for a binding that waits: a rejected version runs only after
   `gitops sync` or `gitops run --force`, and a binding whose followed tag the webhook filters no longer let in runs
   nothing by itself. They said that the next poll runs it.

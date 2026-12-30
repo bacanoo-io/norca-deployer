@@ -145,6 +145,9 @@ type BindingStatus struct {
 	// was paused. A request is never both.
 	SyncRequestPending string `json:"syncRequestPending,omitempty"`
 	SyncRequestServed  string `json:"syncRequestServed,omitempty"`
+	// SyncRequestedAt is when the pending request was recorded. Its run may come much
+	// later, and a push since then is the newer choice (FollowedAt).
+	SyncRequestedAt time.Time `json:"syncRequestedAt,omitzero"`
 
 	Paused      bool   `json:"paused,omitempty"`
 	PauseReason string `json:"pauseReason,omitempty"`
@@ -237,7 +240,7 @@ func (st *BindingStatus) withdrawRequest(req RunRequest) bool {
 		return false
 	}
 
-	st.SyncRequestPending = ""
+	st.SyncRequestPending, st.SyncRequestedAt = "", time.Time{}
 
 	return true
 }
@@ -268,11 +271,11 @@ func (st *BindingStatus) unserved(req RunRequest) (left RunRequest, fresh bool) 
 // takeRequest records the requests of req that no run has ended as pending,
 // and returns them. A newer request replaces a pending one, which no run
 // ends any more.
-func (st *BindingStatus) takeRequest(req RunRequest) RunRequest {
-	left, _ := st.unserved(req)
+func (st *BindingStatus) takeRequest(req RunRequest, now time.Time) RunRequest {
+	left, fresh := st.unserved(req)
 
-	if left.Sync != "" {
-		st.SyncRequestPending = left.Sync
+	if fresh {
+		st.SyncRequestPending, st.SyncRequestedAt = left.Sync, now
 	}
 
 	return left
@@ -282,7 +285,7 @@ func (st *BindingStatus) takeRequest(req RunRequest) RunRequest {
 // longer the pending one (a newer request replaced it) is left alone.
 func (st *BindingStatus) endRequest(req RunRequest) {
 	if req.Sync != "" && req.Sync == st.SyncRequestPending {
-		st.SyncRequestServed, st.SyncRequestPending = req.Sync, ""
+		st.SyncRequestServed, st.SyncRequestPending, st.SyncRequestedAt = req.Sync, "", time.Time{}
 	}
 }
 
