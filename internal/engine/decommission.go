@@ -851,8 +851,9 @@ func dataDirs(p *storage.ResolvedPaths) []string { return []string{p.DataDir, p.
 // the script does not stop at a failed one. At the end it names what is still
 // there and fails, and the next apply tries again. libvirt is the libvirt removal
 // of the node (libvirtUninstallFragment, "" for none): it runs before the
-// record under /var/lib/norca-deployer goes. The configuration goes last: it
-// tells the next apply that there is still something to remove (checkMachine).
+// record under /var/lib/norca-deployer goes. The CA and the configuration go
+// last: they tell the next apply that there is still something to remove, and
+// that the machine is the one of the node (checkMachine).
 func linuxUninstallScript(p *storage.ResolvedPaths, purge bool, libvirt string) string {
 	q := connector.ShellQuote
 	var sb strings.Builder
@@ -875,10 +876,9 @@ func linuxUninstallScript(p *storage.ResolvedPaths, purge bool, libvirt string) 
 		sb.WriteString("rm -rf " + q(p.DataDir) + " " + q(p.LogDir) + " " + q(p.AppsDir) + "\n")
 	}
 	sb.WriteString(failIfLeft(gone))
-	hcl := q(p.ConfigDir + "/norca.hcl")
-	sb.WriteString("rm -f " + hcl + "\n")
-	// No failIfLeft: shellcheck refuses a loop over one literal word.
-	sb.WriteString("if [ -e " + hcl + " ] || [ -L " + hcl + " ]; then echo 'still there: '" + hcl + "; exit 1; fi\n")
+	last := q(p.TLSDir+"/"+caFileName) + " " + q(p.ConfigDir+"/norca.hcl")
+	sb.WriteString("rm -f " + last + "\n")
+	sb.WriteString(failIfLeft(last))
 	sb.WriteString("rmdir " + q(p.TLSDir) + " " + q(p.ConfigDir) + " 2>/dev/null\n")
 	sb.WriteString("true")
 	return sb.String()
@@ -899,11 +899,14 @@ func failIfLeft(paths string) string {
 // agentContainers sets ids to the containers that the agent started.
 const agentContainers = `ids=$(docker ps -aq --filter label=com.hashicorp.nomad.alloc_id)`
 
-// tlsFiles are the files of the deployer in the TLS directory of a node.
-var tlsFiles = []string{"ca.pem", "server.pem", "server-key.pem", "client.pem", "client-key.pem", distrustedCAFile, backupSigningKeyFile, dockerAuthFile}
+// caFileName is the CA of the cluster in the TLS directory of a node, and tlsFiles
+// are the other files of the deployer there.
+const caFileName = "ca.pem"
+
+var tlsFiles = []string{"server.pem", "server-key.pem", "client.pem", "client-key.pem", distrustedCAFile, backupSigningKeyFile, dockerAuthFile}
 
 // linuxAgentFiles are the files of the agent that the uninstall removes, as
-// words of the shell, without its configuration.
+// words of the shell, without its CA and its configuration.
 func linuxAgentFiles(p *storage.ResolvedPaths) string {
 	q := connector.ShellQuote
 	words := []string{q(p.BinDir + "/norca")}
@@ -922,7 +925,7 @@ func linuxUninstallPreview(p *storage.ResolvedPaths, purge, libvirt bool) string
 	if purge {
 		paths += " " + q(p.DataDir) + " " + q(p.LogDir) + " " + q(p.AppsDir)
 	}
-	paths += " " + q(p.ConfigDir+"/norca.hcl")
+	paths += " " + q(p.TLSDir+"/"+caFileName) + " " + q(p.ConfigDir+"/norca.hcl")
 	res := "set +e\n" +
 		"if command -v docker >/dev/null 2>&1; then " + agentContainers + `; if [ -n "$ids" ]; then log "the containers that the agent started are removed"; fi; fi` + "\n" +
 		"if grep -qs '^populated 1' " + taskCgroups + `/cgroup.events; then log "the tasks of the agent that still run are killed"; fi` + "\n" +
@@ -940,7 +943,7 @@ func linuxUninstallPreview(p *storage.ResolvedPaths, purge, libvirt bool) string
 }
 
 // windowsAgentFiles are the files of the agent that the uninstall removes,
-// without its configuration.
+// without its CA and its configuration.
 func windowsAgentFiles(p *storage.ResolvedPaths) []string {
 	files := []string{p.BinDir + `\norca.exe`, p.BinDir + `\norca.exe` + connector.PendingSuffix}
 	for _, f := range tlsFiles {
@@ -955,7 +958,7 @@ func windowsUninstallPreview(p *storage.ResolvedPaths, purge bool) string {
 	if purge {
 		paths = append(paths, dataDirs(p)...)
 	}
-	paths = append(paths, p.ConfigDir+`\norca.hcl`)
+	paths = append(paths, p.TLSDir+`\`+caFileName, p.ConfigDir+`\norca.hcl`)
 	quoted := make([]string, 0, len(paths))
 	for _, f := range paths {
 		quoted = append(quoted, connector.PSQuote(f))
@@ -968,8 +971,8 @@ func windowsUninstallPreview(p *storage.ResolvedPaths, purge bool) string {
 // windowsUninstallScript removes what the deployer wrote on a Windows node, with
 // purge also the data, log and application directories. Remove-Item fails for a
 // path that is not there, so the script asks what is still there, names it and
-// fails: an open file stays, and a program for a moment after it ended. The
-// configuration goes after all else, as on Linux.
+// fails: an open file stays, and a program for a moment after it ended. The CA
+// and the configuration go after all else, as on Linux.
 func windowsUninstallScript(p *storage.ResolvedPaths, purge bool) string {
 	q := connector.PSQuote
 	// The scripts of the plan and their markers, as /var/lib/norca-deployer
@@ -988,5 +991,5 @@ func windowsUninstallScript(p *storage.ResolvedPaths, purge bool) string {
 		"'still there: ' + ($left -join ', '); exit 1 }; " +
 		"Remove-All (@(" + strings.Join(paths, ", ") + ") + " +
 		"@(Get-Item -Force -ErrorAction SilentlyContinue -Path " + q(p.TLSDir+`\admission-*.pem`) + " | ForEach-Object { $_.FullName })); " +
-		"Remove-All @(" + q(p.ConfigDir+`\norca.hcl`) + "); exit 0"
+		"Remove-All @(" + q(p.TLSDir+`\`+caFileName) + ", " + q(p.ConfigDir+`\norca.hcl`) + "); exit 0"
 }

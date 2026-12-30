@@ -65,15 +65,15 @@ func TestLinuxUninstallPreview(t *testing.T) {
 				t.Errorf("purge %t:\n%s\nwant:\n%s", purge, got, want)
 			}
 		}
-		// The configuration goes last: without it an apply after an uninstall that broke off
-		// would find nothing of Norca, and leave the rest.
-		const config = "removed ROOT/etc/norca/norca.hcl\n"
+		// The CA and the configuration go last: without them an apply after an uninstall that
+		// broke off would find nothing of Norca, or could not tell whose machine it is.
+		const config = "removed ROOT/etc/norca/tls/ca.pem\nremoved ROOT/etc/norca/norca.hcl\n"
 		agent := []string{"log the containers that the agent started are removed\n", "removed ROOT/bin/norca\n",
-			"removed ROOT/etc/norca/tls/ca.pem\n", "removed ROOT/etc/norca/tls/admission-x.pem\n", "removed ROOT/deployer\n", config}
+			"removed ROOT/etc/norca/tls/admission-x.pem\n", "removed ROOT/deployer\n", config}
 		want(false, agent...)
-		want(true, append(slices.Clone(agent[:5]), "removed ROOT/data\n", "removed ROOT/log\n", config)...)
-		if script := linuxUninstallScript(p, true, ""); strings.LastIndex(script, "norca.hcl") < strings.LastIndex(script, "rm -rf") {
-			t.Errorf("the configuration does not go last:\n%s", script)
+		want(true, append(slices.Clone(agent[:4]), "removed ROOT/data\n", "removed ROOT/log\n", config)...)
+		if script := linuxUninstallScript(p, true, ""); min(strings.Index(script, "/ca.pem"), strings.Index(script, "norca.hcl")) < strings.LastIndex(script, "rm -rf") {
+			t.Errorf("the CA and the configuration do not go last:\n%s", script)
 		}
 		tasks("1")
 		want(false, slices.Insert(slices.Clone(agent), 1, "log the tasks of the agent that still run are killed\n")...)
@@ -148,9 +148,10 @@ func TestLinuxUninstall_WhatStays(t *testing.T) {
 			hcl   bool // the configuration stays
 		}{
 			"only the place of a mount": {keeps: "*/mount", purge: true},
-			"the program and the scripts": {keeps: "*/bin/norca | */tls/ca.pem | */admission-x.pem | */deployer/scripts | */data",
-				want: "ROOT/bin/norca, ROOT/etc/tls/ca.pem, ROOT/etc/tls/admission-x.pem, ROOT/deployer/scripts", hcl: true},
+			"the program and the scripts": {keeps: "*/bin/norca | */admission-x.pem | */deployer/scripts | */data",
+				want: "ROOT/bin/norca, ROOT/etc/tls/admission-x.pem, ROOT/deployer/scripts", hcl: true},
 			"the data":          {keeps: "*/data | */link", purge: true, want: "ROOT/data, ROOT/link", hcl: true},
+			"the CA":            {keeps: "*/tls/ca.pem", want: "ROOT/etc/tls/ca.pem"},
 			"the configuration": {keeps: "*/data | */norca.hcl", want: "ROOT/etc/norca.hcl", hcl: true},
 		} {
 			t.Run(name, func(t *testing.T) {

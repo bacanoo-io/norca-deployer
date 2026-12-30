@@ -402,7 +402,8 @@ func TestCheckMachine_WindowsService(t *testing.T) {
 }
 
 // The next apply takes a service without a configuration for that of another node. So the service
-// goes first, the configuration last, and no file goes while the service is there.
+// goes first, and no file goes while the service is there. The CA and the configuration go last: they
+// say that the machine is the one of the node, also when its data with the ID is gone.
 func TestUninstall_ServiceFirstAndConfigurationLast(t *testing.T) {
 	plan := loadPlan(t, restartPendingPlan)
 	for _, tt := range []struct {
@@ -411,9 +412,9 @@ func TestUninstall_ServiceFirstAndConfigurationLast(t *testing.T) {
 		// The commands that delete each, in this order.
 		service, files, own, config string
 	}{
-		{"linux", service.UnitPath, service.Systemd{}, "rm -f " + service.UnitPath, "rm -f '/usr/local/bin/norca'", "rmdir /var/lib/norca-deployer", "rm -f '/etc/norca.d/norca.hcl'"},
-		{"linux", service.InitScriptPath, service.OpenRC{}, service.InitScriptPath, "rm -f '/usr/local/bin/norca'", "rmdir /var/lib/norca-deployer", "rm -f '/etc/norca.d/norca.hcl'"},
-		{"windows", "", service.Windows{}, "sc.exe delete norca", `Remove-All (@('C:\Program Files\norca\bin\norca.exe'`, `'C:\ProgramData\norca-deployer'`, `Remove-All @('C:\ProgramData\norca\config\norca.hcl')`},
+		{"linux", service.UnitPath, service.Systemd{}, "rm -f " + service.UnitPath, "rm -f '/usr/local/bin/norca'", "rmdir /var/lib/norca-deployer", "rm -f '/etc/norca.d/tls/ca.pem' '/etc/norca.d/norca.hcl'"},
+		{"linux", service.InitScriptPath, service.OpenRC{}, service.InitScriptPath, "rm -f '/usr/local/bin/norca'", "rmdir /var/lib/norca-deployer", "rm -f '/etc/norca.d/tls/ca.pem' '/etc/norca.d/norca.hcl'"},
+		{"windows", "", service.Windows{}, "sc.exe delete norca", `Remove-All (@('C:\Program Files\norca\bin\norca.exe'`, `'C:\ProgramData\norca-deployer'`, `Remove-All @('C:\ProgramData\norca\config\tls\ca.pem', 'C:\ProgramData\norca\config\norca.hcl')`},
 	} {
 		for _, stays := range []bool{false, true} {
 			d := &config.DecommissionNode{Hostname: "w2", Host: "10.9.0.2", PurgeData: true}
@@ -434,6 +435,9 @@ func TestUninstall_ServiceFirstAndConfigurationLast(t *testing.T) {
 				continue
 			}
 			own, last := strings.LastIndex(all, tt.own), strings.Index(all, tt.config)
+			if ca := strings.Index(strings.ReplaceAll(all, `\`, "/"), "/ca.pem'"); ca < own || ca < strings.LastIndex(all, n.paths.AppsDir) {
+				t.Errorf("%T: the CA goes at %d of\n%s", tt.driver, ca, all)
+			}
 			if err != nil || gone < 0 || files < gone || own < files || last < own || last < strings.LastIndex(all, n.paths.AppsDir) {
 				t.Errorf("%T: err %v, the service at %d, the files at %d, the directory of the deployer at %d, the configuration at %d of\n%s", tt.driver, err, gone, files, own, last, all)
 			}

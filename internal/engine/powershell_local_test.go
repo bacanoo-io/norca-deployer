@@ -216,7 +216,7 @@ func TestLocalUninstall_Preview(t *testing.T) {
 	for name, tt := range map[string]struct{ has, want []string }{
 		"nothing":            {},
 		"an empty directory": {has: []string{`config\tls`}},
-		"everything":         {has: all, want: []string{`bin\norca.exe`, `config\tls\ca.pem`, `deployer`, `data`, `apps`, `config\norca.hcl`, `config\tls\admission-a.pem`}},
+		"everything":         {has: all, want: []string{`bin\norca.exe`, `deployer`, `data`, `apps`, `config\tls\ca.pem`, `config\norca.hcl`, `config\tls\admission-a.pem`}},
 	} {
 		p, run := uninstallNode(t, tt.has...)
 		preview := func() (removed []string) {
