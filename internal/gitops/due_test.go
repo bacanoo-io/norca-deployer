@@ -39,6 +39,25 @@ func (f *follower) reject(t *testing.T, commit string) {
 	}
 }
 
+// hold keeps the events that come from now on, until turn runs them.
+func (f *follower) hold() {
+	f.Reconciler.mu.Lock()
+	defer f.Reconciler.mu.Unlock()
+	f.debounce = time.Hour
+}
+
+// turn ends the debounce time of the events that hold keeps, and waits for their runs.
+func (f *follower) turn(t *testing.T) {
+	t.Helper()
+	f.Reconciler.mu.Lock()
+	f.debounce = time.Millisecond
+	d := f.debouncers["b"]
+	d.timer.Stop()
+	f.Reconciler.mu.Unlock()
+	f.fire("b", d)
+	f.settle(t)
+}
+
 // refusedApply is an answer of the servers that no retry changes.
 var refusedApply = fakeAnswer{status: http.StatusBadRequest, body: "the stack is refused"}
 
@@ -92,6 +111,7 @@ func TestDue_RunThatEndsEarly(t *testing.T) {
 			}, resume, []string{"v1", "v2", "v2"}},
 		} {
 			t.Run(outage+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
 				f := newFollower(t)
 				two := 2
 				f.b.Policy.MaxFailures = &two
@@ -335,9 +355,9 @@ func TestDue_ChangedBinding(t *testing.T) {
 				t.Fatalf("status %+v", st)
 			}
 
-			f.debounce = 50 * time.Millisecond
+			f.hold()
 			tc.events(t, f)
-			f.settle(t)
+			f.turn(t)
 			f.wantApplied(t, "the changed binding", "v1", "v2", "v2")
 			f.later(time.Hour)
 			f.poll(t)
@@ -362,7 +382,7 @@ func TestDue_ChangedBindingAfterAPushThatIsLeftOut(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			f.debounce = 50 * time.Millisecond
+			f.hold()
 			push := &WebhookEvent{Event: "push", Ref: "refs/heads/" + f.repo.branch, Branch: f.repo.branch}
 			repo := *f.b.Forgejo
 			repo.Branch = "next"
@@ -376,7 +396,7 @@ func TestDue_ChangedBindingAfterAPushThatIsLeftOut(t *testing.T) {
 				f.changed(t)
 				f.Schedule("b", push)
 			}
-			f.settle(t)
+			f.turn(t)
 			f.wantApplied(t, "the changed binding", "the head of the branch", "v2")
 			if st := f.status(t); st.asked() {
 				t.Fatalf("a run is still due: %+v", st)
@@ -489,19 +509,18 @@ func TestDue_PushThatNoLongerFits(t *testing.T) {
 				tc.before(&f.b)
 				f.RegisterBinding(f.b)
 			}
-			f.debounce = 50 * time.Millisecond
+			f.hold()
 			f.Schedule("b", tc.push(f))
 			hook := *f.b.Webhook
 			f.b.Webhook = &hook
 			tc.change(t, f)
 			f.RegisterBinding(f.b)
-			f.settle(t)
+			f.turn(t)
 			f.wantApplied(t, "the push")
 			if st := f.status(t); !strings.Contains(st.LastPollError, tc.says) {
 				t.Fatalf("the status says %q, want %q", st.LastPollError, tc.says)
 			}
 
-			f.debounce = time.Millisecond
 			f.poll(t)
 			f.wantApplied(t, "the poll", tc.polled...)
 			if st := f.status(t); (st.LastPollError == "") != (tc.polled != nil) {
@@ -732,7 +751,7 @@ func TestDue_AnOlderEventRunsLate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFollower(t)
-			f.debounce = 100 * time.Millisecond
+			f.hold()
 			tc.event(f)
 			f.later(time.Minute)
 			if _, err := f.store.MemoryStore.Change(t.Context(), &f.b, func(st *BindingStatus) {
@@ -741,7 +760,7 @@ func TestDue_AnOlderEventRunsLate(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.later(time.Minute)
-			f.settle(t)
+			f.turn(t)
 			f.poll(t)
 			f.wantApplied(t, "the runs", tc.want...)
 			if st := f.status(t); st.FollowedRef != "refs/tags/v2" {
