@@ -110,7 +110,7 @@ done`
 // DomainsAsRoot are the domains that run as root, by the processes of the node. It does not
 // ask libvirt, which a preview must not do. A question that fails names none.
 func DomainsAsRoot(conn connector.Connector) []string {
-	out, err := connector.Query(conn, probe+"sh -c "+connector.ShellQuote(domainsAsRoot))
+	out, err := connector.QueryStdout(conn, probe+"sh -c "+connector.ShellQuote(domainsAsRoot))
 	if err != nil {
 		return nil
 	}

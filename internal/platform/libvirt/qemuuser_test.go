@@ -167,4 +167,11 @@ func TestDomainsAsRoot(t *testing.T) {
 	if got := DomainsAsRoot(c); len(got) != 0 {
 		t.Errorf("a lost connection: %q", got)
 	}
+	// What the node writes to standard error is no domain.
+	c = connector.NewFakeConnector()
+	c.Stderr = "sudo: unable to resolve host vm-01: Name or service not known"
+	c.Responses["timeout"] = "web 1\n"
+	if got := DomainsAsRoot(c); !slices.Equal(got, []string{"web 1"}) {
+		t.Errorf("with a warning of sudo: %q", got)
+	}
 }
