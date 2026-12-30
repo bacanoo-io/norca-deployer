@@ -13,6 +13,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"maps"
@@ -234,7 +235,9 @@ func Read(ctx context.Context, o Options, connect Connect) (*Cluster, error) {
 		return nil, err
 	}
 	c.oneName()
-	c.look()
+	for _, n := range c.Nodes {
+		c.Notes = append(c.Notes, n.notes...)
+	}
 	return c, c.refused()
 }
 
@@ -342,34 +345,42 @@ func (c *Cluster) refused() error {
 			reasons = append(reasons, fmt.Sprintf("%s: the service of the agent is %s and not norca, and an apply would start a second one. Rename the service first", n.Name, n.Service.Name))
 		}
 	}
+	if what := c.rotation(); what != "" {
+		reasons = append(reasons, what+". This is so in the middle of a rotation of the CA, and an apply would cut nodes off. End the rotation first. "+
+			"With the directory of the plan that began it, run norca-deployer apply there until norca-deployer pki rotate-ca --show says that no rotation runs. "+
+			"Without that directory, do the rest by hand: give the CA file with all CAs to each node, then each node a certificate of the CA that stays, and at the end a CA file with only that one. "+
+			"Restart the agents one after the other after each of the three")
+	}
 	if len(reasons) > 0 {
 		return &RefusedError{reasons}
 	}
 	return nil
 }
 
-// look notes what the machines have together and one alone does not show.
-func (c *Cluster) look() {
-	cas := map[string][]string{} // the nodes by their CA
+// rotation says what shows a rotation of the CA that did not end, "" without one. An apply gives
+// all nodes one CA, and a node with a certificate of the other one is cut off then.
+func (c *Cluster) rotation() string {
+	different := map[string]bool{}
 	var several []string
 	for _, n := range c.Nodes {
-		c.Notes = append(c.Notes, n.notes...)
-		if n.CA == "" {
-			continue
+		mine := map[string]bool{}
+		for block, rest := pem.Decode([]byte(n.CA)); block != nil; block, rest = pem.Decode(rest) {
+			mine[string(block.Bytes)] = true
 		}
-		key := strings.Join(strings.Fields(n.CA), "")
-		cas[key] = append(cas[key], n.Name)
-		if strings.Count(n.CA, "-----BEGIN CERTIFICATE-----") > 1 {
+		maps.Copy(different, mine)
+		if len(mine) > 1 {
 			several = append(several, n.Name)
 		}
 	}
-	const rotation = "This is so in the middle of a rotation of the CA. End the rotation before you take the cluster over"
-	if len(several) > 0 {
-		c.Notes = append(c.Notes, fmt.Sprintf("the file of the CA has more than one certificate on %s. %s", strings.Join(several, ", "), rotation))
+	switch {
+	case len(several) == 1:
+		return "The node " + several[0] + " trusts several CAs"
+	case len(several) > 1:
+		return "The nodes " + someNodes(several) + " trust several CAs"
+	case len(different) > 1:
+		return fmt.Sprintf("The nodes have %d different CAs", len(different))
 	}
-	if len(cas) > 1 {
-		c.Notes = append(c.Notes, fmt.Sprintf("the nodes do not have the same CA: there are %d. %s", len(cas), rotation))
-	}
+	return ""
 }
 
 // run is one call of Read.
@@ -501,14 +512,19 @@ func (r *run) fill(m *machine, address, platform string) error {
 	}
 	m.ServerID, m.ClientID = m.ids()
 	m.gossipKey()
-	if n := child(child(m.tree, "tls"), "ca_file"); n != nil && n.Value != "" {
+	// The files of an agent without TLS can be old ones.
+	tls := child(m.tree, "tls")
+	if !isTrue(child(tls, "http")) && !isTrue(child(tls, "rpc")) {
+		tls = nil
+	}
+	if n := child(tls, "ca_file"); n != nil && n.Value != "" {
 		data, err := m.conn.ReadFile(m.inDir(n.Value))
 		if err != nil {
 			return fmt.Errorf("the CA of the cluster: %w", err)
 		}
 		m.CA = string(data)
 	}
-	if n := child(child(m.tree, "tls"), "cert_file"); n != nil && n.Value != "" {
+	if n := child(tls, "cert_file"); n != nil && n.Value != "" {
 		data, err := m.conn.ReadFile(m.inDir(n.Value))
 		if err != nil {
 			m.notes = append(m.notes, fmt.Sprintf("the certificate of %s was not read, so nobody knows its names: %v", m.Name, err))

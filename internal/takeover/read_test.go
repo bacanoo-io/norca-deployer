@@ -631,40 +631,51 @@ func TestRead_ListWithoutRight(t *testing.T) {
 	}
 }
 
-const twoCAs = "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n-----BEGIN CERTIFICATE-----\nAQ==\n-----END CERTIFICATE-----\n"
-
-// Two certificates in the file of the CA are what a rotation of the CA leaves
-// while it is not finished.
+// A cluster in the middle of a rotation of its CA is refused. An apply would give all nodes one CA,
+// and cut off those that have a certificate of the other one.
 func TestRead_RotationOfTheCA(t *testing.T) {
+	one, next := string(testCA(t).CertPEM), string(testCA(t).CertPEM)
+	for name, test := range map[string]struct {
+		ca   []string // of server-1, client-1 and client-2
+		want string
+	}{
+		"trust on all":           {[]string{one + next, one + next, one + next}, "The nodes server-1, client-1, client-2 trust several CAs."},
+		"trust on the servers":   {[]string{one + next, one, one}, "The node server-1 trusts several CAs."},
+		"two CAs":                {[]string{one, next, next}, "The nodes have 2 different CAs."},
+		"one CA":                 {[]string{one, one, one}, ""},
+		"one CA in another form": {[]string{one, "# the CA\n" + one, one + one}, ""},
+		"no TLS":                 {[]string{one, next, one + next}, ""},
+		"not known on a node":    {[]string{one, one, ""}, ""},
+	} {
+		c := startCluster(t, 1, 2)
+		for i, h := range c.nodes {
+			if h.files["/etc/norca.d/norca.hcl"] += "tls {\n rpc = " + strconv.FormatBool(name != "no TLS") + "\n ca_file = \"ca.pem\"\n}\n"; test.ca[i] == "" {
+				h.files["/etc/norca.d/norca.hcl"] = strings.Replace(h.files["/etc/norca.d/norca.hcl"], " ca_file = \"ca.pem\"\n", "", 1)
+			}
+			h.files["/ca.pem"] = test.ca[i]
+		}
+		_, err := Read(t.Context(), c.options(), c.connect)
+		_, refused := errors.AsType[*RefusedError](err)
+		if refused != (test.want != "") || !refused && err != nil || refused && (!strings.Contains(err.Error(), test.want) || !strings.Contains(err.Error(), "rotate-ca --show")) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// The program of the server gets the files and the address of its agent.
+func TestRead_AsksWithTLS(t *testing.T) {
 	c := startCluster(t, 1, 0)
 	h := c.nodes[0]
 	h.files["/etc/norca.d/norca.hcl"] += "tls {\n http = true\n rpc = true\n ca_file = \"/etc/norca.d/ca.pem\"\n cert_file = \"pki/c.pem\"\n key_file = \"/k\"\n}\n"
-	h.files["/etc/norca.d/ca.pem"] = twoCAs
-	h.files["/pki/c.pem"] = "x"
-	got := readCluster(t, c, c.options())
-	if n := got.Nodes[0]; n.CA != twoCAs {
-		t.Errorf("CA %q", n.CA)
-	}
-	if len(got.Notes) != 1 || !strings.Contains(got.Notes[0], "rotation") {
-		t.Errorf("notes: %q", got.Notes)
+	h.files["/etc/norca.d/ca.pem"], h.files["/pki/c.pem"] = "the CA", "x"
+	if got := readCluster(t, c, c.options()); got.Nodes[0].CA != "the CA" {
+		t.Errorf("CA %q", got.Nodes[0].CA)
 	}
 	call := h.commands[slices.IndexFunc(h.commands, func(c string) bool { return strings.Contains(c, "'operator' 'api'") })]
 	for _, want := range []string{"NORCA_ADDR='https://127.0.0.1:4646'", "NORCA_CACERT='/etc/norca.d/ca.pem'", "NORCA_CLIENT_CERT='/pki/c.pem'", "NORCA_CLIENT_KEY='/k'"} {
 		if !strings.Contains(call, want) {
 			t.Errorf("no %s in %s", want, call)
 		}
-	}
-}
-
-// In the middle of a rotation some machines have the new CA already.
-func TestRead_TwoCAs(t *testing.T) {
-	c := startCluster(t, 1, 2)
-	for i, h := range c.nodes {
-		h.files["/etc/norca.d/norca.hcl"] += "tls {\n ca_file = \"ca.pem\"\n}\n"
-		h.files["/ca.pem"] = fmt.Sprintf("-----BEGIN CERTIFICATE-----\n%d\n-----END CERTIFICATE-----\n", i/2)
-	}
-	if got := readCluster(t, c, c.options()); len(got.Notes) != 1 || !strings.Contains(got.Notes[0], "there are 2") {
-		t.Errorf("notes: %q", got.Notes)
 	}
 }
 
