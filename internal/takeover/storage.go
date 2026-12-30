@@ -4,10 +4,14 @@
 package takeover
 
 import (
+	"errors"
 	"fmt"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/disks"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -132,6 +136,75 @@ func (m *machine) storageNotes() {
 		m.notes = append(m.notes, fmt.Sprintf("%s on %s has storage[%s], which is not mounted and has no line in %s. So it is not in the plan, and an apply forgets it. What is on the disk stays",
 			disks.RecordPath, m.Name, name, disks.FstabPath))
 	}
+}
+
+// askMounts finds the file system with the data, when it is one that the deployer did not make. Only the
+// report has it, so an answer that is missing refuses nothing.
+func (m *machine) askMounts() {
+	data := agentDirs(&m.Node, m.tree).DataDir
+	if m.windows || data == "" {
+		return
+	}
+	text, err := connector.QueryStdout(m.conn, "cat /proc/self/mountinfo")
+	var at mount
+	if err == nil {
+		at, err = mountOf(text, m.dirs.realOf(data))
+	}
+	if err != nil {
+		m.notes = append(m.notes, fmt.Sprintf("nobody knows which file system has the data of %s: %v", m.Name, err))
+		return
+	}
+	if !slices.ContainsFunc(m.Storage, func(e disks.Entry) bool { return e.Mount == at.point }) {
+		m.DataOn = at.shown()
+	}
+}
+
+// mount is a file system at a directory.
+type mount struct{ number, point, kind, source string }
+
+func (m mount) shown() string {
+	if m.point == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s (%s, %s)", m.point, m.kind, m.source)
+}
+
+// mountOf finds the file system of a directory in the text of a mountinfo. It is empty for that of the
+// system, also when this one is mounted at one more place.
+func mountOf(text, dir string) (mount, error) {
+	var root, res mount
+	for line := range strings.Lines(text) {
+		// ID, parent, number, root, directory and options, more fields, and behind a "-" the type and the source.
+		f := strings.Fields(line)
+		i := slices.Index(f, "-")
+		if i < 6 || len(f) < i+3 {
+			continue
+		}
+		one := mount{f[2], unescaped(f[4]), f[i+1], unescaped(f[i+2])}
+		if one.point == "/" {
+			root = one
+		}
+		if isIn(dir, one.point) && len(one.point) >= len(res.point) { // a later one is above the others at its place
+			res = one
+		}
+	}
+	switch {
+	case root.point == "":
+		return mount{}, errors.New("the machine does not say what is mounted")
+	case res.number == root.number:
+		return mount{}, nil
+	}
+	return res, nil
+}
+
+var octalRe = regexp.MustCompile(`\\[0-7]{3}`)
+
+// unescaped is a name of a mountinfo, which has a blank as \040.
+func unescaped(s string) string {
+	return octalRe.ReplaceAllStringFunc(s, func(o string) string {
+		n, _ := strconv.ParseUint(o[1:], 8, 8) // more than 377 is no sign
+		return string([]byte{byte(n)})
+	})
 }
 
 // storage puts the file systems of the nodes into the plan. An entry has its nodes by name, so that

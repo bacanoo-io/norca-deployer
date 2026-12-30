@@ -69,6 +69,8 @@ type fakeNode struct {
 	disks   []fakeFS
 	missing []string
 	noDisks bool
+	// mounts is its mountinfo.
+	mounts string
 	// writes are all files that were written, and commands all that ran.
 	writes, commands []string
 	// asRoot are the programs that made a command one of root.
@@ -77,7 +79,7 @@ type fakeNode struct {
 
 func startNode(t *testing.T, n int) *fakeNode {
 	t.Helper()
-	h := &fakeNode{agents: 1, files: map[string]string{}, links: map[string]string{}, probe: debianProbe, cgroup: "0::/system.slice/norca.service",
+	h := &fakeNode{agents: 1, files: map[string]string{}, links: map[string]string{}, probe: debianProbe, mounts: "22 1 8:1 / / rw - ext4 /dev/sda1 rw\n", cgroup: "0::/system.slice/norca.service",
 		args: []string{"/usr/local/bin/norca", "agent", "-config=/etc/norca.d/norca.hcl"}}
 	h.Server = sshtest.Start(t, sshtest.Options{
 		Host: fmt.Sprintf("127.0.0.%d", n),
@@ -226,6 +228,8 @@ func (h *fakeNode) run(cmd string) (out string, status uint32, ok bool) {
 			out = strings.TrimSuffix(out, "norca-end\n")
 		}
 		return out, 0, true
+	case cmd == "cat /proc/self/mountinfo":
+		return h.mounts, 0, true
 	case strings.HasPrefix(cmd, "# storage: ") && h.noDisks:
 		return "", 1, true
 	case strings.HasPrefix(cmd, "# storage: read the disks\n"):

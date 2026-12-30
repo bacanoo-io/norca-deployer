@@ -135,6 +135,8 @@ func (c *lostCluster) answer(name string, server bool, cmd string) (string, uint
 		return "norca-end\n", 0, true
 	case strings.HasPrefix(cmd, "norca_dir() {"):
 		return h.dirs(cmd), 0, true
+	case cmd == "cat /proc/self/mountinfo":
+		return "22 1 8:1 / / rw - ext4 /dev/sda1 rw\n", 0, true
 	case strings.HasPrefix(cmd, "norca_cni='"):
 		return "", 0, true
 	case strings.HasPrefix(cmd, "umask 077; mktemp -d "):

@@ -133,6 +133,9 @@ type Node struct {
 	// disks it has, when it has one of these.
 	Storage []disks.Entry
 	Disks   []disks.Disk
+	// DataOn is the file system with the data, when it is not that of the system and the deployer
+	// did not make it, and else "".
+	DataOn string
 	// Scaled: node scaling made the machine, and nobody connects to it.
 	Scaled bool
 	// Error is why the machine was not read, "" when it was.
@@ -277,7 +280,7 @@ func (n *Node) take(m *machine, region string) {
 	default:
 		n.Address, n.Platform, n.Facts, n.Service, n.Config, n.CA, n.CNI = m.Address, m.Platform, m.Facts, m.Service, m.Config, m.CA, m.CNI
 		n.GossipKey, n.Cert, n.notes, n.dirs = m.GossipKey, m.Cert, m.notes, m.dirs
-		n.Storage, n.Disks = m.Storage, m.Disks
+		n.Storage, n.Disks, n.DataOn = m.Storage, m.Disks, m.DataOn
 		n.ownClientID = m.ClientID
 	}
 }
@@ -532,6 +535,7 @@ func (r *run) fill(m *machine, address, platform string) error {
 	m.ServerID, m.ClientID = m.ids()
 	m.gossipKey()
 	m.storageNotes()
+	m.askMounts()
 	// The files of an agent without TLS can be old ones.
 	tls := child(m.tree, "tls")
 	if !isTrue(child(tls, "http")) && !isTrue(child(tls, "rpc")) {

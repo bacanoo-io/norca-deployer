@@ -346,3 +346,64 @@ func TestRead_StorageAndDataDir(t *testing.T) {
 		})
 	}
 }
+
+const aMountinfo = `22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw
+23 22 0:21 / /proc rw - proc proc rw
+30 22 8:17 / /data rw,noatime shared:5 master:2 - xfs /dev/sdb1 rw
+31 30 0:44 / /data/norca/run rw - tmpfs tmpfs rw
+32 22 8:33 / /with\040space rw - ext4 /dev/sdc rw
+33 22 8:1 /var /bound rw - ext4 /dev/sda1 rw
+34 22 8:49 / /twice rw - ext4 /dev/sdd rw
+35 34 8:65 / /twice rw - xfs /dev/sde rw
+`
+
+func TestMountOf(t *testing.T) {
+	for dir, want := range map[string]string{
+		"/opt/norca": "", "/": "", "/database": "", "/data": "/data (xfs, /dev/sdb1)", "/data/norca": "/data (xfs, /dev/sdb1)",
+		"/data/norca/run/x": "/data/norca/run (tmpfs, tmpfs)", "/with space/norca": "/with space (ext4, /dev/sdc)",
+		"/bound/norca": "", // the file system of the system at another place
+		"/twice/norca": "/twice (xfs, /dev/sde)",
+	} {
+		if got, err := mountOf(aMountinfo, dir); err != nil || got.shown() != want {
+			t.Errorf("%s: %q, %v", dir, got.shown(), err)
+		}
+	}
+	for _, text := range []string{"", "30 22 8:17 / /data rw - xfs /dev/sdb1 rw\n", "22 1 8:1 / /", "- xfs /dev/sdb1\n"} {
+		if got, err := mountOf(text, "/data"); err == nil {
+			t.Errorf("%q: %+v", text, got)
+		}
+	}
+}
+
+// The report says that data is on a file system of somebody else. It never goes into the plan.
+func TestRead_DataOnAnotherFileSystem(t *testing.T) {
+	c := startCluster(t, 1, 3)
+	const root = "22 1 8:1 / / rw - ext4 /dev/sda1 rw\n"
+	for _, h := range c.nodes[1:3] {
+		h.mounts = root + "30 22 8:17 / /opt/norca rw - xfs /dev/sdb1 rw\n"
+	}
+	c.nodes[3].mounts = root + "30 22 8:17 / /opt/norca rw - ext4 /dev/sdb rw\n"
+	c.nodes[3].store(t, entry("data", "a", "ext4", "/opt/norca"))
+	c.nodes[0].links = map[string]string{"/opt/norca": "/mnt/disk"}
+	c.nodes[0].files["/mnt/disk/server/node-id"] = "s-1"
+	c.nodes[0].mounts = root + "30 22 8:17 / /mnt/disk rw - xfs /dev/sdb1 rw\n"
+	got := readCluster(t, c, c.options())
+	dir := filepath.Join(t.TempDir(), "new")
+	if _, err := Write(got, WriteOptions{Dir: dir, Vault: testVault(t)}); err != nil {
+		t.Fatal(err)
+	}
+	files := filesOf(t, dir)
+	const want = "- file systems that the deployer did not make. `data_dir` is on one of them: `/mnt/disk (xfs, /dev/sdb1)` on server-1; `/opt/norca (xfs, /dev/sdb1)` on client-1, client-2. " +
+		"They are not in `storage`, and no apply changes them. If the deployer has to take care of one, write an entry with `adopt = true` yourself\n"
+	if !strings.Contains(files[ReportFile], want) || len(got.Notes) > 0 {
+		t.Errorf("%q\n%s", got.Notes, files[ReportFile])
+	}
+	if strings.Count(files[PlanFile], "\nstorage {") != 1 || strings.Contains(files[PlanFile], "adopt") {
+		t.Errorf("%s", files[PlanFile])
+	}
+
+	c.nodes[1].mounts = ""
+	if notes := readCluster(t, c, c.options()).Notes; len(notes) != 1 || !strings.HasPrefix(notes[0], "nobody knows which file system has the data of client-1: ") {
+		t.Errorf("%q", notes)
+	}
+}

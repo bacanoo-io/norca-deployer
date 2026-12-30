@@ -206,6 +206,7 @@ func (w *writer) report() string {
 
 	r.part("What nobody looked at")
 	w.dropIns(r)
+	w.otherFileSystems(r)
 	r.item("libvirt on the hosts: the section `libvirt` of a plan")
 	r.item("programs that are no part of Norca: `programs`")
 	r.item("the rights on the directories of Windows nodes, which an apply sets")
@@ -223,21 +224,40 @@ func (w *writer) report() string {
 
 // dropIns names the files that change the service beside its unit.
 func (w *writer) dropIns(r *reportWriter) {
+	if files := w.onNodes(func(n *Node) []string { return n.Service.DropIns }); files != "" {
+		r.item("the drop-ins of systemd, which stay, and win over the service of the deployer: %s", files)
+	}
+}
+
+// otherFileSystems names those with the data of an agent that are not from the storage of a plan.
+func (w *writer) otherFileSystems(r *reportWriter) {
+	mounts := w.onNodes(func(n *Node) []string {
+		if n.DataOn == "" {
+			return nil
+		}
+		return []string{n.DataOn}
+	})
+	if mounts != "" {
+		r.item("file systems that the deployer did not make. `data_dir` is on one of them: %s. They are not in `storage`, and no apply changes them. "+
+			"If the deployer has to take care of one, write an entry with `adopt = true` yourself", mounts)
+	}
+}
+
+// onNodes names things of the nodes that were read, each with the nodes that have it.
+func (w *writer) onNodes(things func(n *Node) []string) string {
 	var all []Rest
-	for _, n := range w.cluster.Nodes {
-		if n.Error == "" {
-			for _, file := range n.Service.DropIns {
-				all = append(all, Rest{Node: n.Name, Key: file})
+	for i := range w.cluster.Nodes {
+		if n := &w.cluster.Nodes[i]; n.Error == "" {
+			for _, thing := range things(n) {
+				all = append(all, Rest{Node: n.Name, Key: thing})
 			}
 		}
 	}
-	var files []string
+	var res []string
 	for _, s := range together(all) {
-		files = append(files, inCode(s.Key)+" on "+someNodes(s.nodes))
+		res = append(res, inCode(s.Key)+" on "+someNodes(s.nodes))
 	}
-	if len(files) > 0 {
-		r.item("the drop-ins of systemd, which stay, and win over the service of the deployer: %s", strings.Join(files, "; "))
-	}
+	return strings.Join(res, "; ")
 }
 
 // directories names the directories that the plan does not take from the nodes (nodePlan.directories),
