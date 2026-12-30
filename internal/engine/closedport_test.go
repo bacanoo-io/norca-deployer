@@ -117,7 +117,7 @@ func TestApply_ClosedPortStays(t *testing.T) {
 // changes a server, also not one about the clients, and a plan says it before.
 func TestApply_RestoreOfOtherDirectory(t *testing.T) {
 	want := []string{"10.0.0.1", "the restore 0a1b2c3d of the region eu-1, which began on 2026-12-30 09:15 UTC", "nothing was changed",
-		"goes on from its own directory", "nft delete table inet norca_restore", "rm " + closedPortFile}
+		"goes on from its own directory", "systemctl stop norca", "mv '/var/lib/norca' '/var/lib/norca.restore-0a1b2c3d'", "nft delete table inet norca_restore", "rm " + closedPortFile}
 	says := func(t *testing.T, err error) {
 		t.Helper()
 		for _, w := range want {
@@ -155,6 +155,28 @@ func TestApply_RestoreOfOtherDirectory(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The port opens last: the server can run with an empty state, and a client that reaches it drops
+// its tasks. The plan here can have another data directory than the server.
+func TestApply_RestoreByHand(t *testing.T) {
+	c := closedCluster(t)
+	h := c.hosts["10.0.0.1"]
+	h.files[agentConfig] = []byte("data_dir = \"/mnt/norca data\"\n")
+	run := c.limitedApply(t, nil)
+	rest := fmt.Sprint(run.err)
+	for _, want := range []string{"run these commands", "systemctl stop norca", "mv '/mnt/norca data' '/mnt/norca data.restore-0a1b2c3d'",
+		"nft delete table inet norca_restore", "rm " + closedPortFile, "Leave them out only if the restore had reached step 10", "begin a new restore"} {
+		_, after, ok := strings.Cut(rest, want)
+		if !ok {
+			t.Fatalf("no %q at its place in: %v", want, run.err)
+		}
+		rest = after
+	}
+	h.files[agentConfig] = []byte("data_dir = {")
+	if run := c.limitedApply(t, nil); !strings.Contains(fmt.Sprint(run.err), "mv '/var/lib/norca' ") {
+		t.Errorf("nobody can read the file: %v", run.err)
 	}
 }
 

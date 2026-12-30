@@ -184,7 +184,7 @@ func (s *restoreRun) noCluster(ctx context.Context) error {
 		c, key := of[i].closed, config.NodeKey(t.node)
 		mine := s.st != nil && c != nil && c.ID == s.st.ID
 		if c != nil && !mine && c.ID != ended {
-			return fmt.Errorf("%s: %w", key, restoreRuns(c))
+			return fmt.Errorf("%s: %w", key, restoreRuns(c, t.conn, t.serviceManager(), t.paths))
 		}
 		if !mine {
 			t.closed = c // of the restore before this one

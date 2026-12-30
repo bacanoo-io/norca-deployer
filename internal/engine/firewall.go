@@ -13,6 +13,8 @@ import (
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -82,11 +84,19 @@ func (r *Runner) askClosedPort(conn connector.Connector, windows bool) (c *firew
 }
 
 // restoreRuns is the error of a run that would change a server of a restore.
-func restoreRuns(c *firewall.Closed) error {
+func restoreRuns(c *firewall.Closed, conn connector.Connector, services service.Manager, paths *storage.ResolvedPaths) error {
+	dataDir := paths.DataDir
+	// The directory of the restore can have another plan. When nobody can read the file, the plan
+	// here is the best guess.
+	if of, err := configuredData(conn, services, paths); err == nil && len(of) > 0 && of[0].dataDir != "" {
+		dataDir = of[0].dataDir
+	}
 	return fmt.Errorf("%s, closed the RPC port of this server, and nothing here says that it is over (nothing was changed).\n"+
 		"  It goes on from its own directory: run `norca-deployer restore` there again.\n"+
-		"  To end it without that directory, run these commands on the server as an administrator:\n    %s",
-		c.Restore, strings.Join(c.ByHand(), "\n    "))
+		"  To end it without that directory, run these commands on the server as an administrator, each one only when the one before succeeded:\n    %s\n"+
+		"  %s.\n"+
+		"  If you moved the data directory away, begin a new restore then. An apply would make an empty cluster",
+		c.Restore, strings.Join(c.ByHand(services.StopCommand(), dataDir), "\n    "), firewall.SafeOrder)
 }
 
 // checkRestores stops a run before its first change when a restore of another directory runs. The
@@ -104,7 +114,7 @@ func (r *Runner) checkRestores(masters []*target) error {
 		case err != nil:
 			t.err = fmt.Errorf("%w (nothing was changed)", err)
 		case !ours && (own == nil || own.ID != c.ID): // refuseInRestore is about the own one
-			t.err = restoreRuns(c)
+			t.err = restoreRuns(c, t.conn, t.serviceManager(), t.paths)
 		}
 	})
 	return collect(read)

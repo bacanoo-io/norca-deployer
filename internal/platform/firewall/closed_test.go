@@ -575,10 +575,13 @@ func TestReadClosed(t *testing.T) {
 			t.Errorf("got %+v, %v", got, err)
 		}
 	}
+	const windowsData = `D:\it's norca`
+	aside := []string{"systemctl stop norca", "mv '/mnt/norca data' '/mnt/norca data.restore-0a1b2c3d'"}
+	asideWindows := []string{"Stop-Service -Name norca", `Move-Item -LiteralPath 'D:\it''s norca' -Destination 'D:\it''s norca.restore-0a1b2c3d' -ErrorAction Stop`}
 	for _, tt := range []struct {
 		text    string
 		windows bool
-		want    []string
+		want    []string // after the stop of the agent and the move of its data
 	}{
 		{closedText, false, []string{"rm " + closedPortFile}},
 		{closedText + "program nft\n", false, []string{"nft delete table inet norca_restore", "rm " + closedPortFile}},
@@ -593,8 +596,32 @@ func TestReadClosed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if by := got.ByHand(); !slices.Equal(by, tt.want) {
-			t.Errorf("got %q, want %q", by, tt.want)
+		stop, data, want := aside[0], "/mnt/norca data", aside
+		if tt.windows {
+			stop, data, want = asideWindows[0], windowsData, asideWindows
+		}
+		if by := got.ByHand(stop, data); !slices.Equal(by, slices.Concat(want, tt.want)) {
+			t.Errorf("got %q, want %q and %q", by, want, tt.want)
+		}
+	}
+}
+
+// Without the file nobody knows the commands, but their order is the same.
+func TestReadClosed_Damaged(t *testing.T) {
+	for windows, rule := range map[bool]string{false: "the rules with the name NORCA-RESTORE or inet norca_restore", true: "the rule norca-restore"} {
+		c := connector.NewFakeConnector()
+		c.Files[closedFile(windows)] = []byte("restore 0a1b2c3d\n")
+		_, err := ReadClosed(c, windows)
+		if err == nil {
+			t.Fatal("no error")
+		}
+		rest := err.Error()
+		for _, want := range []string{closedFile(windows), "is damaged", "stop the agent", "move its data directory away", "take away " + rule, "remove the file", "only if the restore had reached step 10"} {
+			_, after, ok := strings.Cut(rest, want)
+			if !ok {
+				t.Fatalf("no %q at its place in: %v", want, err)
+			}
+			rest = after
 		}
 	}
 }
@@ -627,7 +654,7 @@ func TestNotePort(t *testing.T) {
 		if err != nil || c.Restore != testRestore || c.Port != 4647 {
 			t.Fatalf("the node has %+v, %v", c, err)
 		}
-		if hand := c.ByHand(); len(hand) != 1 || hand[0] != "rm "+closedPortFile {
+		if hand := c.ByHand("stop", "/data"); len(hand) != 3 || hand[2] != "rm "+closedPortFile {
 			t.Errorf("by hand: %q", hand)
 		}
 		n.open(false)

@@ -43,6 +43,8 @@ type Manager interface {
 	// Stop stops the agent with the stop signal of the init system
 	// (SIGINT), and leaves the service installed.
 	Stop(conn connector.Connector) error
+	// StopCommand is what a person types on the node to stop the agent.
+	StopCommand() string
 }
 
 // What Restart and Stop do, for a preview.
@@ -253,12 +255,15 @@ func (Systemd) Restart(conn connector.Connector, _ *storage.ResolvedPaths) error
 // Stop implements Manager: the unit stops the agent with SIGINT (ExecStop)
 // and waits until it exited.
 func (Systemd) Stop(conn connector.Connector) error {
-	out, err := connector.Change(conn, stops, "systemctl stop "+Name)
+	out, err := connector.Change(conn, stops, Systemd{}.StopCommand())
 	if err != nil {
 		return fmt.Errorf("systemctl stop norca failed: %w (output: %s)", err, out)
 	}
 	return nil
 }
+
+// StopCommand implements Manager.
+func (Systemd) StopCommand() string { return "systemctl stop " + Name }
 
 // IsRunning implements Manager.
 func (Systemd) IsRunning(conn connector.Connector) bool {
@@ -361,6 +366,9 @@ func (Windows) Stop(conn connector.Connector) error {
 	}
 	return nil
 }
+
+// StopCommand implements Manager.
+func (Windows) StopCommand() string { return "Stop-Service -Name " + Name }
 
 // IsRunning implements Manager.
 func (Windows) IsRunning(conn connector.Connector) bool {

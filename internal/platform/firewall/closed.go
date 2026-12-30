@@ -243,12 +243,21 @@ func parseClosed(text string) (*Closed, error) {
 	return c, nil
 }
 
-// ByHand are the commands with which a person opens the port on the node.
-func (c *Closed) ByHand() []string {
+// SafeOrder is when a person may leave out the first two commands of ByHand. The file on the node
+// does not say how far the restore came: it goes away in the step that lets the others in.
+const SafeOrder = "The first two keep the clients away from a server without the state of the backup, whose tasks would stop. " +
+	"Leave them out only if the restore had reached step 10, so that other servers have joined this one (norca server members)"
+
+// ByHand are the commands with which a person ends the restore on the node, in their order. The
+// server can run with an empty state, and the clients come as soon as the port is open. So its
+// agent stops first (stop is the command), and its data directory goes out of the way.
+func (c *Closed) ByHand(stop, dataDir string) []string {
+	aside := dataDir + ".restore-" + c.ID
 	if c.windows {
-		return []string{"Remove-NetFirewallRule -Name norca-restore", "Remove-Item " + connector.PSQuote(closedFile(true))}
+		return []string{stop, "Move-Item -LiteralPath " + connector.PSQuote(dataDir) + " -Destination " + connector.PSQuote(aside) + " -ErrorAction Stop",
+			"Remove-NetFirewallRule -Name norca-restore", "Remove-Item " + connector.PSQuote(closedFile(true))}
 	}
-	var res []string
+	res := []string{stop, "mv " + connector.ShellQuote(dataDir) + " " + connector.ShellQuote(aside)}
 	for _, p := range c.programs {
 		if p == "nft" {
 			res = append(res, "nft delete table "+closedTable)
@@ -279,7 +288,9 @@ func ReadClosed(conn connector.Connector, windows bool) (*Closed, error) {
 		if windows {
 			rule = "the rule norca-restore"
 		}
-		return nil, fmt.Errorf("a restore closed a port of the node, and its file %s is damaged: %w. Take away %s of the firewall, and then the file", file, err, rule)
+		return nil, fmt.Errorf("a restore closed a port of the node, and its file %s is damaged: %w. "+
+			"To end that restore by hand, do this in this order: stop the agent of the node, move its data directory away, take away %s of the firewall, and remove the file. "+
+			"%s", file, err, rule, SafeOrder)
 	}
 	c.windows = windows
 	return c, nil

@@ -154,7 +154,7 @@ Run the same command again. It goes on with the same backup from the step that d
 Until the restore is over, no `apply` changes a server of the region:
 
 - An `apply` in the directory of the restore stops and names the step.
-- An `apply` from another directory finds the note of the restore on the first server. It stops before its first change, and shows since when the restore runs and how to end it by hand.
+- An `apply` from another directory finds the note of the restore on the first server. It stops before its first change. It shows since when the restore runs, and the commands that end it by hand. Run them in their order. The first two stop the agent and move its data directory away. Leave these two out only if the restore had reached step 10, because the server then has the state of the backup and other servers have joined it.
 
 If a webhook refuses the pause of a Binding object, the command stops in step 9 and names the object. This happens when the webhook is a job, because no client runs a job yet. Take the webhook out of the kind `gitops.norca.io/Binding` with `norca object-kind apply`, and run the restore again. Put the webhook back after the restore.
 
@@ -164,7 +164,7 @@ If the backup has no keyring, the secret store stays closed after step 7. The co
 
 To begin with another backup, end the restore that is not over:
 
-1. Stop the agents of the servers that the restore started, and remove their data directories.
+1. Stop the agents of the servers that the restore started, and move their data directories away. If the data directory is a disk of its own, move its content away. Do this before the next step: when the port is open, the clients reach this server at once, and with an empty state they drop their tasks.
 2. Open the port of the first server. The file `/var/lib/norca-deployer/closed-port` (on Windows `C:\ProgramData\norca-deployer\closed-port`) names the program that closed it:
 
    ```sh

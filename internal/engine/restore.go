@@ -259,8 +259,8 @@ func (s *restoreRun) checkOptions() error {
 
 // giveUp says how to end a restore that is not over without its end.
 func (s *restoreRun) giveUp() string {
-	return fmt.Sprintf("To give it up, stop the agents of the servers that it started (%s is the first) and remove their data directories. "+
-		"Take the rule norca-restore out of the firewall of that server, then its file closed-port. Then remove %s", s.st.First, s.r.store.RestorePath(s.st.Region))
+	return fmt.Sprintf("To give it up, stop the agents of the servers that it started (%s is the first), and move their data directories away. "+
+		"Only then take the rule norca-restore out of the firewall of that server, then its file closed-port. Then remove %s", s.st.First, s.r.store.RestorePath(s.st.Region))
 }
 
 // restoreID is how the first server knows this restore.

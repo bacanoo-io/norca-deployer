@@ -765,7 +765,7 @@ func (r *Runner) openDecommissioned(d *config.DecommissionNode) (*decomNode, err
 		return nil, fmt.Errorf("%s: %w", d.Host, err)
 	case !ours:
 		n.close()
-		return nil, fmt.Errorf("%s: %w", d.Host, restoreRuns(c))
+		return nil, fmt.Errorf("%s: %w", d.Host, restoreRuns(c, conn, drivers.Service, n.paths))
 	}
 	return n, nil
 }
