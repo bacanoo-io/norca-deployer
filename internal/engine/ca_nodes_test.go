@@ -83,7 +83,7 @@ func TestCancelCARotation(t *testing.T) {
 		asks  []string // what it says when it asks, none: it does not
 		err   []string
 		step  caStep // after a yes
-		warns string
+		warns string // what it says without a question
 	}{
 		{"no apply began it", func(_ *testing.T, c *caCluster) { c.to(caPrepared) }, nil, nil, "", ""},
 		{"the nodes trust it", func(_ *testing.T, c *caCluster) { c.to(caTrust) }, nil, nil, caCancel, ""},
@@ -97,10 +97,20 @@ func TestCancelCARotation(t *testing.T) {
 			c.to(caTrust)
 			c.allDown(all...)
 		}, []string{`no node of the region "eu"`, "s1 (", "no route to host", "Cancel it?"}, nil, caCancel, ""},
-		{"some nodes answer", func(_ *testing.T, c *caCluster) {
+		{"no server answers", func(_ *testing.T, c *caCluster) {
 			c.to(caTrust)
 			c.allDown(servers...)
-		}, nil, nil, caCancel, "s1 ("},
+		}, []string{"These servers did not say", "s1 (", "s2 (", "s3 (", "Cancel it?"}, nil, caCancel, ""},
+		{"an older copy, and the one server that is ahead is away", func(_ *testing.T, c *caCluster) {
+			c.to(caTrust)
+			old, next := c.caPEMs()
+			c.hosts["10.0.0.1"].files[nodeCAFile] = slices.Concat(next, old)
+			c.allDown("10.0.0.1", "10.0.0.12")
+		}, []string{"These servers did not say", "s1 (", "These clients did not say", "c2 (", "Cancel it?"}, nil, caCancel, ""},
+		{"a client does not answer", func(_ *testing.T, c *caCluster) {
+			c.to(caTrust)
+			c.allDown("10.0.0.12")
+		}, nil, nil, caCancel, "These clients did not say whether they use the next CA: c2 ("},
 		{"a connection that breaks", func(_ *testing.T, c *caCluster) {
 			c.to(caTrust)
 			h := c.hosts["10.0.0.12"]
@@ -150,9 +160,19 @@ func TestCancelCARotation(t *testing.T) {
 				tt.setup(t, c)
 				_, next := c.caPEMs()
 				nextKey, before, files := c.nextKey(), c.certs(), c.caFiles()
-				ask, asked := answering(yes)
+				answer, asked := answering(yes)
+				warned := ""
 				r, _ := c.newRun()
-				res, err := r.CancelCARotation(t.Context(), ask)
+				res, err := r.CancelCARotation(t.Context(), func(found []string, question string) bool {
+					if question == "" {
+						warned = strings.Join(found, "\n")
+						if c.step() != caTrust {
+							t.Error("it warns after the cancel")
+						}
+						return true
+					}
+					return answer(found, question)
+				})
 				if contains(t, *asked, tt.asks...); (*asked != "") != (tt.asks != nil) {
 					t.Errorf("it asked %q", *asked)
 				}
@@ -170,8 +190,8 @@ func TestCancelCARotation(t *testing.T) {
 				if c.want(tt.step); res.Ended != (tt.step == "") {
 					t.Errorf("got %+v", res)
 				}
-				if text := strings.Join(res.Warnings, "\n"); (text != "") != (tt.warns != "") || !strings.Contains(text, tt.warns) {
-					t.Errorf("it warns %q", text)
+				if (warned != "") != (tt.warns != "") || !strings.Contains(warned, tt.warns) {
+					t.Errorf("it warns %q", warned)
 				}
 				if len(res.Retired) != 2 || readFile(t, res.Retired[0]) != string(next) || strings.TrimSpace(readFile(t, res.Retired[1])) != strings.TrimSpace(nextKey) {
 					t.Errorf("the next CA is not in %q", res.Retired)

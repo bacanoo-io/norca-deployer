@@ -20,7 +20,8 @@ import (
 // older copy, for example a backup, and then only the nodes know how far the rotation is. Nothing
 // is changed on a node.
 
-// AskUser shows what a command found, and says whether the user wants to go on.
+// AskUser shows what a command found, and says whether the user wants to go on. Without a question
+// the lines are warnings, and the command goes on.
 type AskUser func(found []string, question string) bool
 
 var errNotWanted = errors.New("nothing was changed: answer the question with yes, or give --yes")
@@ -90,12 +91,20 @@ func (r *Runner) CancelCARotation(ctx context.Context, ask AskUser) (*CARotation
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("interrupted (nothing was changed): %w", err)
 		}
-		var ahead, silent []string
+		var ahead, silent, servers, clients []string // servers and clients: the silent ones
+		away := func(n *caNode) {
+			silent = append(silent, n.text())
+			if n.isMaster {
+				servers = append(servers, n.text())
+			} else {
+				clients = append(clients, n.text())
+			}
+		}
 		seen, known := 0, false
 		for _, n := range nodes {
 			switch {
 			case n.err != nil:
-				silent = append(silent, n.text())
+				away(n)
 			case n.hasNextCert || n.caLevel >= caNextSigns:
 				ahead = append(ahead, n.key)
 			case n.caLevel >= caHasOld:
@@ -103,7 +112,7 @@ func (r *Runner) CancelCARotation(ctx context.Context, ask AskUser) (*CARotation
 				known = known || n.caLevel == caHasBoth
 			case n.caLevel == caNoFile && !n.listed: // a new node of the plan
 			default:
-				silent = append(silent, n.text())
+				away(n)
 			}
 		}
 		if len(ahead) > 0 {
@@ -111,23 +120,33 @@ func (r *Runner) CancelCARotation(ctx context.Context, ask AskUser) (*CARotation
 				"already: %s. This directory can be an older copy. If it is all that is left, %s", fewNames(ahead), stepFromNodesHint(files))
 		}
 		var unknown []string
-		if seen == 0 {
+		var warning []string
+		switch {
+		case seen == 0:
 			unknown = append(unknown, r.nobodyKnows(silent, lookErr))
+		default:
+			// The next step begins with the servers, so one that is away can be the only one that has it.
+			if len(servers) > 0 {
+				unknown = append(unknown, "These servers did not say whether they use the next CA: "+fewNames(servers))
+			}
+			if len(clients) > 0 {
+				warning = append(warning, "These clients did not say whether they use the next CA: "+fewNames(clients))
+			}
 		}
 		if others := files.otherRegions(); others != "" {
 			unknown = append(unknown, "the nodes of "+others+" are not in this plan, so nobody looked at them")
 		}
-		if len(unknown) > 0 && !ask(unknown, "If an agent there uses the next CA already, the cluster needs this rotation. Cancel it?") {
+		question := ""
+		if len(unknown) > 0 {
+			question = "If an agent there uses the next CA already, the cluster needs this rotation. Cancel it?"
+		}
+		if lines := slices.Concat(unknown, warning); len(lines) > 0 && !ask(lines, question) {
 			return nil, errNotWanted
 		}
 		if err := files.cancel(rot, known); err != nil {
 			return nil, err
 		}
-		res, err := files.reportCancel(rot)
-		if err == nil && seen > 0 && len(silent) > 0 {
-			res.Warnings = append(res.Warnings, "These nodes did not say whether they have the next CA: "+fewNames(silent))
-		}
-		return res, err
+		return files.reportCancel(rot)
 	})
 }
 

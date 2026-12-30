@@ -39,7 +39,7 @@ func newRotateCACmd() *cobra.Command {
 			"its normal work. Before the step issue, --cancel gives the rotation up, and the next apply takes\n" +
 			"the next CA from the nodes. The next CA and its key go to certs/retired/, and are never deleted.\n" +
 			"--cancel looks at the nodes first: it refuses if an agent uses the next CA already, and asks if\n" +
-			"no node answers or if it does not know the nodes of another region.\n\n" +
+			"no node answers, if a server does not, or if it does not know the nodes of another region.\n\n" +
 			"--step-from-nodes is for an older copy of this directory that is all you have left. It reads the\n" +
 			"CA files of the nodes of the region, asks, and writes their step into ca-rotation.json. Every\n" +
 			"server and more than half of all nodes have to answer, and the key of the next CA has to be here.\n" +
@@ -174,10 +174,14 @@ func askAfterReading(cmd *cobra.Command, runner *engine.Runner, yes bool) (conte
 	return ctx, func(found []string, question string) bool {
 		stop() // the question ends with an interrupt as each other one does
 		planText{w: stderr, full: true}.hostKeys(runner.Notes().NewHostKeys)
-		for _, line := range found {
-			fmt.Fprintf(stderr, "  %s\n", line)
+		mark := "  "
+		if question == "" {
+			mark = "[WARN] "
 		}
-		return yes || confirmWith(cmd, question+" [y/N]")
+		for _, line := range found {
+			fmt.Fprintln(stderr, mark+line)
+		}
+		return yes || question == "" || confirmWith(cmd, question+" [y/N]")
 	}, stop
 }
 

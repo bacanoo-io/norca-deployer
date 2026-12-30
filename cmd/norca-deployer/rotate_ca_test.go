@@ -209,6 +209,31 @@ func TestPkiRotateCA_StepFromNodes(t *testing.T) {
 	}
 }
 
+// A client that does not say what it has is a warning and no question.
+func TestPkiRotateCA_CancelWarns(t *testing.T) {
+	c := newFakeCluster(t, "metadata: {name: prod, region: eu}\nsecurity: {tls_enabled: true}\n", 1, nil)
+	writeCA(t, filepath.Join(c.dir, "certs", "norca-ca"), "prod")
+	if code, _, stderr := execute(t, "pki", "rotate-ca", "-c", c.plan); code != exitOK {
+		t.Fatal(stderr)
+	}
+	old, err := os.ReadFile(filepath.Join(c.dir, "certs", "norca-ca.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := pki.NewCA("other", 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.nodes["s1"].put("/etc/norca.d/tls/ca.pem", string(old))
+	c.nodes["c1"].put("/etc/norca.d/tls/ca.pem", string(other.CertPEM))
+	code, stdout, stderr := execute(t, "pki", "rotate-ca", "-c", c.plan, "--cancel")
+	if code != exitOK || strings.Contains(stderr, "[y/N]") {
+		t.Fatalf("exit %d, %q", code, stderr)
+	}
+	wantText(t, "stderr", stderr, "[WARN] These clients did not say whether they use the next CA: c1 (it has another CA)")
+	wantText(t, "stdout", stdout, "[OK]", "is cancelled")
+}
+
 func TestPkiRotateCA_Usage(t *testing.T) {
 	_, plan := rotateDir(t, rotatePlan)
 	key, err := os.ReadFile(filepath.Join("certs", "norca-ca-key.pem"))

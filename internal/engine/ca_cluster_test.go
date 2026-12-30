@@ -460,8 +460,8 @@ func (c *caCluster) cancel() {
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	if _, err := r.CancelCARotation(c.t.Context(), func(found []string, _ string) bool {
-		if len(regions) == 1 {
+	if _, err := r.CancelCARotation(c.t.Context(), func(found []string, question string) bool {
+		if len(regions) == 1 && question != "" {
 			c.t.Errorf("it asks, and found %q", found)
 		}
 		return true
