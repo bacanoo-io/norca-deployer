@@ -172,8 +172,7 @@ func (r *Runner) Restore(ctx context.Context, o RestoreOptions, ask AskUser) (er
 		return err
 	}
 	if r.rotation != nil {
-		return errors.New("a rotation of the cluster CA is not over, and a restore does not go on with it (nothing was changed). " +
-			"Before the step \"issue\", `norca-deployer pki rotate-ca --cancel` ends it")
+		return r.restoreInRotation()
 	}
 	defer r.bastions.close()
 	defer func() { closeAll(slices.Concat(s.masters, s.clients)) }()

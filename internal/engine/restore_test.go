@@ -1452,12 +1452,52 @@ func TestRestore_NotNow(t *testing.T) {
 		t.Errorf("two at a time: %v", res.err)
 	}
 
+	// No node knows the next CA yet.
 	rotating := newCACluster(t)
 	rotating.rotate(RotateCAOptions{})
 	rotating.plan.Backup = c.plan.Backup
 	c.plan = rotating.plan
-	if res := c.restore(nil); res.err == nil || !strings.Contains(res.err.Error(), "a rotation of the cluster CA is not over") {
+	if res := c.restore(nil); res.err == nil || !strings.Contains(res.err.Error(), `at the step "prepared"`) || !strings.Contains(res.err.Error(), "`norca-deployer pki rotate-ca --cancel` ends the rotation") ||
+		strings.Contains(res.err.Error(), "move these files") {
 		t.Errorf("a rotation: %v", res.err)
+	}
+
+	// The cluster of another region needs the files of the rotation.
+	eu := newCACluster(t)
+	us := eu.beside(caPlanUS)
+	eu.rotate(RotateCAOptions{})
+	for range 2 {
+		eu.applied()
+		us.applied()
+	}
+	eu.applied()
+	eu.want(caDrop)
+	eu.plan.Backup = c.plan.Backup
+	c.plan = eu.plan
+	if res := c.restore(nil); res.err == nil || !strings.Contains(res.err.Error(), "The regions us use this directory too") || !strings.Contains(res.err.Error(), "ca-rotation-eu.json") ||
+		!strings.Contains(res.err.Error(), "make a copy of the directory") {
+		t.Errorf("a rotation of two regions: %v", res.err)
+	}
+}
+
+// A plan can name the files of its CA. They stay, and so does what this CA signed.
+func TestRestore_InRotationOfOwnCA(t *testing.T) {
+	for _, tt := range []struct {
+		step caStep
+		cli  bool // the other CA signed it
+	}{{caTrust, false}, {caIssue, true}} {
+		c, _ := lostInRotation(t, tt.step, false, true)
+		res := c.restore(nil)
+		err := fmt.Sprint(res.err)
+		if !strings.Contains(err, "goes on with the CA that the plan names") || !strings.Contains(err, "ca-rotation.json") || !strings.Contains(err, "norca-ca-next.pem") ||
+			strings.Contains(err, "norca-ca.pem") || strings.Contains(err, filepath.Base(ownCACert)+"\n") || strings.Contains(err, "cli.pem") != tt.cli {
+			t.Fatalf("%s: %s", tt.step, err)
+		}
+		moveNamed(t, res.err, filesBelow(t, filepath.Join(c.plan.BaseDir(), "certs")))
+		if res := c.restore(nil); res.err != nil || strings.Contains(res.out, "trust another CA") || len(c.leftClients(res.out)) > 0 {
+			t.Errorf("%s: %v\n%s", tt.step, res.err, res.out)
+		}
+		c.complete()
 	}
 }
 
@@ -1893,4 +1933,170 @@ func TestRestore_OtherProgram(t *testing.T) {
 			t.Errorf("%q: %v", source, err)
 		}
 	}
+}
+
+// rotatingPlan is a region with everything that lives in certs/: the cluster CA, the libvirt CA, a
+// link root and a node CA.
+const rotatingPlan = `
+metadata: {name: prod, region: eu}
+release: {version: v0.2.0}
+security:
+  tls_enabled: true
+  gossip_encryption_key: AUTO_GENERATE
+  verify_https_client: true
+  pki: {generate_worker_pool_cert: true}
+libvirt: {migration: {enabled: true}}
+inventory:
+  masters:
+    - {host: 10.0.0.1, hostname: s1}
+    - {host: 10.0.0.2, hostname: s2}
+    - {host: 10.0.0.3, hostname: s3}
+  clients:
+    - {host: 10.0.0.4, hostname: c1}
+`
+
+// lostInRotation is a region that lost its servers at a step of a rotation. Its client lives and
+// has the files of that step. With ownCA the plan names the files of its CA.
+func lostInRotation(t *testing.T, step caStep, cancel, ownCA bool) (*lostCluster, *caCluster) {
+	t.Helper()
+	ca, o := caClusterOf(t, loadPlan(t, rotatingPlan)), RotateCAOptions{}
+	if ownCA {
+		o, _ = ca.ownCA()
+		ca.plan.Security.PKI.GenerateWorkerPoolCert = true
+	}
+	ca.applied()
+	if _, err := IssueNodeCA(ca.plan, NodeCAOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	certs := filepath.Join(ca.plan.BaseDir(), "certs")
+	if _, err := createLinkRoot(filepath.Join(certs, config.LinkRootCertFile), filepath.Join(certs, config.LinkRootKeyFile), nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := IssueIntermediate(ca.plan, IntermediateOptions{Name: "mesh", Years: 1}); err != nil {
+		t.Fatal(err)
+	}
+	ca.rotate(o)
+	ca.to(step)
+	if cancel {
+		ca.cancel()
+	}
+	c := newLostCluster(t, restorePlan)
+	ca.plan.Security.RegionLinks = &config.RegionLinksConfig{CA: config.LinkCAAutoGenerate, CADir: "certs"}
+	ca.plan.Backup, ca.plan.Security.ACL, ca.plan.Upgrade.HealthTimeout = c.plan.Backup, c.plan.Security.ACL, 1
+	c.plan = ca.plan
+	if err := os.WriteFile(filepath.Join(c.plan.BaseDir(), "token.txt"), []byte(restoreToken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	maps.Copy(c.hosts["10.0.0.4"].files, filesOf(ca.hosts["10.0.0.4"]))
+	return c, ca
+}
+
+// filesBelow are the files of a directory, by their paths.
+func filesBelow(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	res := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		res[path] = string(data)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+// moveNamed moves the files that an error names on lines of their own into another directory.
+func moveNamed(t *testing.T, err error, files map[string]string) (aside string, moved map[string]string) {
+	t.Helper()
+	aside, moved = t.TempDir(), map[string]string{}
+	for line := range strings.Lines(err.Error()) {
+		if path := strings.TrimSpace(line); files[path] != "" {
+			moved[filepath.Base(path)] = files[path]
+			if err := os.Rename(path, filepath.Join(aside, filepath.Base(path))); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return aside, moved
+}
+
+// A restore does not go on in a rotation. Its error names the files to move, and with these alone
+// out of the way the region comes back: the client gets the new CA, and what else is in certs/
+// stays as it is.
+func TestRestore_InRotation(t *testing.T) {
+	for _, tt := range []struct {
+		step   caStep
+		cancel bool
+	}{{caTrust, false}, {caTrust, true}, {caIssue, false}} {
+		t.Run(fmt.Sprintf("%s, given up %v", tt.step, tt.cancel), func(t *testing.T) {
+			c, _ := lostInRotation(t, tt.step, tt.cancel, false)
+			certs := filepath.Join(c.plan.BaseDir(), "certs")
+			before := filesBelow(t, certs)
+			res := c.restore(nil)
+			if res.err == nil || !strings.Contains(res.err.Error(), "a rotation of the cluster CA is at the step") || strings.Contains(res.err.Error(), "--cancel") ||
+				!strings.Contains(res.err.Error(), "do not delete them") || len(c.events) > 0 {
+				t.Fatalf("%v, events %q", res.err, c.events)
+			}
+			if !maps.Equal(before, filesBelow(t, certs)) {
+				t.Error("the restore changed certs/")
+			}
+
+			aside, moved := moveNamed(t, res.err, before)
+			for _, name := range []string{"norca-ca.pem", "norca-ca-key.pem", "ca-rotation.json", "cli.pem", "cli-key.pem", "client-pool.pem", "client-pool-key.pem",
+				"node-ca-eu.pem", "node-ca-eu-key.pem", "node-ca-eu-chain.pem", "mesh-ca.pem", "mesh-ca-key.pem", "mesh-ca-chain.pem"} {
+				if moved[name] == "" {
+					t.Errorf("the error does not name %s: %v", name, res.err)
+				}
+			}
+			stay := filesBelow(t, certs)
+			for _, name := range []string{"libvirt-ca-eu.pem", "libvirt-ca-eu-key.pem", config.LinkRootCertFile, config.LinkRootKeyFile} {
+				if stay[filepath.Join(certs, name)] == "" {
+					t.Errorf("%s has to stay", name)
+				}
+			}
+
+			res = c.restore(nil)
+			if res.err != nil || !strings.Contains(res.out, "trust another CA than the one of this directory") {
+				t.Fatalf("%v\n%s", res.err, res.out)
+			}
+			c.complete()
+			if len(c.leftClients(res.out)) > 0 {
+				t.Errorf("the client did not come back:\n%s", res.out)
+			}
+			after := filesBelow(t, certs)
+			for path, text := range stay {
+				if after[path] != text {
+					t.Errorf("%s is another file after the restore", filepath.Base(path))
+				}
+			}
+			ca, _ := c.hosts["10.0.0.4"].file(nodeCAFile)
+			if string(ca) != after[filepath.Join(certs, "norca-ca.pem")] || strings.Contains(before[filepath.Join(certs, "norca-ca.pem")], string(ca)) {
+				t.Error("the client has not the new CA")
+			}
+			for name, text := range moved {
+				if got, err := os.ReadFile(filepath.Join(aside, name)); err != nil || string(got) != text {
+					t.Errorf("%s was not kept: %v", name, err)
+				}
+			}
+			c.plan.Security.RegionLinks = nil // no server of the test answers for links
+			if err := c.applyNow(); err != nil {
+				t.Errorf("the next apply: %v", err)
+			}
+		})
+	}
+}
+
+// leftClients are the lines of the report about clients that are not back.
+func (c *lostCluster) leftClients(out string) []string {
+	var res []string
+	for line := range strings.Lines(out) {
+		if strings.Contains(line, "Clients that ") {
+			res = append(res, line)
+		}
+	}
+	return res
 }

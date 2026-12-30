@@ -194,7 +194,28 @@ If `.norca-deployer/` is lost, also give the management token with `--token-file
 
 If your CA is your own (`security.pki.ca_cert_path`), nothing of this applies.
 
-A restore does not go on during a [rotation of the cluster CA](ca-rotation.md). Before the step `issue`, cancel the rotation with `norca-deployer pki rotate-ca --cancel`. After this step a rotation cannot be cancelled, so this directory cannot restore the region. Keep a backup of the directory from before the rotation until it is over.
+### During a rotation of the cluster CA
+
+A restore does not go on while a [rotation of the cluster CA](ca-rotation.md) runs. The command stops before its first change and names the step of the rotation:
+
+- At the step `prepared`, no node knows the next CA. End the rotation with `norca-deployer pki rotate-ca --cancel`, and run the restore.
+- From the step `trust` on, the rotation cannot end without the cluster. This is also true if you cancelled it after this step. The error names the files in `certs/` that belong to the rotation and to its two CAs. Move these files into another directory, and run the restore again.
+
+These are the files:
+
+| File | Why it moves |
+| --- | --- |
+| `ca-rotation.json`, `ca-rotation-<region>.json` | The state of the rotation |
+| `norca-ca.pem`, `norca-ca-key.pem` | The cluster CA, unless the plan names files of its own |
+| `norca-ca-next.pem`, `norca-ca-next-key.pem`, `norca-ca-new-<fingerprint>-key.pem` | The next CA |
+| `cli.pem`, `client-pool.pem`, `node-ca-<region>.pem`, the files of `pki issue-intermediate`, and the keys and chains of all of them | One of the two CAs signed them |
+
+> [!WARNING]
+> Move only the files that the error names, and never delete them. `certs/` also has files that the region still needs, for example the [libvirt CA](libvirt.md#the-libvirt-ca), a link root and `retired/`. Without them, the deployer makes new ones, and the hosts and the other regions do not trust those.
+
+The price is the one of a lost CA, as above: the restore makes a new CA, and step 11 gives it to the clients of the inventory. If the plan names its own CA files, the restore uses these instead, and the clients come back without a new CA. The deployer makes `cli.pem` and `client-pool.pem` again. If you use a node CA or an intermediate CA, make it again after the restore with `norca-deployer pki issue-node-ca` or `norca-deployer pki issue-intermediate`.
+
+If other regions use the same directory, their clusters still need these files. The error names these regions. Make a copy of the directory, move the files only in the copy, and run the restore there.
 
 ## A drill
 
