@@ -53,6 +53,17 @@ func closedFile(windows bool) string {
 	return closedPortFile
 }
 
+// answers asks a program of iptables, and says how it waits for the lock of the tables: at most
+// a minute, or without an end when it is an old version that takes no number.
+const answers = `
+answers() {
+  lock='-w 60'
+  why=$("$1" $lock -S INPUT 2>&1 >/dev/null) && return 0
+  [ $? = 2 ] || { echo "$why"; return 1; }
+  lock=-w
+  "$1" $lock -S INPUT >/dev/null
+}`
+
 // closeScript closes a port on Linux. nftables works beside every other program, so it is first,
 // and its one transaction leaves no moment with the port open. iptables gets each part only when
 // it lacks it, for the same reason. A machine with an IPv6 address needs both programs of
@@ -61,7 +72,7 @@ func closedFile(windows bool) string {
 // USED are the programs that an earlier run used. A program is used when it answers a question,
 // and it is in the file before it gets a rule: OpenPort asks those in the file, and each of them
 // must be able to answer.
-const closeScript = `
+const closeScript = answers + `
 used='USED'
 uses() {
   case " $used " in *" $1 "*) return 0 ;; esac
@@ -76,14 +87,14 @@ if command -v nft >/dev/null 2>&1 && nft list tables >/dev/null && uses nft && n
 fi
 drop='! -i lo -p tcp --dport PORT -j DROP'
 is_first() {
-  "$1" -w -S INPUT | { read -r policy; read -r first; [ "$first" = '-A INPUT -j ` + closedChain + `' ]; }
+  "$1" $lock -S INPUT | { read -r policy; read -r first; [ "$first" = '-A INPUT -j ` + closedChain + `' ]; }
 }
 close_with() {
   command -v "$1" >/dev/null 2>&1 || { echo "there is no $1"; return 1; }
-  "$1" -w -S INPUT >/dev/null && uses "$1" || return 1
-  "$1" -w -S ` + closedChain + ` >/dev/null 2>&1 || "$1" -w -N ` + closedChain + ` || return 1
-  "$1" -w -C ` + closedChain + ` $drop 2>/dev/null || "$1" -w -A ` + closedChain + ` $drop || return 1
-  is_first "$1" || "$1" -w -I INPUT 1 -j ` + closedChain + `
+  answers "$1" && uses "$1" || return 1
+  "$1" $lock -S ` + closedChain + ` >/dev/null 2>&1 || "$1" $lock -N ` + closedChain + ` || return 1
+  "$1" $lock -C ` + closedChain + ` $drop 2>/dev/null || "$1" $lock -A ` + closedChain + ` $drop || return 1
+  is_first "$1" || "$1" $lock -I INPUT 1 -j ` + closedChain + `
 }
 has_ipv6() {
   [ -r /proc/net/if_inet6 ] || return 1
@@ -104,21 +115,22 @@ echo '` + portOpen + `'
 
 // openScript removes the rules of USED, the programs that closed the port. A program that is gone
 // or gives no answer is not one without a rule: the file stays then, for the next run.
-const openScript = `
+const openScript = answers + `
 removed=
 rules() {
-  if [ "$1" = nft ]; then nft list tables; else "$1" -w -S; fi
+  if [ "$1" = nft ]; then nft list tables; else "$1" $lock -S; fi
 }
 take_away() {
   if [ "$1" = nft ]; then
     nft 'delete table ` + closedTable + `'
     return
   fi
-  while "$1" -w -D INPUT -j ` + closedChain + ` 2>/dev/null; do :; done
-  "$1" -w -F ` + closedChain + ` && "$1" -w -X ` + closedChain + `
+  while "$1" $lock -D INPUT -j ` + closedChain + ` 2>/dev/null; do :; done
+  "$1" $lock -F ` + closedChain + ` && "$1" $lock -X ` + closedChain + `
 }
 for tool in USED; do
   command -v $tool >/dev/null 2>&1 || { echo "the rule was made with $tool, which is not on the node any more"; exit 1; }
+  [ $tool = nft ] || answers $tool || exit 1
   all=$(rules $tool) || exit 1
   case "$all" in *'table ` + closedTable + `'*|*` + closedChain + `*) ;; *) continue ;; esac
   take_away $tool || exit 1

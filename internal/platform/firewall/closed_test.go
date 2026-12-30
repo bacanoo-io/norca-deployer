@@ -42,10 +42,17 @@ case "$*" in
 esac`
 
 // iptablesStub has the chains as files with a rule per line, and refuses what iptables refuses.
-// The file "refuse iptables" makes it fail, and "refuse iptables -F" one of its commands.
+// The file "refuse iptables" makes it fail, and "refuse iptables -F" one of its commands. The lock
+// of the tables may take a minute, or with "old iptables", which knows no number, without an end.
 const iptablesStub = `
 me=${0##*/}
 [ "$1" = -w ] || { echo "$me: the lock is held" >&2; exit 4; }
+if [ -e "$ST/old $me" ]; then
+  [ "$2" != 60 ] || { echo "Bad argument '60'" >&2; exit 2; }
+else
+  [ "$2" = 60 ] || { echo "$me: waits for the lock for ever" >&2; exit 4; }
+  shift
+fi
 if [ -e "$ST/refuse $me" ] || [ -e "$ST/refuse $me $2" ]; then echo "$me: no table" >&2; exit 3; fi
 op=$2 chain=${3:-}; shift; [ "$#" = 1 ] || shift; shift
 echo "$op" >>"$ST/$me.log"
@@ -381,6 +388,20 @@ func TestClosePort_IPTables(t *testing.T) {
 			})
 		})
 	}
+}
+
+// An old iptables cannot wait for its lock for some time only.
+func TestClosePort_OldIPTables(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		n := newCloseNode(t, shell, "iptables", "ip6tables")
+		n.write("old iptables", "")
+		n.close(4647)
+		n.close(4647)
+		n.open(true)
+		if n.read("iptables.INPUT")+n.read("ip6tables.INPUT") != "" {
+			t.Error("a rule is still there")
+		}
+	})
 }
 
 // A machine without IPv6 needs no ip6tables. One that has an address of IPv6 stays open there.
