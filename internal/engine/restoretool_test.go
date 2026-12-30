@@ -103,7 +103,10 @@ func norcaOnPath(t *testing.T) string {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	path := filepath.Join(dir, "norca"+filepath.Ext(exe))
+	path := filepath.Join(dir, "norca")
+	if runtime.GOOS == "windows" {
+		path += ".exe"
+	}
 	if err := os.Link(exe, path); err != nil {
 		in, err := os.ReadFile(exe)
 		if err == nil {
