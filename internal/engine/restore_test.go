@@ -2564,6 +2564,38 @@ func TestSetAside_WritesOverNothing(t *testing.T) {
 	}
 }
 
+// The key of the CA is lost and its certificate is not. A rotation cannot help a restore.
+func TestRestore_CAWithoutKey(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	ca, err := pki.NewCA("the old cluster", 10, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, _, _ := caPaths(c.plan)
+	if err := errors.Join(os.MkdirAll(filepath.Dir(cert), 0o700), os.WriteFile(cert, ca.CertPEM, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	res := c.restore(nil)
+	if res.err == nil || strings.Contains(res.err.Error(), "--lost-key") || strings.Contains(res.err.Error(), "apply again") ||
+		!strings.Contains(res.err.Error(), "move "+cert+" into another directory too, and run the restore again") {
+		t.Fatalf("%v", res.err)
+	}
+	if err := os.Rename(cert, filepath.Join(t.TempDir(), "old.pem")); err != nil {
+		t.Fatal(err)
+	}
+	if res := c.restore(nil); res.err != nil {
+		t.Fatal(res.err)
+	}
+	c.complete()
+
+	// The files that a plan names are the user's. No restore makes others.
+	r := &Runner{plan: c.plan, restoring: true}
+	r.plan.Security.PKI = &config.PKIConfig{CACertPath: "own/ca.pem", CAKeyPath: "own/key.pem"}
+	if got := r.keyHint(); !strings.Contains(got, "name another CA in security.pki") || strings.Contains(got, "--lost-key") {
+		t.Errorf("a CA of the plan: %q", got)
+	}
+}
+
 // leftClients are the lines of the report about clients that are not back.
 func (c *lostCluster) leftClients(out string) []string {
 	var res []string
