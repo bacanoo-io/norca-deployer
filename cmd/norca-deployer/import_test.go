@@ -605,4 +605,14 @@ func TestImportFlags_AddressInBrackets(t *testing.T) {
 			t.Errorf("%s: %q, %v", in, got, err)
 		}
 	}
+	for _, in := range []string{"[::1", "1::1]", "[db1]", "[10.0.0.1]", "[]", "["} {
+		if got, err := checkAddress("--server", in); err == nil {
+			t.Errorf("%s: %q", in, got)
+		}
+	}
+
+	f := importFlags{sshUser: "root", sshPort: 22, out: "x", servers: []string{"[::1]", "[::2]"}, nodes: []string{"c1=[::3]", "no address"}}
+	if err := f.check(newImportCmd()); err == nil || !slices.Equal(f.servers, []string{"::1", "::2"}) || f.addresses["c1"] != "::3" {
+		t.Errorf("%q, %q, %v", f.servers, f.addresses, err)
+	}
 }

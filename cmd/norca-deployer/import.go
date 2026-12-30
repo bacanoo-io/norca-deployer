@@ -120,7 +120,6 @@ func (f *importFlags) check(cmd *cobra.Command) (err error) {
 		return usageError{fmt.Errorf("--ssh-port %d is no port: give a number from 1 to 65535. The port of the bastion is a part of --bastion", f.sshPort)}
 	}
 	for i, s := range f.servers {
-		var err error
 		if f.servers[i], err = checkAddress("--server", s); err != nil {
 			return err
 		}
@@ -182,8 +181,10 @@ func checkAddress(flag, address string) (string, error) {
 		return "", usageError{fmt.Errorf("%s: %q has a port. Give the address alone, and the port with --ssh-port, which is one for all machines", flag, address)}
 	}
 	bare := address
-	if ip, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimPrefix(address, "["), "]")); err == nil && ip.Is6() && strings.HasPrefix(address, "[") && strings.HasSuffix(address, "]") {
-		bare = address[1 : len(address)-1]
+	if strings.HasPrefix(address, "[") && strings.HasSuffix(address, "]") {
+		if ip, err := netip.ParseAddr(address[1 : len(address)-1]); err == nil && ip.Is6() {
+			bare = address[1 : len(address)-1]
+		}
 	}
 	if bare == "" || strings.ContainsAny(bare, "/@ []") {
 		return "", usageError{fmt.Errorf("%s: %q is no address", flag, address)}
