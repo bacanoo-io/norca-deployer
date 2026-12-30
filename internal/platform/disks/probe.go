@@ -262,7 +262,9 @@ places_of() {
   s_all=$(awk '$5 == "/" { root = 1; top[$3] = 1 }
     { for (i = 7; i < NF && $i != "-"; i++); if ($(i + 1) ~ /^(xfs|ext[234])$/) { n[++c] = $3; p[c] = $5 } }
     END { for (j = 1; j <= c; j++) if (!(n[j] in top)) print n[j] "=" p[j]; exit !root }' "$norca_proc/self/mountinfo") || exit 1
+  set -f # a * in the name of a place is no pattern
   for s_one in $s_all; do
+    set +f
     s_uuid=$(fs_uuid "${s_one%%=*}")
     if [ -z "$s_uuid" ]; then
       echo "the UUID of the file system at ${s_one#*=} cannot be read" >&2
@@ -270,6 +272,7 @@ places_of() {
     fi
     if [ "$s_uuid" = "$1" ]; then echo "at $1 ${s_one#*=}"; fi
   done
+  set +f
 }
 `
 

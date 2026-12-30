@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/shelltest"
 )
 
@@ -108,16 +109,37 @@ if [ "$3" = "%F|%t:%T|%n" ]; then # the open files of programs
 fi
 if [ "$1" = -c ]; then cat $dir/mode; exit; fi
 for tool in /usr/bin/stat /bin/stat; do if [ -x $tool ]; then exec $tool "$@"; fi; done`,
-	// A subvolume has a device number of its own, so find does not go into it.
+	// With the file subvolumes, each directory with @sub in its name is one of btrfs. It has a
+	// device number of its own, so find does not go into it.
 	"find": `real=/usr/bin/find
 if [ ! -x $real ]; then real=/bin/find; fi
-if [ ! -e $dir/subvolume ]; then exec $real "$@"; fi
-sub=$(cat $dir/subvolume)
-case "$*" in
-*-inum*) if [ -d "$sub" ]; then echo "$sub"; fi ;;
-"$sub "*) rm $dir/subvolume; exec $real "$@" ;;
-*) $real "$1" -depth ! -path "$sub" ! -path "$sub/*" -delete ;;
-esac`,
+start=$1
+# Whatever a script does wrong, nothing outside of the directory of the test is deleted.
+case "$start" in /*) from=$start ;; *) from=$(pwd -P)/$start ;; esac
+case "$from" in
+*/../* | */..) from= ;;
+"$dir"/?*) ;;
+*) from= ;;
+esac
+if [ -z "$from" ]; then echo "find starts at $start" >>$dir/outside; exit 1; fi
+if [ ! -e $dir/subvolumes ]; then exec $real "$@"; fi
+case " $* " in
+*" -inum 256 "*)
+  while [ "$1" != 256 ]; do shift; done
+  shift
+  if [ -e $dir/swap ]; then # somebody changes the tree after find saw it
+    . $dir/swap
+    if [ "$1" != -exec ]; then echo "$dir/${found#./}"; exit; fi
+    shift
+    exec "$1" "$2" "$3" "$4" "$found"
+  fi
+  exec $real "$start" -mindepth 1 -type d -name '*@sub*' -prune "$@"
+  ;;
+esac
+if [ -d "$start" ] && [ ! -L "$start" ]; then
+  (cd "$start" && $real . -mindepth 1 -depth ! -path '*@sub*' -delete)
+fi
+exec $real "$start" -maxdepth 0 -delete`,
 	"lsattr":     `if [ -e $dir/flags ]; then cat $dir/flags; else exit 1; fi`,
 	"systemctl":  `echo "systemctl $*" >>$dir/calls`,
 	"udevadm":    `exit 0`,
@@ -1093,10 +1115,10 @@ func TestDeleteDir(t *testing.T) {
 		}
 
 		// Subvolumes of btrfs, but nothing else that find leaves.
-		n.write("lib/a/sub/x/file", "")
+		n.write("lib/a/@sub/x/file", "")
 		n.write("lib/a/file", "")
-		n.write("subvolume", n.posix+"/lib/a/sub")
-		if del(""); !n.has("lib/a/sub/x/file") || n.has("lib/a/file") {
+		n.write("subvolumes", "")
+		if del(""); !n.has("lib/a/@sub/x/file") || n.has("lib/a/file") {
 			t.Error("a directory on another file system")
 		}
 		n.write("fstype", "9123683e\n")
@@ -1104,9 +1126,187 @@ func TestDeleteDir(t *testing.T) {
 			t.Errorf("a subvolume: %s", out)
 		}
 	})
-	if s := uninstallScript(nodeRoots, DeleteLine(nil, "/x", "")); strings.Contains(s, "rm -r") || len(regexp.MustCompile(`find "\$[^ ]+" `).FindAllString(s, -1)) != strings.Count(s, " -xdev ") || strings.Count(s, " -delete") != 3 {
+	if s := uninstallScript(nodeRoots, DeleteLine(nil, "/x", "")); strings.Contains(s, "rm -r") || len(regexp.MustCompile(`find "[^"]+" `).FindAllString(s, -1)) != strings.Count(s, " -xdev ") || strings.Count(s, " -delete") != 5 {
 		t.Errorf("a deletion can leave the file system:\n%s", s)
 	}
+}
+
+// oddNames are names that a task can give to a file or a directory. The shell must not
+// take them for several names, for options or for a pattern.
+func oddNames() []string {
+	names := []string{"a\nb", "end\n", " a  b ", "-rf", "*", "[a]", "$(x)`y`'\""}
+	if runtime.GOOS != "windows" { // it takes this for a part of the path
+		names = append(names, `a\b`, `\012`, `\`)
+	}
+	return names
+}
+
+// inMountinfo is a path as the kernel writes it into mountinfo.
+func inMountinfo(path string) string {
+	return strings.NewReplacer(`\`, `\134`, " ", `\040`, "\t", `\011`, "\n", `\012`).Replace(path)
+}
+
+// makeFile makes a directory with a file. The shell does it, because Windows does not take each
+// name from a program.
+func (n *fakeNode) makeFile(dir string) {
+	n.t.Helper()
+	q := "'" + strings.ReplaceAll(dir, "'", `'\''`) + "'"
+	n.sh("mkdir -p " + q + " && echo x >" + q + "/file")
+}
+
+// The fake find is what keeps these tests away from the files of this computer.
+func TestFakeFind_StaysInside(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		n := newFakeNode(t, shell)
+		n.write("file", "")
+		for _, start := range []string{"/", "'" + n.posix + "'", "'" + n.posix + "/..'", "'" + n.posix + "/srv/../../x'", ".", "''", "/no-such-directory"} {
+			if out, err := n.run("cd /\nfind " + start + " -maxdepth 0"); err == nil || !n.has("outside") {
+				t.Errorf("find started at %s: %s", start, out)
+			}
+			n.sh("rm -f '" + n.posix + "/outside'")
+		}
+		if out, err := n.run("find '" + n.posix + "/file' -maxdepth 0"); err != nil || !strings.Contains(out, "/file") {
+			t.Errorf("%v %s", err, out)
+		}
+	})
+}
+
+// A task chooses the names in its directory, and root deletes them: nothing outside of the
+// directory goes, whatever they are.
+func TestDeleteDir_Names(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		t.Parallel()
+		n := newFakeNode(t, shell)
+		n.write("subvolumes", "")
+		n.write("fstype", "9123683e\n")
+		n.write("home@sub/file", "")
+		n.write("file", "")
+		n.stub("x", ": >'"+n.posix+"/ran'") // a name has it in $( )
+		for _, name := range oddNames() {
+			n.makeFile(n.posix + "/lib/" + name + "/@sub" + name)
+		}
+		n.makeFile(n.posix + "/lib/$(x)/@sub$(x)/$(x)/@sub$(x)") // one in another one
+		// As lines, this is the directory beside.
+		n.makeFile(n.posix + "/lib/a\n" + n.posix + "/home@sub")
+		out, err := n.run(uninstallScript(n.roots(), DeleteLine(nil, n.posix+"/lib", "")))
+		if err != nil || out != "" || n.has("lib") {
+			t.Errorf("the directory is there: %t, %v\n%s", n.has("lib"), err, out)
+		}
+		if !n.has("home@sub/file") || !n.has("file") || n.has("outside") {
+			t.Errorf("something outside of the directory is gone, or was to go: %s", n.read("outside"))
+		}
+		if n.has("ran") {
+			t.Error("the shell runs a name")
+		}
+	})
+}
+
+// Between the search of a subvolume and its deletion the tree can change.
+func TestDeleteDir_TreeChanges(t *testing.T) {
+	for name, tc := range map[string]struct{ swap, mount, says string }{
+		"a link above":           {swap: "rm -rf $dir/lib/a; ln -s $dir/home $dir/lib/a"},
+		"a link in its place":    {swap: "rm -rf $dir/lib/a/@sub; ln -s $dir/home/@sub $dir/lib/a/@sub"},
+		"a mount in its place":   {mount: "/lib/a/@sub", says: "error something is mounted in DIR/lib/a/@sub,"},
+		"a mount in it":          {mount: "/lib/a/@sub/x", says: "error something is mounted in DIR/lib/a/@sub"},
+		"nobody knows any mount": {swap: ": >$dir/proc/self/mountinfo", says: "error something is mounted in DIR/lib/a/@sub"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			shelltest.Each(t, func(t *testing.T, shell []string) {
+				t.Parallel()
+				n := newFakeNode(t, shell)
+				n.write("subvolumes", "")
+				n.write("fstype", "9123683e\n")
+				n.write("home/@sub/file", "")
+				n.write("lib/a/@sub/file", "")
+				swap := "found=./lib/a/@sub; rm $dir/swap; export MSYS=winsymlinks:sys\n" + tc.swap + "\n"
+				if tc.mount != "" {
+					swap += "echo '31 20 0:50 / " + n.posix + tc.mount + " rw - btrfs /dev/sdx rw' >>$dir/proc/self/mountinfo\n"
+				}
+				n.write("swap", swap)
+				out, _ := n.run(uninstallScript(n.roots(), DeleteLine(nil, n.posix+"/lib", "")))
+				if !n.has("home/@sub/file") {
+					t.Errorf("what the link leads to is gone\n%s", out)
+				}
+				if tc.says != "" && (!n.has("lib/a/@sub/file") || !strings.Contains(out, strings.ReplaceAll(tc.says, "DIR", n.posix))) {
+					t.Errorf("the file is there: %t\n%s", n.has("lib/a/@sub/file"), out)
+				}
+			})
+		})
+	}
+}
+
+func TestPlaceAwk(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		for _, name := range append(oddNames(), "/a/b", `a\b`, `\012`, `\\`, "a\tb", "&", "") {
+			script := "export LC_ALL=C\nn_dir=" + connector.ShellQuote(name) + " awk '" + placeAwk + " END { printf \"%s.\", d }' </dev/null"
+			if out, err := shelltest.Run(t, shell, "", script); err != nil || out != inMountinfo(name)+"." {
+				t.Errorf("%q: %v %q", name, err, out)
+			}
+		}
+	})
+}
+
+// The kernel escapes some characters of the place of a mount.
+func TestMounts_Names(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		t.Parallel()
+		n := newFakeNode(t, shell)
+		n.write("fs", uuidA)
+		mount := func(dir string) string {
+			return "31 20 0:44 / " + inMountinfo(dir) + " rw - tmpfs none rw\n"
+		}
+		// What tasks left is unmounted by its real name, but not the place that stays.
+		stays := n.posix + "/lib/end"
+		mounts := rootMount + mount(stays)
+		for _, name := range oddNames() {
+			mounts += mount(n.posix + "/lib/" + name)
+		}
+		n.write("proc/self/mountinfo", mounts)
+		if out, err := n.run(uninstallScript(n.roots(), "unmount_below '"+n.posix+"/lib' '"+stays+"'\n")); err != nil {
+			t.Errorf("%v\n%s", err, out)
+		}
+		calls := n.read("calls")
+		for _, name := range oddNames() {
+			if !strings.Contains("\n"+calls, "\numount -l "+n.posix+"/lib/"+name+"\n") {
+				t.Errorf("%q is not unmounted:\n%s", name, calls)
+			}
+		}
+		if strings.Count(calls, "umount ") != len(oddNames()) {
+			t.Errorf("the calls:\n%s", calls)
+		}
+
+		// A mount in a directory with such a name is found.
+		for _, name := range oddNames() {
+			dir := n.posix + "/odd/" + name
+			n.makeFile(dir + "/" + name)
+			line := connector.ShellQuote(dir + "/" + name)
+			n.write("proc/self/mountinfo", rootMount+mount(dir+"/"+name+"/x"))
+			out, _ := n.run(uninstallScript(n.roots(), "delete_dir '' "+line+" ''\n"))
+			if !strings.Contains(out, "something is mounted in it: ") {
+				t.Errorf("%q: a mount in it is not seen: %s", name, out)
+			}
+		}
+		n.write("proc/self/mountinfo", rootMount+mount(n.posix+"/x"))
+		// This only reads: a test never deletes anything at /.
+		if out, err := n.run(uninstallScript(n.roots(), "mounts_below /\n")); err != nil || !strings.Contains(out, "="+n.posix+"/x\n") {
+			t.Errorf("the mounts in /: %v\n%s", err, out)
+		}
+
+		// A * in the place of a mount is no pattern.
+		for _, name := range []string{"one", "two"} {
+			n.makeFile(n.posix + "/8:16=xfs=" + n.posix + "/srv/a/" + name)
+			n.makeFile(n.posix + "/8:16=" + n.posix + "/srv/a/" + name)
+		}
+		n.mkdir("srv/a")
+		n.write("proc/self/mountinfo", rootMount+"31 20 8:16 / "+n.posix+"/srv/a/* rw - xfs /dev/sdb rw\n")
+		if out, err := n.run("cd '" + n.posix + "'\n" + uninstallScript(n.roots(), "storage_clear '"+uuidA+"' '"+n.posix+"/srv/a'\n")); err == nil || !strings.Contains(out, "is still mounted at "+n.posix+"/srv/a/*,") {
+			t.Errorf("%v\n%s", err, out)
+		}
+		if out, err := n.run("cd '" + n.posix + "'\n" + placesCommand(n.roots(), []string{uuidA})); err != nil || !strings.Contains(out, "at "+uuidA+" "+n.posix+"/srv/a/*\nend") {
+			t.Errorf("%v\n%s", err, out)
+		}
+	})
 }
 
 // The upper one of two file systems is busy as long as the other one is mounted.

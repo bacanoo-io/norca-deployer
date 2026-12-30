@@ -375,6 +375,18 @@ func uninstallScript(at roots, body string) string {
 	return at.vars() + step.UsedFunctions(functions+lockDir+leaveFunctions, body) + body
 }
 
+// placeAwk has awk write the directory n_dir as the kernel writes the place of a mount into
+// mountinfo, to d. It goes by each character: what gsub does with a backslash is not the same in
+// each awk.
+const placeAwk = `BEGIN {
+      n = ENVIRON["n_dir"]
+      for (i = 1; i <= length(n); i++) {
+        c = substr(n, i, 1)
+        if (c == "\\") c = "\\134"; else if (c == " ") c = "\\040"; else if (c == "\t") c = "\\011"; else if (c == "\n") c = "\\012"
+        d = d "" c
+      }
+    }`
+
 const leaveFunctions = `
 # shellcheck disable=SC2016 # the variables are those of awk
 # mounts_at DIR prints the mounts at a directory and above it, and mounts_below
@@ -385,10 +397,12 @@ mounts_at() { mounts_near "$1" '$5 == "/" || index(d "/", $5 "/") == 1'; }
 mounts_below() { mounts_near "$1" 'index($5, d "/") == 1'; }
 mounts_near() {
   n_dir=${1%/}
-  # A link above the directory leads to another place, and one at its end is deleted itself.
-  n_up=$(cd -P "$(dirname "$n_dir")" 2>/dev/null && pwd -P) || return 1
-  n_dir=$(printf '%s\n' "${n_up%/}/${n_dir##*/}" | sed 's/\\/\\134/g; s/ /\\040/g; s/	/\\011/g')
-  n_dir=$n_dir awk 'BEGIN { d = ENVIRON["n_dir"] } $5 == "/" { root = 1 }
+  # A link above the directory leads to another place, and one at its end is deleted itself. The
+  # shell takes the line breaks from the end of an answer, so there is a dot behind them.
+  n_up=$(cd -P "${n_dir%/*}/" 2>/dev/null && pwd -P && echo .) || return 1
+  n_up=${n_up%??}
+  n_dir=${n_up%/}/${n_dir##*/}
+  n_dir=${n_dir%/} awk '` + placeAwk + ` $5 == "/" { root = 1 }
     '"$2"' { for (i = 7; i < NF && $i != "-"; i++); print $3 "=" $(i + 1) "=" $5 } END { exit !root }' "$norca_proc/self/mountinfo" 2>/dev/null
 }
 
@@ -398,7 +412,9 @@ unmount_below() {
   b_dir=$1
   shift
   mounts_below "$b_dir" 2>/dev/null | cut -d = -f 3- | sort -r | while read -r b_at; do
-    b_at=$(printf '%b' "$(printf '%s' "$b_at" | sed 's/\\\([0-7][0-7][0-7]\)/\\0\1/g')")
+    # A line break at the end of the name must stay, or this is another place.
+    b_at=$(printf '%b.' "$(printf '%s' "$b_at" | sed 's/\\\([0-7][0-7][0-7]\)/\\0\1/g')")
+    b_at=${b_at%.}
     for b_place in "$@"; do
       if [ "$b_place" = "$b_at" ]; then continue 2; fi
     done
@@ -441,7 +457,9 @@ storage_clear() {
   fi
   # A file system of the storage block is never the one at /, and nobody can unmount that.
   k_top=" $(printf '%s\n' "$k_near" | sed -n 's|=[^=]*=/$||p' | tr '\n' ' ')"
+  set -f # a * in the name of a place is no pattern
   for k_one in $k_near; do
+    set +f
     k_num=${k_one%%=*}
     k_at=${k_one#*=}
     case "$k_top" in *" $k_num "*) continue ;; esac
@@ -462,6 +480,7 @@ storage_clear() {
       ;;
     esac
   done
+  set +f
 }
 
 # delete_dir UUIDS DIR KEEP deletes a directory. It asks for the mounts right
@@ -494,12 +513,40 @@ delete_dir() {
 }
 
 # delete_tree DIR deletes a directory in which nothing is mounted. A btrfs subvolume (it has the
-# inode 256) has a device number of its own without a mount, so find leaves it.
+# inode 256) has a device number of its own without a mount, so find leaves it. A task chose the
+# names in the directory, so find gives each one to the other shell as it is: in a text, a name
+# with a line break would be the path of something else.
 delete_tree() {
   if find "$1" -xdev -depth -delete 2>/dev/null && [ ! -d "$1" ]; then return; fi
-  find "$1" -xdev -type d -inum 256 | while read -r x_sub; do
-    if [ "$x_sub" != "$1" ] && [ "$(stat -f -c %t "$x_sub")" = 9123683e ]; then delete_tree "$x_sub"; fi
-  done
+  # find puts the path in place of each {} of what it runs, also in the middle of a text. So the
+  # text of the script, which has one, is a variable that the other shell reads.
+  # shellcheck disable=SC2016 # the other shell expands them
+  norca_tree='
+    top=$(pwd -P && echo .) || exit
+    top=${top%??}
+    up=${1%/*}
+    name=${1##*/}
+    # Somebody can have put a link in the way since find saw the path. So this goes to the
+    # directory above, looks where it is, and takes only the name from there on.
+    cd -P "$up/" 2>/dev/null && here=$(pwd -P && echo .) || exit
+    here=${here%??}
+    if [ "${here%/}" != "${top%/}${up#.}" ] || [ -L "./$name" ] || [ ! -d "./$name" ]; then exit; fi
+    if [ "$(stat -f -c %t "./$name")" != 9123683e ]; then exit; fi
+    # The top of a btrfs that somebody mounted since has the inode 256 too.
+    if ! n_dir=${here%/}/$name awk "$norca_awk" "$norca_proc/self/mountinfo" 2>/dev/null; then
+      echo "error something is mounted in $(printf %s "$here/$name" | tr "\n\t" "  "), or nobody can say so: it is not deleted"
+      exit
+    fi
+    find "./$name" -xdev -depth -delete 2>/dev/null
+    if [ ! -d "./$name" ]; then exit; fi
+    find "./$name" -xdev -mindepth 1 -type d -inum 256 -exec sh -c "eval \"\$norca_tree\"" sh {} \;
+    find "./$name" -xdev -depth -delete
+  '
+  # shellcheck disable=SC2016 # the variables are those of awk
+  norca_awk='` + placeAwk + ` $5 == "/" { root = 1 } $5 == d || index($5, d "/") == 1 { there = 1 } END { exit there || !root }'
+  export norca_tree norca_awk norca_proc
+  # shellcheck disable=SC2016
+  (cd -P "${1%/*}/" 2>/dev/null && find "./${1##*/}" -xdev -mindepth 1 -type d -inum 256 -exec sh -c 'eval "$norca_tree"' sh {} \; 2>/dev/null)
   if [ -e "$1" ] || [ -L "$1" ]; then find "$1" -xdev -depth -delete; fi
 }
 

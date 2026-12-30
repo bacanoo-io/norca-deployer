@@ -183,7 +183,7 @@ func TestLinuxUninstall_WhatStays(t *testing.T) {
 				bin := shelltest.Commands(t, map[string]string{"docker": "exit 0", "awk": "exit 0",
 					"rm": `for f in "$@"; do case $f in -*) ;; ` + tt.keeps + `) echo "rm: cannot remove $f" >&2 ;; *) /bin/rm -rf "$f" ;; esac; done`,
 					"find": `keep=; all=no
-for f in "$@"; do case $f in */firewalld) keep=$f ;; -mindepth) all=yes ;; esac; done
+for f in "$@"; do case $f in */firewalld) keep=$f ;; -mindepth) all=yes ;; -inum) exit ;; esac; done # there is no subvolume
 if [ "$all" = yes ]; then set -- "$1"/*; else set -- "$1"; fi
 for f in "$@"; do case $f in "$keep") ;; ` + tt.keeps + `) echo "find: cannot delete $f" >&2 ;; *) /bin/rm -rf "$f" ;; esac; done`})
 				out, err := shelltest.Run(t, shell, bin, strings.NewReplacer("/var/lib/norca-deployer", posix+"/deployer", "/sys/fs/cgroup", posix+"/cgroup").Replace(linuxUninstallScript(p, tt.purge, "", nil)))
