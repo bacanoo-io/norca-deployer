@@ -63,9 +63,10 @@ GitHub release.
   servers because it has only an old CA of the cluster gets them back, for example after a `restore` that made a new CA.
   A client that sees the leader of another cluster, or that lost its servers and names none of the plan, stays as it is.
   With `cli: true` a machine also gets `certs/cli.pem` and its key, the certificate of the operator for
-  `security.verify_https_client`. `--show` says who has which CA and changes nothing. During a rotation `apply`, `plan`
-  and `status` name who is behind. While a `restore` is not over, the command sends nothing. See
-  [Machines outside the plan](doc/ca-rotation.md#machines-outside-the-plan).
+  `security.verify_https_client`. The command follows a link only if nobody else than an administrator, the login or the
+  owner of the file can change it, and names what a run that was cut off left there. `--show` says who has which CA and
+  changes nothing. During a rotation `apply`, `plan` and `status` name who is behind. While a `restore` is not over, the
+  command sends nothing. See [Machines outside the plan](doc/ca-rotation.md#machines-outside-the-plan).
 - `doc/commands.md`: every command of `norca-deployer` with its parameters and flags, the global flags and the exit
   codes. The page comes from the help texts of the program, and a test fails when they differ. The README names the
   commands and links to it.

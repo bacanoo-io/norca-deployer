@@ -103,9 +103,6 @@ func TestSendCA_CLI(t *testing.T) {
 	if _, ok := h.file(copiedCA + openSuffix); ok {
 		t.Error("the restart is still open")
 	}
-	if h.cleaned != 2 {
-		t.Errorf("leftovers of %d files were removed, want those of the pair", h.cleaned)
-	}
 
 	// A restart that failed after a change of the pair alone is open for the next run.
 	if err := os.Remove(filepath.Join(dir, "cli-key.pem")); err != nil {
@@ -261,6 +258,25 @@ func TestSendCA_CLIOfOthers(t *testing.T) {
 			h.files[copiedCLI], _ = c.localPair()
 			h.files[copiedCLIKey] = foreign.KeyPEM
 		}, copiedCLIKey + " stays as it is"},
+		"a certificate with more": {func(c *caCluster, h *copyHost) {
+			cert, _ := c.localPair()
+			h.files[copiedCLI] = append(cert, foreign.CertPEM...)
+		}, copiedCLI + " stays as it is: it has more than a certificate"},
+		"a certificate with a text": {func(c *caCluster, h *copyHost) {
+			cert, _ := c.localPair()
+			h.files[copiedCLI] = append([]byte("a note of somebody\n"), cert...)
+		}, copiedCLI + " stays as it is: it has more than a certificate"},
+		"a key with more": {func(c *caCluster, h *copyHost) {
+			cert, key := c.localPair()
+			h.files[copiedCLI], h.files[copiedCLIKey] = cert, slices.Concat(key, cert)
+		}, copiedCLIKey + " stays as it is: it has more than a key"},
+		"a link, also one of root": {func(c *caCluster, h *copyHost) {
+			h.files["/etc/real.pem"], _ = c.localPair()
+			h.links = map[string]string{copiedCLI: "/etc/real.pem"}
+		}, copiedCLI + " is a link. Remove it"},
+		"a link in the place of the key": {func(_ *caCluster, h *copyHost) {
+			h.links = map[string]string{copiedCLIKey: "/etc/none.pem"}
+		}, copiedCLIKey + " is a link. Remove it"},
 		"no pair here": {func(c *caCluster, _ *copyHost) {
 			if err := os.Remove(filepath.Join(c.plan.BaseDir(), "certs", "cli.pem")); err != nil {
 				c.t.Fatal(err)
@@ -342,6 +358,51 @@ func TestSendCA_CLIStopped(t *testing.T) {
 	}
 }
 
+// A key that a run left there when it was cut off opens the API as the pair does. The machine is
+// behind until it is gone, and the pair itself does not change for that.
+func TestSendCA_CLIWithLeftovers(t *testing.T) {
+	c, h := withPair(t)
+	c.mustSend("new")
+	left := copiedCLIKey + ".norca-0123456789abcdef"
+	h.files[left], h.young = []byte("a key"), true
+	res, err := c.show()
+	if err != nil || states(res) != "behind" || !strings.Contains(res.Machines[0].Detail, left) || len(h.cleaned) != 0 {
+		t.Errorf("got %+v, %v", res, err)
+	}
+	if res, _, err := c.send(); err == nil || states(res) != "behind" || !strings.Contains(res.Machines[0].Detail, "older than one hour") {
+		t.Errorf("got %+v, %v", res, err)
+	}
+	h.young = false
+	contains(t, c.mustSend("has"), "are gone")
+	c.hasPair(h)
+	if h.swaps != 1 || len(h.restarts) != 1 {
+		t.Errorf("the pair was written %d times, with the restarts %q", h.swaps, h.restarts)
+	}
+	if want := []string{copiedCA, copiedCLI, copiedCLIKey}; !slices.Equal(h.cleaned[len(h.cleaned)-3:], want) {
+		t.Errorf("the leftovers of %q were removed", h.cleaned)
+	}
+}
+
+// Somebody gave others the right to read the key, perhaps for a service. The command says what that
+// means, and changes nothing.
+func TestSendCA_CLIReadByOthers(t *testing.T) {
+	c, h := withPair(t)
+	c.mustSend("new")
+	h.wide = copiedCLIKey
+	res, err := c.show()
+	if err != nil || states(res) != "has" || len(res.Machines[0].Warnings) != 1 || !strings.Contains(res.Machines[0].Warnings[0], copiedCLIKey+" there can be read by others") {
+		t.Errorf("got %+v, %v", res, err)
+	}
+	contains(t, c.mustSend("has"), "[WARN] "+copiedCLIKey+" there can be read by others")
+	if h.swaps != 1 {
+		t.Error("the pair was written again")
+	}
+	h.wide = copiedCLI
+	if res, err := c.show(); err != nil || len(res.Machines[0].Warnings) != 0 {
+		t.Errorf("a certificate is no secret: got %+v, %v", res, err)
+	}
+}
+
 // The service gets its restart for the CA also when the pair cannot be written.
 func TestSendCA_CLIFails(t *testing.T) {
 	c, h := withPair(t)
@@ -420,7 +481,7 @@ func TestSendCA_CLIIsOfTheAgent(t *testing.T) {
 }
 
 // The script in the shells of the nodes.
-func TestSwapPair(t *testing.T) {
+func TestWritePair(t *testing.T) {
 	shelltest.Each(t, func(t *testing.T, shell []string) {
 		for name, tt := range map[string]struct {
 			there map[string]string
@@ -435,13 +496,11 @@ func TestSwapPair(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				c := newShellConn(t, shell)
 				c.write("ca.pem", "", 0o644)
-				c.write("up-cert", "new cert", 0o600)
-				c.write("up-key", "new key", 0o640)
 				for f, text := range tt.there {
 					c.write(f, text, 0o644)
 				}
 				p := &pairCopy{cert: remoteFile{path: c.path("cli.pem")}, key: remoteFile{path: c.path("cli-key.pem")}, whole: tt.whole}
-				if err := (remoteFiles{conn: c}).swapPair(p, c.path("ca.pem"), c.path("up-cert"), c.path("up-key"), c.path("mark")); err != nil {
+				if err := c.files().writePair(p, c.path("ca.pem"), []byte("new cert"), []byte("new key"), c.path("mark")); err != nil {
 					t.Fatal(err)
 				}
 				c.want("cli.pem", "new cert")
@@ -460,12 +519,11 @@ func TestSwapPair(t *testing.T) {
 }
 
 // A certificate that cannot be moved brings the old key back, and so does one with an older rest.
-func TestSwapPair_Fails(t *testing.T) {
+func TestWritePair_Fails(t *testing.T) {
 	shelltest.Each(t, func(t *testing.T, shell []string) {
 		for name, whole := range map[string]bool{"a pair": true, "a pair with a rest": true, "stopped before": false} {
 			c := newShellConn(t, shell)
 			c.write("ca.pem", "", 0o644)
-			c.write("up-key", "new key", 0o600)
 			c.write("cli.pem", "old cert", 0o644)
 			c.write("cli-key.pem", "old key", 0o600)
 			names := []string{"ca.pem", "cli-key.pem", "cli.pem"}
@@ -477,13 +535,13 @@ func TestSwapPair_Fails(t *testing.T) {
 				c.write("cli-key.pem"+keptSuffix, "old key", 0o600)
 				c.write("cli.pem"+keptSuffix, "old cert", 0o600)
 			}
-			c.write("up-cert", "new cert", 0o600)
 			p := &pairCopy{cert: remoteFile{path: c.path("cli.pem")}, key: remoteFile{path: c.path("cli-key.pem")}, whole: whole}
 			// A function of the shell takes the place of the program for one of the two moves.
-			failing := remoteFiles{conn: firstLine{c, "mv() { case \"$*\" in *up-cert*) echo 'the disk is full' >&2; return 1;; esac; command mv \"$@\"; }\n"}}
-			if err := failing.swapPair(p, c.path("ca.pem"), c.path("up-cert"), c.path("up-key"), ""); err == nil || !strings.Contains(err.Error(), "the disk is full") {
+			c.first += "mv() { case \"$*\" in *norca-new/cli.pem\\ *) echo 'the disk is full' >&2; return 1;; esac; command mv \"$@\"; }\n"
+			if err := c.files().writePair(p, c.path("ca.pem"), []byte("new cert"), []byte("new key"), ""); err == nil || !strings.Contains(err.Error(), "the disk is full") {
 				t.Errorf("got the error %v", err)
 			}
+			c.noUpload()
 			c.want("cli.pem", "old cert")
 			c.want("cli-key.pem", "old key")
 			if got := c.names(); !slices.Equal(got, names) {
@@ -493,26 +551,67 @@ func TestSwapPair_Fails(t *testing.T) {
 	})
 }
 
-// firstLine runs a line before each command.
-type firstLine struct {
-	*shellConn
-	line string
-}
-
-func (c firstLine) ExecuteCommand(cmd string) (string, error) {
-	return c.shellConn.ExecuteCommand(c.line + cmd)
-}
-
-func TestSwapPair_WindowsLength(t *testing.T) {
-	c := &commandLengths{Connector: connector.NewFakeConnector()}
-	m := remoteFiles{c, true}
-	dir := `C:\Program Files\` + strings.Repeat("d", 60) + `\`
-	id := ".norca-0123456789abcdef"
-	p := &pairCopy{cert: remoteFile{path: dir + "cli.pem"}, key: remoteFile{path: dir + "cli-key.pem"}}
-	if err := m.pairPlaces(dir+"ca.pem", p.cert.path+id, p.key.path+id); err != nil {
-		t.Fatal(err)
+// Links that somebody puts there after the look have no part in it, or the command refuses.
+func TestWritePair_LinkAfterTheLook(t *testing.T) {
+	for name, tt := range map[string]struct {
+		links map[string]string
+		ok    bool
+	}{
+		"the key":                  {map[string]string{"d/cli-key.pem": "victim"}, false},
+		"the key, to a directory":  {map[string]string{"d/cli-key.pem": "other"}, false},
+		"the certificate":          {map[string]string{"d/cli.pem": "victim"}, false},
+		"the certificate, to none": {map[string]string{"d/cli.pem": "none"}, false},
+		"the CA file":              {map[string]string{"d/ca.pem": "victim"}, false},
+		"the directory":            {map[string]string{"d": "other"}, false},
+		"the old names": {map[string]string{"d/cli-key.pem" + keptSuffix: "victim", "d/cli.pem" + keptSuffix: "other",
+			"d/ca.pem" + openSuffix: "victim"}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			linkShells(t, func(t *testing.T, shell []string) {
+				c := newShellConn(t, shell)
+				c.mkdir("d", "other")
+				c.write("victim", "victim", 0o600)
+				for _, f := range []string{"ca.pem", "cli.pem", "cli-key.pem"} {
+					c.write("d/"+f, "old", 0o600)
+					c.write("other/"+f, "victim", 0o600)
+				}
+				for from, to := range tt.links {
+					if err := os.RemoveAll(filepath.Join(c.dir, from)); err != nil {
+						t.Fatal(err)
+					}
+					c.link(c.path(to), from)
+				}
+				p := &pairCopy{cert: remoteFile{path: c.path("d/cli.pem")}, key: remoteFile{path: c.path("d/cli-key.pem")}, whole: true}
+				if err := c.files().writePair(p, c.path("d/ca.pem"), []byte("new cert"), []byte("new key"), c.path("d/ca.pem"+openSuffix)); err != nil == tt.ok {
+					t.Errorf("got the error %v", err)
+				}
+				c.want("victim", "victim")
+				for _, f := range []string{"ca.pem", "cli.pem", "cli-key.pem"} {
+					c.want("other/"+f, "victim")
+				}
+				if entries, err := os.ReadDir(filepath.Join(c.dir, "other")); err != nil || len(entries) != 3 {
+					t.Errorf("the other directory has %v, %v", entries, err)
+				}
+				if tt.ok {
+					c.want("d/cli-key.pem", "new key")
+					c.want("d/cli.pem", "new cert")
+					c.want("d/ca.pem"+openSuffix, "")
+				}
+				if out, _ := c.ExecuteCommand("grep -rl 'new key' " + connector.ShellQuote(c.at)); (out != "") != tt.ok {
+					t.Errorf("the new key is in %q", out)
+				}
+				c.noUpload()
+			})
+		})
 	}
-	if err := m.swapPair(p, dir+"ca.pem", p.cert.path+id, p.key.path+id, dir+"ca.pem"+openSuffix); err != nil {
+}
+
+func TestWritePair_WindowsLength(t *testing.T) {
+	c := &commandLengths{Connector: connector.NewFakeConnector()}
+	m := remoteFiles{conn: c, windows: true}
+	dir := `C:\Program Files\` + strings.Repeat("d", 60) + `\`
+	p := &pairCopy{cert: remoteFile{path: dir + "cli.pem"}, key: remoteFile{path: dir + "cli-key.pem"}}
+	if err := m.writePair(p, dir+"ca.pem", nil, nil, dir+"ca.pem"+openSuffix); err != nil {
 		t.Fatal(err)
 	}
 	if c.longest == 0 || c.longest >= 8191 {

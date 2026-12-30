@@ -227,7 +227,6 @@ func (r *Runner) sendClient(cs *caCopies, c *caCopy) error {
 		if err := r.noteSent(&cs.clusterCAs); err != nil {
 			return err
 		}
-		files.clean(c.file.path, cl.cert.path, cl.key.path)
 		// While a restart is open, the kept files are those that the agent ran with last.
 		if !open {
 			if err := files.keep(c.file.path, cl.cert.path, cl.key.path); err != nil {

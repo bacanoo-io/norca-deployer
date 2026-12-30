@@ -35,7 +35,8 @@ func newSendCACmd() *cobra.Command {
 			"A machine with client: true also gets a new certificate with its key when it needs one, as a\n" +
 			"client of the inventory does. Then its agent restarts, and the command waits until it is healthy\n" +
 			"and reaches the servers again. A client that does not reach them before is changed only when its\n" +
-			"CA file explains that: it has an old CA of this cluster and none that the nodes trust. One whose\n" +
+			"CA file explains that: it has an old CA of this cluster and none that the nodes trust. Its\n" +
+			"configuration has to name a server of the plan then, as another cluster can have the same CA. One whose\n" +
 			"agent uses other files or another region than the plan says is not changed. The clients come one\n" +
 			"after the other. If one does not come back, no other client is changed, and the output has the\n" +
 			"commands that bring the old files back. A rotation does not wait for a client that came back, so\n" +

@@ -109,7 +109,7 @@ func TestLocalRemoteFiles_Clean(t *testing.T) {
 	}
 	const id = "0123456789abcdef"
 	path, young, old := filepath.Join(dir, "$ca (1).pem"), ".norca-aaaaaaaaaaaaaaaa", time.Now().Add(-3*time.Hour)
-	for _, end := range []string{"", keptSuffix, ".norca-" + id, ".norca-" + id + "-new", keptSuffix + "-" + id, ".norca-" + id + "0", young} {
+	for _, end := range []string{"", keptSuffix, ".norca-" + id, keptSuffix + "-" + id, ".norca-" + id + "0", young} {
 		if err := os.WriteFile(path+end, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -119,10 +119,75 @@ func TestLocalRemoteFiles_Clean(t *testing.T) {
 			}
 		}
 	}
-	remoteFiles{conn: localWindows{connector.NewLocalConnector(t.Context())}, windows: true}.clean(filepath.Join(dir, "none"), path)
+	m := remoteFiles{conn: localWindows{connector.NewLocalConnector(t.Context())}, windows: true}
+	if f, err := m.look(path); err != nil || !slices.Equal(f.left, []string{path + keptSuffix + "-" + id, path + ".norca-" + id, path + young}) {
+		t.Errorf("the look found %q, %v", f.left, err)
+	}
+	left, err := m.clean(filepath.Join(dir, "none"), path)
+	if err != nil || !slices.Equal(left, []string{path + young}) {
+		t.Errorf("there is still %q, %v", left, err)
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 4 {
 		t.Errorf("the directory has %v, %v", entries, err)
+	}
+}
+
+// A junction needs no right of an administrator, so every user can make one in a directory of theirs.
+func TestLocalRemoteFiles_Junction(t *testing.T) {
+	dir := t.TempDir()
+	real, open := filepath.Join(dir, "real"), filepath.Join(dir, "open")
+	for _, d := range []string{real, open} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path, junction := filepath.Join(real, "ca.pem"), filepath.Join(open, "j")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", junction, real).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	t.Cleanup(func() { _ = os.Remove(junction) })
+	if out, err := exec.Command("icacls", dir, "/inheritance:r", "/grant:r", os.Getenv("USERNAME")+":(OI)(CI)F").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	m := remoteFiles{conn: localWindows{connector.NewLocalConnector(t.Context())}, windows: true}
+	for name, there := range map[string]bool{"ca.pem": true, "new.pem": false} {
+		f, err := m.look(filepath.Join(junction, name))
+		if err != nil || f.there != there || !f.linked || f.link || f.path != filepath.Join(real, name) {
+			t.Errorf("%s: got %+v, %v", name, f, err)
+		}
+	}
+	if f, err := m.look(path); err != nil || f.linked || f.readers {
+		t.Errorf("no link: got %+v, %v", f, err)
+	}
+	// The junction comes after the look.
+	f := remoteFile{path: filepath.Join(junction, "ca.pem"), there: true}
+	if err := m.replace(f, []byte("new"), ""); err == nil || !strings.Contains(err.Error(), "somebody made a link of") {
+		t.Errorf("a file behind a junction was written: %v", err)
+	}
+	if err := m.keep(f.path); err == nil {
+		t.Error("a file behind a junction was kept")
+	}
+	p := &pairCopy{cert: remoteFile{path: filepath.Join(junction, "cli.pem")}, key: remoteFile{path: filepath.Join(junction, "cli-key.pem")}}
+	if err := m.writePair(p, f.path, []byte("cert"), []byte("key"), ""); err == nil {
+		t.Error("a pair behind a junction was written")
+	}
+	if entries, err := os.ReadDir(real); err != nil || len(entries) != 1 {
+		t.Errorf("the directory has %v, %v", entries, err)
+	}
+	for _, d := range []string{open, real} {
+		if out, err := exec.Command("icacls", d, "/grant", "*S-1-1-0:(OI)(CI)M").CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	if f, err := m.look(filepath.Join(junction, "ca.pem")); err == nil || !strings.Contains(err.Error(), junction+" is a link") {
+		t.Errorf("a link that everybody can change: got %+v, %v", f, err)
+	}
+	if f, err := m.look(path); err != nil || !f.readers {
+		t.Errorf("a file that everybody can read: got %+v, %v", f, err)
 	}
 }
 
@@ -186,7 +251,7 @@ func TestLocalSwapPair(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := &pairCopy{cert: remoteFile{path: cert}, key: remoteFile{path: key}, whole: whole}
-		return files.swapPair(p, ca, upCert, key+".up", "")
+		return files.swapPair(p, upCert, key+".up", "")
 	}
 	done := map[string]string{ca: "ca", cert: "new cert", key: "new key"}
 	if err := send(false, cert+".up"); err != nil {

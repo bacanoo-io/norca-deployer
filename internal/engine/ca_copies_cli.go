@@ -6,6 +6,7 @@ package engine
 import (
 	"bytes"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
@@ -99,6 +100,15 @@ func (cs *caCopies) comparePair(c *caCopy, p *pairCopy) (err error) {
 	if p.key, err = files.look(keyPath); err != nil {
 		return err
 	}
+	// Whoever made a link says where it leads, also after this look.
+	for _, f := range []struct {
+		remoteFile
+		name string
+	}{{p.cert, certPath}, {p.key, keyPath}} {
+		if f.link {
+			return fmt.Errorf("%s and %s stay as they are: %s is a link. Remove it, and the machine gets the pair", certPath, config.CLIKeyName, f.name)
+		}
+	}
 	used := []string{c.file.path}
 	if c.client != nil {
 		used = append(used, c.client.cert.path, c.client.key.path)
@@ -119,6 +129,10 @@ func (cs *caCopies) comparePair(c *caCopy, p *pairCopy) (err error) {
 	}
 	p.whole = isKeyOf(cert, key)
 	switch {
+	case hasMore(cert):
+		return fmt.Errorf("%s stays as it is: it has more than a certificate", p.cert.path)
+	case hasMore(key):
+		return fmt.Errorf("%s stays as it is: it has more than a key", p.key.path)
 	case cert != nil && !cs.isClientPEM(cert):
 		return fmt.Errorf("%s stays as it is: it is not a client certificate of this cluster", p.cert.path)
 	case key != nil && !p.whole && !isKeyOf(cs.cli.certPEM, key) && !cs.stopped(cert, oldCert, oldKey):
@@ -143,6 +157,13 @@ func (cs *caCopies) stopped(cert, oldCert, oldKey []byte) bool {
 	return cs.isClientPEM(oldCert) && isKeyOf(oldCert, oldKey)
 }
 
+// hasMore says that a file has something beside its first block. send-ca does not write such files:
+// somebody put it together and needs the rest.
+func hasMore(data []byte) bool {
+	block, rest := pem.Decode(data)
+	return block != nil && (!bytes.HasPrefix(bytes.TrimSpace(data), []byte("-----BEGIN ")) || len(bytes.TrimSpace(rest)) > 0)
+}
+
 func (cs *caCopies) isCLICert(data []byte) bool {
 	cert, err := parseCertificatePEM(data)
 	return err == nil && cert.Equal(cs.cli.cert)
@@ -161,22 +182,9 @@ func (cs *caCopies) isClientPEM(data []byte) bool {
 
 // sendPair writes the pair. mark is the file that says that a service has to restart, if one does.
 func (cs *caCopies) sendPair(c *caCopy, mark string) error {
-	p, files := c.pair, c.files()
-	files.clean(p.cert.path, p.key.path)
-	id := ".norca-" + callName()
-	upCert, upKey := p.cert.path+id, p.key.path+id
-	err := files.pairPlaces(c.file.path, upCert, upKey)
-	if err == nil {
-		err = c.conn.CopyFile(bytes.NewReader(cs.cli.keyPEM), upKey, 0o600)
-	}
-	if err == nil {
-		err = c.conn.CopyFile(bytes.NewReader(cs.cli.certPEM), upCert, 0o600)
-	}
-	if err == nil {
-		err = files.swapPair(p, c.file.path, upCert, upKey, mark)
-	}
-	if err != nil {
-		return errors.Join(fmt.Errorf("%s and its key cannot be written: %w", p.cert.path, err), files.remove(upKey), files.remove(upCert))
+	p := c.pair
+	if err := c.files().writePair(p, c.file.path, cs.cli.certPEM, cs.cli.keyPEM, mark); err != nil {
+		return fmt.Errorf("%s and its key cannot be written: %w", p.cert.path, err)
 	}
 	p.lacks, p.sent = "", true
 	return nil
@@ -200,13 +208,9 @@ foreach ($file in @($key, $cert)) {
   }
 }`
 
-// pairPlaces makes the places of the upload on Windows. Elsewhere, the upload has its mode from the
-// start.
+// pairPlaces makes the places of the upload on Windows.
 func (m remoteFiles) pairPlaces(ca, cert, key string) error {
-	if !m.windows {
-		return nil
-	}
-	cmd := windowsStops + "$ca = " + m.quote(ca) + "; $cert = " + m.quote(cert) + "; $key = " + m.quote(key) + "\n" + strictWindows +
+	cmd := holdWindows + m.hold(key) + "$ca = " + m.quote(ca) + "; $cert = " + m.quote(cert) + "; $key = " + m.quote(key) + "\n" + strictWindows +
 		"\n" + sameRights("$ca", "$cert")
 	if out, err := connector.Change(m.conn, "files beside "+ca+" are made", cmd); err != nil {
 		return fmt.Errorf("%w (output: %s)", err, strings.TrimSpace(out))
@@ -215,46 +219,55 @@ func (m remoteFiles) pairPlaces(ca, cert, key string) error {
 }
 
 // swapPosix puts the pair in its place. The key goes first when there is an old one, so nobody finds
-// the new certificate with the old key. What fails brings the old pair back.
-const swapPosix = `set -e
-norca_done=
+// the new certificate with the old key. What fails brings the old pair back. The pair gets the owner
+// of the CA file, which has to be a file for that: a link could name the file of somebody else.
+const swapPosix = `norca_staged=
+norca_moved=
 norca_end() {
-  rm -f "$norca_up_cert" "$norca_up_key"
-  if [ -z "$norca_done" ]; then
+  if [ "$norca_moved" = yes ]; then
     for norca_file in "$norca_key" "$norca_cert"; do
-      if [ "$norca_file$norca_kept" -ef "$norca_file" ]; then rm -f "$norca_file$norca_kept" # two names of one file
-      elif [ -e "$norca_file$norca_kept" ]; then mv -f "$norca_file$norca_kept" "$norca_file"; fi
+      if [ ! -e "norca-old/$norca_file" ] || norca_put "norca-old/$norca_file"; then rm -f "../$norca_file$norca_kept"; fi
     done
   fi
+  cd /
+  if [ -n "$norca_staged" ]; then norca_unstage "$norca_dir" "$norca_stage" || :; fi
+  rm -rf "$norca_up"
 }
-norca_ids() ( set -f; set -- $(ls -ldn "$1"); echo "$3:$4" )
-trap 'rm -f "$norca_up_cert" "$norca_up_key"' EXIT
-norca_owner=$(norca_ids "$norca_ca")
-for norca_file in "$norca_up_key" "$norca_up_cert"; do
-  if [ "$(norca_ids "$norca_file")" != "$norca_owner" ]; then
-    chown "$norca_owner" "$norca_file" || { echo 'the CA file there belongs to somebody else, and the pair cannot get its owner' >&2; exit 1; }
-  fi
-  chcon --reference="$norca_ca" "$norca_file" 2>/dev/null || :
-done
-chmod 0600 "$norca_up_key"
-chmod 0644 "$norca_up_cert"
-if [ "$norca_whole" = yes ]; then rm -f "$norca_key$norca_kept" "$norca_cert$norca_kept"; fi
 trap norca_end EXIT
+norca_owner=$(norca_in "$norca_ca_dir"; set -f; set -- $(ls -ldn "./$norca_ca"); case $1 in -*) echo "$3:$4" ;; esac)
+[ -n "$norca_owner" ] || norca_fail 'the CA file there is a link now, or no file'
+norca_staged=yes
+norca_stage "$norca_dir" "$norca_stage"
+norca_make() {
+  ( set -C; : >"norca-new/$2" )
+  chmod "$3" "norca-new/$2"
+  cat "$norca_up/$1" >"norca-new/$2"
+  norca_give "$norca_owner" "norca-new/$2" 'the CA file there belongs to somebody else, and the pair cannot get its owner'
+  chcon --reference="$norca_ca_dir/$norca_ca" "norca-new/$2" 2>/dev/null || :
+}
+norca_make key "$norca_key" 0600
+norca_make cert "$norca_cert" 0644
 for norca_file in "$norca_key" "$norca_cert"; do
-  if [ -e "$norca_file" ] && [ ! -e "$norca_file$norca_kept" ]; then
-    ln "$norca_file" "$norca_file$norca_kept" 2>/dev/null || cp -p "$norca_file" "$norca_file$norca_kept"
+  if [ "$norca_whole" != yes ] && norca_there "$norca_file$norca_kept"; then norca_pin "$norca_file$norca_kept" "norca-old/$norca_file"
+  elif norca_there "$norca_file"; then norca_pin "$norca_file" "norca-old/$norca_file"; fi
+done
+norca_moved=yes
+for norca_file in "$norca_key" "$norca_cert"; do
+  if [ -e "norca-old/$norca_file" ]; then
+    ln "norca-old/$norca_file" "norca-new/$norca_file$norca_kept" 2>/dev/null || cp -p "norca-old/$norca_file" "norca-new/$norca_file$norca_kept"
+    norca_put "norca-new/$norca_file$norca_kept"
   fi
 done
-if [ -n "$norca_mark" ]; then rm -f "$norca_mark"; ( set -C; : >"$norca_mark" ); fi
-if [ -e "$norca_key" ]; then
-  mv -f "$norca_up_key" "$norca_key"
-  mv -f "$norca_up_cert" "$norca_cert"
+if [ -n "$norca_mark" ]; then norca_set_mark "$norca_mark_dir" "$norca_mark"; fi
+if norca_there "$norca_key"; then
+  norca_put "norca-new/$norca_key"
+  norca_put "norca-new/$norca_cert"
 else
-  mv -f "$norca_up_cert" "$norca_cert"
-  mv -f "$norca_up_key" "$norca_key"
+  norca_put "norca-new/$norca_cert"
+  norca_put "norca-new/$norca_key"
 fi
-norca_done=yes
-rm -f "$norca_key$norca_kept" "$norca_cert$norca_kept"`
+norca_moved=done
+rm -f "../$norca_key$norca_kept" "../$norca_cert$norca_kept"`
 
 //nolint:gosec // G101: a script about the file of a key, not a credential
 const swapWindows = `$pair = @($key, $cert)
@@ -273,27 +286,62 @@ try {
 }
 foreach ($file in $pair) { if (Test-Path -LiteralPath ($file + $kept)) { Remove-Item -Force -LiteralPath ($file + $kept) } }`
 
-// swapPair puts the upload in the place of the pair. The old pair is there under other names only
-// until the new one is in its place.
-func (m remoteFiles) swapPair(p *pairCopy, ca, upCert, upKey, mark string) error {
-	var cmd strings.Builder
+// writePair puts the pair in its place. The old one is there under other names only until the new one
+// is in its place.
+func (m remoteFiles) writePair(p *pairCopy, ca string, certPEM, keyPEM []byte, mark string) error {
 	if m.windows {
-		cmd.WriteString(windowsStops)
-		for _, v := range [][2]string{{"cert", p.cert.path}, {"key", p.key.path}, {"upCert", upCert}, {"upKey", upKey}, {"mark", mark}, {"kept", keptSuffix}} {
-			fmt.Fprintf(&cmd, "$%s = %s; ", v[0], m.quote(v[1]))
-		}
-		fmt.Fprintf(&cmd, "$whole = $%t\n%s", p.whole, swapWindows)
-	} else {
-		whole := "no"
-		if p.whole {
-			whole = "yes"
-		}
-		for _, v := range [][2]string{{"ca", ca}, {"cert", p.cert.path}, {"key", p.key.path}, {"up_cert", upCert}, {"up_key", upKey},
-			{"mark", mark}, {"kept", keptSuffix}, {"whole", whole}} {
-			fmt.Fprintf(&cmd, "norca_%s=%s\n", v[0], m.quote(v[1]))
-		}
-		cmd.WriteString(swapPosix)
+		return m.writePairWindows(p, ca, certPEM, keyPEM, mark)
 	}
+	dir, key := place(p.key.path)
+	certDir, cert := place(p.cert.path)
+	if certDir != dir {
+		return errors.New("the certificate and the key are not in one directory. Run the command again")
+	}
+	up, err := m.upload(uploadPart{"key", keyPEM}, uploadPart{"cert", certPEM})
+	if err != nil {
+		return err
+	}
+	caDir, caName := place(ca)
+	markDir, markName := place(mark)
+	whole := "no"
+	if p.whole {
+		whole = "yes"
+	}
+	cmd := safePosix + m.vars([2]string{"ca_dir", caDir}, [2]string{"ca", caName}, [2]string{"dir", dir}, [2]string{"cert", cert}, [2]string{"key", key},
+		[2]string{"up", up}, [2]string{"mark_dir", markDir}, [2]string{"mark", markName}, [2]string{"kept", keptSuffix}, [2]string{"whole", whole},
+		[2]string{"stage", key + uploadSuffix + callName()}) + swapPosix
+	if out, err := connector.Change(m.conn, p.cert.path+" and its key are written", cmd); err != nil {
+		return errors.Join(fmt.Errorf("%w (output: %s)", err, strings.TrimSpace(out)), m.removeUpload(up))
+	}
+	return nil
+}
+
+func (m remoteFiles) writePairWindows(p *pairCopy, ca string, certPEM, keyPEM []byte, mark string) error {
+	id := uploadSuffix + callName()
+	upCert, upKey := p.cert.path+id, p.key.path+id
+	err := m.pairPlaces(ca, upCert, upKey)
+	if err == nil {
+		err = m.conn.CopyFile(bytes.NewReader(keyPEM), upKey, 0o600)
+	}
+	if err == nil {
+		err = m.conn.CopyFile(bytes.NewReader(certPEM), upCert, 0o600)
+	}
+	if err == nil {
+		err = m.swapPair(p, upCert, upKey, mark)
+	}
+	if err != nil {
+		return errors.Join(err, m.remove(upKey), m.remove(upCert))
+	}
+	return nil
+}
+
+func (m remoteFiles) swapPair(p *pairCopy, upCert, upKey, mark string) error {
+	var cmd strings.Builder
+	cmd.WriteString(holdWindows + m.hold(p.key.path))
+	for _, v := range [][2]string{{"cert", p.cert.path}, {"key", p.key.path}, {"upCert", upCert}, {"upKey", upKey}, {"mark", mark}, {"kept", keptSuffix}} {
+		fmt.Fprintf(&cmd, "$%s = %s; ", v[0], m.quote(v[1]))
+	}
+	fmt.Fprintf(&cmd, "$whole = $%t\n%s", p.whole, swapWindows)
 	if out, err := connector.Change(m.conn, p.cert.path+" and its key are written", cmd.String()); err != nil {
 		return fmt.Errorf("%w (output: %s)", err, strings.TrimSpace(out))
 	}

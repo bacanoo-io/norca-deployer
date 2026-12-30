@@ -447,9 +447,6 @@ func TestSendCA_ClientWithPaths(t *testing.T) {
 	m := &c.plan.Security.PKI.CACopies[0]
 	m.Path, m.CertPath, m.KeyPath = nodeCAFile, joinedCert, joinedKey
 	c.mustSend("new")
-	if h.cleaned != 3 {
-		t.Errorf("leftovers of %d files were removed, want those of 3", h.cleaned)
-	}
 	c.mustSend("has")
 
 	// A link leads to the file that the agent uses.
@@ -587,17 +584,17 @@ func TestSendCA_ClientWayBack(t *testing.T) {
 	contains(t, out, "\n           systemctl restart norca\n", "journalctl -u norca")
 }
 
-// fullDisk takes no file whose path has a text.
+// fullDisk fails when it gets a command with a text.
 type fullDisk struct {
 	connector.Connector
 	text string
 }
 
-func (f fullDisk) CopyFile(src io.Reader, dest string, mode os.FileMode) error {
-	if strings.Contains(dest, f.text) {
-		return errors.New("no space left on device")
+func (f fullDisk) ExecuteCommand(cmd string) (string, error) {
+	if strings.Contains(cmd, f.text) {
+		return "", errors.New("no space left on device")
 	}
-	return f.Connector.CopyFile(src, dest, mode)
+	return f.Connector.ExecuteCommand(cmd)
 }
 
 // A client with a part of the new files runs on, but does not start again after a reboot. So it is
@@ -612,7 +609,7 @@ func TestSendCA_ClientGetsAPart(t *testing.T) {
 	r.connect = func(n *config.NodeConfig) (connector.Connector, error) {
 		conn, err := connect(n)
 		if n.Host == "10.0.0.77" {
-			conn = fullDisk{conn, "/client.pem.norca-"}
+			conn = fullDisk{conn, "norca_name='client.pem'"}
 		}
 		return conn, err
 	}
@@ -911,6 +908,35 @@ func TestSendCA_ClientOfAnotherCluster(t *testing.T) {
 				t.Error("the client was changed")
 			}
 		})
+	}
+}
+
+// A key that a run left there when it was cut off is removed without a restart, and the rotation
+// goes on meanwhile: the client has its files.
+func TestSendCA_ClientWithLeftovers(t *testing.T) {
+	c := newCACluster(t)
+	h := c.joins("edge-7", "10.0.0.77", edge7)
+	c.to(caTrust)
+	c.mustSend("new")
+	c.restarted("10.0.0.77")
+	left := joinedKey + ".norca-0123456789abcdef"
+	h.files[left], h.young = []byte("a key"), true
+	for range 2 {
+		res, out, err := c.send()
+		if err == nil || states(res) != "behind" || !strings.Contains(res.Machines[0].Detail, "one can be a private key: "+left) || strings.Contains(out, "are gone") {
+			t.Errorf("got %+v, %v", res, err)
+		}
+	}
+	h.young = false
+	contains(t, c.mustSend("has"), "The files that an earlier run left there when it was cut off are gone")
+	if _, ok := h.file(left); ok {
+		t.Error("the key is still there")
+	}
+	h.files[left] = []byte("a key")
+	c.applied()
+	c.want(caIssue)
+	if n := c.restarted("10.0.0.77"); n != 0 {
+		t.Errorf("the agent restarted %d times", n)
 	}
 }
 

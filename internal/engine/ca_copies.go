@@ -128,12 +128,44 @@ type caCopy struct {
 	sent bool
 	kept string
 	left bool
-	err  error
+	// rests are the files that runs that were cut off left there, and swept says that this run
+	// removed all of them.
+	rests []string
+	swept bool
+	err   error
 	// answered: the machine could be asked, whatever it said.
 	answered bool
 }
 
-func (c *caCopy) files() remoteFiles { return remoteFiles{c.conn, c.node.Platform == "windows"} }
+func (c *caCopy) files() remoteFiles {
+	return remoteFiles{conn: c.conn, windows: c.node.Platform == "windows"}
+}
+
+// places are the files that a run writes there.
+func (c *caCopy) places() []remoteFile {
+	res := []remoteFile{c.file}
+	if c.client != nil {
+		res = append(res, c.client.cert, c.client.key)
+	}
+	if c.pair != nil {
+		res = append(res, c.pair.cert, c.pair.key)
+	}
+	return slices.DeleteFunc(res, func(f remoteFile) bool { return f.path == "" })
+}
+
+// sweep removes what runs that were cut off left there, when it is old enough.
+func (c *caCopy) sweep() error {
+	var paths []string
+	for _, f := range c.places() {
+		paths = append(paths, f.path)
+	}
+	left, err := c.files().clean(paths...)
+	if err != nil {
+		return err
+	}
+	c.rests, c.swept = left, len(left) == 0
+	return nil
+}
 
 // caCopies are the machines of a run with the CAs that they need.
 type caCopies struct {
@@ -429,6 +461,14 @@ func (r *Runner) lookAtCopy(cs *caCopies, c *caCopy) error {
 	if c.CLI && cs.cli != nil {
 		c.pair = cs.lookAtPair(c)
 	}
+	c.rests = nil
+	for _, f := range c.places() {
+		for _, name := range f.left {
+			if !slices.Contains(c.rests, name) {
+				c.rests = append(c.rests, name)
+			}
+		}
+	}
 	return connector.Answers(c.conn)
 }
 
@@ -462,6 +502,7 @@ func (cs *caCopies) lookAtFile(c *caCopy) (err error) {
 		if err != nil {
 			return err
 		}
+		c.file.data = append([]byte{}, data...)
 		if there, err = readBundle(data); err != nil {
 			return fmt.Errorf("%s stays as it is: %w", c.path, err)
 		}
@@ -497,7 +538,7 @@ func (r *Runner) sendCopies(ctx context.Context, cs *caCopies) {
 	})
 	for _, c := range list {
 		switch {
-		case c.err != nil || len(c.lacks) == 0 && !c.pair.due():
+		case c.err != nil || len(c.lacks) == 0 && !c.pair.due(): // only leftovers can go
 		case ctx.Err() != nil || lost && c.Client:
 			c.left = true
 		case c.Client:
@@ -507,6 +548,9 @@ func (r *Runner) sendCopies(ctx context.Context, cs *caCopies) {
 			_, lost = errors.AsType[*clientLost](c.err)
 		default:
 			c.err = r.sendFile(cs, c)
+		}
+		if c.err == nil && !c.left && len(c.rests) > 0 {
+			c.err = c.sweep()
 		}
 		state := r.stateOf(cs, c)
 		mark := "[OK]"
@@ -548,7 +592,6 @@ func (r *Runner) sendFile(cs *caCopies, c *caCopy) error {
 		if err := r.noteSent(&cs.clusterCAs); err != nil {
 			return err
 		}
-		c.files().clean(c.file.path)
 		if c.file.there {
 			if err := c.files().keep(c.file.path); err != nil {
 				return err
@@ -588,7 +631,7 @@ func (r *Runner) stateOf(cs *caCopies, c *caCopy) CACopy {
 	if text := cs.foreignText(c.bundle.foreign); text != "" {
 		s.Notes = append(s.Notes, text)
 	}
-	if c.file.path != "" && c.file.path != c.path {
+	if c.file.linked {
 		s.Notes = append(s.Notes, fmt.Sprintf("%s is a link to %s, and everything that reads that file gets the CAs too", c.path, c.file.path))
 	}
 	if text := r.wordNeeded(c); text != "" {
@@ -604,6 +647,19 @@ func (r *Runner) stateOf(cs *caCopies, c *caCopy) CACopy {
 		s.State = CACopyLeft
 	default:
 		r.sayPair(c, &s)
+	}
+	switch {
+	case c.swept:
+		s.Notes = append(s.Notes, "The files that an earlier run left there when it was cut off are gone")
+	case len(c.rests) > 0:
+		text := fmt.Sprintf("an earlier run that was cut off left files there, and one can be a private key: %s. `norca-deployer pki send-ca` "+
+			"removes them when they are older than one hour", someNames(c.rests, machinesNamed))
+		switch s.State {
+		case CACopyHas, CACopyNew:
+			s.State, s.Detail = CACopyBehind, text
+		default:
+			s.Detail += ". Also " + text
+		}
 	}
 	return s
 }
@@ -630,6 +686,10 @@ func (r *Runner) sayPair(c *caCopy, s *CACopy) {
 	}
 	if p != nil && p.err == nil && p.lacks == "" {
 		s.Notes = append(s.Notes, "Its "+p.cert.path+" is the current one")
+	}
+	if p != nil && p.err == nil && p.whole && p.key.readers && !p.sent {
+		s.Warnings = append(s.Warnings, p.key.path+" there can be read by others than its owner, and whoever has read it can connect "+
+			"to the API as an operator. Take their rights away. If one of them must not have it, make a new CA")
 	}
 }
 

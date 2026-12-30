@@ -189,10 +189,14 @@ While a rotation is open, `apply`, `plan` and `status` name the machines of the 
 - If the deployer does not know an old CA of the cluster anymore, it cannot tell it from a CA of others. It stays too. The output has its name and fingerprint, so you can take it out by hand.
 - Text between the certificates, such as a comment with the name of a CA, stays as it is.
 - If the file has a private key, a certificate that is not one of a CA or a block that nobody can read, the command leaves it alone and says so. It does the same with a file that has no certificate.
-- If there is no file and its directory exists, the command makes the file with the rights 0644. An existing file keeps its owner and its rights. If the path is a link, the file behind the link changes, and the output names it. Everything that reads this file then trusts the cluster CA. With a link into the certificate store of the system, that is the whole machine.
+- If there is no file and its directory exists, the command makes the file with the rights 0644. An existing file keeps its owner and its rights.
+- If the path is a link, or a directory in it is one, the file behind the link changes, and the output names it. Everything that reads this file then trusts the cluster CA. With a link into the certificate store of the system, that is the whole machine.
+- The command writes with the rights of an administrator. So it follows a link only if nobody else than an administrator, the login or the owner of the file behind it can change where it leads. In all other cases, the file stays as it is, and the output names the link. Write the path without the link into the plan then.
+- If somebody changes the file or a link while the command works, the command ends with an error for this machine. Run it again.
 - If one CA file serves clusters of two directories that have the same CA, run the command from both directories in each step. After the rotation in the first directory, the command takes the old CA out of the file, although the cluster of the second one still needs it. The command in the second directory puts it back.
 - One copy of the old file stays beside it, with `.before-send-ca` at the end of its name.
 - The service in `restart` restarts after a change, and only if it runs. Until that is done, an empty file with `.send-ca-restart` at the end of its name is there, so that a later run does the restart if this one breaks off.
+- If a run breaks off, it can leave files of its own beside the file or in `/tmp`, and one of them can be a private key. They have `.norca-` and 16 characters at the end of their names, or `norca-send-ca.` at the start. The output names them, and the machine counts as behind until they are gone. The next run removes them if they are older than one hour. Younger ones can belong to a run that still works.
 
 If a machine cannot be reached, the others still get their files. The end names who is missing, and the exit code is 1.
 
@@ -243,15 +247,37 @@ The machine then also gets `certs/cli.pem` and `certs/cli-key.pem`, in the direc
 
 Whoever can read `cli-key.pem` can connect to the API as an operator. So give the field only to a machine that you trust as much as your own computer. No other machine gets the key, and `--to` never sends it.
 
-- The key belongs to the user that owns the CA file there, with the rights 0600. On Windows, only the owner of the CA file, the administrators and the system can open it.
+The key belongs to the user that owns the CA file there. If there is no CA file yet, the command makes one that belongs to the login, or to `root` with sudo. The key then belongs to `root` too, and `ci` cannot read it. So copy the CA file there first, as the user that needs the key:
+
+```sh
+cp norca-ca.pem /home/ci/norca/ca.pem     # as ci on the machine
+```
+
+If the files already belong to `root`, a new owner of the CA file alone does not help, because the command leaves a current pair alone. Give all three files to the user:
+
+```sh
+sudo chown ci: /home/ci/norca/ca.pem /home/ci/norca/cli.pem /home/ci/norca/cli-key.pem
+```
+
+These are the rules for the pair:
+
+- The key has the rights 0600. On Windows, only the owner of the CA file, the administrators and the system can open it. If others can read it later, the output has a warning, and the command does not change the rights. Take them away yourself.
 - The certificate and the key change together. When the new pair is in its place, no copy of the old key stays.
-- If one of the two files is not from this cluster, the command leaves both alone, names the file and ends with the exit code 1. The machine still gets the CA. Move the file away, and run the command again.
+- The command leaves both files alone if one of them is not from this cluster, is a link, or has more in it than the certificate or the key. It names the file and ends with the exit code 1. The machine still gets the CA. Move the file away, and run the command again.
 - The service in `restart` restarts after a change of the pair too. The agent of a client does not, because it does not use the pair.
 - `--show` says for each machine with the field if its pair is the current one.
 
 In a rotation, the pair is new after the step `issue`. Until then the old one works, and it works until the step `drop` begins. So run `pki send-ca` between these two steps. `apply` names the machines without the new pair, but it does not wait for them. A machine that you forget cannot use the API after the step `drop`, until you run the command.
 
 Plans of several regions in one directory share `certs/cli.pem`. It has the name of one region, but every region with this CA accepts it. An `apply` for another region than the last one makes a new pair with the name of its region. The copies on the machines still work then, but they are not the current ones, and `pki send-ca` sends the new pair.
+
+If you take `cli: true` or the whole entry out of the plan, the pair stays on the machine and works until its CA is gone. The command does not remove it. Delete both files there yourself:
+
+```sh
+rm /home/ci/norca/cli.pem /home/ci/norca/cli-key.pem
+```
+
+If somebody has a copy of the key who must not have it, deleting it on the machine does not help. The servers accept the certificate as long as they trust its CA. Make a new CA as in [The normal way](#the-normal-way), and the servers refuse the old pair after the step `drop`.
 
 ### What the command cannot reach
 

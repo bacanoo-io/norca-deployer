@@ -4,6 +4,8 @@
 package engine
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -35,27 +37,50 @@ type copyHost struct {
 	// swaps is how many times it got the pair of the operator, and full lets it fail.
 	swaps int
 	full  bool
-	// cleaned is of how many files the last run removed the leftovers.
-	cleaned int
+	// cleaned are the files of which a run removed the leftovers.
+	cleaned []string
+	// young: these leftovers are too new to be removed.
+	young bool
+	// wide is a file that others can read.
+	wide string
 	// links lead from a path to a file.
 	links map[string]string
+	// linkBy is who can change these links.
+	linkBy string
 }
 
 const copiedCA = "/etc/prometheus/norca-ca.pem"
 
-var remoteMarkRe = regexp.MustCompile(`(?m)^norca_mark='([^']*)'`)
+var (
+	remoteFileRe = regexp.MustCompile(`^norca_file='([^']*)'\n`)
+	remoteVarRe  = regexp.MustCompile(`(?m)^norca_([a-z_]+)='([^']*)'$`)
+	remoteCallRe = regexp.MustCompile(`(?m)^norca_(copy|clean) '([^']*)' (?:'[^']*' )?'([^']*)'$`)
+	remoteLeftRe = regexp.MustCompile(`\.norca-[0-9a-f]{16}$`)
+)
 
-var remoteFileRe = regexp.MustCompile(`^norca_file='([^']*)'(?:; norca_up='([^']*)')?`)
+// remoteUpload is the directory of the uploads of the test.
+const remoteUpload = "/tmp/norca-send-ca.abcdef"
+
+func (h *copyHost) leftOf(path string) (out string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for name := range h.files {
+		if strings.HasPrefix(name, path+".norca-") && remoteLeftRe.MatchString(name) {
+			out += "norca-left " + name + "\n"
+		}
+	}
+	return out
+}
 
 func (h *copyHost) answer(cmd string) (string, error, bool) {
 	h.calls++
 	m := remoteFileRe.FindStringSubmatch(cmd)
 	switch {
-	case m != nil && m[2] == "":
-		out := "norca-is new\n"
+	case m != nil:
+		out := "norca-is new\nnorca-me 0\nnorca-owner 1001\n"
 		if to := h.links[m[1]]; to != "" {
+			out = "norca-link " + m[1] + "\nnorca-by " + cmp.Or(h.linkBy, "0") + "\nnorca-is link\nnorca-at " + to + "\n" + out
 			m[1] = to
-			out = "norca-at " + to + "\n" + out
 		}
 		if _, ok := h.file(m[1]); ok {
 			out = strings.Replace(out, "norca-is new", "norca-is file", 1)
@@ -63,29 +88,45 @@ func (h *copyHost) answer(cmd string) (string, error, bool) {
 		if _, ok := h.file(m[1] + openSuffix); ok {
 			out += "norca-is open\n"
 		}
-		return out, nil, true
-	case m != nil:
-		h.rename(m[2], m[1])
-		if mark := remoteMarkRe.FindStringSubmatch(cmd); mark != nil {
+		if h.wide != "" && h.wide == m[1] {
+			out += "norca-reader any\n"
+		}
+		return out + h.leftOf(m[1]), nil, true
+	case strings.HasPrefix(cmd, "umask 077\nnorca_dir=$(mktemp -d '/tmp/norca-send-ca.XXXXXX')"):
+		return "norca-up " + remoteUpload + "\n", nil, true
+	case strings.HasPrefix(cmd, safePosix):
+		v := map[string]string{}
+		for _, m := range remoteVarRe.FindAllStringSubmatch(cmd, -1) {
+			v[m[1]] = m[2]
+		}
+		if v["kept"] != "" {
+			return h.swap(v)
+		}
+		for _, m := range remoteCallRe.FindAllStringSubmatch(cmd, -1) {
+			data, _ := h.file(m[2] + "/" + m[3])
 			h.mu.Lock()
-			h.files[mark[1]] = nil
+			h.files[m[2]+"/"+m[3]+keptSuffix] = data
 			h.mu.Unlock()
 		}
-		return "", nil, true
-	case strings.HasPrefix(cmd, "set -e\ncp -p "):
-		for line := range strings.Lines(cmd) {
-			if w := unquote(line); w[0] == "cp" {
-				data, _ := h.file(w[2])
-				h.mu.Lock()
-				h.files[w[2]+keptSuffix] = data
-				h.mu.Unlock()
-			}
+		if v["up"] != "" {
+			return h.write(v)
 		}
 		return "", nil, true
-	case strings.HasPrefix(cmd, "norca_ca='"):
-		return h.swap(cmd)
-	case strings.HasPrefix(cmd, "for norca_old in "):
-		h.cleaned = strings.Count(cmd, "for norca_old in ")
+	case strings.HasPrefix(cmd, "norca_temp='"):
+		out := ""
+		for _, m := range remoteCallRe.FindAllStringSubmatch(cmd, -1) {
+			path := m[2] + "/" + m[3]
+			h.cleaned = append(h.cleaned, path)
+			if !h.young {
+				for line := range strings.Lines(h.leftOf(path)) {
+					h.remove(strings.TrimSpace(strings.TrimPrefix(line, "norca-left ")))
+				}
+			}
+			out += h.leftOf(path)
+		}
+		return out + "norca-end\n", nil, true
+	case strings.HasPrefix(cmd, "rm -rf '"+remoteUpload+"'"):
+		h.dropUpload()
 		return "", nil, true
 	case strings.HasPrefix(cmd, "rm -f "):
 		h.remove(unquote(cmd)[2])
@@ -105,29 +146,46 @@ func (h *copyHost) answer(cmd string) (string, error, bool) {
 	return "", nil, false
 }
 
-// swap does what the script for the pair of the operator does. TestSwapPair runs the script itself.
-func (h *copyHost) swap(cmd string) (string, error, bool) {
-	v := map[string]string{}
-	for line := range strings.Lines(cmd) {
-		name, value, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "='")
-		if !ok {
-			break
-		}
-		v[name] = strings.TrimSuffix(value, "'")
+func (h *copyHost) dropUpload() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	maps.DeleteFunc(h.files, func(name string, _ []byte) bool { return strings.HasPrefix(name, remoteUpload+"/") })
+}
+
+func (h *copyHost) setMark(v map[string]string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if v["mark"] != "" {
+		h.files[v["mark_dir"]+"/"+v["mark"]] = nil
 	}
+}
+
+// write does what the script of replace does. TestRemoteFiles_Replace runs the script itself.
+func (h *copyHost) write(v map[string]string) (string, error, bool) {
+	defer h.dropUpload()
+	path := v["dir"] + "/" + v["name"]
+	now, there := h.file(path)
+	if was, read := h.file(remoteUpload + "/was"); there != (v["there"] == "yes") || read && !bytes.Equal(was, now) {
+		return "somebody changed the file since it was read", errors.New("exit status 1"), true
+	}
+	h.rename(remoteUpload+"/new", path)
+	h.setMark(v)
+	return "", nil, true
+}
+
+// swap does what the script for the pair of the operator does. TestWritePair runs the script itself.
+func (h *copyHost) swap(v map[string]string) (string, error, bool) {
+	defer h.dropUpload()
 	h.swaps++
 	if h.full {
 		return "mv: no space left on device", errors.New("exit status 1"), true
 	}
-	h.rename(v["norca_up_key"], v["norca_key"])
-	h.rename(v["norca_up_cert"], v["norca_cert"])
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if v["norca_mark"] != "" {
-		h.files[v["norca_mark"]] = nil
-	}
-	delete(h.files, v["norca_key"]+keptSuffix)
-	delete(h.files, v["norca_cert"]+keptSuffix)
+	cert, key := v["dir"]+"/"+v["cert"], v["dir"]+"/"+v["key"]
+	h.rename(remoteUpload+"/key", key)
+	h.rename(remoteUpload+"/cert", cert)
+	h.setMark(v)
+	h.remove(key + keptSuffix)
+	h.remove(cert + keptSuffix)
 	return "", nil, true
 }
 
@@ -568,9 +626,6 @@ func TestSendCA_SlowRestart(t *testing.T) {
 	if res, _, err := c.send(); err != nil || states(res) != "new" {
 		t.Errorf("got %+v, %v", res, err)
 	}
-	if h.cleaned != 1 {
-		t.Errorf("leftovers of %d files were removed, want those of the CA file", h.cleaned)
-	}
 }
 
 // Everything that reads the file behind a link gets the CAs too, which can be the whole machine.
@@ -581,5 +636,16 @@ func TestSendCA_NamesTheFileOfALink(t *testing.T) {
 	res, err := c.show()
 	if err != nil || len(res.Machines[0].Notes) != 1 || !strings.Contains(res.Machines[0].Notes[0], "is a link to /etc/ssl/certs/all.crt") {
 		t.Errorf("got %+v, %v", res, err)
+	}
+	// A user can change the link, and the file is one of root.
+	h.put("/etc/ssl/certs/all.crt", newTestCA(t, "other"))
+	h.linkBy = "0 1002"
+	before := maps.Clone(h.files)
+	res, _, err = c.send()
+	if err == nil || states(res) != "failed" || !strings.Contains(res.Machines[0].Detail, copiedCA+" is a link, and somebody else") {
+		t.Errorf("got %+v, %v", res, err)
+	}
+	if !maps.EqualFunc(before, h.files, bytes.Equal) {
+		t.Error("the machine was changed")
 	}
 }
