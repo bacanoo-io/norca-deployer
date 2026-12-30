@@ -33,7 +33,9 @@ if [ ! -L "$link" ] || [ -z "$disk" ] || ! is_block "$disk"; then refuse "the di
 
 // FormatCommand makes the file system of an entry on an empty disk. It takes the
 // lock of the disk, does all checks of an empty disk again, and only then calls
-// the tool, without its option to force. The record on the node must have the
+// the tool, without its option to force. mkfs.xfs then looks for an old file system
+// once more. mkfs.ext4 does that only at a terminal: for ext4 the checks here are
+// the only ones, together with the exclusive open of the disk. The record on the node must have the
 // UUID already: without it a run that stops here would leave a file system that
 // nobody knows.
 func FormatCommand(e *Entry) string { return formatCommand(nodeRoots, RecordPath, e) }

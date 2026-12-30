@@ -223,6 +223,7 @@ func TestProbe(t *testing.T) {
 		}
 		c := vmsEntry()
 		c.Device, c.Mount = n.entry().Device, n.entry().Mount
+		c.Filesystem = "ext4" // the disk of the test is too small for xfs
 		if d := Decide(c, Known{}, f); d.Action != Format {
 			t.Errorf("an empty disk: %+v", d)
 		}

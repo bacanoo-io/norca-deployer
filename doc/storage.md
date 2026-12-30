@@ -86,7 +86,7 @@ The deployer mounts the file systems before it makes the directories of Norca. S
 
 The deployer calls a disk empty only if every one of these checks says so:
 
-- It is a whole disk or a logical volume, it is at least 2 MiB in size, and it can be written.
+- It is a whole disk or a logical volume, it is at least 2 MiB in size (300 MiB for `xfs`), and it can be written.
 - It has no partitions.
 - Nothing uses it, such as LVM, a RAID or an encrypted volume.
 - It is not mounted, also not in a container, and it is not swap space.

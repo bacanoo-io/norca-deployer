@@ -244,6 +244,25 @@ func TestDecide(t *testing.T) {
 		"another filesystem in the plan": {
 			facts: xfsFacts(uuidA), known: []Entry{record(uuidA, true)}, plan: func(c *config.StorageConfig) { c.Filesystem = "ext4" }, err: "Write filesystem: xfs",
 		},
+		"another filesystem in the plan, and none was made": {
+			facts: emptyFacts(), known: []Entry{record(uuidA, false)}, plan: func(c *config.StorageConfig) { c.Filesystem = "ext4" }, action: Format, uuid: uuidA,
+		},
+		"another filesystem in the plan, and it was made after the run stopped": {
+			facts: xfsFacts(uuidA), known: []Entry{record(uuidA, false)}, plan: func(c *config.StorageConfig) { c.Filesystem = "ext4" }, err: "Write filesystem: xfs",
+		},
+		"another filesystem in the plan, and it is mounted since": {
+			facts: xfsFacts(uuidA), known: []Entry{record(uuidA, false)}, change: []func(e *EntryFacts){mountedAt("/srv/vms")},
+			plan: func(c *config.StorageConfig) { c.Filesystem = "ext4" }, err: "Write filesystem: xfs",
+		},
+		"too small for xfs": {
+			facts: emptyFacts(), change: []func(e *EntryFacts){func(e *EntryFacts) { e.Size = 300<<20 - 1 }}, err: "too small for xfs",
+		},
+		"large enough for xfs": {
+			facts: emptyFacts(), change: []func(e *EntryFacts){func(e *EntryFacts) { e.Size = 300 << 20 }}, action: Format,
+		},
+		"small, with ext4": {
+			facts: emptyFacts(), change: []func(e *EntryFacts){func(e *EntryFacts) { e.Size = 4 << 20 }}, plan: func(c *config.StorageConfig) { c.Filesystem = "ext4" }, action: Format,
+		},
 		"another mount in the plan, still mounted": {
 			facts: xfsFacts(uuidA), known: []Entry{record(uuidA, true)}, plan: func(c *config.StorageConfig) { c.Mount = "/srv/new" },
 			change: []func(e *EntryFacts){func(e *EntryFacts) { e.MountedAt = []string{"/srv/vms"} }}, err: "umount /srv/vms",

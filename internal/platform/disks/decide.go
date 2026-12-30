@@ -85,9 +85,8 @@ func stop(format string, args ...any) Decision { return Decision{Err: fmt.Errorf
 
 func decide(c *config.StorageConfig, rec *Entry, known Known, f *Facts, e *EntryFacts) Decision {
 	switch {
-	case rec != nil && rec.Filesystem != c.Filesystem:
-		return stop("the plan has filesystem %s, and the deployer made or adopted %s on %s: a file system is never made again. Write filesystem: %s",
-			c.Filesystem, rec.Filesystem, rec.Device, rec.Filesystem)
+	case rec != nil && rec.Formatted && rec.Filesystem != c.Filesystem:
+		return neverAgain(c, rec, rec.Filesystem)
 	case e.NoDevice != "" && rec != nil && rec.Formatted:
 		return stop("the disk %s with the file system %s is not there (%s): it was taken out, or it is broken. Nothing was changed. %s",
 			c.Device, rec.UUID, e.NoDevice, replaced)
@@ -141,6 +140,9 @@ func decide(c *config.StorageConfig, rec *Entry, known Known, f *Facts, e *Entry
 		if err := f.onlyOne(e, uuid); err != nil {
 			return Decision{Err: err}
 		}
+		if kind == rec.Filesystem && kind != c.Filesystem {
+			return neverAgain(c, rec, kind)
+		}
 		if kind != c.Filesystem {
 			return stop("the disk %s has the UUID %s of the record, but a file system of the type %q: nothing was changed", c.Device, uuid, kind)
 		}
@@ -166,6 +168,10 @@ func decide(c *config.StorageConfig, rec *Entry, known Known, f *Facts, e *Entry
 	if hasData {
 		return Decision{Err: notEmpty}
 	}
+	if c.Filesystem == config.FilesystemXFS && notEmpty == nil && e.Size > 0 && e.Size < leastXFS {
+		return stop("the disk %s (%s) has %d MiB, which is too small for xfs (the least is %d MiB): take filesystem: ext4, or a larger disk",
+			c.Device, e.Device, e.Size>>20, leastXFS>>20)
+	}
 	if tools := missing(f, "od", "dd", "flock", "wipefs", "blockdev", MkfsTool(c.Filesystem)); len(tools) > 0 {
 		return Decision{Action: NeedsTools, Missing: tools, Entry: entryOf(c, rec, "")}
 	}
@@ -182,6 +188,16 @@ func decide(c *config.StorageConfig, rec *Entry, known Known, f *Facts, e *Entry
 }
 
 const replaced = "If the disk was replaced and its data is not needed, give the entry another name: the deployer then takes it for a new one"
+
+// leastXFS is the size below which mkfs.xfs refuses a disk. A plan has to say it
+// before the disks of other nodes are formatted.
+const leastXFS = 300 << 20
+
+// neverAgain refuses a change of filesystem on a disk that has one already.
+func neverAgain(c *config.StorageConfig, rec *Entry, kind string) Decision {
+	return stop("the plan has filesystem %s, and the deployer made or adopted %s on %s: a file system is never made again. Write filesystem: %s",
+		c.Filesystem, kind, rec.Device, kind)
+}
 
 // entryOf is the record of the entry.
 func entryOf(c *config.StorageConfig, rec *Entry, uuid string) Entry {
@@ -247,6 +263,8 @@ func mounted(c *config.StorageConfig, rec *Entry, f *Facts, e *EntryFacts, ours 
 	d.Entry.Formatted = true
 	twice := f.onlyOne(e, uuid)
 	switch {
+	case ours && e.Tags["TYPE"] != c.Filesystem:
+		return neverAgain(c, rec, e.Tags["TYPE"])
 	case ours:
 		// It is mounted, and to stop the whole apply would help nobody.
 		if twice != nil {
