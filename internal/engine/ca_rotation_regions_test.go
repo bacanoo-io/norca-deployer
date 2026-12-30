@@ -264,9 +264,12 @@ func TestCAWait_Text(t *testing.T) {
 	if err != nil || len(waits) != 2 {
 		t.Fatalf("%+v, %v", waits, err)
 	}
+	if text := (caWait{region: "eu", own: true, machines: true}).text(caTrust); strings.Contains(text, "gone") {
+		t.Errorf("no node waits: %s", text)
+	}
 	list := state.New(c.plan, nil).Path("nodes-us.json")
 	for i, want := range [][]string{
-		{`"eu"`, "s1, vm-01", `"trust"`},
+		{`"eu"`, "s1, vm-01", `"trust"`, "gone for good", "inventory.decommission", "unreachable: true"},
 		{`"us"`, "u1", `"trust"`, list, "move", "lose the cluster", `"drop"`, "another CA"},
 	} {
 		text := waits[i].text(c.rot.Step)

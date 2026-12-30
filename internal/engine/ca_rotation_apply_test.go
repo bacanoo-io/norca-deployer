@@ -456,6 +456,24 @@ func TestApplyRotation_NodeAway(t *testing.T) {
 	}
 }
 
+// The text about a node that waits names a way out for one that is gone for good.
+func TestApplyRotation_NodeGone(t *testing.T) {
+	const gone = "10.0.0.12"
+	c := newCACluster(t)
+	c.rotate(RotateCAOptions{})
+	_, next := c.caPEMs()
+	nextKey := c.nextKey()
+	c.down[gone] = true
+	if out, err := c.run(); err == nil || !strings.Contains(out, "inventory.decommission with unreachable: true") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	c.plan.Inventory.Clients = c.plan.Inventory.Clients[:1]
+	c.plan.Inventory.Decommission = []config.DecommissionNode{{Hostname: "c2", Unreachable: true}}
+	delete(c.agents, gone)
+	delete(c.hosts, gone)
+	c.ends("without the node", next, nextKey)
+}
+
 // A new node gets the files of the step, and no step waits for it before.
 func TestApplyRotation_NewNode(t *testing.T) {
 	for _, step := range []caStep{caPrepared, caTrust, caIssue, caCancel} {

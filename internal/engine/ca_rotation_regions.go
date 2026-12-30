@@ -258,6 +258,9 @@ func (w caWait) text(step caStep) string {
 			what += ": no apply saw yet that the machines outside the plan followed. `norca-deployer plan` for this region names them"
 		}
 	}
+	if w.own && len(w.nodes) > 0 {
+		what += ". If one of these nodes is gone for good, put it into inventory.decommission with unreachable: true"
+	}
 	if w.own {
 		return what
 	}
