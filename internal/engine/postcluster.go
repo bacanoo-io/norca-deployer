@@ -239,14 +239,19 @@ func (r *Runner) bootstrapSecrets(first *target, token string) error {
 			query.Set("cas", "0")
 		}
 		data, _ := json.Marshal(body)
-		status, out, err := cli.api(writes, "PUT", endpoint+"?"+query.Encode(), data)
+		look := lookAtVariable(b.Namespace, b.Path)
+		if b.Type != config.SecretTypeVariable {
+			look = fmt.Sprintf("norca secret info -namespace=%s %s", b.Namespace, b.Path)
+		}
+		status, out, err := cli.writeSecret(secretWrite{label: label, path: endpoint + "?" + query.Encode(), body: data,
+			secrets: slices.Collect(maps.Values(items)), look: look})
 		switch {
 		case err != nil:
-			return fmt.Errorf("%s: %w", label, err)
+			return err
 		case status == 409 && !b.Overwrite:
 			r.printf("    %s exists (kept)\n", label)
 		case status != 200:
-			return fmt.Errorf("%s: HTTP %d: %s", label, status, redact(out, items))
+			return fmt.Errorf("%s: %s", label, out)
 		default:
 			save(d)
 			r.printf("    [OK] %s written\n", label)
@@ -258,14 +263,24 @@ func (r *Runner) bootstrapSecrets(first *target, token string) error {
 	return nil
 }
 
-// redact removes item values from an error response.
-func redact(out string, items map[string]string) string {
-	for _, v := range items {
-		if len(v) >= 4 {
-			out = strings.ReplaceAll(out, v, "<redacted>")
+// withoutValue takes a value out of the answer of an API, as it is and as JSON has it: a key has
+// line breaks there. An error in JSON can have the JSON of a request in it, which is encoded twice.
+func withoutValue(out, value string) string {
+	encoded := func(s string, html bool) string {
+		var buf strings.Builder
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(html)
+		_ = enc.Encode(s) // a string can always be encoded
+		text := strings.TrimSuffix(buf.String(), "\n")
+		return text[1 : len(text)-1]
+	}
+	for _, html := range []bool{true, false} {
+		once := encoded(value, html)
+		for _, form := range []string{encoded(once, html), once} {
+			out = strings.ReplaceAll(out, form, redactedToken)
 		}
 	}
-	return out
+	return strings.ReplaceAll(out, value, redactedToken)
 }
 
 func nodePoolBody(np *config.NodePoolConfig) map[string]any {
@@ -579,5 +594,9 @@ func (a remoteAPI) API(ctx context.Context, method, path string, body []byte) (i
 	if a.reads != nil && a.reads(method, path) {
 		acc = reads
 	}
-	return a.cli.api(acc, method, path, body)
+	status, out, err := a.cli.api(acc, method, path, body)
+	if err != nil && body != nil { // a stack can have secrets among its values
+		return status, "", withoutAnswer(out, err)
+	}
+	return status, out, err
 }

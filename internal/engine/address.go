@@ -151,7 +151,7 @@ func noAddress(card config.Card, have []cardAddress) string {
 		}
 	}
 	if len(useless) > 0 {
-		return fmt.Sprintf("its network card %s has only %s, which other machines cannot use", card, few(useless, shownAddresses))
+		return fmt.Sprintf("its network card %s has only %s, which other machines cannot use", card, someNames(useless, shownAddresses))
 	}
 	return fmt.Sprintf("it has no network card %s with an IPv4 address. It has %s", card, cmp.Or(shownList(others), "no other one either"))
 }
@@ -167,9 +167,9 @@ func shownList(have []cardAddress) string {
 		addrs[a.card] = append(addrs[a.card], a.addr.String())
 	}
 	for i, name := range names {
-		names[i] = fmt.Sprintf("%s (%s)", printable(name, ""), few(addrs[name], shownAddresses))
+		names[i] = fmt.Sprintf("%s (%s)", printable(name, ""), someNames(addrs[name], shownAddresses))
 	}
-	return few(names, shownCards)
+	return someNames(names, shownCards)
 }
 
 // foundAddresses is what a run knows of the addresses of the nodes whose plan names a card, by

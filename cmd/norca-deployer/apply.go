@@ -6,6 +6,8 @@ package main
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -18,12 +20,21 @@ type applyFlags struct {
 	limit        []string
 	yes          bool
 	startStopped bool
+	confirmCA    string
+	replace      bool
 }
 
 // check refuses a command line that has no meaning.
 func (f *applyFlags) check() error {
 	limited := len(f.limit) > 0
 	switch {
+	case limited && f.confirmCA != "":
+		return usageError{errors.New("--ca-rotation-confirm does not go with --limit, as a limited run begins no step of a rotation")}
+	case limited && f.replace:
+		return usageError{errors.New("--replace-machines does not go with --limit, which changes nothing in the cluster")}
+	case f.confirmCA != "" && !slices.Contains(engine.CARotationConfirmSteps, f.confirmCA):
+		return usageError{fmt.Errorf("--ca-rotation-confirm is the name of a step, %s, and not %q",
+			strings.Join(engine.CARotationConfirmSteps, " or "), f.confirmCA)}
 	case limited && applyAdopt:
 		return usageError{errors.New("--adopt does not go with --limit, which leaves out the rigger and workbook stages")}
 	case limited && f.startStopped:
@@ -70,7 +81,23 @@ as with release.source local-path or host-package, it needs --yes.
 
 An apply stops when an earlier one installed servers of the plan and no voter of the plan runs.
 With --start-stopped-cluster it starts them. No apply starts a voter that has lost its state
-while no voter runs and a standby or an observer still belongs to the cluster.`,
+while no voter runs and a standby or an observer still belongs to the cluster.
+
+In a rotation of the cluster CA (pki rotate-ca), each apply does one step when every machine
+followed the last one. The deployer cannot tell this of a client that somebody joined by hand.
+Its apply names such machines and what they need, and the next step waits. When they have it,
+run apply with --ca-rotation-confirm and the name of the step. It counts for this step and for
+the machines that the cluster has now.
+
+A machine of node scaling keeps the CAs that it was made with, so the next step waits until its
+node group replaced it, which can take as long as its certificate is valid. With
+--replace-machines the groups that have such machines replace all of theirs now, once in each
+step, and the tasks on them move. A machine that boots when a step begins has the CAs from before
+too. So the next step also waits for the join.deadline of the node groups and five minutes more.
+
+If the rotation was begun with --immediately, one apply does all its steps, and none waits for the
+machines outside the plan. The apply names those that lose the cluster. If other regions have the
+same CA, it goes as far as it can and says which plans to apply next. It refuses --limit.`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			flags.limit = *limit
@@ -112,6 +139,8 @@ while no voter runs and a standby or an observer still belongs to the cluster.`,
 			runner.Selection = selection
 			runner.AcceptRelease = flags.yes
 			runner.StartStoppedCluster = flags.startStopped
+			runner.ConfirmCAStep = flags.confirmCA
+			runner.ReplaceMachines = flags.replace
 			runner.Abort = abort
 			if err := runner.Apply(gentle); err != nil {
 				return fmt.Errorf("deployment failed: %w", err)
@@ -127,6 +156,10 @@ while no voter runs and a standby or an observer still belongs to the cluster.`,
 	applyCmd.Flags().BoolVar(&flags.yes, "yes", false, "With --limit: go on when nobody can tell whether a client gets a newer release than the servers run")
 	applyCmd.Flags().BoolVar(&flags.startStopped, "start-stopped-cluster", false,
 		"Start the servers of an installed cluster in which no voter runs, and keep the records of what was written to it")
+	applyCmd.Flags().StringVar(&flags.confirmCA, "ca-rotation-confirm", "",
+		"In a rotation of the cluster CA: say that the machines which the deployer cannot place followed this step (trust or issue)")
+	applyCmd.Flags().BoolVar(&flags.replace, "replace-machines", false,
+		"In a rotation of the cluster CA: node scaling replaces its machines from before the step now, and their tasks move")
 
 	return applyCmd
 }

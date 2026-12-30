@@ -45,6 +45,9 @@ var localWriters = map[string]string{
 	"createLinkRoot": "apply", "writeNewFile": "apply", "linkCADirFiles.moveNextToRoot": "apply",
 	"linkCADirFiles.prepareNext": "apply", "linkCADirFiles.replaceRoot": "apply", "linkCADirFiles.writeRotation": "apply",
 	"linkCADirFiles.moveNewKey": "apply", "linkCADirFiles.moveNewCert": "apply", "dropNextFile": "apply",
+	// caRotationFiles has another disk when it is readOnly, see TestCARotationFiles_ReadOnly.
+	"localCADisk.write": "refuses", "localCADisk.rename": "refuses", "localCADisk.remove": "refuses",
+	"caRotationFiles.takeLock": "refuses", "lockFile": "refuses",
 	// The commands pki issue-node-ca and pki issue-intermediate.
 	"IssueNodeCA": "apply", "IssueIntermediate": "apply",
 }
@@ -53,6 +56,7 @@ var localWriters = map[string]string{
 func TestLocalWriters(t *testing.T) {
 	writing := []string{"Mkdir", "MkdirAll", "MkdirTemp", "WriteFile", "Remove", "RemoveAll", "Rename", "Create", "CreateTemp",
 		"OpenFile", "Chmod", "Chown", "Chtimes", "Symlink", "Link", "Truncate", "CopyFS"}
+	writingState := []string{"MoveFile", "RemoveFile"}
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +77,8 @@ func TestLocalWriters(t *testing.T) {
 				if !ok {
 					return true
 				}
-				if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "os" && slices.Contains(writing, sel.Sel.Name) {
+				if pkg, ok := sel.X.(*ast.Ident); ok && (pkg.Name == "os" && slices.Contains(writing, sel.Sel.Name) ||
+					pkg.Name == "state" && slices.Contains(writingState, sel.Sel.Name)) {
 					found[declName(d)] = true
 				}
 				return true

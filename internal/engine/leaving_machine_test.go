@@ -5,6 +5,7 @@ package engine
 
 import (
 	"cmp"
+	"crypto/x509"
 	"errors"
 	"os"
 	"slices"
@@ -80,7 +81,7 @@ func machineRunner(t *testing.T, plan *config.DeploymentPlan, role string, api *
 	return r, first, nodes
 }
 
-func testCA(t *testing.T, name string) *pki.CertificateAuthority {
+func namedCA(t *testing.T, name string) *pki.CertificateAuthority {
 	t.Helper()
 	ca, err := pki.NewCA(name, 1, nil)
 	if err != nil {
@@ -92,7 +93,7 @@ func testCA(t *testing.T, name string) *pki.CertificateAuthority {
 // The machine of an entry that stayed in the plan can be a node of another cluster, or another
 // node of this one. Then nothing on it changes, and nothing in the cluster.
 func TestDecommission_MachineWithAnotherOwner(t *testing.T) {
-	ours, other := testCA(t, "ours"), testCA(t, "other")
+	ours, other := namedCA(t, "ours"), namedCA(t, "other")
 	const (
 		isAnother = "the machine 10.9.0.2 is not the node w2 of the region global: " + fakeHCL + " has "
 		notHere   = "the machine 10.9.0.2 has Norca, but not in the directories of the node w2: there is "
@@ -229,7 +230,7 @@ func onlyAsked(t *testing.T, cmds []string) {
 func TestDecommission_ServerWithAnotherOwner(t *testing.T) {
 	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: "s3"})
 	api := &fakeAPI{servers: []string{"s1", "s3"}, clientNode: "s3"}
-	r, first, _ := machineRunner(t, plan, config.RoleMaster, api, testCA(t, "ours"), map[string]string{leavingCA: string(testCA(t, "other").CertPEM)}, "")
+	r, first, _ := machineRunner(t, plan, config.RoleMaster, api, namedCA(t, "ours"), map[string]string{leavingCA: string(namedCA(t, "other").CertPEM)}, "")
 	r.decom[0].ClientSettings = &config.ClientSettings{}
 	if err := r.decommission(first, ""); err == nil || !strings.Contains(err.Error(), "belongs to another cluster") {
 		t.Errorf("err %v", err)
@@ -263,7 +264,7 @@ func TestDecommission_MachineWithoutNorca(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			plan := planWith([]string{"s1", "s2"}, nil, config.DecommissionNode{Hostname: tt.node, PurgeData: tt.purge})
 			api := &fakeAPI{servers: []string{"s1", "s2", "s3"}, noNorca: map[string]bool{tt.node: true}, n2Down: true}
-			r, first, nodes := machineRunner(t, plan, tt.role, api, testCA(t, "ours"), tt.has, "")
+			r, first, nodes := machineRunner(t, plan, tt.role, api, namedCA(t, "ours"), tt.has, "")
 			var err error
 			out := captureStdout(t, func() { err = r.decommission(first, "") })
 			if got := strings.Join(api.events, ", "); err != nil || got != tt.events {
@@ -302,7 +303,7 @@ func TestDecommission_InstallationThatBrokeOff(t *testing.T) {
 	} {
 		plan := planWith([]string{"s1", "s2"}, nil, config.DecommissionNode{Hostname: tt.name, PurgeData: tt.purge})
 		api := &fakeAPI{servers: []string{"s1", "s2"}, gone: true, noNorca: map[string]bool{tt.name: true}}
-		r, first, nodes := machineRunner(t, plan, tt.role, api, testCA(t, "ours"), map[string]string{cliStateDir: "x"}, "")
+		r, first, nodes := machineRunner(t, plan, tt.role, api, namedCA(t, "ours"), map[string]string{cliStateDir: "x"}, "")
 		r.installed.Nodes[tt.name].State = state.StateInstalling
 		var err error
 		out := captureStdout(t, func() { err = r.decommission(first, "") })
@@ -475,7 +476,7 @@ func TestUninstall_FileInUse(t *testing.T) {
 // The way on that the error names: the entry has the directories, and the machine is compared
 // there.
 func TestDecommission_OtherDirectories(t *testing.T) {
-	ours, other := testCA(t, "ours"), testCA(t, "other")
+	ours, other := namedCA(t, "ours"), namedCA(t, "other")
 	for name, ca := range map[string]*pki.CertificateAuthority{"": ours, "belongs to another cluster": other} {
 		d := config.DecommissionNode{Hostname: "w2", PurgeData: true,
 			PathOverrides: &config.PathConfig{ConfigDir: "/srv/norca/etc", TLSDir: "/srv/norca/etc/tls", DataDir: "/srv/norca/data"}}
@@ -501,7 +502,7 @@ func TestDecommission_UninstallThatBrokeOff(t *testing.T) {
 	api := &fakeAPI{servers: []string{"s1"}}
 	// What the script leaves until its last line.
 	files := map[string]string{leavingProgram: "", fakeHCL: agentHCL("global", "w2")}
-	r, first, nodes := machineRunner(t, plan, config.RoleClient, api, testCA(t, "ours"), files, "")
+	r, first, nodes := machineRunner(t, plan, config.RoleClient, api, namedCA(t, "ours"), files, "")
 	if err := r.decommission(first, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -526,7 +527,7 @@ func TestPreview_InstallationThatBrokeOff(t *testing.T) {
 
 // A plan shows that an apply stops at such a machine, and what it finds on one without Norca.
 func TestPreview_MachineOfAnotherOwner(t *testing.T) {
-	other := testCA(t, "other")
+	other := namedCA(t, "other")
 	const (
 		hcl = "/etc/norca.d/norca.hcl"
 		end = " (nothing was changed for it). If the old node is gone for good, set unreachable: true on its inventory.decommission entry, " +
@@ -588,5 +589,22 @@ func TestPreview_MachineOfAnotherOwner(t *testing.T) {
 				t.Errorf("warnings %q", got)
 			}
 		})
+	}
+}
+
+// A node that was away has the CAs of an earlier step of a rotation, and it is still one of this
+// cluster. The CA of another cluster does not become ours by a rotation.
+func TestSharesCA_Rotation(t *testing.T) {
+	for _, step := range []caStep{caTrust, caIssue, caDrop, caCancel} {
+		c := newRotationCase(t, nil, false).at(t, step)
+		r := c.loaded(t)
+		for _, ca := range []*pki.CertificateAuthority{c.old, c.next} {
+			if !r.sharesCA([]*x509.Certificate{ca.Certificate}) {
+				t.Errorf("%s: a machine with %s is none of this cluster", step, describeCA(ca.Certificate))
+			}
+		}
+		if r.sharesCA([]*x509.Certificate{namedCA(t, "other").Certificate}) {
+			t.Errorf("%s: the machine of another cluster is one of this cluster", step)
+		}
 	}
 }

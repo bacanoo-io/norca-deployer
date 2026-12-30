@@ -248,6 +248,7 @@ func (r *Runner) clusterParts() []clusterPart {
 		{"node pools", len(p.NodePools) > 0, (*clusterRead).nodePools},
 		{"namespaces", len(p.EnsuredNamespaces()) > 0, (*clusterRead).namespaces},
 		{"secrets", p.Secrets != nil && len(p.Secrets.Bootstrap) > 0, (*clusterRead).secrets},
+		{"node CA", r.caSet != nil && r.caSet.Step.nextSigns(), (*clusterRead).nodeCA},
 		{"node scaling Variables", p.NodeScaling != nil && p.NodeScaling.Enabled, (*clusterRead).nodeScaling},
 		{"Rigger stack", p.Rigger != nil && p.Rigger.HasStack(), (*clusterRead).stack},
 	}
@@ -415,7 +416,7 @@ func withoutDir(path string) *strings.Replacer {
 // localCerts compares the client certificates on this machine, as savePKI does it: an
 // apply issues them before all other parts.
 func (c *clusterRead) localCerts() {
-	if c.ca == nil && !c.newCA {
+	if c.ca == nil && !c.newCA || c.withoutKey() {
 		return
 	}
 	for _, cert := range c.localClientCerts() {
@@ -759,6 +760,17 @@ func (c *clusterRead) secret(b *config.BootstrapSecret) error {
 	return nil
 }
 
+func (c *clusterRead) nodeCA() error {
+	name := "local certificate " + filepath.Base(nodeCAFiles(c.plan, c.plan.Metadata.Region)[0])
+	switch cert, err := c.nodeCAOfTheOldCA(); {
+	case err != nil:
+		c.refused(name, err)
+	case cert != nil:
+		c.add(connector.ChangeUpdate, name, "the nodes are to trust only the next CA, and the old one signed this: an apply issues it again")
+	}
+	return nil
+}
+
 func (c *clusterRead) nodeScaling() error {
 	vars, err := c.nodeScalingVariables()
 	if err != nil {
@@ -767,7 +779,11 @@ func (c *clusterRead) nodeScaling() error {
 	}
 	for _, v := range vars {
 		prev, _ := c.nodeScalingMarker(v)
-		c.written(v.label(), prev, digest(v.body()))
+		if d := digest(v.body()); prev != d || v.path != nodeScalingBootstrapPath(c.plan.Metadata.Region) || !c.variableWaits() {
+			c.written(v.label(), prev, d)
+		} else {
+			c.add(connector.ChangeUpdate, v.label(), "it is written again for the step of the rotation of the cluster CA")
+		}
 	}
 	return nil
 }

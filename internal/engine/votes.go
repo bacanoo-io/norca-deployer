@@ -308,7 +308,7 @@ func (r *Runner) seesLeader(t *target, masters []*target, lost map[*target]strin
 //
 // No server stands still yet, so the first interrupt (ctx) ends the wait.
 func (r *Runner) waitVoters(ctx context.Context, t *target, masters []*target, lost map[*target]string, unsure map[*target]bool) error {
-	if planVoters(masters) < 3 {
+	if planVoters(masters) < 3 || t.behind { // one that is behind has no connection, so its stop costs no vote
 		return nil
 	}
 	token, unread := r.voteToken()
@@ -387,13 +387,13 @@ func (r *Runner) waitVoters(ctx context.Context, t *target, masters []*target, l
 
 // unsureVoters are the voters that can miss their vote although they are healthy: autopilot took
 // them out of Raft or their address changed, and they are back since a short time. That is one that
-// this run started, one that an earlier apply restarted without coming to its end, and one that
-// started again by itself with another address.
+// this run started, one that an earlier apply restarted without coming to its end, one that is
+// behind in a rotation of the CA, and one that started again by itself with another address.
 func (r *Runner) unsureVoters(masters []*target, lost map[*target]string) map[*target]bool {
 	unsure := map[*target]bool{}
 	for _, t := range masters {
 		_, moved := r.agentMoved(t.node)
-		if _, away := lost[t]; isVoter(t.node) && !away && (moved || t.openRestart || !t.wasRunning) {
+		if _, away := lost[t]; isVoter(t.node) && !away && (moved || t.openRestart || t.behind || !t.wasRunning) {
 			unsure[t] = true
 		}
 	}

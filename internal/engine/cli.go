@@ -9,9 +9,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
@@ -32,6 +34,9 @@ type remoteCLI struct {
 	token    string
 	// secured: the directory of the token on a Windows node has its rights.
 	secured bool
+	// answered is when the agent gave its last answer to api, by its clock. It is zero if the answer
+	// did not have the time.
+	answered time.Time
 }
 
 const cliStateDir = "/var/lib/norca-deployer"
@@ -117,6 +122,7 @@ func (c *remoteCLI) exec(acc access, args []string, body []byte, bodyAsArg bool)
 		return change(c.conn, what, cmd)
 	}
 	out, err := run(command, args, body, bodyAsArg, c.env())
+	out, err = withoutTokenHeader(out, err)
 	return redactToken(c.token, out, err)
 }
 
@@ -128,11 +134,12 @@ func redactToken(token, out string, err error) (string, error) {
 	if token == "" {
 		return out, err
 	}
-	out = strings.ReplaceAll(out, token, redactedToken)
-	if err != nil && strings.Contains(err.Error(), token) {
-		err = &redactedError{msg: strings.ReplaceAll(err.Error(), token, redactedToken), err: err}
+	if err != nil {
+		if msg := withoutValue(err.Error(), token); msg != err.Error() {
+			err = &redactedError{msg: msg, err: err}
+		}
 	}
-	return out, err
+	return withoutValue(out, token), err
 }
 
 // redactedError is an error whose text had the token taken out; it still
@@ -330,6 +337,9 @@ func (c *remoteCLI) runWindows(command func(string) (string, error), args []stri
 
 var httpStatusRe = regexp.MustCompile(`(?m)^< HTTP/[0-9.]+ ([0-9]{3})`)
 
+// httpDateRe finds the time of an answer, which every HTTP server sends.
+var httpDateRe = regexp.MustCompile(`(?mi)^< Date: ([^\r\n]+)`)
+
 // api calls the HTTP API through `norca operator api -verbose` and returns
 // the status code and the body. The status is read from the verbose output:
 // operator api exits 1 for a status of 400 or above as it does for a request
@@ -339,6 +349,10 @@ var httpStatusRe = regexp.MustCompile(`(?m)^< HTTP/[0-9.]+ ([0-9]{3})`)
 func (c *remoteCLI) api(acc access, method, path string, body []byte) (int, string, error) {
 	args := []string{"operator", "api", "-verbose", "-X", method, path}
 	out, err := c.run(acc, args, body)
+	c.answered = time.Time{}
+	if m := httpDateRe.FindStringSubmatch(out); m != nil {
+		c.answered, _ = http.ParseTime(m[1])
+	}
 	status := 0
 	if m := httpStatusRe.FindStringSubmatch(out); m != nil {
 		status, _ = strconv.Atoi(m[1])
@@ -349,6 +363,11 @@ func (c *remoteCLI) api(acc access, method, path string, body []byte) (int, stri
 	if status == 0 {
 		return 0, out, fmt.Errorf("no HTTP status in the response of %s %s: %s", method, path, strings.TrimSpace(out))
 	}
+	return status, strings.TrimSpace(answerBody(out)), nil
+}
+
+// answerBody is the output of operator api without the lines of -verbose.
+func answerBody(out string) string {
 	var bodyLines []string
 	for line := range strings.SplitSeq(out, "\n") {
 		if strings.HasPrefix(line, "> ") || strings.HasPrefix(line, "< ") || strings.HasPrefix(line, "* ") ||
@@ -357,7 +376,7 @@ func (c *remoteCLI) api(acc access, method, path string, body []byte) (int, stri
 		}
 		bodyLines = append(bodyLines, line)
 	}
-	return status, strings.TrimSpace(strings.Join(bodyLines, "\n")), nil
+	return strings.Join(bodyLines, "\n")
 }
 
 // apiError is the error of a call of api that failed (err), or that was

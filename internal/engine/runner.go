@@ -5,6 +5,7 @@ package engine
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -64,10 +65,37 @@ type Runner struct {
 	// newCA: the local state had no CA, so this apply made one (loadPKI). A run
 	// that only reads makes none: ca is nil then.
 	newCA bool
+	// rotation is the rotation of the CA in certs/, nil without one. caSet is what its step
+	// gives the nodes, nil also when the plan uses another CA (loadRotatingCA).
+	rotation *caRotation
+	caSet    *caSet
+	// caProgress is how far the nodes of this region are, and caJoined says that its file is there.
+	caProgress *caRegion
+	caJoined   bool
+	// caMachines is what an apply or a plan knows of the machines outside the plan, nil when
+	// it did not ask.
+	caMachines *caMachines
+	// caStepChanged: this pass changed the step of the rotation. caBusy: it could not, because of
+	// another apply. caGoesOn: the next pass does the next step (Apply).
+	caStepChanged, caBusy, caGoesOn bool
+	// ConfirmCAStep is the step of a rotation of the cluster CA of which the user says that the
+	// machines followed which the deployer cannot place, "" for none.
+	ConfirmCAStep string
+	// ReplaceMachines has node scaling replace its machines from before the step of a rotation of
+	// the cluster CA.
+	ReplaceMachines bool
+	// caUnlock gives back the lock of the CA that an apply shares until its end (holdCA).
+	caUnlock func()
+	// caDisk are the changes of a rotation on the disk, nil for the real ones (replaced in tests).
+	caDisk caDisk
 	// certsCheckedAt is when checkCAKey looked at the certificates because
 	// the CA has no key. Zero with the key. Read-only while the nodes are
 	// prepared in parallel.
 	certsCheckedAt time.Time
+	// firstCertEnd is the certificate that ends first, in a rotation that cannot issue another one.
+	// certEndSaid: the run said that it ended.
+	firstCertEnd *certEnd
+	certEndSaid  bool
 	// libvirtCA is the CA of the VM hosts' certificates of the region, set
 	// with migration on (loadLibvirtCA); newLibvirtCA: this apply made it,
 	// saveLibvirtCA writes it. A run that only reads makes none, as newCA.
@@ -244,6 +272,13 @@ type target struct {
 	settled bool
 	// clientID and serverID are the IDs that its agent has then, "" for none.
 	clientID, serverID string
+	// cas are the certificates of the CA file, caLevel is how far they are in a rotation, and
+	// older says that the step cannot use them (compareCAs). behind is a server whose agent runs
+	// with such ones, also when the file is new already.
+	cas     []*x509.Certificate
+	caLevel caLevel
+	older   bool
+	behind  bool
 	// wrote: a step of the apply changed something on the node (a file,
 	// a directory, a package), for the SELinux labels.
 	wrote      bool
@@ -328,10 +363,8 @@ func (t *target) cli(r *Runner, token string) *remoteCLI {
 	return &remoteCLI{conn: t.conn, plan: r.plan, node: t.node, paths: t.paths, isMaster: t.isMaster, token: token}
 }
 
-// Apply executes the entire cluster deployment plan. When ctx is done it
-// stops between the steps: the node being restarted is finished (and its
-// health checked), the next one is not started.
-func (r *Runner) Apply(ctx context.Context) error {
+// applyOnce goes through the whole plan. In a rotation of the cluster CA it does one step.
+func (r *Runner) applyOnce(ctx context.Context) error {
 	r.printf("==> [1/5] Preparing Security, PKI and artifacts...\n")
 	store, err := state.Open(r.plan, r.vault)
 	if err != nil {
@@ -339,7 +372,14 @@ func (r *Runner) Apply(ctx context.Context) error {
 	}
 	r.store = store
 	store.Out = r.out()
+	if err := r.holdCA(ctx); err != nil {
+		return err
+	}
+	defer r.releaseCA()
 	if err := r.loadLocal(); err != nil {
+		return err
+	}
+	if err := r.refuseLimited(); err != nil {
 		return err
 	}
 	if err := r.newLogins(ctx); err != nil {
@@ -364,6 +404,9 @@ func (r *Runner) Apply(ctx context.Context) error {
 		if err := check(); err != nil {
 			return err
 		}
+	}
+	if err := r.planRotation(ctx, all); err != nil {
+		return err
 	}
 	if err := r.savePKI(); err != nil {
 		return fmt.Errorf("PKI initialization error: %w", err)
@@ -396,10 +439,11 @@ func (r *Runner) Apply(ctx context.Context) error {
 			return interrupted(ctx, "the restart of the servers (nothing was restarted)")
 		}
 		r.printf("==> [3/5] Rolling restart of Master nodes...\n")
+		r.findReturned(masters)
 		restartErr := r.restartMasters(ctx, masters)
 		// The servers that were healthy are recorded also when the rollout
 		// stopped at another one.
-		if err := r.recordInstalled(masters, config.RoleMaster); err != nil {
+		if err := errors.Join(r.recordInstalled(masters, config.RoleMaster), r.recordRotation(masters)); err != nil {
 			return errors.Join(restartErr, err)
 		}
 		if restartErr != nil {
@@ -445,9 +489,15 @@ func (r *Runner) Apply(ctx context.Context) error {
 			return postClusterFailed(err, clientErr)
 		}
 	}
+	if err := r.endRotation(ctx, all, clientErr != nil); err != nil {
+		return withClientFailure(err, clientErr)
+	}
 
 	if clientErr != nil {
 		return fmt.Errorf("client node provisioning failed: %w", clientErr)
+	}
+	if r.caGoesOn {
+		return nil
 	}
 	if r.Selection != nil {
 		r.printf("\n[SUCCESS] The selected nodes are deployed: %s\n", fewNames(r.Selection.Names))
@@ -557,7 +607,12 @@ func (r *Runner) checksBeforeChange(ctx context.Context, masters, all []*target)
 		// no server with a gossip key that the deployer lacks.
 		func() error { return r.checkClusterCA(all) },
 		func() error { return r.checkGossipKey(all) },
-		func() error { return r.checkCAKey(all) },
+		func() error {
+			if r.signerOpen() {
+				return nil // planRotation asks for the key
+			}
+			return r.checkCAKey(all)
+		},
 		func() error { return r.checkLibvirtCA(all) },
 		func() error { return r.checkFullStart(all) },
 		func() error { return r.checkMovedServers(ctx, all) },
@@ -895,7 +950,7 @@ func (r *Runner) prepareNode(t *target) error {
 	}
 
 	// 5. Provision mTLS certificates
-	if r.plan.Security.TLSEnabled && (r.ca != nil || r.newCA) {
+	if r.plan.Security.TLSEnabled && r.hasCA() {
 		changed, err := r.provisionCertificates(t)
 		if err != nil {
 			return fmt.Errorf("certificate provisioning error: %w", err)
@@ -1073,6 +1128,7 @@ func (r *Runner) beginNorcaChanges(t *target) error {
 // at the next apply.
 func (r *Runner) restartDone(t *target) {
 	r.settle(t)
+	t.behind = false
 	if err := removeDockerAuth(t.conn, t.paths, t.node); err != nil {
 		r.printf("    [WARN] [%s] %v: the next apply removes it\n", t.node.Host, err)
 	}
@@ -1210,6 +1266,9 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 			if err != nil {
 				return fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", err)
 			}
+			if err := r.othersUnsealed(ctx, t, masters); err != nil {
+				return fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", err)
+			}
 			r.printf("    [%s] restarting...\n", t.node.Host)
 			change, err := r.restartServer(t, masters, lost)
 			if err != nil {
@@ -1220,6 +1279,9 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 				return fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", err)
 			}
 			r.restartDone(t)
+			if err := r.waitUnsealed(ctx, t); err != nil {
+				return fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", err)
+			}
 		}
 	}
 
@@ -1319,16 +1381,16 @@ func (r *Runner) restartClients(ctx context.Context, clients []*target) error {
 // rollout before t is touched.
 //
 // lost are the servers that nobody reaches until their restart (lostServers).
-// One of them does not wait for the others of them: it is no part of the
-// quorum now, so its restart cannot cost it.
+// One of them does not wait for the others of them, and neither does one that is
+// behind in a rotation of the CA: it is no part of the quorum now, so its restart
+// cannot cost it.
 //
 // No server stands still yet, so the first interrupt (ctx) ends the wait.
 func (r *Runner) othersHealthy(ctx context.Context, t *target, masters []*target, lost map[*target]string) error {
 	deadline := time.Now().Add(time.Duration(r.plan.Upgrade.HealthTimeout) * time.Second)
 	said := false
 	for _, o := range masters {
-		_, away := lost[o]
-		if _, bothAway := lost[t]; o == t || away && bothAway {
+		if o == t || cutOff(o, lost) && cutOff(t, lost) || apart(t, o, masters) {
 			continue
 		}
 		cli := o.cli(r, "")
@@ -1628,6 +1690,7 @@ func (r *Runner) postClusterSteps() []clusterStep {
 		{"the node pools", r.applyNodePools},
 		{"the namespaces", r.applyNamespaces},
 		{"the secrets", r.bootstrapSecrets},
+		{"the node CA", r.renewNodeCA}, // before the Variable that has it
 		{"the node scaling Variables", r.publishNodeScaling},
 		{"the Rigger stack", r.deployRigger},
 		{"the GitOps bindings", r.deployGitOps},
@@ -1740,14 +1803,14 @@ func (r *Runner) bootstrapACL(first *target, secret string) (bool, error) {
 		if strings.Contains(out, "bootstrap already done") {
 			return false, nil
 		}
-		return false, fmt.Errorf("acl bootstrap failed: %w", err)
+		return false, fmt.Errorf("acl bootstrap failed: %w", withoutToken(out, secret, err))
 	}
 	var resp struct {
 		SecretID string `json:"SecretID"`
 	}
 	start := strings.Index(out, "{")
 	if start < 0 || json.Unmarshal([]byte(out[start:]), &resp) != nil || resp.SecretID == "" {
-		return false, fmt.Errorf("unexpected acl bootstrap output: %s", out)
+		return false, errors.New("the output of acl bootstrap cannot be read. It is not shown, as it can have the management token")
 	}
 	if resp.SecretID != secret {
 		return false, fmt.Errorf("acl bootstrap returned another token than the secret it was given")
@@ -1814,7 +1877,7 @@ func (r *Runner) tokenAccepted(first *target, token string) (bool, error) {
 		case strings.Contains(out, "ACL token not found") || strings.Contains(out, "ACL token expired"):
 			return true, ""
 		}
-		return false, strings.TrimSpace(fmt.Sprintf("%v: %s", err, out))
+		return false, withoutToken(out, token, err).Error()
 	})
 	return accepted, err
 }
@@ -1837,7 +1900,7 @@ func (r *Runner) storeManagementToken(tokenPath, token string) (string, error) {
 // recordClients records the clients that were installed, also when a batch
 // failed (clientErr); a failure to save keeps that of the clients.
 func (r *Runner) recordClients(clients []*target, clientErr error) error {
-	if err := r.recordInstalled(clients, config.RoleClient); err != nil {
+	if err := errors.Join(r.recordInstalled(clients, config.RoleClient), r.recordRotation(clients)); err != nil {
 		return withClientFailure(err, clientErr)
 	}
 	return nil

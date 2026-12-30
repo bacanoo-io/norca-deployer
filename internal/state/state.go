@@ -80,6 +80,14 @@ func (s *Store) mayMake(what string) error {
 	return nil
 }
 
+// HasMasterKey says whether the store can encrypt a secret.
+func (s *Store) HasMasterKey() bool { return s.vault != nil }
+
+// ReadOnly is the same directory open for reading, as OpenReadOnly opens it.
+func (s *Store) ReadOnly() *Store {
+	return &Store{Dir: s.Dir, vault: s.vault, readOnly: true, Out: s.Out}
+}
+
 // Path returns a path inside the state directory.
 func (s *Store) Path(name string) string { return filepath.Join(s.Dir, name) }
 
@@ -95,7 +103,7 @@ func (s *Store) KnownHostsPath() string { return s.Path("known_hosts") }
 // one of OpenReadOnly), so that a master key made later protects every secret
 // and not only the ones written after it.
 func (s *Store) ReadSecret(path string) (string, bool, error) {
-	val, encrypted, ok, err := s.readSecret(path, os.ReadFile)
+	val, encrypted, ok, err := s.readSecret(path, ReadFile)
 	if err != nil || !ok || encrypted || s.vault == nil || s.readOnly {
 		return val, ok, err
 	}
@@ -121,7 +129,7 @@ func (s *Store) ReadUserSecret(path string) (string, bool, error) {
 // ReadUserFile reads a file that belongs to the user as it is. Like ReadUserSecret it notes
 // what the file had, for ChangedUserFiles.
 func (s *Store) ReadUserFile(path string) ([]byte, error) {
-	data, err := os.ReadFile(path)
+	data, err := ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +151,7 @@ func (s *Store) ChangedUserFiles() []string {
 	defer s.mu.Unlock()
 	var changed []string
 	for path, old := range s.userFiles {
-		if data, err := os.ReadFile(path); err != nil || sha256.Sum256(data) != old {
+		if data, err := ReadFile(path); err != nil || sha256.Sum256(data) != old {
 			changed = append(changed, path)
 		}
 	}
@@ -231,7 +239,7 @@ func writeFileAtomic(path string, data []byte) (err error) {
 	if err = f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return MoveFile(tmp, path)
 }
 
 // GossipKeyPath is the file of the gossip key that the deployer made.

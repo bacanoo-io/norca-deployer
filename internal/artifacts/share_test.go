@@ -4,9 +4,15 @@
 package artifacts
 
 import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 )
@@ -73,5 +79,55 @@ func TestShare_FailedCopy(t *testing.T) {
 	}
 	if got := dirNames(t, cache); !slices.Equal(got, []string{"norca.tar.gz"}) {
 		t.Errorf("left in the cache: %q", got)
+	}
+}
+
+// Two applies of one directory, such as those of two regions, take the same programs out of the
+// same archive at the same time, and one of them reads a program that the other one has.
+func TestWriteEntry_TwoRuns(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "cache", "norca")
+	content := bytes.Repeat([]byte("norca"), 100_000)
+	write := func(data []byte) error {
+		return writeEntry("norca.tar.gz", "norca", func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(data)), nil }, dest, 1<<20)
+	}
+	together := func(do func() error) {
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() {
+				for range 10 {
+					if err := do(); err != nil {
+						t.Error(err)
+					}
+				}
+			})
+		}
+		wg.Wait()
+	}
+	together(func() error { return write(content) })
+	together(func() error {
+		data, err := os.ReadFile(dest)
+		if err == nil && !bytes.Equal(data, content) {
+			err = fmt.Errorf("the file has %d bytes", len(data))
+		}
+		return errors.Join(err, write(content))
+	})
+	open, err := os.Open(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := write(content); err != nil {
+		t.Errorf("while another run reads the file: %v", err)
+	}
+	if err := errors.Join(open.Close(), write([]byte("new"))); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(dest); err != nil || string(data) != "new" {
+		t.Errorf("another program: %q, %v", data, err)
+	}
+	if got := dirNames(t, filepath.Dir(dest)); !slices.Equal(got, []string{"norca"}) {
+		t.Errorf("left in the cache: %q", got)
+	}
+	if info, err := os.Stat(dest); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
+		t.Errorf("the mode is %v, %v", info.Mode(), err)
 	}
 }

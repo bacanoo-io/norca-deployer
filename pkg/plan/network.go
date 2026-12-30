@@ -4,6 +4,7 @@
 package plan
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -28,12 +29,25 @@ func (p *DeploymentPlan) SPIFFETrustDomain() (*url.URL, error) {
 	return pki.TrustDomain(s.SPIFFE.TrustDomain)
 }
 
+// CheckPath is the error of a value that is the text of a file, for example a private key, in
+// the place of its path. Errors name paths, so the key would be in them. This error does not show
+// the value. key is where the value is from.
+func CheckPath(key, path string) error {
+	if strings.Contains(path, "-----BEGIN") || strings.ContainsAny(path, "\r\n") {
+		return fmt.Errorf("%s takes the path of a file, not its content", key)
+	}
+	return nil
+}
+
 // validatePKI checks that a configured CA names both of its files: with only
 // one of them the engine would generate a CA the user did not choose.
 func (p *DeploymentPlan) validatePKI() error {
 	s := p.Security.PKI
 	if s == nil {
 		return nil
+	}
+	if err := errors.Join(CheckPath("security.pki.ca_cert_path", s.CACertPath), CheckPath("security.pki.ca_key_path", s.CAKeyPath)); err != nil {
+		return err
 	}
 	if (s.CACertPath == "") != (s.CAKeyPath == "") {
 		return fmt.Errorf("security.pki.ca_cert_path and ca_key_path go together: set both to use your own CA, or neither")

@@ -28,6 +28,24 @@ import (
 func nodeScalingBootstrapPath(region string) string { return "nodescaler/bootstrap/" + region }
 func nodeScalingNetworkPath(region string) string   { return "nodescaler/network/" + region }
 
+// joinRecordsPath is where the operator keeps a record of each machine whose certificate
+// norca-join renews, under the name of the machine.
+func joinRecordsPath(region string) string { return "nodescaler/join/" + region + "/" }
+
+// nodeScalingNamespace is the namespace of the Variables of the operator.
+func nodeScalingNamespace(plan *config.DeploymentPlan) string {
+	if ns := plan.NodeScaling; ns != nil && ns.Namespace != "" {
+		return ns.Namespace
+	}
+	return config.SystemNamespace
+}
+
+// variableStub is a Variable in a list, which has no items.
+type variableStub struct {
+	Path       string
+	ModifyTime int64
+}
+
 // nodeScalingSettings are the client settings of a scaled node:
 // node_scaling.client over client_defaults.
 func nodeScalingSettings(plan *config.DeploymentPlan) *config.ClientSettings {
@@ -165,14 +183,10 @@ func GenerateNodeTemplate(plan *config.DeploymentPlan) string {
 var errNoNodeCA = errors.New("no node CA")
 
 // nodeScalingBootstrap returns the items of the bootstrap Variable, or an
-// error naming what is missing.
-func nodeScalingBootstrap(plan *config.DeploymentPlan) (map[string]string, error) {
+// error naming what is missing. trusted is the CA file of the machines: the
+// one of the nodes, which has two CAs during a rotation.
+func nodeScalingBootstrap(plan *config.DeploymentPlan, trusted []byte) (map[string]string, error) {
 	region := plan.Metadata.Region
-	caCert, _, _ := caPaths(plan)
-	ca, err := os.ReadFile(caCert)
-	if err != nil {
-		return nil, fmt.Errorf("the cluster CA: %w", err)
-	}
 	prefix := filepath.Join(plan.BaseDir(), "certs", "node-ca-"+region)
 	nodeCA, err := os.ReadFile(prefix + ".pem")
 	if errors.Is(err, fs.ErrNotExist) {
@@ -187,7 +201,7 @@ func nodeScalingBootstrap(plan *config.DeploymentPlan) (map[string]string, error
 	}
 	paths := storage.ResolveNodePaths(&config.NodeConfig{Platform: "linux"}, plan)
 	items := map[string]string{
-		"ca":           string(ca),
+		"ca":           string(trusted),
 		"node_ca":      string(nodeCA),
 		"node_ca_key":  string(nodeKey),
 		"agent_config": GenerateNodeTemplate(plan),
@@ -221,7 +235,7 @@ func nodeScalingBootstrap(plan *config.DeploymentPlan) (map[string]string, error
 // one script, so a region scales machines of one architecture at boot (an
 // image built with install: image has no such limit).
 func (r *Runner) nodeScalingBootstrapItems() (map[string]string, error) {
-	items, err := nodeScalingBootstrap(r.plan)
+	items, err := nodeScalingBootstrap(r.plan, r.trustedCAs())
 	if err != nil {
 		return nil, err
 	}
@@ -269,11 +283,7 @@ func (r *Runner) nodeScalingMarker(v nodeScalingVariable) (string, func(string))
 
 // nodeScalingVariables are the Variables that the plan gives the operator.
 func (r *Runner) nodeScalingVariables() ([]nodeScalingVariable, error) {
-	namespace := r.plan.NodeScaling.Namespace
-	if namespace == "" {
-		namespace = config.SystemNamespace
-	}
-	region := r.plan.Metadata.Region
+	namespace, region := nodeScalingNamespace(r.plan), r.plan.Metadata.Region
 	vars := []nodeScalingVariable{{namespace, nodeScalingNetworkPath(region), nodeScalingNetwork(r.plan)}}
 	items, err := r.nodeScalingBootstrapItems()
 	switch {
@@ -321,11 +331,17 @@ func (r *Runner) publishNodeScaling(first *target, token string) error {
 		return err
 	}
 	cli := first.cli(r, token)
+	bootstrap := nodeScalingBootstrapPath(r.plan.Metadata.Region)
+	if vars[len(vars)-1].path != bootstrap {
+		if err := r.noBootstrap(nodeScalingVariable{namespace: vars[0].namespace, path: bootstrap}); err != nil {
+			return err
+		}
+	}
 	for _, v := range vars {
 		label, body := v.label(), v.body()
 		d := digest(body)
 		prev, save := r.nodeScalingMarker(v)
-		if prev == d {
+		if prev == d && (v.path != bootstrap || !r.variableWaits()) {
 			r.printf("    %s unchanged (skipped)\n", label)
 			continue
 		}
@@ -333,12 +349,18 @@ func (r *Runner) publishNodeScaling(first *target, token string) error {
 		if err != nil {
 			return err
 		}
-		status, out, err := cli.api(writes, "PUT", "/v1/var/"+v.path+"?"+url.Values{"namespace": {v.namespace}}.Encode(), data)
+		status, out, err := cli.writeSecret(secretWrite{label: label, path: "/v1/var/" + v.path + "?" + url.Values{"namespace": {v.namespace}}.Encode(),
+			body: data, secrets: nodeScalingSecrets(v.items), look: lookAtVariable(v.namespace, v.path)})
 		switch {
 		case err != nil:
-			return fmt.Errorf("%s: %w", label, err)
+			return err
 		case status != 200:
-			return fmt.Errorf("%s: HTTP %d: %s", label, status, redact(out, nodeScalingSecrets(v.items)))
+			return fmt.Errorf("%s: %s", label, out)
+		}
+		if v.path == bootstrap {
+			if err := r.recordVariable(out, prev == ""); err != nil {
+				return fmt.Errorf("%s: %w", label, err)
+			}
 		}
 		save(d)
 		r.printf("    [OK] %s written\n", label)
@@ -351,13 +373,12 @@ func (r *Runner) publishNodeScaling(first *target, token string) error {
 // stay readable in an error of the server.
 var nodeScalingSecretItems = []string{"node_ca_key"}
 
-// nodeScalingSecrets returns the secret items of a Variable, trimmed: the
-// server may echo a value without its final line break.
-func nodeScalingSecrets(items map[string]string) map[string]string {
-	secrets := map[string]string{}
+// nodeScalingSecrets returns the secret items of a Variable, trimmed.
+func nodeScalingSecrets(items map[string]string) []string {
+	var secrets []string
 	for _, k := range nodeScalingSecretItems {
 		if v := strings.TrimSpace(items[k]); v != "" {
-			secrets[k] = v
+			secrets = append(secrets, v)
 		}
 	}
 	return secrets

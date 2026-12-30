@@ -619,7 +619,7 @@ func TestCheckClusterCA(t *testing.T) {
 		// CA of an earlier apply in certs/, "configured" ca_cert_path.
 		state string
 		// node is the ca.pem of the node: "" none, "same" the CA of the
-		// apply, "other" another CA, "both" these two, else the content.
+		// apply, "other" another CA, "both" these two, "other first" too, else the content.
 		node       string
 		failExists bool
 		want       []string // parts of the error; none: no error
@@ -629,8 +629,11 @@ func TestCheckClusterCA(t *testing.T) {
 		{name: "the same CA", state: "earlier", node: "same"},
 		{name: "the same configured CA", state: "configured", node: "same"},
 		{name: "a file without a certificate", state: "", node: "not a certificate"},
-		{name: "two CAs, one of them of the plan", state: "earlier", node: "both"},
-		{name: "two configured CAs, one of them of the nodes", state: "two", node: "other"},
+		{name: "two CAs, that of the plan signs", state: "earlier", node: "both"},
+		{
+			name: "two CAs, another one signs", state: "earlier", node: "other first",
+			want: []string{"set up with another CA", " and ", "nothing was changed"},
+		},
 		{
 			name: "the local state is lost", state: "", node: "other",
 			want: []string{
@@ -660,16 +663,13 @@ func TestCheckClusterCA(t *testing.T) {
 				if err := storeRunner(plan, nil).initPKI(); err != nil {
 					t.Fatal(err)
 				}
-			case "configured", "two":
+			case "configured":
 				dir := t.TempDir()
 				ca, err := pki.NewCA("external", 1, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
 				plan.Security.PKI.CACertPath, plan.Security.PKI.CAKeyPath = filepath.Join(dir, "ca.pem"), filepath.Join(dir, "ca-key.pem")
-				if tt.state == "two" {
-					ca.CertPEM = slices.Concat(ca.CertPEM, other.CertPEM)
-				}
 				if err := os.WriteFile(plan.Security.PKI.CACertPath, ca.CertPEM, 0o600); err != nil {
 					t.Fatal(err)
 				}
@@ -699,6 +699,8 @@ func TestCheckClusterCA(t *testing.T) {
 				case "other":
 					fake.Files[nodeCA] = other.CertPEM
 				case "both":
+					fake.Files[nodeCA] = slices.Concat(r.ca.CertPEM, other.CertPEM)
+				case "other first":
 					fake.Files[nodeCA] = slices.Concat(other.CertPEM, r.ca.CertPEM)
 				default:
 					fake.Files[nodeCA] = []byte(tt.node)
@@ -1025,7 +1027,7 @@ func TestApply_WithoutCAKeyRefusesNewNode(t *testing.T) {
 			if !errors.Is(err, errNoCAKey) {
 				t.Fatalf("err = %v, want errNoCAKey\n%s", err, out)
 			}
-			for _, w := range append(tt.want, "nothing was changed", caKeyFile(c.plan)) {
+			for _, w := range append(tt.want, "nothing was changed", caKeyFile(c.plan), "pki rotate-ca --lost-key") {
 				if !strings.Contains(err.Error(), w) {
 					t.Errorf("the error does not say %q:\n%v", w, err)
 				}

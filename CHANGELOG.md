@@ -355,6 +355,42 @@ GitHub release.
   a line that names the flag of the command that ran (`apply`, `workbook apply` or `gitops run`), and the warning
   of `validate` about such an object says that moving it needs `--adopt` once. See
   [Next to a node plan](doc/workbook.md#next-to-a-node-plan).
+- The cluster CA can be replaced without an interruption. `pki rotate-ca` makes the next CA next to the plan, and each
+  `apply` after it does one step on all nodes, with a rolling restart of the agents: first they trust both CAs, then the
+  next one signs, then they trust only the next one. A step begins when every node of every region with a list of
+  installed nodes in this directory has the last one, and `apply` and `pki rotate-ca --show` name the nodes that are
+  missing. An `apply` that comes too early does its normal work, and one with `--limit` never begins a step. A machine
+  that was away or restored gets the files of the step over SSH; when most nodes have later files than the state in
+  `certs/ca-rotation.json`, `apply` stops, because the directory is an old copy. If that copy is all you have left,
+  `pki rotate-ca --step-from-nodes` takes the step from the nodes, also when they are in the middle of one. Make a new backup of the directory after each step,
+  as `apply` says. `pki rotate-ca --cancel` gives the rotation up before the next CA signs, and keeps the next CA with
+  its key in `certs/retired/`. It refuses if an agent uses the next CA already, and asks if it cannot know that. With
+  `keyring.seal = "shares"`, `apply` waits until each server is unsealed before it restarts the next one. A CA of your
+  own (`security.pki.ca_cert_path`) needs the files of the next one (`--ca-cert`, `--ca-key`), and the plan has to name
+  them before the last step. A client that somebody joined by hand gets nothing from an `apply`: `apply` and `plan` name
+  it, and the next step waits until you give it the CAs and run `apply --ca-rotation-confirm` with the name of the step.
+  With `node_scaling`, each step waits until the operator has the new CAs and every machine that it made was replaced or
+  got a new certificate. Without `norca-join` that can take as long as a certificate is valid, and
+  `apply --replace-machines` has the operator replace them at once. `apply` issues the node CA again when the next CA
+  signs.
+- With node scaling, a step of the rotation also waits until the machines that boot when it begins can no longer join. This
+  takes the longest `join.deadline` of the node groups and five minutes more. `apply`, `plan`, `status` and
+  `pki rotate-ca --show` name the time. `status` has a line about the rotation (`ca_rotation`).
+- If nobody has the key of the cluster CA any more, `pki rotate-ca --lost-key` replaces the CA. In its first step no
+  certificate can be issued. An `apply` that needs one for a node stops before the first change and says what to do. A
+  certificate that is still valid stays in use until its end, also with less than 30 days left. The step `issue` has to
+  be done before that. The command, `plan`, `apply` and `status` name the certificate that ends first and the time,
+  also when the file of the key is there and nobody can open it. A node whose certificate ended can leave the cluster
+  and come back at the step `issue`, and `apply` says how. The cluster stops when the certificates of most servers end.
+  Only the key of the old CA or a new cluster is left then. The client certificates next to the plan wait for the next
+  step. The messages about the missing key name this command.
+- If the key of the cluster CA was stolen, `pki rotate-ca --immediately` has one `apply` do all steps of the rotation,
+  with a rolling restart for each step. It waits for no machine outside the plan, and names those that lose the
+  cluster. With several regions it says in which order to apply their plans. The command shows these machines and the
+  number of unseals before it asks. It works during a rotation too, from the present step on. `plan` and the check of
+  `gitops run` say that one `apply` does all steps that are left.
+- Runs of `apply` with TLS that use one directory share a lock (`certs/ca-rotation.lock`), so nobody can begin a
+  rotation of the cluster CA while one runs. Plans of several regions in one directory still run side by side.
 
 ### Changed
 
@@ -381,8 +417,8 @@ GitHub release.
   binding again, and applied outside the window. After a rollback a new commit runs, as in the daemon. A binding whose
   webhook filters let in a tag or branch runs at that one, and no longer at the branch of the plan. `apply` reads only
   the secrets of the bindings that it runs.
-- A node whose CA file has several certificates belongs to the cluster when one of them is a CA of the plan. `apply`
-  and `plan` compared only the first one, and stopped at such a node.
+- The error for a node of another cluster names each certificate in the CA file of the node. A machine that leaves
+  belongs to the cluster when one of them is a CA of the plan, or of a rotation of the cluster CA that runs.
 - `norca-deployer plan` connects to the nodes and needs the SSH keys and the master key as `apply` does. In a CI job
   that cannot reach the nodes, use `plan --offline`: it connects to nothing and prints what `plan` printed until now.
   Without `--offline` the output no longer has the values of `meta`, only their names, because a value can be a
@@ -406,6 +442,8 @@ GitHub release.
   certificate is due, and prints a warning. When a node or a client certificate next to the plan needs a new one, `apply`
   stops before it changes a node and names what needs it and why. A missing key always stopped it before. A key file
   that is there and cannot be read or decrypted still does.
+- `apply`, `plan` and the check of the nodes by `gitops daemon` warn when the CA file of a node has a CA that the
+  directory of the plan does not know. The directory can be an old copy, and an `apply` takes that CA from the node.
 - `apply` takes the items of an entry of `secrets.bootstrap` in the order of their names, and changes the owner of the
   directory of a host volume only when it differs. It looks for something to remove before it removes it, and the check
   of the directories on a Windows node leaves out a file that vanishes during the check. The result is the same as
@@ -746,6 +784,11 @@ GitHub release.
   has this text.
 - The example `examples/workbook/watch` gives the watcher `read-secret` in its namespaces. Each plan of a stack reads
   the generated values of the stack, which are a secret.
+- Two runs of `apply` for two regions in one directory can load the same release at the same time. On Windows one of them
+  ended with an error about the file `norca.part` in the cache.
+- On Windows, a run waits up to two seconds when another process reads a file of the deployer's state that the run
+  replaces, such as `plan` or the daemon beside an `apply`. The run ended with `Access is denied` there.
+- An `apply` without a master key does not write the key file of the cluster CA again when nothing in it changes.
 - A plan, a file of `inventory.dir` or a file of a workbook at which the parser panics is an error that names the place:
   in YAML with a merge key (`<<`) beside a key that is a list, in HCL with a text that has an escape such as `\400`.
   The program ended there, and the message showed the text.
@@ -753,6 +796,10 @@ GitHub release.
   reason, and no text of the file. A forgotten `=` in `ssh_password = "..."`, a `*` at the beginning of an unquoted value
   in YAML, or a text where a number belongs showed the value, which can be a password. What Rigger says about a stack
   that it evaluates is not changed, and it can have a text of the stack.
+- An error of `apply` about a secret or a Variable that it writes, about the management token or about a stack has no part
+  of a secret, also when the connection breaks off in the middle of an answer. It has the status of the answer, and the
+  text of the servers only if that surely has no value. It names the command that shows whether the secret or the
+  Variable is there.
 - An error about a name in a plan, such as an unknown key or the name of a secret item, does not show a name that can
   have a value in it, as after a forgotten colon. An error about a URL shows none that can have a login in it.
 - A YAML plan without the line of `ssh_private_key` before the text of the key is an error that shows no value. The text
@@ -760,6 +807,11 @@ GitHub release.
   private key.
 - An error in HCL about a list or a block where a text, a number, `true` or `false` belongs names the key. An error in a
   `.hcl` file with JSON names the place of the mistake first.
+- A plan that has the text of a key or a certificate in `security.pki.ca_cert_path` or `ca_key_path`, where the path of
+  the file belongs, is an error that shows no value. The same is true for the two keys in `libvirt.migration`. `validate`
+  took such a plan, and the errors of `apply` and of the `pki` commands showed the private key.
+- `apply` waits until a secret that it writes next to the plan, such as the management token, is on the disk under its
+  name. A power failure a moment later could take the file back.
 - `SaveToFile` of the Go package `pkg/plan` writes every text so that it loads to the same one. A text of many lines that
   begins with an empty line, a space or a tab gave a file that did not load or lost a line.
 - A client that asked `gitops daemon` or `norca-gitops` for `/metrics` and then did not read the answer could stop the

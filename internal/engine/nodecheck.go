@@ -38,6 +38,9 @@ type NodeCheck struct {
 	// CertificateFaults say why one that is there is not in Certificates.
 	CertificateFaults []string
 	Notes             Notes
+	// Rotation says what the next apply does beside the differences, when a rotation of the cluster
+	// CA does all its steps in one apply.
+	Rotation string
 	// Stopped: the check took too long, and the nodes that were left were not
 	// compared.
 	Stopped bool
@@ -139,7 +142,7 @@ func (c *NodeChecker) Check(ctx context.Context) (res NodeCheck, err error) {
 			installed = append(installed, t)
 		}
 	}
-	res = NodeCheck{Nodes: r.nodePlans(installed), Notes: r.Notes(), Stopped: limited.Err() != nil}
+	res = NodeCheck{Nodes: r.nodePlans(installed), Notes: r.Notes(), Rotation: r.hurryText(), Stopped: limited.Err() != nil}
 	res.Certificates, res.CertificateFaults = r.localCertificateEnds()
 	if changed := r.store.ChangedUserFiles(); len(changed) > 0 {
 		return NodeCheck{ChangedFiles: changed}, nil

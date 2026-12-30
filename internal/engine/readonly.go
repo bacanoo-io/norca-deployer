@@ -195,6 +195,9 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 	if err := r.loadLocal(); err != nil {
 		return nil, nil, err
 	}
+	if err := r.refuseLimited(); err != nil {
+		r.reading.refuse(err)
+	}
 	if err := r.newLogins(r.reading.ctx); err != nil {
 		return nil, nil, err
 	}
@@ -224,6 +227,11 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 	})
 	for _, check := range r.checksBeforeChange(ctx, mustAnswer, all) {
 		if err := check(); err != nil && ctx.Err() == nil {
+			r.reading.refuse(err)
+		}
+	}
+	if r.check == nil { // a check of the daemon compares with the step of now
+		if err := r.previewRotation(ctx, all); err != nil && ctx.Err() == nil {
 			r.reading.refuse(err)
 		}
 	}

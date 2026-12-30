@@ -37,6 +37,10 @@ func newPkiCmd() *cobra.Command {
 			if inter.Vault, err = vaultIfAvailable(); err != nil {
 				return err
 			}
+			warning, err := engine.SignerWarning(plan, inter.Vault)
+			if err != nil {
+				return err
+			}
 			files, err := engine.IssueIntermediate(plan, inter)
 			if err != nil {
 				return err
@@ -44,6 +48,9 @@ func newPkiCmd() *cobra.Command {
 			fmt.Fprintf(out, "[OK] Intermediate CA %q issued:\n", inter.Name)
 			for _, f := range files {
 				fmt.Fprintf(out, "  %s\n", f)
+			}
+			if warning != "" {
+				fmt.Fprintf(out, "[WARN] %s\n", warning)
 			}
 			return nil
 		},
@@ -77,6 +84,10 @@ func newPkiCmd() *cobra.Command {
 			if nodeCA.Vault, err = vaultIfAvailable(); err != nil {
 				return err
 			}
+			warning, err := engine.SignerWarning(plan, nodeCA.Vault)
+			if err != nil {
+				return err
+			}
 			files, err := engine.IssueNodeCA(plan, nodeCA)
 			if err != nil {
 				return err
@@ -84,6 +95,9 @@ func newPkiCmd() *cobra.Command {
 			fmt.Fprintln(out, "[OK] Node CA issued:")
 			for _, f := range files {
 				fmt.Fprintf(out, "  %s\n", f)
+			}
+			if warning != "" {
+				fmt.Fprintf(out, "[WARN] %s\n", warning)
 			}
 			return nil
 		},
@@ -93,7 +107,7 @@ func newPkiCmd() *cobra.Command {
 	nodeCACmd.Flags().IntVar(&nodeCA.Years, "years", 0, "Validity in years (instead of --days)")
 	nodeCACmd.Flags().BoolVar(&force, "force", false, "Replace an existing node CA of the region")
 	pkiCmd.AddCommand(nodeCACmd)
-	pkiCmd.AddCommand(newRotateLinkRootCmd())
+	pkiCmd.AddCommand(newRotateCACmd(), newRotateLinkRootCmd())
 
 	return pkiCmd
 }
