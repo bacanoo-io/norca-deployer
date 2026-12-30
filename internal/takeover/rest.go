@@ -503,9 +503,14 @@ func (n *nodePlan) rest(p *config.DeploymentPlan, made []leaf) []Rest {
 		}
 	}
 	s := n.Service
-	version, limit := n.own.Release.Version, n.own.Tuning.FileDescriptorLimit
+	version, limit := n.own.Release.Version, strconv.Itoa(s.FileLimit)
+	if s.FileLimit == 0 {
+		limit = "not known"
+	} else if s.FileLimit == noFileLimit {
+		limit = "unlimited"
+	}
 	add("the version of the program", n.Version, version != "" && version != p.Release.Version)
-	add("the limit of open files", strconv.Itoa(limit), limit != 0 && limit != p.Tuning.FileDescriptorLimit)
+	add("the limit of open files", limit, n.Platform != "windows" && s.FileLimit != p.Tuning.FileDescriptorLimit)
 	add("the user of the service", s.User, s.User != "" && s.User != "root" && !strings.EqualFold(s.User, "LocalSystem"))
 	add("the program", s.Program, s.Program != joinDir(n.paths.BinDir, "norca") && s.Program != joinDir(n.paths.BinDir, "norca.exe"))
 	for _, name := range s.Env {

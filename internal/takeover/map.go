@@ -264,7 +264,7 @@ func (n *nodePlan) fill(c *Cluster) {
 	n.directories()
 	n.client()
 
-	n.own.Tuning.FileDescriptorLimit = n.Service.FileLimit
+	n.own.Tuning.FileDescriptorLimit = max(0, n.Service.FileLimit)
 	if n.Version != "" {
 		n.own.Release.Version = "v" + strings.TrimPrefix(n.Version, "v")
 	}

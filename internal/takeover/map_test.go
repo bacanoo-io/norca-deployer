@@ -422,7 +422,7 @@ func aNode(name, role, address, text string) Node {
 		drivers = agentDrivers
 	}
 	return Node{Name: name, Address: address, ClusterAddress: address, Role: role, Platform: "linux", Facts: &host.Facts{Platform: "linux", Arch: "amd64"},
-		Version: "1.2.3", Drivers: drivers, Service: Service{Name: "norca", User: "root", Program: "/usr/local/bin/norca", dir: "/"},
+		Version: "1.2.3", Drivers: drivers, Service: Service{Name: "norca", User: "root", Program: "/usr/local/bin/norca", FileLimit: 65536, dir: "/"},
 		Config: []ConfigFile{{Path: "/etc/norca.d/norca.hcl", Data: []byte("name = \"" + name + "\"\nregion = \"eu\"\ndatacenter = \"dc1\"\ndata_dir = \"/var/lib/norca\"\n" + text)}}}
 }
 
@@ -469,6 +469,7 @@ func TestMap_DefaultsAsValues(t *testing.T) {
 	c.Service.FileLimit, c.CNI = 1048576, "v1.6.2"
 	s := aNode("s1", RoleServer, "10.0.0.11", aServer)
 	s.Version = "" // what is not known has no say
+	s.Service.FileLimit = 1048576
 	p, rest := mapNodes(t, s, c)
 	sameLines(t, restOf(rest), nil)
 	if p.CNI == nil || p.CNI.Install == nil || *p.CNI.Install || p.CNI.Version != "v1.6.2" {
@@ -1386,6 +1387,25 @@ func TestMap_ValueThatCannotBeWritten(t *testing.T) {
 	}
 	if _, _, err := Map(&Cluster{Region: "eu", Nodes: []Node{odd(aNode("s1", RoleServer, "10.0.0.11", aServer))}}); err == nil || !strings.Contains(err.Error(), "s1: ") {
 		t.Errorf("got %v", err)
+	}
+}
+
+// The service of an apply always has a limit of open files.
+func TestMap_FileLimit(t *testing.T) {
+	for limit, want := range map[int]string{65536: "", 0: "s1 the limit of open files = not known", noFileLimit: "s1 the limit of open files = unlimited"} {
+		n := aNode("s1", RoleServer, "10.0.0.11", aServer)
+		n.Service.FileLimit = limit
+		p, rest := mapNodes(t, n)
+		if got := strings.Join(restOf(rest), "\n"); got != want || p.Tuning.FileDescriptorLimit != 65536 {
+			t.Errorf("%d: %q %+v", limit, got, p.Tuning)
+		}
+	}
+	// Windows has no such limit.
+	w := aNode("w1", RoleClient, "10.0.0.31", "client {\n enabled = true\n cni_config_dir = \"D:\\\\cni\"\n}\n")
+	w.Platform, w.Service.FileLimit = "windows", 0
+	_, rest := mapNodes(t, aNode("s1", RoleServer, "10.0.0.11", aServer), w)
+	if slices.ContainsFunc(rest, func(r Rest) bool { return strings.Contains(r.Key, "limit") }) {
+		t.Errorf("%q", restOf(rest))
 	}
 }
 

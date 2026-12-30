@@ -27,8 +27,8 @@ type Service struct {
 	Program string
 	// Args are the arguments behind "agent". They can have a secret.
 	Args []string
-	// FileLimit is the number of files that the agent may open, 0 when it is not
-	// known or has no limit.
+	// FileLimit is the number of files that the agent may open, noFileLimit without a
+	// limit, and 0 when it is not known. Windows has none.
 	FileLimit int
 	// Env are the names of the variables that the agent has from its service, without
 	// those that each service has. The agent and its libraries read many of them. Their
@@ -37,6 +37,8 @@ type Service struct {
 	// dir is the directory that the agent runs in.
 	dir string
 }
+
+const noFileLimit = -1
 
 // machineAgents are the agents that run on a machine.
 type machineAgents struct {
@@ -61,7 +63,7 @@ for norca_proc in /proc/[0-9]*; do
   echo "program $(readlink "$norca_proc/exe" 2>/dev/null)"
   echo "dir $(readlink "$norca_proc/cwd" 2>/dev/null)"
   echo "user $(stat -c %U "$norca_proc" 2>/dev/null)"
-  sed -n 's/^Max open files  *\([0-9]*\) .*/files \1/p' "$norca_proc/limits" 2>/dev/null
+  sed -n 's/^Max open files  *\([0-9a-z]*\) .*/files \1/p' "$norca_proc/limits" 2>/dev/null
   sed 's/^/cgroup /' "$norca_proc/cgroup" 2>/dev/null
   tr '\000' '\n' <"$norca_proc/cmdline" | sed 's/^/arg /'
   tr '\n\000' ' \n' <"$norca_proc/environ" 2>/dev/null | sed -n 's/^\([^= ]*\)=.*/env \1/p'
@@ -166,7 +168,9 @@ func parseAgents(out string) (*machineAgents, error) {
 		case "user":
 			s.User = value
 		case "files":
-			s.FileLimit, _ = strconv.Atoi(value)
+			if s.FileLimit, _ = strconv.Atoi(value); value == "unlimited" {
+				s.FileLimit = noFileLimit
+			}
 		case "cgroup":
 			groups = append(groups, value)
 		case "arg":

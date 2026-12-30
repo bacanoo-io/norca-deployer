@@ -750,6 +750,9 @@ func TestLinuxAgents_InAShell(t *testing.T) {
 	write("77/cgroup", "0::/system.slice/norca.service\n")
 	write("78/comm", "norca\n") // a process that runs a task
 	write("78/cmdline", "/opt/norca/bin/norca\x00logmon\x00")
+	write("80/comm", "norca\n") // another agent
+	write("80/cmdline", "/norca\x00agent\x00")
+	write("80/limits", "Max open files            unlimited            unlimited            files     \n")
 	write("79/comm", "sh\n")
 	write("self/comm", "norca\n")
 	bin := shelltest.Commands(t, map[string]string{
@@ -768,7 +771,7 @@ func TestLinuxAgents_InAShell(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.host != "machine" || len(got.agents) != 1 {
+		if got.host != "machine" || len(got.agents) != 2 || got.agents[1].FileLimit != noFileLimit {
 			t.Fatalf("%+v", got)
 		}
 		s := got.agents[0]
@@ -817,6 +820,15 @@ func TestServiceName(t *testing.T) {
 	} {
 		if got := serviceOf([]string{group}); got != want {
 			t.Errorf("%s: %q, want %q", group, got, want)
+		}
+	}
+}
+
+func TestParseAgents_FileLimit(t *testing.T) {
+	for line, want := range map[string]int{"files 4096\n": 4096, "files unlimited\n": noFileLimit, "files \n": 0, "": 0} {
+		got, err := parseAgents("host a\nprocess 7\n" + line + "arg /norca\narg agent\nunit x\nnorca-end\n")
+		if err != nil || len(got.agents) != 1 || got.agents[0].FileLimit != want {
+			t.Errorf("%q: %+v %v", line, got, err)
 		}
 	}
 }
