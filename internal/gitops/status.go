@@ -142,8 +142,9 @@ type BindingStatus struct {
 	// yet. A run that applies the branch or ref of the plan carries it
 	// (servesRequest), its retries and the run of another instance too.
 	// SyncRequestServed is the last one
-	// a run ended: it succeeded, it failed and is not retried, or the binding
-	// was paused. A request is never both.
+	// a run ended: it succeeded, it failed and is not retried, it did not find its
+	// branch or ref too often (nothingThere), or the binding was paused. A request is
+	// never both.
 	SyncRequestPending string `json:"syncRequestPending,omitempty"`
 	SyncRequestServed  string `json:"syncRequestServed,omitempty"`
 	// SyncRequestedAt is when the pending request was recorded. Its run may come much
@@ -647,8 +648,13 @@ func (st *BindingStatus) Failed(commit string, err error, maxFailures int, now t
 	st.LastRun, st.Updated = now, now
 	st.endPause(commit)
 
-	if commit != "" && (commit != st.LastFailedCommit || st.FailedEarly) {
-		// The count is of the failures of one commit in a row.
+	other := commit != "" && (commit != st.LastFailedCommit || st.FailedEarly)
+	if commit == "" && errors.Is(err, ErrNoHead) {
+		other = st.LastError != safeError(err)
+	}
+	if other {
+		// The count is of the failures of one commit in a row, or of one that is not
+		// there.
 		st.ConsecutiveFailures = 0
 	}
 	st.FailedEarly = commit == ""
@@ -670,6 +676,12 @@ func (st *BindingStatus) Failed(commit string, err error, maxFailures int, now t
 	if (maxFailures > 0 && st.ConsecutiveFailures >= maxFailures && !st.FailedEarly) || errors.Is(err, ErrDegraded) {
 		st.Phase = PhaseDegraded
 	}
+}
+
+// nothingThere reports whether the failure that the status records ends a sync: the branch
+// or ref was not in the repository as many times in a row as a commit may fail.
+func (st *BindingStatus) nothingThere(err error, maxFailures int) bool {
+	return st.FailedEarly && errors.Is(err, ErrNoHead) && maxFailures > 0 && st.ConsecutiveFailures >= maxFailures
 }
 
 // ErrDegraded marks the failure of a run that neither a retry nor a new

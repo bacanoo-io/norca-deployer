@@ -357,13 +357,17 @@ norca-deployer workbook resume --object norca-system/platform --config norca-wor
   A spec changed while the Binding is paused (its values, its policy) runs when the pause ends.
 - `sync` sets a new `spec.sync_request`, which has the operator run the Binding once. **A paused Binding does not
   run** on it: `resume` first.
-- **A sync request stays pending until a run ended it.** The operator records it in the status
-  (`syncRequestPending`) before it starts a run, and every run of the Binding carries it: the retry of a run that
-  failed and is retried (servers that could not be reached), the run of a new leader, the run of a restarted
-  operator. The request is served (`syncRequestServed`) when a run succeeded, and when a run failed and is not
-  retried (a plan the servers refuse, a Binding that became `Degraded`): fix the cause and ask again. A pause ends
-  the pending request too. A request the operator cannot record starts no run; its reconcile is made again. A
-  request that is pending while only a heal runs gets a run of its own after the heal.
+- **A sync request stays pending until a run ended it.** The operator records it in the status (`syncRequestPending`)
+  before it starts a run. A run that applies the branch or `ref` of the spec carries it: the retry of a run that
+  failed, the run of a new leader, the run of a restarted operator. When something else comes first, such as the push
+  of a tag, the sync runs before it. A push that came after the request stays what the Binding follows. The request is
+  served (`syncRequestServed`) when such a run succeeded, and when it failed at its commit and is not retried: the
+  servers refuse the plan, a signature is missing, or the Binding became `Degraded`. Fix the cause and ask again. An
+  outage of the Git host, the secrets or the servers before that does not end the request. A branch or `ref` that is
+  not in the repository ends it after `max_failures` failures, and `lastError` says so. With `max_failures = 0` the
+  request waits until the branch is there. A pause ends the pending request too. A request the operator cannot record
+  starts no run; its reconcile is made again. A request that is pending while only a heal runs gets a run of its own
+  after the heal.
 - **A request you take back is dropped.** Removing `sync_request` from the spec, or setting it back to the served
   value, while it is pending drops it from the status: it is not served, and the retries and later runs do not
   carry it. A run that already started with it is not stopped.

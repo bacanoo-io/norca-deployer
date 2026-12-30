@@ -516,7 +516,9 @@ GitHub release.
 - A run of a GitOps binding that ends before it knows its commit is tried again. The Git host was away, a secret or
   the status was not read, or the daemon stopped. When `gitops sync` or `gitops resume` had asked for such a run at the
   last good commit, nothing ran it later. Such a run is no failure of the commit any more: it does not make the
-  binding `Degraded`, and a sync request stays pending until a run gets as far as a commit.
+  binding `Degraded`, and it does not end a sync request. A request for a commit that can never work, for example one
+  without a valid signature, ends with its second failure. A request for a branch that does not exist ends after
+  `max_failures` failures, and the status says so.
 - A push whose head the daemon cannot read does not run while the last version that the binding saw is a rejected one.
 - When a run of a GitOps binding failed, a person resumed the binding, and its branch or plan then went back to the
   version before, that version runs again. The binding stayed `OutOfSync` and ran nothing until the next commit.

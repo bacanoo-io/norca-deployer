@@ -778,9 +778,9 @@ func (r *Reconciler) stillNeeded(ctx context.Context, name string, event *Webhoo
 // they have when the run starts. When the status holds a request of a person as
 // pending (RunRequest), the run carries it if it applies what the request asks for
 // (servesRequest), and otherwise the sync of the request runs first. A request is
-// served when such a run succeeds, when it fails and is not retried, and when
-// the binding is paused; a failure that is retried and a run that is stopped leave
-// it pending for the next run.
+// served when such a run succeeds, when it fails and is not retried, when its branch
+// or ref is not there again and again (nothingThere), and when the binding is paused.
+// Any other failure and a run that is stopped leave it pending for the next run.
 func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, trigger string, event *WebhookEvent) error {
 	if b, ok := r.binding(bindingName); ok && trigger == triggerWebhook {
 		if ref, chooses := chosenRef(&b, event); chooses {
@@ -919,6 +919,15 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 		metrics.ran(binding.Name, "skipped", 0)
 		return nil
 	}
+	// A sync request that is still pending after a run gets the commit before its sync. So a
+	// failure before the run says its commit is one of this commit, and it answers the
+	// request when no retry can end it. Without the head, the fetch says why.
+	if event != nil && event.ofRequest && env.err == nil && !st.Paused && (st.FailedEarly || st.LastRun.After(st.SyncRequestedAt)) {
+		if now, err := r.planHead(ctx, env, &binding); err == nil {
+			now.ofRequest = true
+			event, entry.CommitSHA = now, now.CommitSHA
+		}
+	}
 	notifier := env.notifier
 	// What a person asked of the binding and no run has ended yet. It is read from
 	// the status only, so nothing is asked of the servers for a request that is not
@@ -962,8 +971,9 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 		r.chooseForRun(&binding, event, ref)
 	}
 
-	// started says that the status knows of the run.
-	started := false
+	// started says that the status knows of the run, and fetched that it has the files
+	// of its commit.
+	started, fetched := false, false
 	// fail records a failed run: the status, the metrics and the events.
 	fail := func(err error) error {
 		switch {
@@ -982,7 +992,7 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 		}
 		log("FAILED", "The run failed", err)
 		failed := entry.CommitSHA
-		if !started {
+		if !started || (bySync && !fetched && IsTransient(err)) {
 			// It did not come to the commit, also when the event names one.
 			failed = ""
 		}
@@ -1000,8 +1010,12 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 			degraded = st.Phase == PhaseDegraded && was != PhaseDegraded
 			// A failure that is retried keeps the requests of a person for
 			// its retry; any other failure is their answer.
-			if ended = !st.retried(); ended {
+			gone := st.nothingThere(err, binding.MaxFailures())
+			if ended = !st.retried() || gone; ended {
 				st.endRequest(req)
+			}
+			if gone && req.asks() {
+				st.LastError += fmt.Sprintf("; the sync ended after %d failures, ask again when it is there", st.ConsecutiveFailures)
 			}
 		})
 		if req.asks() && trigger != triggerHeal {
@@ -1104,6 +1118,7 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 		if e.Commit != "" {
 			entry.CommitSHA = e.Commit
 		}
+		fetched = fetched || e.Phase != PhaseFetch
 		if e.Stack != "" {
 			entry.Stack = e.Stack
 			// A status that names no stack yet (the first apply) names
@@ -1574,6 +1589,11 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 		return
 	}
 
+	r.ScheduleTrigger(name, triggerPoll, headEvent(&b, opts, head))
+}
+
+// headEvent is the event of a run at the head that a poll read with the options.
+func headEvent(b *config.GitOpsBinding, opts *FetchOptions, head string) *WebhookEvent {
 	event := &WebhookEvent{Provider: b.EffectiveProvider(), Event: "poll", CommitSHA: head}
 	switch {
 	case opts.Tag != "":
@@ -1584,7 +1604,7 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 		// A ref or the default branch: the commit pins the run.
 		event.Branch = namedRef(opts, defaultBranch)
 	}
-	r.ScheduleTrigger(name, triggerPoll, event)
+	return event
 }
 
 // stackKey names the stack directory of a binding and where it goes.
@@ -1596,6 +1616,22 @@ func stackKey(b *config.GitOpsBinding) string {
 	host, _ := repoHostPath(repo.URL)
 	subpath, _ := cleanSubpath(repo.Subpath)
 	return strings.Join([]string{b.Region, b.Namespace, host, repoPath(repo.URL), subpath}, "\x00")
+}
+
+// planHead is the event of a run at the head of what the plan of a binding names.
+func (r *Reconciler) planHead(ctx context.Context, env *runEnv, b *config.GitOpsBinding) (*WebhookEvent, error) {
+	var head string
+	var err error
+	opts := r.fetchOptions(b)
+	if b.IsSource() {
+		head, err = sourceHead(ctx, env.client, b, "")
+	} else {
+		head, err = r.head(ctx, opts)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return headEvent(b, opts, head), nil
 }
 
 // currentHead returns the event with the commit its branch or tag has now
