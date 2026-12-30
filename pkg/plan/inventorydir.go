@@ -117,6 +117,10 @@ func (p *DeploymentPlan) loadInventoryDir() error {
 
 	nodes := mergeNodes(childOf(common, "node"), childOf(own, "node"))
 
+	if err := p.keepNodeDefaults(nodes); err != nil {
+		return fmt.Errorf("%s: the defaults of the nodes: %w", r.shown(), err)
+	}
+
 	if err := r.addBastions(commonFile, common, nodes); err != nil {
 		return err
 	}
