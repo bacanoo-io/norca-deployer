@@ -34,7 +34,7 @@ type fakeNode struct {
 // file NAME.rc there replace the answer of a tool.
 var stubs = map[string]string{
 	"blkid": `case "$1" in --version) echo "blkid from util-linux 2.40"; exit 0 ;; esac
-echo "blkid $*" >>$dir/calls
+printf '%s\n' "blkid $*" >>$dir/calls
 for last in "$@"; do :; done
 if [ -e "$dir/fs.${last##*/}" ]; then cat "$dir/fs.${last##*/}"; exit 0; fi
 case "$last" in */sdb) ;; *) exit 2 ;; esac
@@ -43,7 +43,7 @@ if [ -e $dir/blkid.out ]; then cat $dir/blkid.out; exit "$(cat $dir/blkid.rc)"; 
 if [ -e $dir/fs ]; then printf 'DEVNAME=x\nUUID=%s\nTYPE=xfs\n' "$(cat $dir/fs)"; exit 0; fi
 exit 2`,
 	"wipefs": `case "$1" in --version) echo "wipefs from util-linux 2.40"; exit 0 ;; esac
-echo "wipefs $*" >>$dir/calls
+printf '%s\n' "wipefs $*" >>$dir/calls
 if [ -e $dir/wipefs.out ]; then cat $dir/wipefs.out; exit "$(cat $dir/wipefs.rc)"; fi`,
 	"blockdev": `case "$1" in --version) echo "blockdev from util-linux 2.40"; exit 0 ;; esac
 if [ -e $dir/blockdev.rc ]; then exit 1; fi`,
@@ -58,20 +58,20 @@ if [ "$4" = KNAME,UUID ]; then # as udev knows them
   exit 0
 fi
 echo 'NAME="sdb" SIZE="4194304" MODEL="Big\x20Disk" SERIAL="S1" WWN="0x5000c500a1b2c3d4"'`,
-	"flock": `echo "flock $*" >>$dir/calls
+	"flock": `printf '%s\n' "flock $*" >>$dir/calls
 if [ -e $dir/flock.rc ]; then exit 1; fi
 if [ -e $dir/on-lock ]; then . $dir/on-lock; fi`,
 	// A format goes on when the connection is lost. Only the lock that it has then keeps the
 	// next apply away from the disk.
-	"mkfs.xfs": `echo "mkfs.xfs $*" >>$dir/calls
+	"mkfs.xfs": `printf '%s\n' "mkfs.xfs $*" >>$dir/calls
 if (: <&9) 2>/dev/null; then echo >$dir/mkfs.locked; fi
 if [ -e $dir/mkfs.rc ]; then echo "mkfs.xfs: no space"; exit 1; fi
 if [ -e $dir/mkfs.uuid ]; then cp $dir/mkfs.uuid $dir/fs; exit 0; fi
 for a in "$@"; do case "$a" in uuid=*) echo "${a#uuid=}" >$dir/fs ;; esac; done`,
-	"mkfs.ext4": `echo "mkfs.ext4 $*" >>$dir/calls
+	"mkfs.ext4": `printf '%s\n' "mkfs.ext4 $*" >>$dir/calls
 if (: <&9) 2>/dev/null; then echo >$dir/mkfs.locked; fi
 echo "$3" >$dir/fs`,
-	"mount": `echo "mount $*" >>$dir/calls
+	"mount": `printf '%s\n' "mount $*" >>$dir/calls
 case "$1" in
 --make-rprivate) if [ -e $dir/shared ]; then exit 1; fi; exit 0 ;;
 --bind) # what is below the mounts of a directory is in the directory under
@@ -80,14 +80,14 @@ esac
 if [ -e $dir/mount.rc ]; then echo "mount: bad superblock"; exit 32; fi
 echo "31 1 $(cat $dir/mount.number 2>/dev/null || echo 8:16) / $1 rw - xfs /dev/sdb rw" >>$dir/proc/self/mountinfo
 if [ -e $dir/mount.twice ]; then echo "mount: already mounted"; exit 32; fi`,
-	"umount": `echo "umount $*" >>$dir/calls
+	"umount": `printf '%s\n' "umount $*" >>$dir/calls
 if [ -e $dir/umount.rc ]; then echo "umount: target is busy"; exit 32; fi
 if [ "$1" = -l ]; then shift; fi
 if [ "$1" = "$(cat $dir/umount.fails 2>/dev/null)" ]; then exit 32; fi
 awk -v d="$1" '{ line[NR] = $0 } $5 == d { last = NR } END { for (i = 1; i <= NR; i++) if (i != last) print line[i] }' $dir/proc/self/mountinfo >$dir/mounts.new
 cat $dir/mounts.new >$dir/proc/self/mountinfo`,
-	"chattr": `echo "chattr $*" >>$dir/calls; if [ -e $dir/chattr.rc ]; then exit 1; fi`,
-	"chmod":  `echo "chmod $*" >>$dir/calls`,
+	"chattr": `printf '%s\n' "chattr $*" >>$dir/calls; if [ -e $dir/chattr.rc ]; then exit 1; fi`,
+	"chmod":  `printf '%s\n' "chmod $*" >>$dir/calls`,
 	// The mounts of a new namespace end with it.
 	"unshare": `if [ -e $dir/unshare.rc ]; then exit 1; fi
 shift
@@ -125,7 +125,7 @@ case "$from" in
 "$dir"/?*) ;;
 *) from= ;;
 esac
-if [ -z "$from" ]; then echo "find starts at $start" >>$dir/outside; exit 1; fi
+if [ -z "$from" ]; then printf '%s\n' "find starts at $start" >>$dir/outside; exit 1; fi
 if [ ! -e $dir/subvolumes ]; then exec $real "$@"; fi
 case " $* " in
 *" -inum 256 "*)
@@ -137,12 +137,12 @@ if [ -d "$start" ] && [ ! -L "$start" ]; then
 fi
 exec $real "$start" -maxdepth 0 -delete`,
 	"lsattr":     `if [ -e $dir/flags ]; then cat $dir/flags; else exit 1; fi`,
-	"systemctl":  `echo "systemctl $*" >>$dir/calls`,
+	"systemctl":  `printf '%s\n' "systemctl $*" >>$dir/calls`,
 	"udevadm":    `exit 0`,
-	"restorecon": `echo "restorecon $*" >>$dir/calls`,
+	"restorecon": `printf '%s\n' "restorecon $*" >>$dir/calls`,
 	"sleep":      `exit 0`,
 	// The one of busybox leaves a process for a second, with all files that are open.
-	"timeout": `if (: <&8) 2>/dev/null || (: <&9) 2>/dev/null; then echo "$*" >>$dir/keeps-the-lock; fi
+	"timeout": `if (: <&8) 2>/dev/null || (: <&9) 2>/dev/null; then printf '%s\n' "$*" >>$dir/keeps-the-lock; fi
 shift
 if [ -e $dir/timeout.rc ] && [ "$1" = "$(cat $dir/timeout.rc)" ]; then cat $dir/timeout.part 2>/dev/null; exit 124; fi
 exec "$@"`,
