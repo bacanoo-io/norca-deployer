@@ -67,7 +67,7 @@ func (s *restoreRun) check(ctx context.Context) error {
 		return err
 	}
 	if err := collect(s.masters); err != nil {
-		return fmt.Errorf("a restore needs an answer of every server %s: %w", nothing, err)
+		return fmt.Errorf("a restore needs an answer of every server %s: %w\n%s", nothing, err, s.serverGone())
 	}
 	for _, t := range s.clients {
 		if t.err != nil {
@@ -121,6 +121,15 @@ func (s *restoreRun) check(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// serverGone is the way on when the machine of a server does not come back.
+func (s *restoreRun) serverGone() string {
+	first := ""
+	if s.st != nil {
+		first = fmt.Sprintf(". Only %s, the first server, must stay in the plan, so build its machine again", s.st.First)
+	}
+	return "If a machine is gone for good, build it again, or move its server from inventory.masters to inventory.decommission, with unreachable: true" + first
 }
 
 // changedKeys names the nodes with another host key than the recorded one. A rebuilt server has

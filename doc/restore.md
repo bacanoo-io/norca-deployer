@@ -162,6 +162,10 @@ If a webhook refuses the pause of a Binding object, the command stops in step 9 
 
 If the backup has no keyring, the secret store stays closed after step 7. The command stops and shows the command with which the holders of the old shares open it. Run the restore again after that. For the rest, see [A backup without its root keys](#a-backup-without-its-root-keys).
 
+### A server that does not come back
+
+A restore needs an answer from every server of the plan. If the machine of a server is gone for good, build it again. You can also take the server out: move it from `inventory.masters` to `inventory.decommission` and set `unreachable: true` there. Then run the restore again. The first server must stay in the plan when the restore has begun.
+
 ### A backup without its root keys
 
 The servers encrypt some data with root keys, and a backup has these keys in its keyring. A backup can have no keyring, or lack single keys. Step 2 shows both cases as a warning. Nobody can read what a lost key encrypted: the Variables, the values of the Consul KV, and the private keys of the CAs that the servers keep. The secret store has a key of its own, so its secrets can be read when step 8 succeeds.

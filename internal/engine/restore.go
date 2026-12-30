@@ -357,6 +357,24 @@ func (s *restoreRun) askUser(context.Context) error {
 	return nil
 }
 
+// notAsked are the servers under inventory.decommission that no step connected to: those with
+// unreachable: true, and those that the list of the installed nodes does not know, neither as
+// installed nor as removed.
+func (r *Runner) notAsked() []string {
+	var names []string
+	for _, d := range r.decom {
+		if d.Role == config.RoleMaster && d.Unreachable {
+			names = append(names, config.NodeKey(&d.NodeConfig))
+		}
+	}
+	for _, d := range r.unlisted {
+		if d.Role != config.RoleClient && (r.installed == nil || r.installed.RemovedAs(&d.NodeConfig) == nil) {
+			names = append(names, config.NodeKey(&d.NodeConfig))
+		}
+	}
+	return names
+}
+
 // nodeNames are the names of nodes in one line.
 func nodeNames(ts []*target) string {
 	names := make([]string, 0, len(ts))

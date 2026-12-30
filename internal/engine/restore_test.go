@@ -1048,6 +1048,44 @@ func TestRestore_OtherDataDir(t *testing.T) {
 	c.complete()
 }
 
+// A server whose machine is gone holds up the restore, with and without an earlier run. The error
+// names the way on, and that way works.
+func TestRestore_ServerGone(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		c := newLostCluster(t, restorePlan)
+		if late {
+			c.more = func(host, cmd string) (string, error, bool) {
+				return "no", errors.New("exit status 1"), host == "10.0.0.4" && strings.Contains(cmd, "systemctl restart norca")
+			}
+			if res := c.restore(nil); res.err == nil || c.unfinished().Begun != stepClients {
+				t.Fatalf("the first run: %v", res.err)
+			}
+			c.more = nil
+		}
+		c.hosts["10.0.0.3"] = nil
+		res := c.restore(nil)
+		if res.err == nil || !strings.Contains(res.err.Error(), "move its server from inventory.masters to inventory.decommission, with unreachable: true") {
+			t.Fatalf("late %t: %v", late, res.err)
+		}
+		if got := strings.Contains(res.err.Error(), "Only s1, the first server, must stay in the plan"); got != late {
+			t.Errorf("late %t: %v", late, res.err)
+		}
+
+		inv := &c.plan.Inventory
+		inv.Decommission = []config.DecommissionNode{{NodeConfig: inv.Masters[2], Unreachable: true}}
+		inv.Decommission[0].Role = config.RoleMaster
+		inv.Masters = inv.Masters[:2]
+		res = c.restore(nil)
+		if res.err != nil {
+			t.Fatalf("late %t: %v", late, res.err)
+		}
+		c.complete()
+		if i := strings.Index(res.out, "[WARN] Nobody asked the server s3"); i < 0 || i > strings.Index(res.out, "Stop every GitOps daemon") {
+			t.Errorf("late %t: a server that nobody asked is not named before the question:\n%s", late, res.out)
+		}
+	}
+}
+
 // A server that left the plan can still run, with the clients of the region.
 func TestRestore_ServerThatLeft(t *testing.T) {
 	const left = "  decommission:\n    - {host: 10.0.0.9, hostname: s9, role: master, connection: {ssh_user: root}%s}\n"
@@ -1071,7 +1109,28 @@ func TestRestore_ServerThatLeft(t *testing.T) {
 			if tt.want == "" && !errors.Is(res.err, errNotWanted) || tt.want != "" && !strings.Contains(fmt.Sprint(res.err), tt.want) {
 				t.Errorf("%v, want %q", res.err, tt.want)
 			}
+			if got := strings.Contains(res.out, "Nobody asked the server s9 of inventory.decommission"); got != (name == "gone") {
+				t.Errorf("a server that nobody asked is named: %t\n%s", got, res.out)
+			}
 		})
+	}
+	for name, removed := range map[string]bool{"unknown": false, "removed": true} {
+		c := newLostCluster(t, restorePlan+"  decommission:\n    - {host: 10.0.0.9, hostname: s9, role: master}\n    - {host: 10.0.0.8, hostname: c8, role: client}\n")
+		if removed {
+			inst, err := c.store().LoadInstalled("eu")
+			if err != nil {
+				t.Fatal(err)
+			}
+			inst.Removed = append(inst.Removed, state.RemovedNode{Name: "s9", Host: "10.0.0.9"})
+			if err := c.store().SaveInstalled(inst); err != nil {
+				t.Fatal(err)
+			}
+		}
+		c.answerNo = true
+		res := c.restore(nil)
+		if got := strings.Contains(res.out, "Nobody asked the server s9"); !errors.Is(res.err, errNotWanted) || got == removed || strings.Contains(res.out, "Nobody asked the server c8") {
+			t.Errorf("%s: %v\n%s", name, res.err, res.out)
+		}
 	}
 }
 
