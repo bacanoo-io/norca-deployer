@@ -1501,3 +1501,19 @@ func TestFollow_TheVersionBeforeRunsAfterAResume(t *testing.T) {
 		t.Fatalf("the status is %s with the error %q", st.Phase, st.LastError)
 	}
 }
+
+// A run that started before the plan changed writes its status after it. The filters
+// that count are the present ones: the tag that a push chose by them stays.
+func TestFollow_TheRunOfAnEarlierPlanKeepsTheTag(t *testing.T) {
+	f := newFollower(t)
+	f.debounce = time.Hour
+	before := f.b
+	before.Webhook = &config.WebhookConfig{SecretKey: "s"}
+	waitTried(t, f.Schedule("b", &WebhookEvent{Event: "push", Tag: "v2"}))
+	if _, err := f.updateStatus(t.Context(), &before, func(st *BindingStatus) { st.LastError = "" }); err != nil {
+		t.Fatal(err)
+	}
+	if st := f.status(t); st.FollowedRef != "refs/tags/v2" {
+		t.Fatalf("the status follows %q", st.FollowedRef)
+	}
+}
