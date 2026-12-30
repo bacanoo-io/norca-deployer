@@ -351,6 +351,20 @@ func TestImport_CertificateNames(t *testing.T) {
 	}
 }
 
+// An operator who does not read the report has to see that nobody compared the nodes.
+func TestImport_NotCompared(t *testing.T) {
+	c := newLostCluster(t, importHead, 1, 1, nil)
+	c1 := c.nodes["c1"] // no plan can have such a key
+	c1.put(nodeHCL, strings.Replace(c1.content(nodeHCL), "\nclient {\n", "\nclient {\n  meta {\n    \"my rack\" = \"r1\"\n  }\n", 1))
+	code, stdout, stderr := c.run("--ca-key", c.caFile("norca-ca-key.pem"))
+	if code != exitOK || !strings.Contains(stderr, "[WARN] the nodes were not compared with the plan, or not all of them: ") || strings.Contains(stdout, "Plan:") {
+		t.Errorf("exit code %d, stderr %q\n%s", code, stderr, stdout)
+	}
+	if !strings.Contains(c.report(), "the nodes were not compared with it") {
+		t.Errorf("%s", c.report())
+	}
+}
+
 // Without the key of the CA the nodes can be compared and changed, and no node can be added.
 func TestImport_NoKeyOfTheCA(t *testing.T) {
 	c := newLostCluster(t, importHead, 1, 1, nil)

@@ -16,6 +16,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -297,6 +298,37 @@ func TestWrite_Directory(t *testing.T) {
 		if err := CheckDir(dir); err == nil {
 			t.Errorf("%s can be written", dir)
 		}
+	}
+}
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+// The directory has the secrets of the cluster, and only the user can read it.
+func TestWrite_Rights(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no such rights")
+	}
+	c, o := importable(t)
+	if _, err := Write(c, o); err != nil {
+		t.Fatal(err)
+	}
+	err := filepath.WalkDir(o.Dir, func(path string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := os.Stat(path)
+		if err == nil && info.Mode().Perm()&0o077 != 0 {
+			t.Errorf("%s has the mode %s", path, info.Mode())
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
