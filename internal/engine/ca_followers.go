@@ -138,6 +138,10 @@ func (r *Runner) machinesOf(ctx context.Context, all []*target, since time.Time)
 // regions, so this apply goes on.
 func (r *Runner) sayLeftBehind(ctx context.Context, all []*target) error {
 	step, now := r.rotation.Step, r.caProgress
+	// The machines are already on this step. A server can come back from an older disk later.
+	if now.Followed == step || now.Confirmed != nil && now.Confirmed.Step == step {
+		return nil
+	}
 	before := map[caStep]caStep{caIssue: caTrust, caDrop: caIssue}[step]
 	if before == "" || now.NodeScaling && now.VariableStep != before ||
 		!slices.ContainsFunc(takingPart(all), func(t *target) bool { return t.isMaster && t.caLevel >= caHasOld && t.caLevel < step.level() }) {

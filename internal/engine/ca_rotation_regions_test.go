@@ -59,12 +59,38 @@ func TestApplyRotation_StepOfAnotherRegion(t *testing.T) {
 	}
 }
 
-// // Machines that followed are not named, and one that nobody could read is no lost one.
+// // A server that comes back from an older disk does not take the cluster from machines that somebody
+// confirmed for the step, also when another one joined since.
+func TestStepOfAnotherRegion_ServerFromAnOlderDisk(t *testing.T) {
+	quickPolls(t)
+	c := newCACluster(t)
+	us := c.beside(caPlanUS)
+	c.rotate(RotateCAOptions{})
+	c.applied()
+	us.applied()
+	restore := c.saved("10.0.0.3")
+	c.machines.list = []*fakeMachine{byHand("extra")}
+	c.confirming(caTrust)
+	c.confirming(caIssue)
+	c.want(caIssue)
+	for _, late := range []bool{false, true} {
+		if late {
+			c.machines.list = append(c.machines.list, byHand("late"))
+			c.applied()
+		}
+		restore()
+		if out := c.applied(); strings.Contains(out, "began in another run") {
+			t.Errorf("another machine %t:\n%s", late, out)
+		}
+	}
+}
+
+// Machines that followed are not named, and one that nobody could read is no lost one.
 func TestStepOfAnotherRegion_Followed(t *testing.T) {
 	since := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
 	r, ts, f, _ := lookRun(t, caIssue, since, scaledAt("new", since.Add(time.Hour)), scaledAt("old", since.Add(-day)))
 	out := &strings.Builder{}
-	r.Out, r.caProgress.VariableStep = out, caTrust
+	r.Out, r.caProgress.VariableStep, r.caProgress.Confirmed = out, caTrust, &caConfirmed{Step: caTrust}
 	for _, target := range ts {
 		target.isMaster, target.caLevel = true, caHasBoth
 	}
@@ -83,7 +109,21 @@ func TestStepOfAnotherRegion_Followed(t *testing.T) {
 		t.Error("the look changed the state of the run")
 	}
 
+	// The Variable has the CAs of the step already, so an apply of this region said it before.
 	out.Reset()
+	r.caProgress.NodeScaling, r.caProgress.VariableStep, f.calls = true, caIssue, nil
+	if err := r.sayLeftBehind(t.Context(), ts); err != nil || out.String() != "" || len(f.calls) > 0 {
+		t.Errorf("the Variable is of the step: %v, %q, %d calls", err, out, len(f.calls))
+	}
+	r.caProgress.NodeScaling, r.caProgress.VariableStep = false, caTrust
+
+	// Every machine followed the step already.
+	r.caProgress.Followed = caIssue
+	if err := r.sayLeftBehind(t.Context(), ts); err != nil || out.String() != "" || len(f.calls) > 0 {
+		t.Errorf("all followed: %v, %q, %d calls", err, out, len(f.calls))
+	}
+	r.caProgress.Followed = ""
+
 	reads := joinReads
 	t.Cleanup(func() { joinReads = reads })
 	joinReads = 0
