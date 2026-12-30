@@ -402,7 +402,7 @@ func (c *lostCluster) stored(method, target, body string) (int, string) {
 		case !ok:
 			return http.StatusNotFound, "variable not found"
 		case st == "":
-			return http.StatusInternalServerError, "no key to read the variable"
+			return http.StatusInternalServerError, `variable error: decrypt: no such key "37f2" in keyring`
 		}
 		return http.StatusOK, `{"ModifyIndex":9,"Items":{"status":` + strconv.Quote(st) + `}}`
 	case isVar:
@@ -466,6 +466,16 @@ func paused(t *testing.T, text string) string {
 		return st.Spec.Reason
 	}
 	return "not paused"
+}
+
+// refuseWrites answers each write of a Variable with a refusal while it holds.
+func (c *lostCluster) refuseWrites(answer string, holds func() bool) {
+	c.more = func(_, cmd string) (string, error, bool) {
+		if m := apiCallRe.FindStringSubmatch(cmd); m != nil && m[1] == "PUT" && strings.Contains(m[2], "/v1/var/") && holds() {
+			return answer, errors.New("exit status 1"), true
+		}
+		return "", nil, false
+	}
 }
 
 // call is the norca program of this machine.
@@ -1208,6 +1218,7 @@ func TestRestore_NotProved(t *testing.T) {
 	for want, set := range map[string]func(*lostCluster){
 		"still has its empty state":           func(c *lostCluster) { c.silent = true },
 		"To give it up, stop the agents":      func(c *lostCluster) { c.silent = true },
+		"is a disk of its own":                func(c *lostCluster) { c.silent = true },
 		"the token is one of the type client": func(c *lostCluster) { c.tokenType = "client" },
 	} {
 		c := newLostCluster(t, restorePlan)
@@ -1575,7 +1586,8 @@ func TestRestore_RPCPortClosed(t *testing.T) {
 // The state directory is lost: the token comes from a file, and the clients get the new CA.
 func TestRestore_WithoutLocalState(t *testing.T) {
 	c := newLostCluster(t, restorePlan)
-	c.hosts["10.0.0.4"].files["/etc/norca.d/tls/ca.pem"] = otherCA(t)
+	oldCA := otherCA(t)
+	c.hosts["10.0.0.4"].files["/etc/norca.d/tls/ca.pem"] = oldCA
 	if err := os.Remove(filepath.Join(c.plan.BaseDir(), "token.txt")); err != nil {
 		t.Fatal(err)
 	}
@@ -1588,6 +1600,13 @@ func TestRestore_WithoutLocalState(t *testing.T) {
 		t.Fatalf("%v\n%s", res.err, res.out)
 	}
 	c.complete()
+	// The end of a rotation keeps an old CA under the same name.
+	old := pemCertificates(oldCA)[0]
+	kept := filesBelow(t, filepath.Join(c.plan.BaseDir(), "certs", "retired"))
+	path := filepath.Join(c.plan.BaseDir(), "certs", "retired", "norca-ca-"+fingerprint(old)[:16]+".pem")
+	if got := pemCertificates([]byte(kept[path])); len(kept) != 1 || len(got) != 1 || !got[0].Equal(old) || strings.Contains(kept[path], "PRIVATE") {
+		t.Errorf("the old CA is not in certs/retired/: %q", slices.Collect(maps.Keys(kept)))
+	}
 	if token, _, err := c.store().ReadSecret(filepath.Join(c.plan.BaseDir(), "token.txt")); token != restoreToken {
 		t.Errorf("the token is not kept: %v", err)
 	}
@@ -2003,6 +2022,75 @@ func TestNorcaByHand(t *testing.T) {
 	got = s.norcaByHand("operator unseal")
 	if !strings.Contains(got, "-address=https://10.1.0.1:4646 ") || !strings.Contains(got, `ca.pem" `) || strings.Contains(got, "NORCA_TOKEN") {
 		t.Errorf("got\n%s", got)
+	}
+}
+
+// A webhook for Variables refuses the pause of each binding and the mark of the stack. The error
+// says how a person goes on, and that way ends the restore.
+func TestRestore_VariablesRefused(t *testing.T) {
+	const webhook = "admission:\n  webhooks:\n    - {name: check, url: \"http://check.example:8080/v\", resources: [variable]}\n"
+	const answer = "< HTTP/1.1 500 Internal Server Error\nadmission webhook \"check\" failed: connection refused"
+	for name, statuses := range map[string]bool{"a binding": true, "only the stack": false} {
+		t.Run(name, func(t *testing.T) {
+			c := newLostCluster(t, restorePlan+webhook)
+			if !statuses {
+				c.statuses = map[string]string{}
+			}
+			c.refuseWrites(answer, func() bool {
+				return strings.Contains(string(c.hosts["10.0.0.1"].files[agentConfig]), "check.example")
+			})
+			res := c.restore(nil)
+			if res.err == nil || slices.Contains(c.events, "open 10.0.0.1") || c.unfinished().Begun != stepPause {
+				t.Fatalf("%v, events %q", res.err, c.events)
+			}
+			contains(t, res.err.Error(), `webhook "check" failed`, "out of admission.webhooks in the plan, and run the restore again", "put it back and apply",
+				"norca admission-policy delete -address=", " NAME")
+			c.plan.Admission = nil
+			if res := c.restore(nil); res.err != nil {
+				t.Fatal(res.err)
+			}
+			c.complete()
+		})
+	}
+
+	// Any other refusal has another way out, or ends by itself.
+	c := newLostCluster(t, restorePlan)
+	c.refuseWrites("< HTTP/1.1 500 Internal Server Error\nNo cluster leader", func() bool { return true })
+	if res := c.restore(nil); res.err == nil || strings.Contains(res.err.Error(), "admission") {
+		t.Errorf("%v", res.err)
+	}
+}
+
+// An admission policy that came back with the backup can refuse the mark too.
+func TestRestore_PolicyRefuses(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	c.refuseWrites("< HTTP/1.1 403 Forbidden\nvariable write denied by admission control: no writes", func() bool { return true })
+	if res := c.restore(nil); res.err == nil || !strings.Contains(res.err.Error(), "norca admission-policy delete -address=") {
+		t.Errorf("%v", res.err)
+	}
+}
+
+// The backup lacks a key, and a status cannot be read for another reason. It stays as it is: it
+// has the last good commit, and the commits that somebody rejected.
+func TestRestore_StatusOfABusyServer(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	c.rootKeys, c.lostKeys = []string{"37f2", "1a1a"}, []string{"37f2"}
+	c.facts = strings.Replace(c.facts, `"MissingKeys": []`, `"MissingKeys": [{"KeyID":"37f2","NeededFor":"3 variables"}]`, 1)
+	const path = "gitops/web/status"
+	before, asked := c.statuses["ops/"+path], false
+	c.more = func(_, cmd string) (string, error, bool) {
+		m := apiCallRe.FindStringSubmatch(cmd)
+		if m == nil || !strings.Contains(m[2], "/v1/var/"+path) {
+			return "", nil, false
+		}
+		if m[1] == "PUT" {
+			t.Error("the status was written")
+		}
+		asked = true
+		return "< HTTP/1.1 500 Internal Server Error\nrpc error: No cluster leader", errors.New("exit status 1"), true
+	}
+	if res := c.restore(nil); res.err == nil || !strings.Contains(res.err.Error(), "No cluster leader") || !asked || c.statuses["ops/"+path] != before {
+		t.Errorf("%v, asked %t", res.err, asked)
 	}
 }
 
@@ -2445,6 +2533,92 @@ func TestRestore_InRotation(t *testing.T) {
 				t.Errorf("the next apply: %v", err)
 			}
 		})
+	}
+}
+
+// A CA that the plan names is the user's. Nothing goes into certs/ then.
+func TestRestore_OldCAWithOwnCA(t *testing.T) {
+	r := &Runner{plan: loadPlan(t, restorePlan)}
+	r.plan.Security.PKI = &config.PKIConfig{CACertPath: "own/ca.pem", CAKeyPath: "own/key.pem"}
+	s := &restoreRun{r: r, oldCAs: pemCertificates(otherCA(t))}
+	if err := s.retireOldCAs(); err != nil || !noLocalFile(filepath.Join(r.plan.BaseDir(), "certs")) {
+		t.Errorf("%v, or certs/ is there", err)
+	}
+}
+
+// A person moved the certificate of the old CA away and forgot its key, which is nowhere else.
+func TestRestore_KeepsAnOldKey(t *testing.T) {
+	c, _ := lostInRotation(t, caIssue, false, false)
+	certs := filepath.Join(c.plan.BaseDir(), "certs")
+	aside, moved := moveNamed(t, c.restore(nil).err, filesBelow(t, certs))
+	const name = "norca-ca-key.pem"
+	if err := os.Rename(filepath.Join(aside, name), filepath.Join(certs, name)); err != nil {
+		t.Fatal(err)
+	}
+	res := c.restore(nil)
+	if res.err != nil {
+		t.Fatal(res.err)
+	}
+	c.complete()
+	var kept string
+	for path, text := range filesBelow(t, certs) {
+		if text == moved[name] {
+			kept = path
+		}
+	}
+	if !strings.HasPrefix(filepath.Base(kept), name+".before-") || !strings.Contains(res.out, "It is kept in "+kept) {
+		t.Errorf("the old key is in %q\n%s", kept, res.out)
+	}
+}
+
+// The first name can be taken, by a run in the same second.
+func TestSetAside_WritesOverNothing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "key.pem")
+	names := map[string]bool{}
+	for i := range 20 {
+		if err := os.WriteFile(path, []byte(strconv.Itoa(i)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		aside, err := setAside(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names[aside] = true
+	}
+	if len(names) != 20 || len(filesBelow(t, filepath.Dir(path))) != 20 {
+		t.Errorf("names %v", names)
+	}
+}
+
+// The key of the CA is lost and its certificate is not. A rotation cannot help a restore.
+func TestRestore_CAWithoutKey(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	ca, err := pki.NewCA("the old cluster", 10, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, _, _ := caPaths(c.plan)
+	if err := errors.Join(os.MkdirAll(filepath.Dir(cert), 0o700), os.WriteFile(cert, ca.CertPEM, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	res := c.restore(nil)
+	if res.err == nil || strings.Contains(res.err.Error(), "--lost-key") || strings.Contains(res.err.Error(), "apply again") ||
+		!strings.Contains(res.err.Error(), "move "+cert+" into another directory too, and run the restore again") {
+		t.Fatalf("%v", res.err)
+	}
+	if err := os.Rename(cert, filepath.Join(t.TempDir(), "old.pem")); err != nil {
+		t.Fatal(err)
+	}
+	if res := c.restore(nil); res.err != nil {
+		t.Fatal(res.err)
+	}
+	c.complete()
+
+	// The files that a plan names are the user's. No restore makes others.
+	r := &Runner{plan: c.plan, restoring: true}
+	r.plan.Security.PKI = &config.PKIConfig{CACertPath: "own/ca.pem", CAKeyPath: "own/key.pem"}
+	if got := r.keyHint(); !strings.Contains(got, "name another CA in security.pki") || strings.Contains(got, "--lost-key") {
+		t.Errorf("a CA of the plan: %q", got)
 	}
 }
 

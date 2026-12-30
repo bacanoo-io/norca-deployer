@@ -6,6 +6,7 @@ package engine
 import (
 	"cmp"
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -97,8 +98,10 @@ type restoreRun struct {
 	// noState are the servers with files of an agent and without a state, which can be on a disk
 	// that is not mounted.
 	noState []string
-	// otherCA are the clients that trust another CA than the one of this directory.
+	// otherCA are the clients that trust another CA than the one of this directory, and oldCAs are
+	// these CAs.
 	otherCA []string
+	oldCAs  []*x509.Certificate
 	// leftOut are the clients that gave no answer in step 1, open the ones that did not come back in
 	// step 11, and byHand those that wait for somebody.
 	leftOut, open, byHand []string
@@ -262,6 +265,7 @@ func (s *restoreRun) checkOptions() error {
 // giveUp says how to end a restore that is not over without its end.
 func (s *restoreRun) giveUp() string {
 	return fmt.Sprintf("To give it up, stop the agents of the servers that it started (%s is the first), and move their data directories away. "+
+		firewall.OwnDisk+". "+
 		"Only then take the rule norca-restore out of the firewall of that server, then its file closed-port. Then remove %s", s.st.First, s.r.store.RestorePath(s.st.Region))
 }
 

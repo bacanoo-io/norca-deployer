@@ -603,6 +603,9 @@ GitHub release.
 
 ### Fixed
 
+- An `apply` or a `restore` that makes a new cluster CA writes over no CA key. A `norca-ca-key.pem` that is there without
+  its certificate can be the only key of an old CA. It stays in `certs/` as `norca-ca-key.pem.before-<time>`, and the
+  output says so.
 - A push of a version that was rejected, and a changed `Binding` at one, no longer hold up a sync request that waits
   for its run. They run nothing, so the sync runs in their place, and not only at the next poll.
 - A sync request of a `Binding` that could run only later, for example because the Git host was away, no longer takes

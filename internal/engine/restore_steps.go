@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -26,6 +27,9 @@ const restoreLimit = 2 * time.Hour
 // keepLocal writes what the nodes get and this directory keeps, before the first of them has it.
 func (s *restoreRun) keepLocal() error {
 	r := s.r
+	if err := s.retireOldCAs(); err != nil {
+		return err
+	}
 	if err := errors.Join(r.savePKI(), r.saveLibvirtCA()); err != nil {
 		return err
 	}
@@ -33,6 +37,27 @@ func (s *restoreRun) keepLocal() error {
 		return err
 	}
 	return r.recordAddresses(slices.Concat(s.masters, s.clients))
+}
+
+// retireOldCAs keeps the certificates of the CAs that the clients lose in certs/retired/, as the end
+// of a rotation does. Their files are the last place with them, and step 11 writes these anew. A CA
+// that the plan names is the user's, and no rotation keeps the one before it either.
+func (s *restoreRun) retireOldCAs() error {
+	if _, _, configured := caPaths(s.r.plan); configured {
+		return nil
+	}
+	files := s.r.caRotationFiles()
+	for _, ca := range s.oldCAs {
+		path := files.retiredName(fingerprint(ca)) + ".pem"
+		if !noLocalFile(path) {
+			continue
+		}
+		if err := files.writeCert(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Raw})); err != nil {
+			return fmt.Errorf("the certificate of the old cluster CA: %w", err)
+		}
+		s.r.printf("    The certificate of the old cluster CA is in %s\n", path)
+	}
+	return nil
 }
 
 // prepare writes everything to the servers and starts none. An agent that an earlier run of the
@@ -374,7 +399,7 @@ func (s *restoreRun) access(local string) toolAccess {
 
 // norcaByHand is a command of norca that a person runs on another machine against the first server. Its
 // files are those of this machine. The token is not in it, as a list of processes shows the arguments.
-func (s *restoreRun) norcaByHand(command string) string {
+func (s *restoreRun) norcaByHand(command string, args ...string) string {
 	host := s.first.node.Host
 	if host == "" || strings.EqualFold(s.first.node.Connection.Mode, "local") {
 		host = s.first.node.Address()
@@ -390,7 +415,7 @@ func (s *restoreRun) norcaByHand(command string) string {
 			words = append(words, f[0]+f[1])
 		}
 	}
-	res := "        " + strings.Join(words, " ")
+	res := "        " + strings.Join(append(words, args...), " ")
 	if a.Token != "" {
 		res += "\n    Before that, put the management token of the old cluster into the environment variable NORCA_TOKEN"
 	}

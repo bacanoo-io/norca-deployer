@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/gitops"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -211,9 +212,13 @@ func (s *statusRun) askCluster(token string) {
 	if s.hasStack() {
 		var v stackMarkVar
 		if c.stackMarkErr = s.get("/v1/var/"+stackMarkPath, stackMarkQuery(s.plan), stackMarkRight, &v); c.stackMarkErr == nil {
-			c.stackMark, c.stackMarkErr = v.mark()
+			if c.stackMark, c.stackMarkErr = v.mark(); c.stackMarkErr != nil {
+				c.stackMarkErr = unreadableMark(s.plan, c.stackMarkErr)
+			}
 		} else if errors.Is(c.stackMarkErr, errNotFound) {
 			c.stackMarkErr = nil
+		} else if strings.Contains(c.stackMarkErr.Error(), gitops.NoSuchKey) {
+			c.stackMarkErr = unreadableMark(s.plan, c.stackMarkErr)
 		}
 	}
 	if c.tokenDoubt != nil {

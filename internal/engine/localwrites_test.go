@@ -34,7 +34,7 @@ var localWriters = map[string]string{
 
 	"Runner.marker":      "refuses",
 	"Runner.riggerNodes": "refuses",
-	"setAside":           "refuses", // its caller, forgetEarlierCluster
+	"setAside":           "refuses", // its callers, forgetEarlierCluster and savePKI
 
 	"notWritable": "opens",
 

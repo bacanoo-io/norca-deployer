@@ -273,16 +273,19 @@ func TestDeployRigger_AfterRestore(t *testing.T) {
 
 	// Without an answer nobody knows whether the stack may run.
 	const get = "GET /v1/var/" + stackMarkPath
+	const purge = "norca var purge -region=eu -namespace=default " + stackMarkPath // the way on
 	for answer, want := range map[string]string{
-		"< HTTP/1.1 403 Forbidden\nPermission denied":             "the token has no right to read the Variable " + stackMarkPath + " in the namespace default",
-		"< HTTP/1.1 500 Internal Server Error\nno key to read it": "HTTP 500: no key to read it",
-		"< HTTP/1.1 200 OK\n" + `{"Items":{"restore":"{"}}`:       "cannot be read",
-		"< HTTP/1.1 200 OK\n" + `{"Items":{"something":"else"}}`:  "cannot be read",
+		"< HTTP/1.1 403 Forbidden\nPermission denied":                                                    "the token has no right to read the Variable " + stackMarkPath + " in the namespace default",
+		"< HTTP/1.1 500 Internal Server Error\nno cluster leader":                                        "HTTP 500: no cluster leader",
+		"< HTTP/1.1 500 Internal Server Error\nvariable error: decrypt: no such key \"37f2\" in keyring": purge,
+		"< HTTP/1.1 200 OK\n" + `{"Items":{"restore":"{"}}`:                                              purge,
+		"< HTTP/1.1 200 OK\n" + `{"Items":{"something":"else"}}`:                                         purge,
 	} {
 		api.answers[get] = answer
 		for _, flag := range []bool{false, true} {
 			ci.AfterRestore = flag
-			if _, err := run(ci, "token"); err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), stackMarkPath) || len(api.calls) > 2 {
+			if _, err := run(ci, "token"); err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), stackMarkPath) ||
+				strings.Contains(err.Error(), purge) != (want == purge) || len(api.calls) > 2 {
 				t.Errorf("flag %t: got %v, want %q, calls %q", flag, err, want, api.calls)
 			}
 		}

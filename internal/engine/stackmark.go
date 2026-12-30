@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
@@ -49,9 +50,18 @@ type stackMarkVar struct {
 func (v *stackMarkVar) mark() (*stackMark, error) {
 	m := &stackMark{index: v.ModifyIndex}
 	if err := json.Unmarshal([]byte(v.Items[stackMarkItem]), m); err != nil {
-		return nil, fmt.Errorf("the Variable %s of the namespace %s, with which a restore holds the Rigger stack back, cannot be read: %w", stackMarkPath, stackMarkNamespace, err)
+		return nil, err
 	}
 	return m, nil
+}
+
+// unreadableMark is the error of a mark that is damaged, or whose root key is lost. It does not go
+// away by itself, and the flag --after-restore needs the mark too.
+func unreadableMark(p *config.DeploymentPlan, err error) error {
+	return fmt.Errorf("the Variable %s of the namespace %s, with which a restore holds the Rigger stack back, cannot be read: %w. "+
+		"To go on, remove it with `norca var purge -region=%s -namespace=%s %s`. The next apply then puts the stack of its plan over the restored releases, "+
+		"so look at `norca-deployer plan` before that",
+		stackMarkPath, stackMarkNamespace, err, p.Metadata.Region, stackMarkNamespace, stackMarkPath)
 }
 
 // waits says why an apply leaves the stack out.
@@ -103,6 +113,8 @@ func heldStack(ctx context.Context, client gitops.APIClient, p *config.Deploymen
 		return nil, nil
 	case status == http.StatusForbidden:
 		return nil, fail(&rightError{stackMarkRight})
+	case strings.Contains(out, gitops.NoSuchKey):
+		return nil, unreadableMark(p, errors.New(printable(fmt.Sprintf("HTTP %d: %s", status, out), "")))
 	case status != http.StatusOK:
 		return nil, fail(errors.New("the Variable " + stackMarkPath + ": " + printable(fmt.Sprintf("HTTP %d: %s", status, out), "")))
 	}
@@ -110,7 +122,11 @@ func heldStack(ctx context.Context, client gitops.APIClient, p *config.Deploymen
 	if err := json.Unmarshal([]byte(out), &v); err != nil {
 		return nil, fail(err)
 	}
-	return v.mark()
+	m, err := v.mark()
+	if err != nil {
+		return nil, unreadableMark(p, err)
+	}
+	return m, nil
 }
 
 // releaseStack removes the mark after the stack was applied. The mark of a later restore stays.

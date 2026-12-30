@@ -19,7 +19,7 @@ Do not use it for a cluster that still runs. The command refuses a server that r
 
 ## What you need
 
-- The plan, and a machine for each server of the plan. The machines must have no agent that runs and no state of a cluster. Step 1 also looks in the data directory that a configuration on the machine names. If the data of a server is on a disk of its own, make sure that the disk is mounted: a server with a configuration and without a state is only a warning. They can have the same addresses as before.
+- The plan, and a machine for each server of the plan. The machines must have no agent that runs and no state of a cluster. Step 1 also looks in the data directory that a configuration on the machine names. If the data of a server is on a disk of its own, make sure that the disk is mounted: a server with a configuration and without a state is only a warning. Step 1 reads only the file `norca.hcl` of a configuration directory. It does not see a `-data-dir` in the command line of the service. The deployer installs no agent like that. If somebody else installed an agent on the machine, look for its data yourself. They can have the same addresses as before.
 - The directory of the plan with `certs/` and `.norca-deployer/`, and the [master key](security.md#the-master-key) if you use one. A restore works without these two directories too, but it costs more: see [Without the local state](#without-the-local-state).
 - The backup. If the [`backup`](configuration.md#backup) section of the plan has the destination `s3`, the command finds it. In all other cases, copy the backups to your machine and give `--from file:///DIRECTORY`.
 - The login to the S3 store, in `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, in `MINIO_ACCESS_KEY` and `MINIO_SECRET_KEY`, or in a file for `--credentials-file`.
@@ -111,6 +111,14 @@ Git and the plan are newer than the backup. So nothing puts their state over the
 - The [workbook](workbook.md) of the plan is [paused](gitops.md#pause-the-workbook-of-the-plan) in the same way. The pause is in the cluster, and the restore always writes it. So it also holds an `apply` from another directory.
 - Every `apply` for this region leaves out the [Rigger stack](rigger.md) of its plan until one runs with `--after-restore`. The mark for this is in the cluster, in the Variable `gitops/_rigger/after-restore` of the namespace `default`. So it also holds an `apply` from another directory, for example in CI. `plan` and `status` show it. It does not hold back `norca rigger stack apply` when a person runs it.
 
+If nobody can read this mark, for example because its root key is lost, every `apply` with a stack stops, also with `--after-restore`. Remove the mark with the command that the error shows:
+
+```sh
+norca var purge -region=eu -namespace=default gitops/_rigger/after-restore
+```
+
+The next `apply` from any directory then puts the stack of its plan over the restored releases. So stop every other `apply` for the region first, for example in CI. After you removed the mark, look at `norca-deployer plan`, and then run `apply`.
+
 Do these steps when the cluster runs as you expect:
 
 <!-- steps -->
@@ -175,7 +183,7 @@ This is no error, so the CI job ends as a normal run. If changes of the workbook
 In the morning, the operator compares the workbook with the cluster and decides: bring the data of `shop-db-2` back, or take the commit back in Git. After that, the workbook runs again:
 
 ```sh
-norca-deployer workbook plan -d cluster-config
+norca-deployer workbook plan -d cluster-config --prune --prune-jobs
 norca-deployer gitops resume --workbook
 norca-deployer apply
 ```
@@ -190,6 +198,8 @@ norca-deployer gitops resume --workbook
 
 You can run the command only after you added the block, because it needs the block in the plan.
 
+The [Rigger stack](rigger.md) waits in the same way: if a region gets its first `rigger` stack months after a restore, `apply` leaves the stack out until you run `norca-deployer apply --after-restore` once.
+
 ## When a run fails
 
 Run the same command again. It goes on with the same backup from the step that did not end, and it asks again. You can press Ctrl-C at any time. The command ends the change in progress and stops. Only the restore of the backup itself (step 7) runs to its end, unless you press Ctrl-C a second time.
@@ -202,6 +212,11 @@ Until the restore is over, no `apply` changes a server of the region:
 The `norca` program goes on when it cannot restore the values of the Consul KV or the key of the secret store. The restore then stops once in step 7 and names the reason. The next run restores the backup once more. If the same part fails again, the restore goes on without it, and the report says how you restore the Consul KV by hand. All other warnings of this program are in the output and in the report, and do not stop the restore.
 
 If a webhook refuses the pause of a Binding object, the command stops in step 9 and names the object. This happens when the webhook is a job, because no client runs a job yet. Take the webhook out of the kind `gitops.norca.io/Binding` with `norca object-kind apply`, and run the restore again. Put the webhook back after the restore.
+
+If an admission webhook or an admission policy refuses a write of a Variable, the command also stops in step 9. Every restore writes at least the pause of the workbook and the mark of the Rigger stack there. Do one of these:
+
+- If it is a webhook, take it out of `admission.webhooks` in the plan, and run the restore again. The first server then gets a configuration without it. After the restore, put the webhook back into the plan and run `apply`.
+- If it is an admission policy that came back with the backup, delete the policy with the command that the error shows, and run the restore again. After the restore, write the policy again.
 
 If the backup has no keyring, the secret store stays closed after step 7. The command stops and shows the command with which the holders of the old shares open it. Run the restore again after that. For the rest, see [A backup without its root keys](#a-backup-without-its-root-keys).
 
@@ -244,6 +259,13 @@ A backup has no CA key. If `certs/` is lost, the restore makes a new CA:
 - The clients do not trust the new servers. Step 11 gives the new CA to the clients of the inventory. Until then, they cannot come back.
 - Machines of [node scaling](node-scaling-machines.md) and machines that you joined by hand are not in the inventory. Replace them, or give them the new files.
 - Everything else that connects with a CA file needs the new one.
+
+The restore keeps the certificate of each old CA that a client of the inventory still has. It is in `certs/retired/`, under the name that a [rotation](ca-rotation.md#the-files-of-a-rotation) uses.
+
+If `certs/` has only one of the two files of the CA, these are the rules:
+
+- Without the key `norca-ca-key.pem`, the restore stops before its first change. Put the key back, for example from a copy of the directory. If nobody has the key, move `norca-ca.pem` into another directory too. The restore then makes a new CA.
+- Without the certificate `norca-ca.pem`, the restore makes a new CA. It keeps the old key as `norca-ca-key.pem.before-<time>`, and says so.
 
 If `.norca-deployer/` is lost, also give the management token with `--token-file`. The restore stores it for later applies when the restored servers know it. The gossip key can be a new one.
 
