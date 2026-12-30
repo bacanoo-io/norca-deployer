@@ -332,8 +332,8 @@ GitHub release.
   restarted operator. It is served (`syncRequestServed`) when a run succeeded or failed without a retry; a pause ends
   it. A request that cannot be recorded starts no run, and a pending request removed from the spec, or set back to
   the served value, is dropped and not served.
-- The `libvirt` block prepares the VM hosts: the libvirt library, the daemon with QEMU and KVM (and the UEFI
-  firmware), `rbd` (libvirt's RBD backend and QEMU's RBD block driver), `development` (the headers, with
+- The `libvirt` block prepares the VM hosts: the libvirt daemon with QEMU and KVM (and the UEFI firmware),
+  `rbd` (libvirt's RBD backend and QEMU's RBD block driver), `development` (the headers, with
   `enable_crb` for the RHEL family), and `disable_guests_service`, for Debian 12+, Ubuntu 22.04+, RHEL 9+ and
   Alpine 3.22+ (amd64). The packages join the install transaction of `host_packages`, each checked for a candidate
   before it (a missing one names the repository to enable), are installed only when missing and never upgraded by

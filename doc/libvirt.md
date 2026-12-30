@@ -1,8 +1,8 @@
 # libvirt on the hosts
 
-<!-- description: The libvirt block prepares the VM hosts of a cluster: the libvirt library, the daemon with QEMU and KVM, RBD support, the headers, and live migration over TLS with a libvirt CA for each region, certificates, firewall rules and a restart that waits for a running migration. The page describes the keys, the migration address, what validate and apply do, the removal and the limits. -->
+<!-- description: The libvirt block prepares the VM hosts of a cluster: the libvirt daemon with QEMU and KVM, RBD support, the headers, and live migration over TLS with a libvirt CA for each region, certificates, firewall rules and a restart that waits for a running migration. The vm block turns the VM driver of Norca on there, with its pools for disks. The page describes the keys, the migration address, the pools, what validate and apply do, the removal and the limits. -->
 
-The `libvirt` block of the plan prepares the nodes that run virtual machines (VMs). This page calls these nodes VM hosts. The block installs the libvirt library and the libvirt daemon with QEMU and KVM. The RBD drivers and the development headers are optional.
+The `libvirt` block of the plan prepares the nodes that run virtual machines (VMs). This page calls these nodes VM hosts. The block installs the libvirt daemon with QEMU and KVM. Norca speaks to the socket of this daemon and loads no library of libvirt. The RBD drivers and the development headers are optional.
 
 With `migration`, the block sets up live migration between the VM hosts over TLS:
 
@@ -16,7 +16,7 @@ On Alpine, the block also gives QEMU [a user](#the-user-of-qemu), because QEMU r
 
 The block does not do this:
 
-- It does not configure the VM driver in `norca.hcl`. That comes with the driver.
+- It does not configure the VM driver in `norca.hcl`. [The `vm` block](#the-vm-driver) does that.
 - It does not install, configure or link anything of Ceph, except the client drivers of libvirt and QEMU that `rbd` names. There is no `ceph-common`, no `/etc/ceph` and no Ceph key, because the driver creates the libvirt secret of a Ceph client itself.
 - It does not define storage pools, networks or VMs (libvirt calls a VM a domain), and it does not change the `default` network of libvirt.
 - It never restarts the Norca agent. The driver notices libvirt on a running agent by its fingerprint.
@@ -59,7 +59,7 @@ libvirt:
 | `migration.cidrs` | the other VM hosts | The sources of port 16514 and of the migration ports, as CIDRs or addresses |
 | `migration.ca_cert_path`, `migration.ca_key_path` | the deployer's CA of the region | Your own libvirt CA. Set both or neither, see [the libvirt CA](#the-libvirt-ca) |
 
-- The deployer always installs the library on the selected nodes. The driver loads the library when it runs, so a node that the block does not select runs the same Norca binary without libvirt.
+- Norca needs no library of libvirt, so a node that the block does not select runs the same Norca binary without libvirt. On the selected nodes, the library is there because the packages of the daemon and of the headers need it.
 - A plan has one block. If the migration traffic of a node goes elsewhere, set it on the node (see below).
 - The block is only for nodes of the inventory. The machines of the [node scaling operator](node-scaling-machines.md) get nothing from it.
 - An unknown key is an error of the plan, with its line.
@@ -135,7 +135,7 @@ The deployer knows the packages from an internal table, so you do not list them 
 
 | Option | Debian, Ubuntu (apt) | RHEL, Rocky, Alma (dnf) | Alpine (apk) |
 | --- | --- | --- | --- |
-| library (always) | `libvirt0` | `libvirt-libs` | `libvirt-libs` |
+| always (the library, which the daemon and the headers need) | `libvirt0` | `libvirt-libs` | `libvirt-libs` |
 | `daemon` | `libvirt-daemon-system`, `qemu-system-x86`, `qemu-utils`, `ovmf`. On Debian 13 and Ubuntu 26.04 also `libvirt-daemon-lock` (virtlockd, which is otherwise only a Recommends). On a derivative of them and on Debian testing and sid, this package too if the repositories have it | `libvirt-daemon-driver-qemu`, `-driver-storage-core`, `-driver-secret`, `-driver-network`, `-driver-nodedev`, `libvirt-daemon-proxy`, `-log`, `-lock`, `-common`, `libvirt-client`, `qemu-kvm-core`, `qemu-img`, `edk2-ovmf` | `libvirt`, `libvirt-daemon`, `libvirt-daemon-openrc`, `libvirt-qemu`, `libvirt-client`, `qemu-system-x86_64`, `qemu-img`, `ovmf` |
 | `rbd` | `libvirt-daemon-driver-storage-rbd`, `qemu-block-extra` | `libvirt-daemon-driver-storage-rbd`, `qemu-kvm-block-rbd` | `qemu-block-rbd` (the RBD backend of libvirt is in `libvirt`) |
 | `development` | `libvirt-dev` | `libvirt-devel` (CRB) | `libvirt-dev` |
