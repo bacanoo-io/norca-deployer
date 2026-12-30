@@ -1471,3 +1471,23 @@ func TestFollow_ASyncKeepsThePushThatWaits(t *testing.T) {
 	}
 	f.wantApplied(t, "both", "v1", "the head of the branch", "v2")
 }
+
+// After a failed run the cluster may be left in between. A person resumes the binding,
+// and its branch or plan goes back to the version before: that one runs again.
+func TestFollow_TheVersionBeforeRunsAfterAResume(t *testing.T) {
+	f := newFollower(t)
+	f.push(t, "v1")
+	if _, err := f.store.Change(t.Context(), &f.b, func(st *BindingStatus) {
+		st.Failed(f.repo.v2, errors.New("refused"), 5, time.Now())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.SetPaused(t.Context(), "b", false, ""); err != nil {
+		t.Fatal(err)
+	}
+	f.poll(t)
+	f.wantApplied(t, "the poll after the resume", "v1", "v1")
+	if st := f.status(t); st.Phase != PhaseInSync || st.LastError != "" {
+		t.Fatalf("the status is %s with the error %q", st.Phase, st.LastError)
+	}
+}

@@ -295,9 +295,11 @@ func (st *BindingStatus) Pause(why string) {
 // failures, so the failed commit runs at the next poll or push.
 func (st *BindingStatus) Resume() {
 	st.Paused, st.PauseReason, st.PausedHead = false, "", ""
-	if st.LastFailedCommit == st.LastGoodCommit {
-		// It was good before it failed: as the good commit it would not run
-		// (NeedsRun).
+	if st.LastFailedCommit != "" {
+		// The failed run may have left the cluster in between, so no commit is the
+		// good one until a run ends well. As the good one it would not run
+		// (NeedsRun): not the failed commit when it was good before, and not the
+		// one before it when the branch goes back.
 		st.LastGoodCommit = ""
 	}
 	st.ConsecutiveFailures, st.LastFailedCommit, st.Retryable, st.NextRetry = 0, "", false, time.Time{}

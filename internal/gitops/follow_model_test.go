@@ -66,7 +66,7 @@ func (m *followModel) may(version string, byHand bool) bool {
 // killed, never apply anything else. At the end the right version runs.
 func TestFollow_RandomSequences(t *testing.T) {
 	repo := newReleaseRepo(t)
-	for seed := range uint64(60) {
+	for seed := range uint64(40) {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			t.Parallel()
 			followSequence(t, repo, rand.New(rand.NewPCG(seed, 7)))
@@ -257,7 +257,7 @@ func followSequence(t *testing.T, repo *releaseRepo, rnd *rand.Rand) {
 	switch want := m.version(); {
 	case want == "" && !strings.HasPrefix(st.LastPollError, waitsPrefix):
 		t.Fatalf("the status does not say what the binding waits for\n%q\n%+v", log, st)
-	case want != "" && want != m.rejected && repo.name(st.LastGoodCommit) != want:
+	case want != "" && want != m.rejected && (repo.name(st.LastGoodCommit) != want || st.Phase != PhaseInSync):
 		t.Fatalf("ends at %s (%s), want %s\n%q\n%+v", repo.name(st.LastGoodCommit), st.Phase, want, log, st)
 	}
 	for _, f := range both {

@@ -485,6 +485,8 @@ GitHub release.
 
 ### Fixed
 
+- When a run of a GitOps binding failed, a person resumed the binding, and its branch or plan then went back to the
+  version before, that version runs again. The binding stayed `OutOfSync` and ran nothing until the next commit.
 - The run at the opening of the change window of a GitOps binding does not submit a version again whose deployment was
   rejected, or that failed and waits for a new commit or `gitops resume`.
 - `gitops run --commit` takes a commit that only its tag signs, when the `filter_tags` of the binding let the tag in, as
