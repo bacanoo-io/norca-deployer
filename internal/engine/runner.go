@@ -621,6 +621,7 @@ func (r *Runner) checksBeforeChange(ctx context.Context, masters, all []*target)
 		func() error { return r.checkLibvirtCA(all) },
 		func() error { return r.checkFullStart(all) },
 		func() error { return r.checkMovedServers(ctx, all) },
+		func() error { return r.checkBackupStores(ctx, masters) },
 		func() error {
 			if err := r.resolveArtifacts(all); err != nil {
 				return fmt.Errorf("artifacts (nothing was changed): %w", err)
