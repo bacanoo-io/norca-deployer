@@ -33,8 +33,19 @@ type caRegion struct {
 	// got it, by their clock. It has no time when the region never had the Variable.
 	VariableAt   time.Time `json:"variable_at,omitzero"`
 	VariableStep caStep    `json:"variable_step,omitempty"`
-	// Confirmed is the step that the machines followed which the deployer cannot see.
-	Confirmed caStep `json:"confirmed,omitempty"`
+	// Followed is the step that every machine outside the plan followed, when an apply looked last.
+	Followed caStep `json:"followed,omitempty"`
+	// Renewed are the IDs of the machines that got a new certificate from norca-join after
+	// VariableAt. Each needs a request, so nobody asks for them again.
+	Renewed []string `json:"renewed,omitempty"`
+	// Confirmed are the machines of which only a person knows that they followed a step.
+	Confirmed *caConfirmed `json:"confirmed,omitempty"`
+}
+
+// caConfirmed are the machines that somebody confirmed for a step, their names by their IDs.
+type caConfirmed struct {
+	Step     caStep            `json:"step"`
+	Machines map[string]string `json:"machines"`
 }
 
 func (rot *caRotation) newRegion() *caRegion {
@@ -173,12 +184,13 @@ type caWait struct {
 	// nobody knows how far the region is.
 	list  string
 	nodes []string
-	// variable: the Variable of node scaling does not have the CAs of the step.
-	variable bool
-	err      error
+	// variable: the Variable of node scaling does not have the CAs of the step. machines: nobody
+	// saw yet that all machines outside the plan followed it.
+	variable, machines bool
+	err                error
 }
 
-func (w caWait) open() bool { return w.err != nil || len(w.nodes) > 0 || w.variable }
+func (w caWait) open() bool { return w.err != nil || len(w.nodes) > 0 || w.variable || w.machines }
 
 // waits are the regions that have not finished the step. The next one can begin when there is
 // none. A region that never took part counts, except after a cancel: its nodes do not have the
@@ -218,6 +230,7 @@ func (f caRotationFiles) waits(rot *caRotation) ([]caWait, error) {
 // others looks what is open in a region beside its nodes.
 func (w *caWait) others(progress *caRegion, step caStep) {
 	w.variable = progress != nil && progress.NodeScaling && progress.VariableStep != step
+	w.machines = progress != nil && step.needsMachines() && progress.Followed != step
 }
 
 // text says in one line for what the rotation waits.
@@ -230,8 +243,11 @@ func (w caWait) text(step caStep) string {
 		if len(w.nodes) > 0 {
 			what += " on " + fewNames(w.nodes)
 		}
-		if w.variable {
+		switch {
+		case w.variable:
 			what += ": the Variable of node scaling does not have the CAs of the step, and an apply of the whole plan writes it"
+		case w.machines && len(w.nodes) == 0:
+			what += ": no apply saw yet that the machines outside the plan followed. `norca-deployer plan` for this region names them"
 		}
 	}
 	if w.own {

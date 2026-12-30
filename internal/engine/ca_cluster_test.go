@@ -71,6 +71,10 @@ type caCluster struct {
 	kill *killer
 	// starts are the hosts whose agents started, in this order.
 	starts []string
+	// machines are those outside the plan. Their agents are in agents, by their name.
+	machines *fakeMachines
+	// flags, when set, gives the next runs their flags.
+	flags func(*Runner)
 }
 
 type caAgent struct {
@@ -85,7 +89,7 @@ func (a *caAgent) trusts(b *caAgent) bool {
 func caClusterOf(t *testing.T, plan *config.DeploymentPlan) *caCluster {
 	t.Helper()
 	c := &caCluster{readCluster: readClusterOf(t, plan), t: t, agents: map[string]*caAgent{}, apart: map[string]bool{},
-		down: map[string]bool{}, sealed: map[string]bool{}}
+		down: map[string]bool{}, sealed: map[string]bool{}, machines: newFakeMachines()}
 	for host := range c.hosts {
 		c.answers(host)
 	}
@@ -150,6 +154,15 @@ func (c *caCluster) answer(host string, h *previewHost, cmd string) (string, err
 		return answer200 + `["` + strings.Repeat(`x","`, len(c.plan.Inventory.Masters)-1) + `x"]`, nil, true
 	case strings.Contains(cmd, sealPath):
 		return answer200 + fmt.Sprintf(`{"Servers":[{"Sealed":%t,"Initialized":true}]}`, c.sealed[host]), nil, true
+	}
+	if strings.Contains(cmd, "'operator' 'api'") { // the command removes its private files itself
+		defer func() {
+			h.remove(callFile(cmd, "env"))
+			h.remove(callFile(cmd, "body"))
+		}()
+	}
+	if out, err, ok := c.machines.answer(cmd, func() []byte { data, _ := h.file(callFile(cmd, "body")); return data }); ok {
+		return out, err, ok
 	}
 	return healthyAgent(cmd)
 }
@@ -343,6 +356,9 @@ func (c *caCluster) runUntil(ctx context.Context, limit ...string) (string, erro
 	if len(limit) > 0 {
 		r.Selection = selected(c.t, c.plan, limit...)
 	}
+	if c.flags != nil {
+		c.flags(r)
+	}
 	err := r.Apply(ctx)
 	return out.String(), err
 }
@@ -359,6 +375,22 @@ func (c *caCluster) applied(limit ...string) string {
 		}
 	}
 	return out
+}
+
+// confirming applies with --ca-rotation-confirm.
+func (c *caCluster) confirming(step caStep) string {
+	c.t.Helper()
+	c.flags = func(r *Runner) { r.ConfirmCAStep = string(step) }
+	defer func() { c.flags = nil }()
+	return c.applied()
+}
+
+// copies gives a machine outside the plan the files that a client of the plan has.
+func (c *caCluster) copies(name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	agent := *c.agents["10.0.0.11"]
+	c.agents[name] = &agent
 }
 
 func (c *caCluster) rotate(o RotateCAOptions) {

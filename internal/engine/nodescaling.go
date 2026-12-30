@@ -27,6 +27,24 @@ import (
 func nodeScalingBootstrapPath(region string) string { return "nodescaler/bootstrap/" + region }
 func nodeScalingNetworkPath(region string) string   { return "nodescaler/network/" + region }
 
+// joinRecordsPath is where the operator keeps a record of each machine whose certificate
+// norca-join renews, under the name of the machine.
+func joinRecordsPath(region string) string { return "nodescaler/join/" + region + "/" }
+
+// nodeScalingNamespace is the namespace of the Variables of the operator.
+func nodeScalingNamespace(plan *config.DeploymentPlan) string {
+	if ns := plan.NodeScaling; ns != nil && ns.Namespace != "" {
+		return ns.Namespace
+	}
+	return config.SystemNamespace
+}
+
+// variableStub is a Variable in a list, which has no items.
+type variableStub struct {
+	Path       string
+	ModifyTime int64
+}
+
 // nodeScalingSettings are the client settings of a scaled node:
 // node_scaling.client over client_defaults.
 func nodeScalingSettings(plan *config.DeploymentPlan) *config.ClientSettings {
@@ -253,11 +271,7 @@ func (r *Runner) nodeScalingMarker(v nodeScalingVariable) (string, func(string))
 
 // nodeScalingVariables are the Variables that the plan gives the operator.
 func (r *Runner) nodeScalingVariables() ([]nodeScalingVariable, error) {
-	namespace := r.plan.NodeScaling.Namespace
-	if namespace == "" {
-		namespace = config.SystemNamespace
-	}
-	region := r.plan.Metadata.Region
+	namespace, region := nodeScalingNamespace(r.plan), r.plan.Metadata.Region
 	vars := []nodeScalingVariable{{namespace, nodeScalingNetworkPath(region), nodeScalingNetwork(r.plan)}}
 	items, err := r.nodeScalingBootstrapItems()
 	switch {

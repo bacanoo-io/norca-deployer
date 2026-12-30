@@ -131,6 +131,11 @@ const (
 	caHasNext                  // the next CA
 )
 
+// needsMachines says that the next step takes something from the machines outside the plan that
+// have not followed this one: at issue the trust in the new certificates, and at drop the
+// certificate itself. The last step takes nothing from them.
+func (s caStep) needsMachines() bool { return s == caTrust || s == caIssue }
+
 // level is the CA file that a step gives the nodes.
 func (s caStep) level() caLevel {
 	switch s {

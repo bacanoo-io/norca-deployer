@@ -943,9 +943,11 @@ func (r *Runner) stoppedServers(masters []*target) []string {
 // shownNames is how many names the end of a limited run has at most.
 const shownNames = 20
 
-func fewNames(names []string) string {
-	if more := len(names) - shownNames; more > 0 {
-		return fmt.Sprintf("%s and %d more", strings.Join(names[:shownNames], ", "), more)
+func fewNames(names []string) string { return someNames(names, shownNames) }
+
+func someNames(names []string, shown int) string {
+	if more := len(names) - shown; more > 0 {
+		return fmt.Sprintf("%s and %d more", strings.Join(names[:shown], ", "), more)
 	}
 	return strings.Join(names, ", ")
 }

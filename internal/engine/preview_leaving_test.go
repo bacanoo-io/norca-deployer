@@ -65,7 +65,7 @@ func leavingLines(t *testing.T, c *readCluster, r *Runner) (lines []string, left
 	}
 	noPlanSecret(t, "the cluster", res, r.Notes())
 	for host, h := range c.hosts {
-		if h.writes > 0 && host != "10.0.0.1" { // which gets the files of the requests
+		if h.writes > 0 {
 			t.Errorf("%s was written", host)
 		}
 	}

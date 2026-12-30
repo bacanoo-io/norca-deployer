@@ -102,7 +102,9 @@ func (h *previewHost) FileExists(p string) (bool, error) {
 
 func (h *previewHost) MkdirAll(p string, mode os.FileMode) error {
 	h.mu.Lock()
-	h.writes++
+	if p != cliStateDir {
+		h.writes++
+	}
 	h.dirs[p] = true
 	h.mu.Unlock()
 	return h.equivHost.MkdirAll(p, mode)
@@ -110,7 +112,9 @@ func (h *previewHost) MkdirAll(p string, mode os.FileMode) error {
 
 func (h *previewHost) CopyFile(src io.Reader, dest string, mode os.FileMode) error {
 	h.mu.Lock()
-	h.writes++
+	if !strings.HasPrefix(dest, cliStateDir+"/cli-") { // the files of a request, which go with it
+		h.writes++
+	}
 	h.mu.Unlock()
 	return h.equivHost.CopyFile(src, dest, mode)
 }

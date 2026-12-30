@@ -38,9 +38,17 @@ func (r *Runner) noNodeScaling() error {
 // CA, there is nothing to do.
 func (r *Runner) planRotation(ctx context.Context, all []*target) error {
 	if r.caSet == nil {
+		if r.ConfirmCAStep != "" {
+			r.printf("    [WARN] --ca-rotation-confirm %s was not taken: there is no rotation of the CA of this cluster\n", r.ConfirmCAStep)
+		}
 		return nil
 	}
 	began := r.caSet.Step
+	if r.Selection == nil {
+		if err := errors.Join(r.syncProgress(all), r.lookAtMachines(ctx, all), r.confirmMachines()); err != nil {
+			return err
+		}
+	}
 	// A limited run brings its nodes to the step of now. It does not know enough of the others.
 	for last := r.Selection != nil; r.caSet != nil; {
 		if err := r.syncProgress(all); err != nil {
@@ -72,23 +80,24 @@ func (r *Runner) planRotation(ctx context.Context, all []*target) error {
 
 // previewRotation is planRotation for a run that only reads: the nodes are compared with the files
 // of the step that the next apply gives them. The disk keeps its step.
-func (r *Runner) previewRotation(all []*target) error {
+func (r *Runner) previewRotation(ctx context.Context, all []*target) error {
 	if r.caSet == nil {
 		return nil
 	}
 	was := r.caSet.Step
 	if r.Selection == nil {
-		if err := r.previewStep(all); err != nil {
+		if err := r.previewStep(ctx, all); err != nil {
 			return err
 		}
 	}
 	return r.checkNextSigner(all, was)
 }
 
-func (r *Runner) previewStep(all []*target) error {
-	if err := r.syncProgress(all); err != nil {
+func (r *Runner) previewStep(ctx context.Context, all []*target) error {
+	if err := errors.Join(r.syncProgress(all), r.lookAtMachines(ctx, all)); err != nil {
 		return err
 	}
+	r.sayMachines()
 	to, err := r.nextCAStep(all)
 	if err != nil || to == "" || to == caEnded { // the end changes no node
 		return err
@@ -310,9 +319,12 @@ func (r *Runner) recordRotation(ts []*target) error {
 
 // endRotation ends the rotation after its last step, if every node of every region has it. Else it
 // says for what the next step waits.
-func (r *Runner) endRotation(all []*target) error {
+func (r *Runner) endRotation(ctx context.Context, all []*target) error {
 	if r.caSet == nil {
 		return r.leaveRotation()
+	}
+	if err := r.lookAtMachines(ctx, all); err != nil {
+		return err
 	}
 	waits, err := r.caWaits(all)
 	if err != nil {
@@ -324,6 +336,7 @@ func (r *Runner) endRotation(all []*target) error {
 		for _, w := range waits {
 			r.printf("     - %s\n", w.text(step))
 		}
+		r.sayMachines()
 		return nil
 	}
 	switch step {

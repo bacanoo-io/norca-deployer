@@ -72,6 +72,12 @@ type Runner struct {
 	// caProgress is how far the nodes of this region are, and caJoined says that its file is there.
 	caProgress *caRegion
 	caJoined   bool
+	// caMachines is what an apply or a plan knows of the machines outside the plan, nil when
+	// it did not ask.
+	caMachines *caMachines
+	// ConfirmCAStep is the step of a rotation of the cluster CA of which the user says that the
+	// machines followed which the deployer cannot place, "" for none.
+	ConfirmCAStep string
 	// caUnlock gives back the lock of the CA that an apply shares until its end (holdCA).
 	caUnlock func()
 	// caDisk are the changes of a rotation on the disk, nil for the real ones (replaced in tests).
@@ -463,7 +469,7 @@ func (r *Runner) Apply(ctx context.Context) error {
 			return postClusterFailed(err, clientErr)
 		}
 	}
-	if err := r.endRotation(all); err != nil {
+	if err := r.endRotation(ctx, all); err != nil {
 		return withClientFailure(err, clientErr)
 	}
 

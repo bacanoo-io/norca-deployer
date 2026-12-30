@@ -166,17 +166,21 @@ func (s *statusRun) nodeCertificateLine(n *nodeState) StatusLine {
 // validity is left. So what is older was not replaced. With the 30 days of the others half
 // of the life of each machine would be marked.
 func (s *statusRun) scaledLimit() time.Duration {
-	validity := scaledValidity
-	if ns := s.plan.NodeScaling; ns != nil && ns.Validity != "" {
+	return min(certMinValidity, scaledLife(s.plan)/12)
+}
+
+// scaledLife is how long the certificate of a scaled machine is valid.
+func scaledLife(plan *config.DeploymentPlan) time.Duration {
+	if ns := plan.NodeScaling; ns != nil && ns.Validity != "" {
 		if days, ok := strings.CutSuffix(ns.Validity, "d"); ok {
 			if n, err := strconv.Atoi(days); err == nil {
-				validity = time.Duration(n) * 24 * time.Hour
+				return time.Duration(n) * 24 * time.Hour
 			}
 		} else if d, err := time.ParseDuration(ns.Validity); err == nil {
-			validity = d
+			return d
 		}
 	}
-	return min(certMinValidity, validity/12)
+	return scaledValidity
 }
 
 // scaledCertificates are the certificates of the machines of node scaling, whose end is in
@@ -269,15 +273,8 @@ func (s *statusRun) joinRecords() []StatusLine {
 	if len(c.joins) == 0 {
 		return res
 	}
-	namespace := config.SystemNamespace
-	if ns := s.plan.NodeScaling; ns != nil && ns.Namespace != "" {
-		namespace = ns.Namespace
-	}
-	prefix := "nodescaler/join/" + s.plan.Metadata.Region + "/"
-	var records []struct {
-		Path       string
-		ModifyTime int64
-	}
+	namespace, prefix := nodeScalingNamespace(s.plan), joinRecordsPath(s.plan.Metadata.Region)
+	var records []variableStub
 	err := s.get(varsPath, url.Values{"prefix": {prefix}, "namespace": {namespace}}.Encode(), "to list the Variables of the namespace "+namespace, &records)
 	changed := make(map[string]time.Time, len(records))
 	for _, r := range records {

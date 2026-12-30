@@ -314,8 +314,10 @@ GitHub release.
   `certs/ca-rotation.json`, `apply` stops, because the directory is an old copy. `pki rotate-ca --cancel` gives the
   rotation up before the next CA signs. With `keyring.seal = "shares"`, `apply` waits until each server is unsealed
   before it restarts the next one. A CA of your own (`security.pki.ca_cert_path`) needs the files of the next one
-  (`--ca-cert`, `--ca-key`), and the plan has to name them before the last step. During a rotation, `apply` stops for a
-  plan with `node_scaling`.
+  (`--ca-cert`, `--ca-key`), and the plan has to name them before the last step. A client that somebody joined by hand
+  gets nothing from an `apply`: `apply` and `plan` name it, and the next step waits until you give it the CAs and run
+  `apply --ca-rotation-confirm` with the name of the step. During a rotation, `apply` stops for a plan with
+  `node_scaling`.
 - Runs of `apply` with TLS that use one directory share a lock (`certs/ca-rotation.lock`), so nobody can begin a
   rotation of the cluster CA while one runs. Plans of several regions in one directory still run side by side.
 

@@ -464,9 +464,13 @@ func (s *statusRun) clientNodes() []*nodeState {
 	return slices.DeleteFunc(slices.Concat(s.servers, s.clients), func(n *nodeState) bool { return !n.needsClient() })
 }
 
-// clientList reads the node list, a page at a time. The next page starts behind the last ID,
-// as the servers sort by it.
 func (s *statusRun) clientList(filter string) ([]clientStub, error) {
+	return nodeList(filter, func(query string, page any) error { return s.get(nodesPath, query, rightNodes, page) })
+}
+
+// nodeList reads the node list, a page at a time. The next page starts behind the last ID,
+// as the servers sort by it.
+func nodeList(filter string, get func(query string, page any) error) ([]clientStub, error) {
 	var res []clientStub
 	q := url.Values{"per_page": {strconv.Itoa(nodesPerPage)}}
 	if filter != "" {
@@ -474,7 +478,7 @@ func (s *statusRun) clientList(filter string) ([]clientStub, error) {
 	}
 	for {
 		var page []clientStub
-		if err := s.get(nodesPath, q.Encode(), rightNodes, &page); err != nil {
+		if err := get(q.Encode(), &page); err != nil {
 			return nil, err
 		}
 		if len(res) > 0 && len(page) > 0 && page[0].ID <= res[len(res)-1].ID {

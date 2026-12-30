@@ -35,10 +35,12 @@ func install(t *testing.T, plan *config.DeploymentPlan, vault *crypto.Vault, reg
 	}
 }
 
-// done writes the progress of a region: the nodes that finished a step.
+// done writes the progress of a region: the nodes that finished a step, and that no other machine
+// is behind.
 func (c *rotationCase) done(t *testing.T, region string, step caStep, nodes ...string) {
 	t.Helper()
 	reg := c.rot.newRegion()
+	reg.Followed = c.rot.Step
 	for _, key := range nodes {
 		reg.Nodes[key] = step
 	}
@@ -62,6 +64,9 @@ func (c *rotationCase) waiting(t *testing.T) string {
 		}
 		if w.variable {
 			text += " +variable"
+		}
+		if w.machines {
+			text += " +machines"
 		}
 		res = append(res, text)
 	}
@@ -101,12 +106,12 @@ func TestCARotation_Waits(t *testing.T) {
 	if err := c.files().advance(c.rot, caIssue); err != nil {
 		t.Fatal(err)
 	}
-	check("the next step", "eu: s1 vm-01; us: u1")
+	check("the next step", "eu: s1 vm-01 +machines; us: u1 +machines")
 	list := state.New(c.plan, nil).Path("nodes-us.json")
 	if err := os.Rename(list, list+".gone"); err != nil {
 		t.Fatal(err)
 	}
-	check("a region whose list was moved away", "eu: s1 vm-01")
+	check("a region whose list was moved away", "eu: s1 vm-01 +machines")
 }
 
 // A region with node scaling has not finished a step before its Variable has the CAs of the step.
@@ -127,6 +132,7 @@ func TestCARotation_WaitsForTheVariable(t *testing.T) {
 		{false, "", caTrust, ""},
 	} {
 		reg := c.rot.newRegion()
+		reg.Followed = caTrust
 		reg.Nodes["u1"], reg.NodeScaling, reg.VariableStep = tt.node, tt.scaling, tt.written
 		if err := c.files().writeRegion("us", reg); err != nil {
 			t.Fatal(err)
@@ -148,6 +154,38 @@ func TestCARotation_WaitsForTheVariable(t *testing.T) {
 	if text := waits[0].text(caTrust); strings.Contains(text, " on ") {
 		t.Errorf("it names nodes: %s", text)
 	}
+}
+
+// A region waits for its machines outside the plan before the steps that take something from them.
+func TestCARotation_WaitsForTheMachines(t *testing.T) {
+	c := newRotationCase(t, nil, false).at(t, caPrepared)
+	install(t, c.plan, nil, "us", "u1")
+	for _, tt := range []struct {
+		step, followed caStep
+		want           string
+	}{
+		{caTrust, "", "us:  +machines"},
+		{caTrust, caTrust, ""},
+		{caIssue, caTrust, "us:  +machines"},
+		{caIssue, caIssue, ""},
+		{caDrop, caIssue, ""},
+	} {
+		if c.rot.Step != tt.step {
+			if err := c.files().advance(c.rot, tt.step); err != nil {
+				t.Fatal(err)
+			}
+		}
+		reg := c.rot.newRegion()
+		reg.Nodes["u1"], reg.Followed = tt.step, tt.followed
+		if err := c.files().writeRegion("us", reg); err != nil {
+			t.Fatal(err)
+		}
+		if got := c.waiting(t); got != tt.want {
+			t.Errorf("%+v: it waits for %q", tt, got)
+		}
+	}
+	text := caWait{region: "us", machines: true}.text(caTrust)
+	contains(t, text, "machines outside the plan", "norca-deployer plan", "Apply its plan")
 }
 
 // Nobody began with the next CA at the step prepared. After a cancel only the regions count whose
@@ -324,12 +362,14 @@ func TestCARegion_JSON(t *testing.T) {
 	c := newRotationCase(t, nil, false).at(t, caTrust)
 	at := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
 	reg := c.rot.newRegion()
-	reg.Nodes["s1"], reg.VariableAt, reg.VariableStep, reg.Confirmed = caTrust, at, caTrust, caPrepared
+	reg.Nodes["s1"], reg.VariableAt, reg.VariableStep = caTrust, at, caTrust
+	reg.Followed, reg.Renewed, reg.Confirmed = caTrust, []string{"id-1"}, &caConfirmed{caTrust, map[string]string{"id-2": "byhand"}}
 	if err := c.files().writeRegion("eu", reg); err != nil {
 		t.Fatal(err)
 	}
 	got, err := c.reader().readRegion(c.rot, "eu")
-	if err != nil || got.Nodes["s1"] != caTrust || !got.VariableAt.Equal(at) || got.VariableStep != caTrust || got.Confirmed != caPrepared || got.OtherCA {
+	if err != nil || got.Nodes["s1"] != caTrust || !got.VariableAt.Equal(at) || got.VariableStep != caTrust || got.OtherCA ||
+		got.Followed != caTrust || !slices.Equal(got.Renewed, reg.Renewed) || got.Confirmed.Step != caTrust || got.Confirmed.Machines["id-2"] != "byhand" {
 		t.Errorf("got %+v, %v", got, err)
 	}
 	if none, err := c.reader().readRegion(c.rot, "us"); none != nil || err != nil {
