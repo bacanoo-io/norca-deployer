@@ -5,6 +5,7 @@ package engine
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -64,10 +65,37 @@ type Runner struct {
 	// newCA: the local state had no CA, so this apply made one (loadPKI). A run
 	// that only reads makes none: ca is nil then.
 	newCA bool
+	// rotation is the rotation of the CA in certs/, nil without one. caSet is what its step
+	// gives the nodes, nil also when the plan uses another CA (loadRotatingCA).
+	rotation *caRotation
+	caSet    *caSet
+	// caProgress is how far the nodes of this region are, and caJoined says that its file is there.
+	caProgress *caRegion
+	caJoined   bool
+	// caMachines is what an apply or a plan knows of the machines outside the plan, nil when
+	// it did not ask.
+	caMachines *caMachines
+	// caStepChanged: this pass changed the step of the rotation. caBusy: it could not, because of
+	// another apply. caGoesOn: the next pass does the next step (Apply).
+	caStepChanged, caBusy, caGoesOn bool
+	// ConfirmCAStep is the step of a rotation of the cluster CA of which the user says that the
+	// machines followed which the deployer cannot place, "" for none.
+	ConfirmCAStep string
+	// ReplaceMachines has node scaling replace its machines from before the step of a rotation of
+	// the cluster CA.
+	ReplaceMachines bool
+	// caUnlock gives back the lock of the CA that an apply shares until its end (holdCA).
+	caUnlock func()
+	// caDisk are the changes of a rotation on the disk, nil for the real ones (replaced in tests).
+	caDisk caDisk
 	// certsCheckedAt is when checkCAKey looked at the certificates because
 	// the CA has no key. Zero with the key. Read-only while the nodes are
 	// prepared in parallel.
 	certsCheckedAt time.Time
+	// firstCertEnd is the certificate that ends first, in a rotation that cannot issue another one.
+	// certEndSaid: the run said that it ended.
+	firstCertEnd *certEnd
+	certEndSaid  bool
 	// libvirtCA is the CA of the VM hosts' certificates of the region, set
 	// with migration on (loadLibvirtCA); newLibvirtCA: this apply made it,
 	// saveLibvirtCA writes it. A run that only reads makes none, as newCA.
@@ -88,17 +116,14 @@ type Runner struct {
 	// be open, by config.NodeKey, with their address in the list of installed nodes. Only set
 	// if a rule of the run has their address.
 	libvirtLeaving map[string]string
-	// allocMigrateAddrs are the real cluster addresses, by config.NodeKey,
-	// of the client nodes whose address in the plan is an interface
-	// template, read once before the nodes are prepared
-	// (resolveAllocMigrateAddresses). allocMigrateUnreached are the keys of
-	// the template nodes that could not be read. Read-only while the nodes
-	// are prepared in parallel; allocMigrateWarned (by datacenter) is
-	// guarded by allocMigrateMu.
-	allocMigrateAddrs     map[string]string
-	allocMigrateUnreached map[string]bool
-	allocMigrateWarned    map[string]bool
-	allocMigrateMu        sync.Mutex
+	// addrs are the addresses of the nodes whose plan names a network card
+	// (resolveAddresses). Read-only while the nodes are prepared in parallel.
+	addrs foundAddresses
+	// startsAnew: the servers run, and none of them belongs to a cluster (checkFirstInstall).
+	startsAnew bool
+	// warned are the warnings that firstWarning gave.
+	warned   map[string]bool
+	warnedMu sync.Mutex
 
 	// installed is the list of nodes installed by earlier applies, and
 	// decom the resolved inventory.decommission entries.
@@ -107,7 +132,7 @@ type Runner struct {
 	// parallel.
 	installedMu sync.Mutex
 	decom       []*config.DecommissionNode
-	decomDone   []string // decommission entries removed by an earlier apply
+	unlisted    []*config.DecommissionNode // the entries of nodes that the installed list does not have
 
 	// bastions are the sessions with the bastions of the plan.
 	bastions bastions
@@ -240,17 +265,30 @@ type target struct {
 	reasons []string
 	// markerWritten: the restart marker is on the node (restartMarker).
 	markerWritten bool
+	// openRestart: the marker is from an earlier apply (loadRestartMarker, readOpenRestarts).
+	openRestart bool
 	// settled: the agent runs what this apply wrote and was healthy
 	// (restarted and checked, or running and unchanged).
 	settled bool
+	// clientID and serverID are the IDs that its agent has then, "" for none.
+	clientID, serverID string
+	// cas are the certificates of the CA file, caLevel is how far they are in a rotation, and
+	// older says that the step cannot use them (compareCAs). behind is a server whose agent runs
+	// with such ones, also when the file is new already.
+	cas     []*x509.Certificate
+	caLevel caLevel
+	older   bool
+	behind  bool
 	// wrote: a step of the apply changed something on the node (a file,
 	// a directory, a package), for the SELinux labels.
 	wrote      bool
 	wasRunning bool
 	// leaves is the entry of a node that the plan decommissions, in a run that only reads.
 	// stops is why the decommission stops at it before it changes something.
-	leaves *config.DecommissionNode
-	stops  error
+	// machine is its connection, nil for one that is gone.
+	leaves  *config.DecommissionNode
+	stops   error
+	machine *decomNode
 	// silent: a run about clients found that this server does not answer (leaveSilent).
 	silent bool
 	// unknownRelease: checkClientRelease counted it as such a server.
@@ -318,14 +356,15 @@ func (t *target) scriptTarget(out io.Writer) scripts.Target {
 // with client settings).
 func (t *target) needsClient() bool { return !t.isMaster || t.node.ClientSettings != nil }
 
+// configFile is the path of the configuration of the agent.
+func (t *target) configFile() string { return joinPath(t.paths, t.paths.ConfigDir, "norca.hcl") }
+
 func (t *target) cli(r *Runner, token string) *remoteCLI {
 	return &remoteCLI{conn: t.conn, plan: r.plan, node: t.node, paths: t.paths, isMaster: t.isMaster, token: token}
 }
 
-// Apply executes the entire cluster deployment plan. When ctx is done it
-// stops between the steps: the node being restarted is finished (and its
-// health checked), the next one is not started.
-func (r *Runner) Apply(ctx context.Context) error {
+// applyOnce goes through the whole plan. In a rotation of the cluster CA it does one step.
+func (r *Runner) applyOnce(ctx context.Context) error {
 	r.printf("==> [1/5] Preparing Security, PKI and artifacts...\n")
 	store, err := state.Open(r.plan, r.vault)
 	if err != nil {
@@ -333,7 +372,14 @@ func (r *Runner) Apply(ctx context.Context) error {
 	}
 	r.store = store
 	store.Out = r.out()
+	if err := r.holdCA(ctx); err != nil {
+		return err
+	}
+	defer r.releaseCA()
 	if err := r.loadLocal(); err != nil {
+		return err
+	}
+	if err := r.refuseLimited(); err != nil {
 		return err
 	}
 	if err := r.newLogins(ctx); err != nil {
@@ -354,10 +400,13 @@ func (r *Runner) Apply(ctx context.Context) error {
 	all := append(append([]*target{}, masters...), clients...)
 	r.openBastions(ctx)
 	r.probeAll(ctx, all)
-	for _, check := range r.checksBeforeChange(masters, all) {
+	for _, check := range r.checksBeforeChange(ctx, masters, all) {
 		if err := check(); err != nil {
 			return err
 		}
+	}
+	if err := r.planRotation(ctx, all); err != nil {
+		return err
 	}
 	if err := r.savePKI(); err != nil {
 		return fmt.Errorf("PKI initialization error: %w", err)
@@ -390,10 +439,11 @@ func (r *Runner) Apply(ctx context.Context) error {
 			return interrupted(ctx, "the restart of the servers (nothing was restarted)")
 		}
 		r.printf("==> [3/5] Rolling restart of Master nodes...\n")
+		r.findReturned(masters)
 		restartErr := r.restartMasters(ctx, masters)
 		// The servers that were healthy are recorded also when the rollout
 		// stopped at another one.
-		if err := r.recordInstalled(masters, config.RoleMaster); err != nil {
+		if err := errors.Join(r.recordInstalled(masters, config.RoleMaster), r.recordRotation(masters)); err != nil {
 			return errors.Join(restartErr, err)
 		}
 		if restartErr != nil {
@@ -439,9 +489,15 @@ func (r *Runner) Apply(ctx context.Context) error {
 			return postClusterFailed(err, clientErr)
 		}
 	}
+	if err := r.endRotation(ctx, all, clientErr != nil); err != nil {
+		return withClientFailure(err, clientErr)
+	}
 
 	if clientErr != nil {
 		return fmt.Errorf("client node provisioning failed: %w", clientErr)
+	}
+	if r.caGoesOn {
+		return nil
 	}
 	if r.Selection != nil {
 		r.printf("\n[SUCCESS] The selected nodes are deployed: %s\n", fewNames(r.Selection.Names))
@@ -529,7 +585,7 @@ func (r *Runner) unreadServers(err error) error {
 // checksBeforeChange are the checks between the probe of the nodes and the first
 // change, in their order. An apply stops at the first error. A run that only
 // reads goes through all of them.
-func (r *Runner) checksBeforeChange(masters, all []*target) []func() error {
+func (r *Runner) checksBeforeChange(ctx context.Context, masters, all []*target) []func() error {
 	checks := []func() error{
 		func() error {
 			if err := collect(answeringMasters(masters)); err != nil {
@@ -538,20 +594,28 @@ func (r *Runner) checksBeforeChange(masters, all []*target) []func() error {
 			return nil
 		},
 		func() error { return r.checkLimited(all) },
+		// The addresses on the network cards that the plan names: the checks after
+		// this one, and all files, need them.
+		func() error { return r.resolveAddresses(masters, all) },
 		func() error { return r.checkFacts(all) },
 		// The migration addresses of every VM host before any node is
 		// prepared: a node prepared early must know its peers prepared later.
 		func() error { return r.resolveMigrationAddresses(all) },
-		// The real addresses of the clients whose cluster address is an
-		// interface template, for the direct migration port of the firewall.
-		func() error { r.resolveAllocMigrateAddresses(all); return nil },
-		func() error { r.resolveLeftOutAddresses(all); return nil },
+		func() error { return r.resolveLeftOutAddresses(all) },
 		// The CA, the gossip key and the bootstrap secret that a new cluster
-		// gets are kept only once no node was found set up with another CA.
+		// gets are kept only once no node was found set up with another CA, and
+		// no server with a gossip key that the deployer lacks.
 		func() error { return r.checkClusterCA(all) },
-		func() error { return r.checkCAKey(all) },
+		func() error { return r.checkGossipKey(all) },
+		func() error {
+			if r.signerOpen() {
+				return nil // planRotation asks for the key
+			}
+			return r.checkCAKey(all)
+		},
 		func() error { return r.checkLibvirtCA(all) },
 		func() error { return r.checkFullStart(all) },
+		func() error { return r.checkMovedServers(ctx, all) },
 		func() error {
 			if err := r.resolveArtifacts(all); err != nil {
 				return fmt.Errorf("artifacts (nothing was changed): %w", err)
@@ -753,6 +817,8 @@ func (r *Runner) prepareNode(t *target) error {
 	if err := r.loadRestartMarker(t); err != nil {
 		return err
 	}
+	_, moved := r.agentMoved(t.node)
+	t.restartFor(moved, reasonAddress)
 	// The package of release.source host-package can replace the binary.
 	if r.plan.Release.Source == config.ReleaseHostPackage {
 		if err := r.beginNorcaChanges(t); err != nil {
@@ -884,7 +950,7 @@ func (r *Runner) prepareNode(t *target) error {
 	}
 
 	// 5. Provision mTLS certificates
-	if r.plan.Security.TLSEnabled && (r.ca != nil || r.newCA) {
+	if r.plan.Security.TLSEnabled && r.hasCA() {
 		changed, err := r.provisionCertificates(t)
 		if err != nil {
 			return fmt.Errorf("certificate provisioning error: %w", err)
@@ -917,7 +983,7 @@ func (r *Runner) prepareNode(t *target) error {
 	hclContent := GenerateNorcaConfig(node, r.plan, paths, t.isMaster, GenOptions{
 		GossipKey: r.gossipKey, ConsulToken: r.consulToken, BackupTrustedKeys: r.backupSigning.trustedKeys,
 	})
-	configPath := joinPath(paths, paths.ConfigDir, "norca.hcl")
+	configPath := t.configFile()
 	changed, err := connector.SyncFile(conn, configPath, []byte(hclContent), 0640)
 	if err != nil {
 		return err
@@ -999,7 +1065,7 @@ func (r *Runner) loadRestartMarker(t *target) error {
 	if pending {
 		r.printf("    [%s] an earlier apply changed the node and did not restart its agent: restart pending\n", t.node.Host)
 		t.restartFor(true, RestartLeftOpen)
-		t.markerWritten = true
+		t.markerWritten, t.openRestart = true, true
 	}
 	return nil
 }
@@ -1061,7 +1127,8 @@ func (r *Runner) beginNorcaChanges(t *target) error {
 // and is healthy. A marker that cannot be removed only costs a restart more
 // at the next apply.
 func (r *Runner) restartDone(t *target) {
-	t.settled = true
+	r.settle(t)
+	t.behind = false
 	if err := removeDockerAuth(t.conn, t.paths, t.node); err != nil {
 		r.printf("    [WARN] [%s] %v: the next apply removes it\n", t.node.Host, err)
 	}
@@ -1077,14 +1144,21 @@ func (r *Runner) needsRestart(t *target) bool {
 
 // restartMasters restarts the servers that need it. A new cluster (no server
 // running yet) starts all servers at once, because a single server cannot
-// elect a leader before bootstrap_expect servers joined. In an existing
+// elect a leader before bootstrap_expect servers joined. Servers that run and never
+// had a leader stop first, and are a new cluster too (stopFirstInstall). In an existing
 // cluster the servers that are not running (added ones) start first and
 // join; then the running servers restart one at a time, each waited for
-// until it is healthy, has a leader and sees all peers.
+// until it is healthy, has a leader and sees all peers. Those without a vote and
+// those whose address changed come first (restartOrder), and the latter get their
+// vote back before the next one (waitVote).
+// No voter stops while the others are too few without it (waitVoters).
 //
 // masters are all servers of the plan, also those that a limited run leaves out:
 // they count for the state of the cluster, and are not started or restarted.
 func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
+	if err := r.stopFirstInstall(masters); err != nil {
+		return err
+	}
 	running := 0
 	for _, t := range masters {
 		if t.wasRunning {
@@ -1116,8 +1190,8 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 			r.printf("    New cluster: starting all %d servers\n", len(masters))
 		}
 		for _, t := range masters {
-			if err := t.serviceManager().Restart(t.conn, t.paths); err != nil {
-				return fmt.Errorf("node [%s]: %w", t.node.Host, err)
+			if _, err := r.restartServer(t, masters, nil); err != nil {
+				return err
 			}
 		}
 		for _, t := range masters {
@@ -1127,6 +1201,9 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 			r.restartDone(t)
 		}
 	} else {
+		if err := readOpenRestarts(masters); err != nil {
+			return fmt.Errorf("%w (no server was restarted)", err)
+		}
 		// Servers whose agent is not running (added to the plan, or
 		// stopped) start first: they join the running servers through
 		// their retry_join list and become Raft peers, so that the servers
@@ -1135,6 +1212,7 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 		// are checked healthy first, so that the next apply does not
 		// restart them again.
 		var started []*target
+		changes := map[*target]addressChange{}
 		var stopped error
 		for _, t := range masters {
 			if t.wasRunning || t.leftOut {
@@ -1145,17 +1223,20 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 				break
 			}
 			r.printf("    [%s] not running: starting it before the rolling restart\n", t.node.Host)
-			if err := t.serviceManager().Restart(t.conn, t.paths); err != nil {
-				return fmt.Errorf("node [%s]: %w", t.node.Host, err)
+			change, err := r.restartServer(t, masters, nil)
+			if err != nil {
+				return err
 			}
-			started = append(started, t)
+			started, changes[t] = append(started, t), change
 		}
 		// These are all servers of the plan, unless an interrupt stopped the starts
 		// or a limited run leaves out one that does not run. Such a server is no
 		// peer yet, or autopilot took it out of them.
+		lost := r.lostServers(masters) // no peers either, until they restart
+		unsure := r.unsureVoters(masters, lost)
 		expectPeers := running + len(started)
 		for _, t := range started {
-			if err := r.waitHealthy(t, expectPeers); err != nil {
+			if err := r.waitJoined(t, masters, changes[t], unsure, expectPeers-len(lost)); err != nil {
 				return fmt.Errorf("%w (rolling restart stopped; the running servers were not restarted)", err)
 			}
 			r.restartDone(t)
@@ -1163,7 +1244,7 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 		if stopped != nil {
 			return stopped
 		}
-		for _, t := range masters {
+		for _, t := range r.restartOrder(masters, lost) {
 			if !t.wasRunning || t.leftOut {
 				continue // started above, or not of this run
 			}
@@ -1172,20 +1253,35 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 			}
 			if !r.needsRestart(t) {
 				r.printf("    [%s] unchanged, not restarted\n", t.node.Host)
-				t.settled = true
+				r.settle(t)
 				continue
 			}
-			if err := r.othersHealthy(t, masters); err != nil {
+			err := r.othersHealthy(ctx, t, masters, lost)
+			if err == nil {
+				err = r.waitVoters(ctx, t, masters, lost, unsure)
+			}
+			if ctx.Err() != nil { // during the waits, whatever they say
+				err = interrupted(ctx, "the restart of "+t.node.Host)
+			}
+			if err != nil {
+				return fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", err)
+			}
+			if err := r.othersUnsealed(ctx, t, masters); err != nil {
 				return fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", err)
 			}
 			r.printf("    [%s] restarting...\n", t.node.Host)
-			if err := t.serviceManager().Restart(t.conn, t.paths); err != nil {
-				return fmt.Errorf("node [%s]: %w", t.node.Host, err)
+			change, err := r.restartServer(t, masters, lost)
+			if err != nil {
+				return err
 			}
-			if err := r.waitHealthy(t, expectPeers); err != nil {
+			delete(lost, t)
+			if err := r.waitJoined(t, masters, change, unsure, expectPeers-len(lost)); err != nil {
 				return fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", err)
 			}
 			r.restartDone(t)
+			if err := r.waitUnsealed(ctx, t); err != nil {
+				return fmt.Errorf("%w (rolling restart stopped; the remaining servers were not restarted)", err)
+			}
 		}
 	}
 
@@ -1197,6 +1293,17 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 	return nil
 }
 
+// leavingServers are the servers that the plan decommissions, without those that are gone for good.
+func (r *Runner) leavingServers() []string {
+	var leaving []string
+	for _, d := range r.decom {
+		if d.Role == config.RoleMaster && !d.Unreachable {
+			leaving = append(leaving, d.Hostname)
+		}
+	}
+	return leaving
+}
+
 // checkNoServerReplacement refuses to start a new cluster while
 // inventory.decommission has servers: no voter of the plan runs, so the
 // servers of the plan would bootstrap a second, empty cluster, and the
@@ -1204,12 +1311,7 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 // state (for the new cluster they are no Raft peers). A server marked
 // unreachable is gone for good and has nothing left to lose.
 func (r *Runner) checkNoServerReplacement(none, until string) error {
-	var leaving []string
-	for _, d := range r.decom {
-		if d.Role == config.RoleMaster && !d.Unreachable {
-			leaving = append(leaving, d.Hostname)
-		}
-	}
+	leaving := r.leavingServers()
 	if len(leaving) == 0 {
 		return nil
 	}
@@ -1245,7 +1347,7 @@ func (r *Runner) restartClients(ctx context.Context, clients []*target) error {
 				defer wg.Done()
 				if !r.needsRestart(t) {
 					r.printf("    [%s] unchanged, not restarted\n", t.node.Host)
-					t.settled = true
+					r.settle(t)
 				} else {
 					r.printf("    [%s] restarting...\n", t.node.Host)
 					if err := t.serviceManager().Restart(t.conn, t.paths); err != nil {
@@ -1277,10 +1379,18 @@ func (r *Runner) restartClients(ctx context.Context, clients []*target) error {
 // Raft peer count cannot tell: a stopped server stays in the configuration.
 // A server that is not healthy within upgrade.health_timeout stops the
 // rollout before t is touched.
-func (r *Runner) othersHealthy(t *target, masters []*target) error {
+//
+// lost are the servers that nobody reaches until their restart (lostServers).
+// One of them does not wait for the others of them, and neither does one that is
+// behind in a rotation of the CA: it is no part of the quorum now, so its restart
+// cannot cost it.
+//
+// No server stands still yet, so the first interrupt (ctx) ends the wait.
+func (r *Runner) othersHealthy(ctx context.Context, t *target, masters []*target, lost map[*target]string) error {
 	deadline := time.Now().Add(time.Duration(r.plan.Upgrade.HealthTimeout) * time.Second)
+	said := false
 	for _, o := range masters {
-		if o == t {
+		if o == t || cutOff(o, lost) && cutOff(t, lost) || apart(t, o, masters) {
 			continue
 		}
 		cli := o.cli(r, "")
@@ -1290,9 +1400,13 @@ func (r *Runner) othersHealthy(t *target, masters []*target) error {
 				break
 			}
 			if time.Now().After(deadline) {
-				return fmt.Errorf("server [%s] is not healthy (%s): restarting [%s] now could lose the quorum; bring it back first", o.node.Host, reason, t.node.Host)
+				return fmt.Errorf("server [%s] is not healthy (%s): restarting [%s] now could lose the quorum; bring it back first%s", o.node.Host, reason, t.node.Host, lostHint(o, masters, lost))
 			}
-			if err := sleep(r.abortCtx(), healthPollInterval); err != nil {
+			if !said {
+				said = true
+				r.printf("    [%s] not restarted yet: server [%s] is not healthy (%s)\n", t.node.Host, o.node.Host, reason)
+			}
+			if err := sleep(ctx, healthPollInterval); err != nil {
 				return fmt.Errorf("node [%s]: waiting for the other servers to be healthy aborted: %w", t.node.Host, err)
 			}
 		}
@@ -1302,7 +1416,13 @@ func (r *Runner) othersHealthy(t *target, masters []*target) error {
 
 // waitHealthy polls the agent until it is healthy or the timeout expires.
 func (r *Runner) waitHealthy(t *target, expectPeers int) error {
-	deadline := time.Now().Add(time.Duration(r.plan.Upgrade.HealthTimeout) * time.Second)
+	return r.waitHealthyAtLeast(0, t, expectPeers)
+}
+
+// waitHealthyAtLeast is waitHealthy for an agent that can need longer than upgrade.health_timeout.
+func (r *Runner) waitHealthyAtLeast(least time.Duration, t *target, expectPeers int) error {
+	limit := r.timeout(least)
+	deadline := time.Now().Add(limit)
 	cli := t.cli(r, "")
 	var last string
 	for {
@@ -1313,7 +1433,7 @@ func (r *Runner) waitHealthy(t *target, expectPeers int) error {
 		}
 		last = reason
 		if time.Now().After(deadline) {
-			return fmt.Errorf("node [%s] not healthy after %ds: %s", t.node.Host, r.plan.Upgrade.HealthTimeout, last)
+			return fmt.Errorf("node [%s] not healthy after %.0fs: %s", t.node.Host, limit.Seconds(), last)
 		}
 		if err := sleep(r.abortCtx(), healthPollInterval); err != nil {
 			return fmt.Errorf("node [%s]: waiting for it to be healthy aborted: %w", t.node.Host, err)
@@ -1570,6 +1690,7 @@ func (r *Runner) postClusterSteps() []clusterStep {
 		{"the node pools", r.applyNodePools},
 		{"the namespaces", r.applyNamespaces},
 		{"the secrets", r.bootstrapSecrets},
+		{"the node CA", r.renewNodeCA}, // before the Variable that has it
 		{"the node scaling Variables", r.publishNodeScaling},
 		{"the Rigger stack", r.deployRigger},
 		{"the GitOps bindings", r.deployGitOps},
@@ -1682,14 +1803,14 @@ func (r *Runner) bootstrapACL(first *target, secret string) (bool, error) {
 		if strings.Contains(out, "bootstrap already done") {
 			return false, nil
 		}
-		return false, fmt.Errorf("acl bootstrap failed: %w", err)
+		return false, fmt.Errorf("acl bootstrap failed: %w", withoutToken(out, secret, err))
 	}
 	var resp struct {
 		SecretID string `json:"SecretID"`
 	}
 	start := strings.Index(out, "{")
 	if start < 0 || json.Unmarshal([]byte(out[start:]), &resp) != nil || resp.SecretID == "" {
-		return false, fmt.Errorf("unexpected acl bootstrap output: %s", out)
+		return false, errors.New("the output of acl bootstrap cannot be read. It is not shown, as it can have the management token")
 	}
 	if resp.SecretID != secret {
 		return false, fmt.Errorf("acl bootstrap returned another token than the secret it was given")
@@ -1756,7 +1877,7 @@ func (r *Runner) tokenAccepted(first *target, token string) (bool, error) {
 		case strings.Contains(out, "ACL token not found") || strings.Contains(out, "ACL token expired"):
 			return true, ""
 		}
-		return false, strings.TrimSpace(fmt.Sprintf("%v: %s", err, out))
+		return false, withoutToken(out, token, err).Error()
 	})
 	return accepted, err
 }
@@ -1779,7 +1900,7 @@ func (r *Runner) storeManagementToken(tokenPath, token string) (string, error) {
 // recordClients records the clients that were installed, also when a batch
 // failed (clientErr); a failure to save keeps that of the clients.
 func (r *Runner) recordClients(clients []*target, clientErr error) error {
-	if err := r.recordInstalled(clients, config.RoleClient); err != nil {
+	if err := errors.Join(r.recordInstalled(clients, config.RoleClient), r.recordRotation(clients)); err != nil {
 		return withClientFailure(err, clientErr)
 	}
 	return nil

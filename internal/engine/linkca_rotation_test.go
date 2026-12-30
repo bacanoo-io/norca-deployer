@@ -6,15 +6,19 @@ package engine
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/api/mtls/linkca"
 
+	"github.com/bacanoo-io/norca-deployer/internal/crypto"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -201,6 +205,58 @@ func TestLinkRotation_TwoSteps(t *testing.T) {
 	wantRoots(t, us, newRoot, "", "")
 }
 
+// A region that had no run from the preparation of the next root until the previous one left ca_dir:
+// nothing on this machine proves its root any more, so the step refuses it and changes nothing. The
+// error has the way out, and with it the next run switches the region.
+func TestLinkRotation_RegionAfterThePreviousRootWent(t *testing.T) {
+	plans, caDir := rotationPlans(t, ", activation_delay: 1h, previous_root_grace: 30m", "eu", "us")
+	eu, us := newFakeLinkCA(t, "eu"), newFakeLinkCA(t, "us")
+	// In the past, as the fake servers check the intermediates against the clock.
+	now := time.Now().Add(-30 * time.Hour)
+	run := func(plan *config.DeploymentPlan, api *fakeLinkCA, at time.Time) (LinkCAResult, error) {
+		return EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{MayCreateRoot: true, Now: at})
+	}
+	must := func(_ LinkCAResult, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(run(plans[0], eu, now))
+	must(run(plans[1], us, now))
+	oldRoot, _, _ := us.roots()
+	prepared, err := RotateLinkRoot(plans[0], nil, false, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	switchAt := now.Add(2 * time.Hour)
+	must(run(plans[0], eu, switchAt))
+	dropped := switchAt.Add(linkca.MaxLeafLifetime + time.Hour)
+	must(run(plans[0], eu, dropped))
+
+	n := us.callCount()
+	_, err = run(plans[1], us, dropped)
+	if err == nil {
+		t.Fatal("no error")
+	}
+	for _, want := range []string{oldRoot, prepared.Fingerprint, "nothing was changed", "norca mtls link-ca trust " + filepath.Join(caDir, config.LinkRootCertFile)} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the error has no %q:\n%v", want, err)
+		}
+	}
+	sameCalls(t, us.callsSince(n), statusOnly)
+	wantRoots(t, us, oldRoot, "", "")
+
+	// The way out: norca mtls link-ca trust.
+	if err := (linkCAClient{api: us, region: "us"}).trust(t.Context(), linkCATrust{NextRootPEM: string(readBytes(t, filepath.Join(caDir, config.LinkRootCertFile)))}); err != nil {
+		t.Fatal(err)
+	}
+	must(run(plans[1], us, dropped))
+	if root, _, _ := us.roots(); root != prepared.Fingerprint {
+		t.Fatalf("root %s, want %s", root, prepared.Fingerprint)
+	}
+}
+
 // A root with less than a third of its lifetime left gets its next root on
 // a daemon pass, activated after the default delay of 30 days; a plan that
 // asks for less left waits.
@@ -238,6 +294,338 @@ func TestLinkRotation_PreparesWhenRootNearsEnd(t *testing.T) {
 			root, next, _ := api.roots()
 			if next != rot.NextFingerprint || root == next {
 				t.Fatalf("servers: root %s next %s, rotation %+v", root, next, rot)
+			}
+		})
+	}
+}
+
+// encryptKey encrypts a key file of ca_dir, as an apply does that has a master key.
+func encryptKey(t *testing.T, path string, vault *crypto.Vault) {
+	t.Helper()
+	enc, err := vault.Encrypt(string(readBytes(t, path)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(enc+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// dirFiles are the files of ca_dir.
+func dirFiles(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{}
+	for _, e := range entries {
+		files[e.Name()] = string(readBytes(t, filepath.Join(dir, e.Name())))
+	}
+	return files
+}
+
+// The key of the next root is as safe as the one of the root: a run that cannot read an
+// encrypted key makes no next root, whose key it would write in the clear, or encrypt
+// with another master key. It says that one is due, and goes on.
+func TestLinkRotation_NextRootNeedsTheMasterKey(t *testing.T) {
+	now := time.Now()
+	right := testVault(t)
+	for _, tt := range []struct {
+		name  string
+		vault *crypto.Vault
+		apply bool
+		want  string // why there is no next root
+	}{
+		{"no master key", nil, false, "no master key is available (--secret-key, --secret-key-file or NORCA_DEPLOYER_SECRET_KEY)"},
+		{"another master key", testVault(t), false, "can't be decrypted with the master key of this run"},
+		{"apply without one", nil, true, "no master key is available"},
+		{"apply with another one", testVault(t), true, "can't be decrypted with the master key of this run"},
+		{"the master key", right, false, ""},
+		{"apply with the master key", right, true, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			plans, caDir := rotationPlans(t, "", "eu")
+			// A root of ten years with three years left.
+			writeRoot(t, caDir, now.AddDate(-7, 0, 0))
+			encryptKey(t, filepath.Join(caDir, config.LinkRootKeyFile), right)
+			api := newFakeLinkCA(t, "eu")
+			// The region has its intermediate, so that nothing else needs the key.
+			if _, err := EnsureLinkCA(t.Context(), plans[0], api, LinkCAOptions{Now: now.AddDate(-1, 0, 0), Vault: right}); err != nil {
+				t.Fatal(err)
+			}
+			before, n := dirFiles(t, caDir), api.callCount()
+
+			res, err := EnsureLinkCA(t.Context(), plans[0], api, LinkCAOptions{Now: now, Vault: tt.vault, MayCreateRoot: tt.apply})
+			if tt.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				mustContain(t, res.Rotation, "next link root prepared")
+				key := string(readBytes(t, filepath.Join(caDir, config.LinkNextRootKeyFile)))
+				if _, err := right.Decrypt(strings.TrimSpace(key)); err != nil || res.Warnings() == "" || strings.Contains(res.Warnings(), "UNENCRYPTED") {
+					t.Errorf("the next key: %v, warnings %q", err, res.Warnings())
+				}
+				return
+			}
+			if after := dirFiles(t, caDir); !maps.Equal(before, after) {
+				t.Errorf("the files of ca_dir changed: %v", slices.Sorted(maps.Keys(after)))
+			}
+			sameCalls(t, api.callsSince(n), statusOnly)
+			if tt.apply {
+				// It stops at the key of the root, as it does without a rotation.
+				if err == nil || !strings.Contains(err.Error(), tt.want) {
+					t.Errorf("err %v, want %q", err, tt.want)
+				}
+				return
+			}
+			if err != nil || res.Changed() {
+				t.Fatalf("result %+v, err %v", res, err)
+			}
+			// The daemon says it once, with the warnings that stay.
+			for name, text := range map[string]string{"String": res.String(), "SteadyWarnings": res.SteadyWarnings()} {
+				if !strings.Contains(text, "[WARN] Link root rotation: a next link root is due") || !strings.Contains(text, tt.want) {
+					t.Errorf("%s: %q, want %q", name, text, tt.want)
+				}
+			}
+		})
+	}
+}
+
+// A run that cannot read the key of the next root does not make it the root: nothing could be
+// signed with it. It says until when the present root is good, and goes on.
+func TestLinkRotation_SwitchNeedsTheMasterKey(t *testing.T) {
+	now := time.Now().AddDate(0, 0, -40)
+	right, other := testVault(t), testVault(t)
+	const noKey, wrongKey = "no master key is available", "can't be decrypted with the master key of this run"
+	for _, tt := range []struct {
+		name    string
+		nextKey *crypto.Vault // the master key of the next root
+		opts    LinkCAOptions
+		fails   bool // it needs the key of the root for itself
+		want    string
+	}{
+		{"a daemon without the master key", right, LinkCAOptions{}, false, noKey},
+		{"a daemon with another one", right, LinkCAOptions{Vault: other}, false, wrongKey},
+		{"an apply without the master key", right, LinkCAOptions{MayCreateRoot: true}, true, noKey},
+		{"an apply that can read only the key of the root", other, LinkCAOptions{MayCreateRoot: true, Vault: right}, false, wrongKey},
+		{"a plan without the master key", right, LinkCAOptions{ReportOnly: true, Plan: true}, true, noKey},
+		{"a plan that can read only the key of the root", other, LinkCAOptions{ReportOnly: true, Plan: true, Vault: right}, false, wrongKey},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			plans, caDir := rotationPlans(t, "", "eu")
+			writeRoot(t, caDir, now.AddDate(-1, 0, 0))
+			api := newFakeLinkCA(t, "eu")
+			if _, err := RotateLinkRoot(plans[0], nil, false, now); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := EnsureLinkCA(t.Context(), plans[0], api, LinkCAOptions{Now: now}); err != nil { // the region trusts the next root
+				t.Fatal(err)
+			}
+			encryptKey(t, filepath.Join(caDir, config.LinkRootKeyFile), right)
+			encryptKey(t, filepath.Join(caDir, config.LinkNextRootKeyFile), tt.nextKey)
+			root, next, _ := api.roots()
+			before, n := dirFiles(t, caDir), api.callCount()
+
+			tt.opts.Now = now.AddDate(0, 0, 30)
+			res, err := EnsureLinkCA(t.Context(), plans[0], api, tt.opts)
+			if after := dirFiles(t, caDir); !maps.Equal(before, after) {
+				t.Errorf("the files of ca_dir changed: %v", slices.Sorted(maps.Keys(after)))
+			}
+			sameCalls(t, api.callsSince(n), statusOnly)
+			wantRoots(t, api, root, next, "")
+			if tt.fails {
+				if err == nil || !strings.Contains(err.Error(), config.LinkRootKeyFile) || !strings.Contains(err.Error(), tt.want) {
+					t.Errorf("err %v, want %q", err, tt.want)
+				}
+				return
+			}
+			if err != nil || res.Changed() || len(res.RotationDue) != 0 {
+				t.Fatalf("result %+v, err %v", res, err)
+			}
+			until := "is valid until " + now.AddDate(9, 0, 0).UTC().Format(time.DateOnly)
+			for name, text := range map[string]string{"String": res.String(), "SteadyWarnings": res.SteadyWarnings()} {
+				if !strings.Contains(text, "[WARN] Link root rotation: the switch to the next link root is due") || !strings.Contains(text, tt.want) || !strings.Contains(text, until) {
+					t.Errorf("%s: %q, want %q and %q", name, text, tt.want, until)
+				}
+			}
+			if tt.nextKey == right {
+				res, err := EnsureLinkCA(t.Context(), plans[0], api, LinkCAOptions{Now: tt.opts.Now, Vault: right})
+				if err != nil || res.SwitchWaits != "" {
+					t.Fatalf("with the key: %+v, err %v", res, err)
+				}
+				wantRoots(t, api, next, "", root)
+			}
+		})
+	}
+}
+
+// A next root with a damaged key does not become the root either, and no master key helps: this is
+// an error.
+func TestLinkRotation_SwitchWithADamagedKey(t *testing.T) {
+	now := time.Now().AddDate(0, 0, -40)
+	plans, caDir := rotationPlans(t, "", "eu")
+	writeRoot(t, caDir, now)
+	api := newFakeLinkCA(t, "eu")
+	if _, err := RotateLinkRoot(plans[0], nil, false, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EnsureLinkCA(t.Context(), plans[0], api, LinkCAOptions{Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, caDir, map[string]string{config.LinkNextRootKeyFile: "no key"})
+	before := dirFiles(t, caDir)
+	for _, opts := range []LinkCAOptions{{}, {MayCreateRoot: true}, {ReportOnly: true, Plan: true}} {
+		opts.Now = now.AddDate(0, 0, 30)
+		if res, err := EnsureLinkCA(t.Context(), plans[0], api, opts); err == nil || !strings.Contains(err.Error(), "is not the key of its certificate") {
+			t.Errorf("%+v: %+v, err %v", opts, res, err)
+		}
+		if !maps.Equal(before, dirFiles(t, caDir)) {
+			t.Fatalf("%+v changed ca_dir", opts)
+		}
+	}
+}
+
+// A region whose servers still use the root that ca_dir has left: other regions
+// trust it only for a while. Without the key of the new root it stays with the old one and says so.
+func TestLinkRotation_RegionSwitchNeedsTheMasterKey(t *testing.T) {
+	now, vault := time.Now().Add(-60*time.Hour), testVault(t)
+	plans, caDir := rotationPlans(t, ", activation_delay: 2h, previous_root_grace: 30m", "eu", "us")
+	eu, us := newFakeLinkCA(t, "eu"), newFakeLinkCA(t, "us")
+	run := func(region int, v *crypto.Vault, at time.Time) (LinkCAResult, error) {
+		t.Helper()
+		return EnsureLinkCA(t.Context(), plans[region], []*fakeLinkCA{eu, us}[region], LinkCAOptions{Now: at, Vault: v})
+	}
+	must := func(region int, v *crypto.Vault, at time.Time) LinkCAResult {
+		t.Helper()
+		res, err := run(region, v, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	writeRoot(t, caDir, now.AddDate(-1, 0, 0))
+	encryptKey(t, filepath.Join(caDir, config.LinkRootKeyFile), vault)
+	must(0, vault, now)
+	must(1, vault, now)
+	if _, err := RotateLinkRoot(plans[0], vault, false, now); err != nil {
+		t.Fatal(err)
+	}
+	must(0, nil, now)
+	switched := now.Add(2 * time.Hour)
+	must(0, vault, switched) // eu and ca_dir switch
+	root, _, _ := us.roots()
+	next, _, _ := eu.roots()
+
+	// us has not seen the next root before.
+	res := must(1, nil, switched)
+	drop := switched.Add(linkca.MaxLeafLifetime + 30*time.Minute).UTC().Format(time.RFC3339)
+	if !strings.Contains(res.SteadyWarnings(), "no master key is available") || !strings.Contains(res.SteadyWarnings(), "the other regions trust it until "+drop) || res.Installed {
+		t.Errorf("%+v, want %s", res, drop)
+	}
+	wantRoots(t, us, root, next, "")
+	after := switched.Add(linkca.MaxLeafLifetime + time.Hour)
+	res = must(1, nil, after)
+	if !strings.Contains(res.SteadyWarnings(), "the other regions no longer trust it") {
+		t.Errorf("%+v", res)
+	}
+	wantRoots(t, us, root, next, "")
+
+	// A new intermediate needs the key in any case.
+	if res, err := run(1, nil, now.AddDate(1, 11, 0)); err == nil || !strings.Contains(err.Error(), "no master key is available") {
+		t.Errorf("%+v, err %v", res, err)
+	}
+	// A damaged key is an error too: no master key helps.
+	key := string(readBytes(t, filepath.Join(caDir, config.LinkRootKeyFile)))
+	writeFiles(t, caDir, map[string]string{config.LinkRootKeyFile: "no key"})
+	if res, err := run(1, nil, after); err == nil || !strings.Contains(err.Error(), "is not the key of its certificate") {
+		t.Errorf("%+v, err %v", res, err)
+	}
+	writeFiles(t, caDir, map[string]string{config.LinkRootKeyFile: key})
+	must(1, vault, after)
+	if got, _, _ := us.roots(); got != next {
+		t.Errorf("us has the root %s, want %s", got, next)
+	}
+	// A root that was replaced at once is not good for a while.
+	if _, err := RotateLinkRoot(plans[0], vault, true, after); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := run(1, nil, after); err == nil || !strings.Contains(err.Error(), "no master key is available") {
+		t.Errorf("%+v, err %v", res, err)
+	}
+}
+
+// Keys in the clear of an earlier run are encrypted by the first apply that has a master
+// key, that of the next root as well. The other runs say where they are.
+func TestLinkRotation_NextKeyIsEncryptedInPlace(t *testing.T) {
+	now := time.Now()
+	vault := testVault(t)
+	for _, encrypted := range []bool{false, true} { // the key of the root
+		t.Run(fmt.Sprintf("root key encrypted %t", encrypted), func(t *testing.T) {
+			plans, caDir := rotationPlans(t, "", "eu")
+			rootKey, nextKey := filepath.Join(caDir, config.LinkRootKeyFile), filepath.Join(caDir, config.LinkNextRootKeyFile)
+			writeRoot(t, caDir, now)
+			if _, err := RotateLinkRoot(plans[0], nil, false, now); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{rootKey, nextKey}
+			if encrypted {
+				encryptKey(t, rootKey, vault)
+				want = want[1:]
+			}
+			api := newFakeLinkCA(t, "eu")
+			before := dirFiles(t, caDir)
+			res, err := EnsureLinkCA(t.Context(), plans[0], api, LinkCAOptions{Now: now, Vault: vault})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !maps.Equal(before, dirFiles(t, caDir)) {
+				t.Error("a run that may not create the root changed ca_dir")
+			}
+			if !slices.Equal(res.KeysInTheClear, want) || len(res.KeysEncrypted) != 0 {
+				t.Errorf("a daemon run: %+v", res)
+			}
+			for _, path := range want {
+				if !strings.Contains(res.SteadyWarnings(), path) {
+					t.Errorf("no %s in %q", path, res.SteadyWarnings())
+				}
+			}
+
+			if encrypted {
+				// Another master key than the one of the root encrypts nothing.
+				if _, err := EnsureLinkCA(t.Context(), plans[0], api, LinkCAOptions{Now: now, Vault: testVault(t), MayCreateRoot: true}); err == nil {
+					t.Error("an apply with another master key had no error")
+				}
+				if !maps.Equal(before, dirFiles(t, caDir)) {
+					t.Error("an apply with another master key changed ca_dir")
+				}
+			}
+
+			res, err = EnsureLinkCA(t.Context(), plans[0], api, LinkCAOptions{Now: now, Vault: vault, MayCreateRoot: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(res.KeysEncrypted, want) || len(res.KeysInTheClear) != 0 || !res.Changed() {
+				t.Errorf("an apply: %+v", res)
+			}
+			for _, path := range want {
+				if !strings.Contains(res.String(), "link root key "+path+" encrypted with the master key") ||
+					!strings.Contains(res.Warnings(), path+" is now encrypted with the master key of this run") {
+					t.Errorf("no word of %s in %q", path, res)
+				}
+			}
+			for path, cert := range map[string]string{rootKey: config.LinkRootCertFile, nextKey: config.LinkNextRootCertFile} {
+				root, err := readLinkRoot(filepath.Join(caDir, cert), path)
+				if err == nil {
+					_, err = root.key(vault)
+				}
+				if data := readBytes(t, path); err != nil || !strings.HasPrefix(string(data), crypto.EncryptedPrefix) {
+					t.Errorf("%s: %v", path, err)
+				}
+			}
+
+			if res, err = EnsureLinkCA(t.Context(), plans[0], api, LinkCAOptions{Now: now, Vault: vault, MayCreateRoot: true}); err != nil || res.Changed() || res.Warnings() != "" {
+				t.Errorf("the apply after it: %+v, err %v", res, err)
 			}
 		})
 	}
@@ -388,5 +776,26 @@ func TestRotateLinkRoot_Refused(t *testing.T) {
 	plans, _ := rotationPlans(t, "", "eu")
 	if _, err := RotateLinkRoot(plans[0], nil, true, time.Now()); err == nil || !strings.Contains(err.Error(), "no link root to rotate") {
 		t.Fatalf("no root: %v", err)
+	}
+}
+
+// pki rotate-link-root makes no next root whose key is less safe than the one of the root.
+// A replacement at once works without the master key, as it is the way out when that is lost.
+func TestRotateLinkRoot_WithoutTheMasterKey(t *testing.T) {
+	plans, caDir := rotationPlans(t, "", "eu")
+	writeRoot(t, caDir, time.Now())
+	encryptKey(t, filepath.Join(caDir, config.LinkRootKeyFile), testVault(t))
+	before := dirFiles(t, caDir)
+	for want, vault := range map[string]*crypto.Vault{"no master key is available": nil, "can't be decrypted with the master key": testVault(t)} {
+		_, err := RotateLinkRoot(plans[0], vault, false, time.Now())
+		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "--immediately") {
+			t.Errorf("err %v, want %q", err, want)
+		}
+		if !maps.Equal(before, dirFiles(t, caDir)) {
+			t.Error("the files of ca_dir changed")
+		}
+	}
+	if _, err := RotateLinkRoot(plans[0], nil, true, time.Now()); err != nil {
+		t.Errorf("at once: %v", err)
 	}
 }

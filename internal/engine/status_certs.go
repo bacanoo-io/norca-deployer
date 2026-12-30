@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -40,6 +41,7 @@ func (s *statusRun) certificateLines() []StatusLine {
 	for _, ca := range caFiles(s.plan) {
 		file(ca.kind, ca.name, ca.path, caLimit)
 	}
+	res = append(res, s.caRotationLine()...)
 	if s.plan.Security.TLSEnabled {
 		for _, n := range s.ownNodes() {
 			res = append(res, s.nodeCertificateLine(n))
@@ -50,6 +52,46 @@ func (s *statusRun) certificateLines() []StatusLine {
 	}
 	res = append(res, s.scaledCertificates()...)
 	return append(res, s.joinRecords()...)
+}
+
+// caRotationLine says at which step a rotation of the cluster CA is and for what the next one waits,
+// by the files on this machine. A step can wait for weeks, so that is no fault.
+func (s *statusRun) caRotationLine() []StatusLine {
+	if !s.plan.Security.TLSEnabled {
+		return nil
+	}
+	d := lineDraft{Kind: "ca_rotation", Name: "rotation of the cluster CA"}
+	files := newCARotationFiles(s.plan, state.OpenReadOnly(s.plan, s.vault), true)
+	rot, err := files.read()
+	if err == nil && rot == nil {
+		return nil
+	}
+	var waits []caWait
+	if err == nil {
+		waits, err = files.waits(rot)
+	}
+	switch {
+	case err != nil:
+		d.say(LevelWarn, "%v", err)
+	case rot.other:
+		d.say(LevelOK, "it is about another CA than the one of this plan")
+	default:
+		d.say(LevelOK, "at the step %q", rot.Step)
+		end := s.certEndOf(files, rot)
+		if end != nil {
+			at := end.At.UTC()
+			d.End = &at
+			level, _ := s.endOf(at, certMinValidity)
+			d.say(level, "%s", end.text())
+		}
+		for _, w := range waits {
+			if w.own && end != nil {
+				w.firstEnd = nil
+			}
+			d.say(LevelOK, "the next step waits: %s", w.text(rot.Step))
+		}
+	}
+	return []StatusLine{d.line()}
 }
 
 // caFile is the certificate of a CA of the plan on this machine.
@@ -166,17 +208,21 @@ func (s *statusRun) nodeCertificateLine(n *nodeState) StatusLine {
 // validity is left. So what is older was not replaced. With the 30 days of the others half
 // of the life of each machine would be marked.
 func (s *statusRun) scaledLimit() time.Duration {
-	validity := scaledValidity
-	if ns := s.plan.NodeScaling; ns != nil && ns.Validity != "" {
+	return min(certMinValidity, scaledLife(s.plan)/12)
+}
+
+// scaledLife is how long the certificate of a scaled machine is valid.
+func scaledLife(plan *config.DeploymentPlan) time.Duration {
+	if ns := plan.NodeScaling; ns != nil && ns.Validity != "" {
 		if days, ok := strings.CutSuffix(ns.Validity, "d"); ok {
 			if n, err := strconv.Atoi(days); err == nil {
-				validity = time.Duration(n) * 24 * time.Hour
+				return time.Duration(n) * 24 * time.Hour
 			}
 		} else if d, err := time.ParseDuration(ns.Validity); err == nil {
-			validity = d
+			return d
 		}
 	}
-	return min(certMinValidity, validity/12)
+	return scaledValidity
 }
 
 // scaledCertificates are the certificates of the machines of node scaling, whose end is in
@@ -269,15 +315,8 @@ func (s *statusRun) joinRecords() []StatusLine {
 	if len(c.joins) == 0 {
 		return res
 	}
-	namespace := config.SystemNamespace
-	if ns := s.plan.NodeScaling; ns != nil && ns.Namespace != "" {
-		namespace = ns.Namespace
-	}
-	prefix := "nodescaler/join/" + s.plan.Metadata.Region + "/"
-	var records []struct {
-		Path       string
-		ModifyTime int64
-	}
+	namespace, prefix := nodeScalingNamespace(s.plan), joinRecordsPath(s.plan.Metadata.Region)
+	var records []variableStub
 	err := s.get(varsPath, url.Values{"prefix": {prefix}, "namespace": {namespace}}.Encode(), "to list the Variables of the namespace "+namespace, &records)
 	changed := make(map[string]time.Time, len(records))
 	for _, r := range records {

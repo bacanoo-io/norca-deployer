@@ -65,10 +65,16 @@ func TestLinuxUninstallPreview(t *testing.T) {
 				t.Errorf("purge %t:\n%s\nwant:\n%s", purge, got, want)
 			}
 		}
-		agent := []string{"log the containers that the agent started are removed\n", "removed ROOT/bin/norca\n", "removed ROOT/etc/norca/norca.hcl\n",
-			"removed ROOT/etc/norca/tls/ca.pem\n", "removed ROOT/etc/norca/tls/admission-x.pem\n", "removed ROOT/deployer\n"}
+		// The CA and the configuration go last: without them an apply after an uninstall that
+		// broke off would find nothing of Norca, or could not tell whose machine it is.
+		const config = "removed ROOT/etc/norca/tls/ca.pem\nremoved ROOT/etc/norca/norca.hcl\n"
+		agent := []string{"log the containers that the agent started are removed\n", "removed ROOT/bin/norca\n",
+			"removed ROOT/etc/norca/tls/admission-x.pem\n", "removed ROOT/deployer\n", config}
 		want(false, agent...)
-		want(true, append(agent, "removed ROOT/data\n", "removed ROOT/log\n")...)
+		want(true, append(slices.Clone(agent[:4]), "removed ROOT/data\n", "removed ROOT/log\n", config)...)
+		if script := linuxUninstallScript(p, true, ""); min(strings.Index(script, "/ca.pem"), strings.Index(script, "norca.hcl")) < strings.LastIndex(script, "rm -rf") {
+			t.Errorf("the CA and the configuration do not go last:\n%s", script)
+		}
 		tasks("1")
 		want(false, slices.Insert(slices.Clone(agent), 1, "log the tasks of the agent that still run are killed\n")...)
 		tasks("0") // as after the kill
@@ -128,6 +134,63 @@ func TestLinuxUninstall_FirewalldRecord(t *testing.T) {
 					t.Errorf("purge %t, record %t: left are\n%s", purge, record, got)
 				}
 			}
+		}
+	})
+}
+
+// What could not be deleted is named, and the configuration stays, so that the next apply goes on.
+func TestLinuxUninstall_WhatStays(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		for name, tt := range map[string]struct {
+			keeps string // patterns of what rm cannot delete
+			purge bool
+			want  string
+			hcl   bool // the configuration stays
+		}{
+			"only the place of a mount": {keeps: "*/mount", purge: true},
+			"the program and the scripts": {keeps: "*/bin/norca | */admission-x.pem | */deployer/scripts | */data",
+				want: "ROOT/bin/norca, ROOT/etc/tls/admission-x.pem, ROOT/deployer/scripts", hcl: true},
+			"the data":          {keeps: "*/data | */link", purge: true, want: "ROOT/data, ROOT/link", hcl: true},
+			"the CA":            {keeps: "*/tls/ca.pem", want: "ROOT/etc/tls/ca.pem"},
+			"the configuration": {keeps: "*/data | */norca.hcl", want: "ROOT/etc/norca.hcl", hcl: true},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				root := t.TempDir()
+				for _, f := range []string{"bin/norca", "etc/norca.hcl", "etc/tls/ca.pem", "etc/tls/admission-x.pem", "deployer/scripts/a.sh", "deployer/firewalld", "data/a", "apps/c"} {
+					if err := os.MkdirAll(filepath.Join(root, filepath.Dir(f)), 0o750); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(root, f), nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				posix := shelltest.Path(root)
+				p := &storage.ResolvedPaths{Platform: "linux", BinDir: posix + "/bin", ConfigDir: posix + "/etc", TLSDir: posix + "/etc/tls",
+					DataDir: posix + "/data", LogDir: posix + "/link", AppsDir: posix + "/apps"}
+				if strings.HasPrefix(name, "only") {
+					p.DataDir = posix + "/mount"
+					if err := os.Mkdir(filepath.Join(root, "mount"), 0o750); err != nil {
+						t.Fatal(err)
+					}
+				}
+				// A link to what is gone. A user of Windows cannot always make one.
+				if err := os.Symlink(filepath.Join(root, "nowhere"), filepath.Join(root, "link")); err != nil {
+					if err := os.MkdirAll(filepath.Join(root, "link", "x"), 0o750); err != nil {
+						t.Fatal(err)
+					}
+				}
+				bin := shelltest.Commands(t, map[string]string{"docker": "exit 0", "awk": "exit 0",
+					"rm": `for f in "$@"; do case $f in -*) ;; ` + tt.keeps + `) echo "rm: cannot remove $f" >&2 ;; *) /bin/rm -rf "$f" ;; esac; done`})
+				out, err := shelltest.Run(t, shell, bin, strings.NewReplacer("/var/lib/norca-deployer", posix+"/deployer", "/sys/fs/cgroup", posix+"/cgroup").Replace(linuxUninstallScript(p, tt.purge, "")))
+				_, after, there := strings.Cut(out, "still there: ")
+				if want := strings.ReplaceAll(tt.want, "ROOT", posix); (err != nil) != (want != "") || there != (want != "") || strings.TrimSpace(after) != want {
+					t.Errorf("%v, %q, want %q", err, out, want)
+				}
+				if _, err := os.Stat(filepath.Join(root, "etc/norca.hcl")); (err == nil) != tt.hcl {
+					t.Errorf("the configuration: %v", err)
+				}
+			})
 		}
 	})
 }

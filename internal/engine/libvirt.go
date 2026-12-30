@@ -967,10 +967,10 @@ func (r *Runner) resolveMigrationAddresses(ts []*target) error {
 	return errors.Join(errs...)
 }
 
-// plannedMigrationAddress returns the migration address the plan gives a
-// node without reading it: its migration_address, or its cluster address
-// (cluster_address, else host) when no interface is to be read. ok is
-// false when only an interface of the node tells the address.
+// plannedMigrationAddress returns the migration address of a node without
+// reading it: its migration_address, or its address in the cluster
+// (NodeConfig.Address) when no interface is to be read. ok is false when
+// only the node tells the address.
 func (r *Runner) plannedMigrationAddress(n *config.NodeConfig) (addr string, ok bool, err error) {
 	if l := n.Libvirt; l != nil && l.MigrationAddress != "" {
 		a, err := netip.ParseAddr(l.MigrationAddress)
@@ -979,17 +979,14 @@ func (r *Runner) plannedMigrationAddress(n *config.NodeConfig) (addr string, ok 
 		}
 		return a.String(), true, nil
 	}
-	if r.migrationInterface(n) != "" {
+	if r.migrationInterface(n) != "" || r.addrs.unknown[config.NodeKey(n)] {
 		return "", false, nil
 	}
-	a := n.ClusterAddress
-	if a == "" {
-		a = n.Host
-	}
+	a := n.Address()
 	ip, err := netip.ParseAddr(a)
 	if err != nil {
 		return "", false, fmt.Errorf("node [%s]: libvirt migration needs an IP address, and the cluster address of the node is the name %s: "+
-			"set its cluster_address, libvirt.migration.interface, or migration_interface or migration_address in the node's libvirt block (nothing was changed)",
+			"set its cluster_address, cluster_interface or cluster_network, libvirt.migration.interface, or migration_interface or migration_address in the node's libvirt block (nothing was changed)",
 			n.Host, a)
 	}
 	return ip.String(), true, nil
@@ -1020,10 +1017,12 @@ func (r *Runner) migrationAddress(t *target) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("node [%s]: libvirt migration interface %s: %w (nothing was changed)", n.Host, iface, err)
 		}
-		if len(have) == 0 {
+		// A link-local one stays possible: two VM hosts can have a cable of their own.
+		i := slices.IndexFunc(have, isMachine)
+		if i < 0 {
 			return "", fmt.Errorf("node [%s]: libvirt migration interface %s has no IPv4 address (nothing was changed)", n.Host, iface)
 		}
-		return have[0].String(), nil
+		return have[i].String(), nil
 	}
 	addr, _, err := r.plannedMigrationAddress(n)
 	if err != nil {
@@ -1058,17 +1057,8 @@ func nodeAddresses(conn connector.Connector, v4 bool, iface string) ([]netip.Add
 		return nil, err
 	}
 	var res []netip.Addr
-	for line := range strings.Lines(out) {
-		f := strings.Fields(line)
-		for i := 0; i+1 < len(f); i++ {
-			if f[i] != "inet" && f[i] != "inet6" {
-				continue
-			}
-			if p, err := netip.ParsePrefix(f[i+1]); err == nil {
-				res = append(res, p.Addr().Unmap())
-			}
-			break
-		}
+	for _, a := range parseCards(out) {
+		res = append(res, a.addr)
 	}
 	return res, nil
 }

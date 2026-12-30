@@ -9,12 +9,17 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing/object"
 
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -617,6 +622,58 @@ func TestRunner_HealTree(t *testing.T) {
 	}
 }
 
+// The heal of a workbook applies the last good commit again. When only the tag
+// that filter_tags let in is signed, that tag vouches for the commit, as it
+// did when it was pushed; a tag that the filter does not let in does not.
+func TestReconciler_HealTreeOfASignedTag(t *testing.T) {
+	release, key := newKey(t, "release")
+	dir := t.TempDir()
+	repo, err := git.PlainInit(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := repo.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "workbook.hcl"), []byte("workbook {}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Add("workbook.hcl"); err != nil {
+		t.Fatal(err)
+	}
+	who := &object.Signature{Name: "t", Email: "t@example.com", When: time.Now()}
+	good, err := w.Commit("unsigned", &git.CommitOptions{Author: who})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.CreateTag("v1", good, &git.CreateTagOptions{Tagger: who, Message: "v1", Signer: pgpSigner{release}}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name, filter string
+		ok           bool
+	}{{"a tag of filter_tags", "v*", true}, {"another tag", "release-*", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			healer := &fakeHealer{}
+			b := treeBinding("file://"+filepath.ToSlash(dir), branchOf(t, dir), key, "")
+			b.Webhook = &config.WebhookConfig{FilterTags: []string{tc.filter}}
+			r := NewReconciler(nil, &fakeNorca{}, time.Millisecond)
+			t.Cleanup(r.Close)
+			r.SetTreeApplier(healer)
+			_, err := r.healTree(t.Context(), r.prepare(t.Context(), b), &b, good.String(),
+				[]DriftedRelease{{Stack: "demo", Namespace: "production", Release: "vol"}}, func(string, string, error) {})
+			if tc.ok && (err != nil || len(healer.calls()) != 1 || healer.calls()[0].commit != good.String()) {
+				t.Fatalf("error %v, heals %+v", err, healer.calls())
+			}
+			if !tc.ok && (err == nil || !strings.Contains(err.Error(), "signature verification failed") || len(healer.calls()) != 0) {
+				t.Fatalf("error %v, heals %+v", err, healer.calls())
+			}
+		})
+	}
+}
+
 // requestReconciler is a reconciler of a stack binding that applies against
 // the fake cluster f, its status in store, with the debounce wait.
 func requestReconciler(t *testing.T, f *fakeNorca, store StatusStore, wait time.Duration) (*Reconciler, *config.GitOpsBinding) {
@@ -835,18 +892,24 @@ type failingStore struct {
 	on     atomic.Bool
 }
 
-func (s *failingStore) Save(ctx context.Context, b *config.GitOpsBinding, st *BindingStatus) error {
+func (s *failingStore) Change(ctx context.Context, b *config.GitOpsBinding, change func(*BindingStatus)) (*BindingStatus, error) {
+	st, err := s.Load(ctx, b)
+	if err != nil {
+		return nil, err
+	}
+
+	change(st)
 	if !s.on.Load() || !s.fail(st) {
-		return s.StatusStore.Save(ctx, b, st)
+		return s.StatusStore.Change(ctx, b, change)
 	}
 
 	if s.landed {
-		if err := s.StatusStore.Save(ctx, b, st); err != nil {
-			return err
+		if _, err := s.StatusStore.Change(ctx, b, change); err != nil {
+			return nil, err
 		}
 	}
 
-	return errors.New("the status store is unavailable")
+	return st, errors.New("the status store is unavailable")
 }
 
 // A sync that is not recorded as pending runs nothing: ScheduleRequest
@@ -978,7 +1041,7 @@ func TestReconciler_RequestWithdrawn(t *testing.T) {
 				t.Fatalf("scheduled %v, err %v for a withdrawn request", ok, err)
 			}
 			st, err := store.Load(t.Context(), b)
-			if err != nil || st.pendingRequest().asks() || st.SyncRequestServed != "s0" {
+			if err != nil || st.pendingRequest().asks() || !st.SyncRequestedAt.IsZero() || st.SyncRequestServed != "s0" {
 				t.Fatalf("status %+v, err %v; want nothing pending and nothing new served", st, err)
 			}
 		})

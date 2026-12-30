@@ -63,7 +63,7 @@ network:
     serf: 4648                      # Serf gossip between servers.
 
 security:
-  tls_enabled: true                 # mTLS for HTTP and RPC with an internal CA (certs/norca-ca.pem).
+  tls_enabled: true                 # TLS for HTTP and RPC (mutual TLS for RPC) with an internal CA (certs/norca-ca.pem).
   verify_server_hostname: true      # Check the role names (server.<region>.norca) on RPC connections.
   verify_https_client: false        # true: the HTTP API also requires a client certificate
                                     # (the deployer then issues certs/cli.pem for operators).

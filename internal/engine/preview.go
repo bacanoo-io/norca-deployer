@@ -25,6 +25,10 @@ type NodePlan struct {
 	// Key is the name of the node in the plan (config.NodeKey), Role is master
 	// or client.
 	Key, Host, Role string
+	// Address is the address in the cluster of a node whose plan names a network card, ""
+	// when it is not known. AddressFrom says where it is from: "wg0", or why it is another
+	// one. AddressBefore is the one that it had before, if that was another one.
+	Address, AddressFrom, AddressBefore string
 	// Error says that the node was not reached, or why it could not be compared
 	// to the end. Changes has what was found until then, and says nothing about
 	// the rest; Restart is not known.
@@ -70,6 +74,9 @@ type PlanChange struct {
 // nodePlan is the plan of a node that was read, with its secrets.
 func (r *Runner) nodePlan(t *target) nodeDraft {
 	res := nodeDraft{Key: config.NodeKey(t.node), Host: t.node.Host, Role: roleOf(t.isMaster), CertEnd: t.certEnd}
+	if t.leaves == nil {
+		res.Address, res.AddressFrom, res.AddressBefore = r.addressTold(t.node)
+	}
 	end := r.reading.ctx.Err()
 	switch {
 	case t.leaves != nil && t.leaves.Unreachable:

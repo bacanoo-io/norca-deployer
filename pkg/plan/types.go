@@ -498,9 +498,13 @@ type NetworkConfig struct {
 	VPN             *VPNConfig `yaml:"vpn,omitempty" json:"vpn,omitempty"`
 	InterfacePrefix string     `yaml:"interface_prefix,omitempty" json:"interface_prefix,omitempty"` // e.g. "wg", "tun", "tailscale", "eth"
 	InterfaceSuffix string     `yaml:"interface_suffix,omitempty" json:"interface_suffix,omitempty"` // e.g. "vpn", "cluster", "0"
+	// ClusterNetwork is NodeConfig.ClusterNetwork for all nodes, and for the machines of the node scaling
+	// operator too. It cannot stand beside InterfacePrefix, InterfaceSuffix, or a card of VPN.
+	ClusterNetwork string `yaml:"cluster_network,omitempty" json:"cluster_network,omitempty"`
 	// BindAddress is the listen address of HTTP, RPC and Serf. Empty (the
 	// default): each node listens on its cluster address only, and HTTP also
-	// on 127.0.0.1 for the local CLI.
+	// on 127.0.0.1 for the local CLI. With a wildcard Serf still listens only at
+	// the address of the network card, if the plan names one (AddressCard).
 	BindAddress   string      `yaml:"bind_address,omitempty" json:"bind_address,omitempty"`
 	AdvertiseMode string      `yaml:"advertise_mode" json:"advertise_mode"` // "vpn_interface", "default_interface", "specific_ip"
 	Ports         PortsConfig `yaml:"ports" json:"ports"`
@@ -869,8 +873,7 @@ type BackupDestinationConfig struct {
 }
 
 type BackupEncryptionConfig struct {
-	AutoGenerateAgeKey bool     `yaml:"auto_generate_age_key" json:"auto_generate_age_key"`
-	Recipients         []string `yaml:"recipients,omitempty" json:"recipients,omitempty"`
+	Recipients []string `yaml:"recipients,omitempty" json:"recipients,omitempty"`
 }
 
 type BackupRetentionConfig struct {
@@ -927,6 +930,10 @@ type GitOpsBinding struct {
 	// decrypted (or took from the generated secrets): a run redacts them
 	// from what it reports.
 	SecretValues []string `yaml:"-" json:"-"`
+	// WrittenValues are Values as they were written, once Values has the secrets in
+	// their place; nil before that. Two bindings are compared by them, so that no
+	// secret goes into the comparison (gitops.deployPrint).
+	WrittenValues any `yaml:"-" json:"-"`
 	// Source makes the binding one of a published stack
 	// (gitops-rigger-design.md 5.2 (b)): <namespace>/<name> in the global
 	// registry, <name> in another registry the servers have synced. The
@@ -1348,6 +1355,13 @@ type NodeConfig struct {
 	// its VPN address) when it differs from the SSH host; used for
 	// retry_join and the server certificate.
 	ClusterAddress string `yaml:"cluster_address,omitempty" json:"cluster_address,omitempty"`
+	// ClusterInterface is the exact name of the network card with that address, such as wg0. The
+	// deployer reads the address there. ClusterAddress wins over it (AddressCard).
+	ClusterInterface string `yaml:"cluster_interface,omitempty" json:"cluster_interface,omitempty"`
+	// ClusterNetwork is the IPv4 range of the network with that address, such as 10.8.0.0/16, for
+	// machines whose provider gives the card its name. A node has only one of this and
+	// ClusterInterface.
+	ClusterNetwork string `yaml:"cluster_network,omitempty" json:"cluster_network,omitempty"`
 	// Datacenter overrides metadata.datacenter for this node.
 	Datacenter     string           `yaml:"datacenter,omitempty" json:"datacenter,omitempty"`
 	Connection     ConnectionConfig `yaml:"connection" json:"connection"`
@@ -1366,6 +1380,9 @@ type NodeConfig struct {
 	// node of the plan. It is not part of the node: no file and no list of
 	// installed nodes has it.
 	Source string `yaml:"-" json:"-"`
+	// FoundAddress is the address that the deployer read on the card of the node (AddressCard) in
+	// this run. It is no part of the node either. Address has it for the readers.
+	FoundAddress string `yaml:"-" json:"-"`
 }
 
 // HostFacts are the facts of a node that the plan may set instead of the

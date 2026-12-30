@@ -180,3 +180,13 @@ func (OpenRC) IsRunning(conn connector.Connector) bool {
 	_, err := connector.Query(conn, "rc-service "+Name+" status >/dev/null 2>&1")
 	return err == nil
 }
+
+// IsInstalled implements Manager.
+func (OpenRC) IsInstalled(conn connector.Connector) (bool, error) {
+	return conn.FileExists(InitScriptPath)
+}
+
+// Configs implements Manager.
+func (OpenRC) Configs(conn connector.Connector) ([]string, error) {
+	return configsOf(conn, InitScriptPath)
+}

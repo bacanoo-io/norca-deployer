@@ -791,7 +791,8 @@ them). Nothing is changed. With --addr, the state of a running workbook watch.`,
 			// workbook, so its flags would do nothing there.
 			workbookFlags := []string{"dir", "key-file", "values-dir", "values-env", "deploy-plan", "stack", "namespace", "versions"}
 			if object.set() {
-				if err := refuseFlags(cmd, workbookFlags, "has no effect with --object: the Binding object is read"); err != nil {
+				if err := refuseFlags(cmd, slices.Concat([]string{"addr", "api-token-env"}, workbookFlags),
+					"has no effect with --object: the Binding object is read"); err != nil {
 					return err
 				}
 				return object.status(cmd, f.objectClient, f.format)
@@ -950,9 +951,11 @@ a kind outside limits.kinds or --kind, more changes than limits.max_changes
 without --yes-really): exit code 3. The first stack that fails stops the run.
 
 With PLAN_FILE (from workbook plan --out) the plan is made again and must be the
-saved one: the same workbook, versions and changes, flags no wider, not older than
---max-plan-age. Then it is applied without asking; else the run is a stale plan
-(exit code 3). Each stack's apply checks its plan against the saved one again.`,
+saved one: the same workbook, versions and changes, not older than --max-plan-age.
+Then it is applied without asking; else the run is a stale plan (exit code 3).
+Each stack's apply checks its plan against the saved one again. Give the same
+--prune, --prune-jobs and --prune-data as workbook plan had: others are a usage
+error (exit code 2).`,
 		Args: usageArgs(cobra.MaximumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// --replan applies nothing; without the saved plan it would
@@ -1040,7 +1043,8 @@ saved one: the same workbook, versions and changes, flags no wider, not older th
 // savedPlanOf reads the saved plan at path for an apply of it, which plans
 // as the saved plan was made: with --full when it was, and without the
 // servers' check then; a --full the command line gives otherwise is
-// refused.
+// refused. The prune flags are a consent to deletes, so the command line gives
+// them again: without one the apply would leave out what the plan removes.
 func savedPlanOf(cmd *cobra.Command, path string, f *treeFlags) (*tree.SavedPlan, error) {
 	saved, err := tree.ReadSavedPlan(path)
 	if err != nil {
@@ -1057,6 +1061,10 @@ func savedPlanOf(cmd *cobra.Command, path string, f *treeFlags) (*tree.SavedPlan
 	}
 
 	f.full = saved.Full
+
+	if made, given := saved.PruneFlags(), f.guards.PruneFlags(); made != given {
+		return nil, usageError{fmt.Errorf("the plan %s was made with %s, and this command line has %s: the apply of a saved plan needs the same prune flags", path, made, given)}
+	}
 
 	return saved, nil
 }

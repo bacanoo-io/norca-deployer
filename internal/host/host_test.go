@@ -143,7 +143,7 @@ func TestCheck(t *testing.T) {
 		{"no os-release", probeOutput(t, "", "x86_64", "systemd", nil, "1000"),
 			[]string{"ID=none (no /etc/os-release)", "tools: none"}},
 		{"rocky 8", probeOutput(t, "rocky-8", "x86_64", "systemd", rhelTools, "1000"),
-			[]string{"rocky 8.10", "from version 9", "glibc 2.34", "glibc 2.28", "VERSION_ID=8.10"}},
+			[]string{"rocky 8.10", "from version 9", "glibc 2.31", "glibc 2.28", "VERSION_ID=8.10"}},
 		{"rhel 8", probeOutput(t, "rhel-8", "x86_64", "systemd", rhelTools, "1000"),
 			[]string{"rhel 8.10", "from version 9"}},
 		{"debian 10", probeOutput(t, "debian-10", "x86_64", "systemd", debianTools, "1000"),
@@ -214,7 +214,7 @@ func TestVersionProblem(t *testing.T) {
 		})
 	}
 	if got := VersionProblem("rocky", FamilyRHEL, "8.10"); got != "it runs rocky 8.10, but RHEL (with its rebuilds) is supported from version 9: "+
-		"the Norca binary needs glibc 2.34, which RHEL 9 has; RHEL 8 has glibc 2.28" {
+		"the Norca binary needs glibc 2.31; RHEL 8 has glibc 2.28" {
 		t.Fatalf("rocky 8.10: %q", got)
 	}
 }

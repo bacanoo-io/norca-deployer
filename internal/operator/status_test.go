@@ -158,7 +158,7 @@ func TestObjectStatusStore_RoundTrip(t *testing.T) {
 	}
 
 	if ready = storedStatus(t, backend).Condition(controller.ConditionReady); ready == nil || ready.Status != controller.ConditionFalse ||
-		ready.Message != "a deployment of the commit c3 was rejected; a new commit or a sync submits it again" {
+		ready.Message != "a deployment of the commit c3 was rejected; the binding waits for a new commit or a sync, which runs the branch or ref of the spec" {
 		t.Errorf("Ready after a rejection = %+v", ready)
 	}
 
@@ -168,7 +168,7 @@ func TestObjectStatusStore_RoundTrip(t *testing.T) {
 	}
 
 	if ready = storedStatus(t, backend).Condition(controller.ConditionReady); ready == nil ||
-		ready.Message != "a deployment of the commit c3 was replaced by a newer version; a new commit or a sync submits it again" {
+		ready.Message != "a deployment of the commit c3 was replaced by a newer version; the binding waits for a new commit or a sync, which runs the branch or ref of the spec" {
 		t.Errorf("Ready after a supersede = %+v", ready)
 	}
 }
@@ -439,5 +439,79 @@ func TestObjectStatusStore_DeletedObject(t *testing.T) {
 	other := &config.GitOpsBinding{Name: "norca-system.other"}
 	if err := store.Save(t.Context(), other, &gitops.BindingStatus{Phase: gitops.PhaseFailed}); err != nil || backend.Calls("UpdateObjectStatus") != 0 {
 		t.Errorf("Save of an unknown binding: %v", err)
+	}
+}
+
+// A change of the status of a binding is made on the status as the object holds
+// it when it is written: what another instance wrote meanwhile stays.
+func TestObjectStatusStore_ChangeKeepsAnotherWriter(t *testing.T) {
+	t.Parallel()
+
+	backend, store, b := statusFixture(t)
+
+	_, other, _ := statusFixture(t)
+	other.objects = store.objects
+
+	calls := 0
+
+	st, err := gitops.UpdateStatus(t.Context(), store, b, func(st *gitops.BindingStatus) {
+		if calls++; calls == 1 {
+			if _, err := gitops.UpdateStatus(t.Context(), other, b, func(st *gitops.BindingStatus) { st.FollowedRef = "refs/tags/v1" }); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		st.Pause("incident")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if s := storedStatus(t, backend); !s.Paused || s.FollowedRef != "refs/tags/v1" || st.FollowedRef != "refs/tags/v1" || calls != 2 {
+		t.Fatalf("after %d calls: status %+v, returned %+v", calls, s.BindingStatus, st)
+	}
+}
+
+// Save puts a status in the place of the one of a binding, as a run does.
+func (s *ObjectStatusStore) Save(ctx context.Context, b *config.GitOpsBinding, st *gitops.BindingStatus) error {
+	_, err := s.Change(ctx, b, func(cur *gitops.BindingStatus) { *cur = *st })
+	return err
+}
+
+// The status of a binding that can't be read is not written over by a run: it
+// may say that the binding is paused.
+func TestObjectStatusStore_AStatusThatIsNotReadable(t *testing.T) {
+	t.Parallel()
+
+	backend, store, b := statusFixture(t)
+	obj := backend.GetObject(Kind, "norca-system", "platform")
+
+	if _, err := backend.UpdateObjectStatus(t.Context(), Kind, "norca-system", "platform", map[string]any{"paused": "yes"}, obj.ModifyIndex); err != nil {
+		t.Fatal(err)
+	}
+
+	before := backend.Calls("UpdateObjectStatus")
+
+	if err := store.Save(t.Context(), b, &gitops.BindingStatus{Binding: b.Name}); err == nil || backend.Calls("UpdateObjectStatus") != before {
+		t.Fatalf("error %v, %d writes", err, backend.Calls("UpdateObjectStatus"))
+	}
+}
+
+// A change sees the name of the binding also when its Binding has no status yet, and
+// when the Binding is gone.
+func TestObjectStatusStore_ChangeOfNoStatus(t *testing.T) {
+	t.Parallel()
+
+	_, store, b := statusFixture(t)
+	for _, name := range []string{b.Name, "gone"} {
+		var seen string
+
+		st, err := store.Change(t.Context(), &config.GitOpsBinding{Name: name}, func(st *gitops.BindingStatus) {
+			seen = st.Binding
+			st.Pause("incident")
+		})
+		if err != nil || seen != name || st == nil || st.Binding != name || !st.Paused {
+			t.Errorf("%s: seen %q, %+v, %v", name, seen, st, err)
+		}
 	}
 }

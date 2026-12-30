@@ -115,7 +115,7 @@ func (p *DeploymentPlan) loadInventoryDir() error {
 		return err
 	}
 
-	nodes := mergeAll(childOf(common, "node"), childOf(own, "node"))
+	nodes := mergeNodes(childOf(common, "node"), childOf(own, "node"))
 
 	if err := r.addBastions(commonFile, common, nodes); err != nil {
 		return err
@@ -127,8 +127,8 @@ func (p *DeploymentPlan) loadInventoryDir() error {
 
 	// What the nodes of a role have, from the lowest to the highest: the
 	// defaults of all regions, then those of the region.
-	masters := mergeAll(childOf(common, "node"), childOf(common, "masters"), childOf(own, "node"), childOf(own, "masters"))
-	clients := mergeAll(childOf(common, "node"), childOf(common, "clients"), childOf(own, "node"), childOf(own, "clients"))
+	masters := mergeNodes(childOf(common, "node"), childOf(common, "masters"), childOf(own, "node"), childOf(own, "masters"))
+	clients := mergeNodes(childOf(common, "node"), childOf(common, "clients"), childOf(own, "node"), childOf(own, "clients"))
 
 	for _, file := range files {
 		doc, err := r.read(file, reflect.TypeFor[inventoryFile]())
@@ -164,7 +164,7 @@ func (r *inventoryReader) addNodes(file string, doc, masters, clients *yaml.Node
 			r.rewritePaths(file, item, localPaths)
 
 			n := NodeConfig{Source: r.entry(file, role.key, i)}
-			if err := decodeMerged(r.plan.withClientDefaults(role.name, mergeDocuments(role.defaults, item)), &n); err != nil {
+			if err := decodeMerged(r.plan.withClientDefaults(role.name, mergeNodes(role.defaults, item)), &n); err != nil {
 				return fmt.Errorf("%s: %w", n.Source, err)
 			}
 
@@ -371,6 +371,10 @@ func (r *inventoryReader) readDefaults(file string) (*yaml.Node, error) {
 		r.rewritePaths(file, childOf(doc, block), localPaths)
 	}
 
+	if err := checkOneCard(doc); err != nil {
+		return nil, fmt.Errorf("%s: %w", r.shown(file), err)
+	}
+
 	return doc, nil
 }
 
@@ -567,16 +571,6 @@ func itemsOf(doc *yaml.Node, key string) []*yaml.Node {
 	}
 
 	return list.Content
-}
-
-// mergeAll merges documents, the later ones on top.
-func mergeAll(docs ...*yaml.Node) *yaml.Node {
-	var res *yaml.Node
-	for _, doc := range docs {
-		res = mergeDocuments(res, doc)
-	}
-
-	return res
 }
 
 // decodeMerged decodes a merged document into a node. The keys and forms

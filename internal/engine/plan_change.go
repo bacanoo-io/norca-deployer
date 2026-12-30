@@ -86,7 +86,7 @@ func (r *Runner) cleanPlans(drafts []nodeDraft) []NodePlan {
 	var res []NodePlan
 	for _, d := range drafts {
 		n := d.NodePlan
-		n.Error, n.Reason = out.text(n.Error), out.text(n.Reason)
+		n.Error, n.Reason, n.AddressFrom = out.text(n.Error), out.text(n.Reason), out.text(n.AddressFrom)
 		for _, c := range d.changes {
 			n.Changes = append(n.Changes, r.cleanChange(c, out))
 		}

@@ -256,6 +256,43 @@ func TestLinkRoot_PlanOfAStoppedReplacement(t *testing.T) {
 	}
 }
 
+// gitops run in plan-only mode leaves ca_dir as it is too, also when an earlier run stopped in the
+// middle of a change of the root, and it says what an apply finishes.
+func TestLinkRoot_ReportOfAStoppedChange(t *testing.T) {
+	report := func(name string, plan *config.DeploymentPlan, api *fakeLinkCA, vault *crypto.Vault, want string) {
+		t.Helper()
+		f, _ := linkCADir(plan)
+		before, calls := dirTree(t, f.dir), api.callCount()
+		res, err := EnsureLinkCA(t.Context(), plan, api, LinkCAOptions{ReportOnly: true, Vault: vault})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if res.Changed() || res.CADirChanged {
+			t.Errorf("%s: %+v", name, res)
+		}
+		mustContain(t, res.RotationDue, want)
+		if s := res.String(); !strings.Contains(s, "plan-only, nothing done") || strings.Contains(s, "0001") {
+			t.Errorf("%s: String() = %q", name, s)
+		}
+		sameCalls(t, api.callsSince(calls), statusOnly)
+		if after := dirTree(t, f.dir); !maps.Equal(after, before) {
+			t.Errorf("%s: ca_dir had %q and has %q", name, before, after)
+		}
+	}
+	for _, keyMoved := range []bool{false, true} {
+		vault := testVault(t)
+		plan, api, _, _, _ := stoppedSwitch(t, vault, keyMoved)
+		report("a switch", plan, api, vault, errUnfinishedSwitch.Error())
+		api.dropIntermediate()
+		report("a switch, no intermediate", plan, api, vault, errUnfinishedSwitch.Error())
+	}
+	for steps := 1; steps < 5; steps++ {
+		vault := testVault(t)
+		plan, api, _, _ := stoppedReplacement(t, vault, true, steps)
+		report("a replacement", plan, api, vault, errUnfinishedReplacement.Error())
+	}
+}
+
 // A next root whose key is not the one of the root, or cannot be read, stays as it is.
 func TestEnsureLinkCA_NextRootWithoutKey(t *testing.T) {
 	for name, tt := range map[string]struct {

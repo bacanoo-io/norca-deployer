@@ -5,6 +5,7 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -86,7 +87,7 @@ func (r *Runner) loadLibvirtCA() error {
 		}
 		r.libvirtCA = ca
 		r.printf("    Existing libvirt CA reused (%s)\n", caCert)
-		r.warnExpiry(ca, "The libvirt CA "+caCert, "the VM host certificates")
+		r.warnExpiry(ca, "The libvirt CA "+caCert, "the VM host certificates", "the deployer has no libvirt CA rotation")
 		return nil
 	}
 	r.newLibvirtCA = true
@@ -167,7 +168,7 @@ func libvirtIdentity(plan *config.DeploymentPlan, node *config.NodeConfig, migra
 	}
 	addDNS(node.Hostname)
 	addDNS("localhost")
-	for _, a := range []string{node.Host, node.ClusterAddress, migrationAddr, "127.0.0.1"} {
+	for _, a := range []string{node.Host, cmp.Or(node.ClusterAddress, node.FoundAddress), migrationAddr, "127.0.0.1"} {
 		addAddr(a)
 	}
 	return id
@@ -176,8 +177,8 @@ func libvirtIdentity(plan *config.DeploymentPlan, node *config.NodeConfig, migra
 // AllowedDN returns the tls_allowed_dn_list patterns of the plan's region:
 // any CN under OU libvirt-<region> and O <metadata.name>, in the order of
 // the certificate's encoding (O, OU, CN), which is the order libvirt
-// (GnuTLS) renders the peer DN in: the lab logged "Peer DN is
-// O=lab-libvirt,OU=libvirt-r1,CN=nt-r1-dc2" (Debian 12, libvirt 9.0.0,
+// (GnuTLS) renders the peer DN in: its log has "Peer DN is
+// O=prod,OU=libvirt-eu,CN=client-01" (Debian 12, libvirt 9.0.0,
 // GnuTLS 3.7.9), and on Rocky 9 the RFC 4514 order alone was refused.
 func AllowedDN(plan *config.DeploymentPlan) []string {
 	ou, o := "libvirt-"+plan.Metadata.Region, plan.Metadata.Name
@@ -358,7 +359,8 @@ func (r *Runner) checkLibvirtCA(ts []*target) error {
 			"VM hosts given certificates of it would refuse the migrations of the hosts that trust the old one.\n",
 			r.plan.Metadata.Region, caCert, made)
 		b.WriteString("Do one of these:\n" +
-			" - restore certs/ (and .norca-deployer/ for the master key) from a backup of the directory that set up the VM hosts;\n" +
+			" - restore certs/ from a backup of the directory that set up the VM hosts, and use the same master key " +
+			"(.norca-deployer.key, --secret-key-file, --secret-key or NORCA_DEPLOYER_SECRET_KEY) if it encrypted the key of the CA;\n" +
 			" - set libvirt.migration.ca_cert_path and ca_key_path to the libvirt CA of the region;\n" +
 			" - turn libvirt.migration off and apply, which removes the TLS files the deployer wrote, then turn it on again to set them up with a new CA. " +
 			"A CA copy the deployer adopted or an operator placed stays on a host: before turning it on again, " +

@@ -1,10 +1,10 @@
 # Node Labels, Pools and Resources
 
-The scheduler places allocations by the attributes of the nodes. The deployer sets the attributes that belong to the node's configuration (`norca.hcl`); changing them restarts the client agents one at a time, and the allocations keep running.
+The scheduler places allocations by the attributes of the nodes, and the deployer sets those attributes that belong to the configuration of a node. They are in `norca.hcl`. If you change them, the client agents restart in batches of `upgrade.max_parallel_clients` (one at a time by default), and the allocations keep running.
 
 ## Labels: meta and node class
 
-Norca has no separate tag field: node labels are `meta` entries, key and value. Jobs use them in `constraint`, `affinity`, `spread` and `separate` blocks as `${meta.<key>}`, the class as `${node.class}`:
+Norca has no separate field for tags. The labels of a node are its `meta` entries, each with a key and a value. Jobs use a label in `constraint`, `affinity`, `spread` and `separate` blocks as `${meta.<key>}`, and the class of the node as `${node.class}`:
 
 ```yaml
 inventory:
@@ -29,19 +29,19 @@ spread {
 }
 ```
 
-Meta keys may contain letters, digits, `_`, `.` and `-`. The datacenter (`datacenter`) and the region are attributes of their own (`${node.datacenter}`).
+A meta key can have letters, digits, `_`, `.` and `-`. The datacenter (`datacenter`) and the region are attributes of their own (`${node.datacenter}`).
 
 ## Defaults for all clients
 
-`client_defaults` takes the same keys as `client_settings` and is merged into every node that runs a client (the clients, and the servers with `client_settings`):
+`client_defaults` takes the same keys as `client_settings`. The deployer merges it into every node that runs a client, that is, the clients and the servers with `client_settings`. These rules apply:
 
-- a value of the node wins when it is set;
-- `meta` entries are merged by key, the node's entries win;
-- lists (`drivers`, `host_networks`, `custom_host_volumes`) and blocks (`reserved`, `drain_on_shutdown`, `native_app_volumes`) come from the defaults only when the node has none;
-- `driver_options` is merged by driver: the block of a driver that the node sets replaces the one of the defaults, so a node can refuse what the defaults allow;
-- booleans (`enable_raw_exec`) are on when either turns them on.
+- If the node sets a value, the value of the node wins.
+- `meta` entries are merged by key, and the entries of the node win.
+- Lists (`drivers`, `host_networks`, `custom_host_volumes`) and blocks (`reserved`, `drain_on_shutdown`, `native_app_volumes`) come from the defaults only if the node has none.
+- `driver_options` is merged by driver. The block of a driver that the node sets replaces the block of the defaults, so a node can refuse what the defaults allow.
+- Booleans (`enable_raw_exec`) are on if the node or the defaults turn them on.
 
-For nodes of an [inventory directory](inventory.md#which-value-counts) the last three rules differ: a written `false` or an empty list of the node wins, and blocks are joined key by key.
+For nodes of an [inventory directory](inventory.md#which-value-counts), the last three rules differ. A written `false` or an empty list of the node wins, and blocks are joined key by key.
 
 ```yaml
 client_defaults:
@@ -55,7 +55,7 @@ client_defaults:
 
 `norca-deployer plan --offline` prints the resulting labels of every node. `norca-deployer plan` prints only the names of the `meta` keys, because a value can be a secret.
 
-A node can be kept out of the [rebalancer](configuration.md#rebalancer) with a meta entry; the rebalancer never drains a node that has it, whatever its `trigger` is:
+You can keep a node out of the [rebalancer](configuration.md#rebalancer) with a meta entry. The rebalancer never drains a node that has this entry, whatever the `trigger` of the rebalancer is:
 
 ```yaml
 client_settings:
@@ -63,7 +63,7 @@ client_settings:
     norca.rebalance.protect: "true"
 ```
 
-A node of the plan can stand by for node groups, so that they buy no node for their minimum and headroom while it is ready. Name the groups in its `meta`, separated by commas:
+A node of the plan can stand by for node groups, so that they buy no node for their minimum and headroom while this node is ready. Name the groups in the `meta` of the node, separated by commas:
 
 ```yaml
 client_settings:
@@ -72,11 +72,11 @@ client_settings:
     norca.scale_standby: "workers-dc-a, batch-dc-a"
 ```
 
-The groups must be in the node pool and datacenter of the node. Set it on single nodes, not in `client_defaults`: there every client of the plan would stand by.
+The groups must be in the node pool and the datacenter of the node. Set this entry on single nodes and not in `client_defaults`, because there it makes every client of the plan stand by.
 
 ## Node pools
 
-`client_settings.node_pool` puts a node into a pool; a pool is created when the first node of it registers. `node_pools` adds a description and meta:
+`client_settings.node_pool` puts a node into a pool. A pool is created when its first node registers. `node_pools` adds a description and meta:
 
 ```yaml
 node_pools:
@@ -86,13 +86,13 @@ node_pools:
       owner: platform
 ```
 
-The pools are written after the cluster is up, in the region of the plan, and again only when they change. **Scheduler settings of a pool (`scheduler_config`) are not supported by Norca.**
+`apply` writes the pools after the cluster is up, in the region of the plan. It writes them again only when they change. Norca does not support a scheduler configuration of a pool (`scheduler_config`).
 
-**Jobs only run in their pool.** A job without `node_pool` runs in the pool `default`. When the clients are in another pool, set `node_pool` in the jobs and in the values of the modules (most modules have a `node_pool` variable), as the cluster example does.
+Jobs run only in their pool. A job without `node_pool` runs in the pool `default`. If the clients are in another pool, set `node_pool` in the jobs and in the values of the modules, as the cluster example does. Most modules have a `node_pool` variable.
 
 ## Host networks
 
-A node with several networks (for example a public and a private interface) can name them, and job ports choose one:
+If a node has several networks (for example a public and a private interface), you can name them in the plan, and the ports of a job choose one:
 
 ```yaml
 client_settings:
@@ -114,7 +114,7 @@ network {
 
 ## Reserved resources
 
-`reserved` keeps CPU (MHz), memory and disk (MB) and ports for the operating system and for the services outside Norca (Docker, sshd, monitoring agents); the scheduler does not offer them to allocations. The disk is taken once from the size of the volume of the alloc dir:
+`reserved` keeps CPU (MHz), memory and disk (MB) and ports for the operating system and for the services outside of Norca (Docker, sshd, monitoring agents). The scheduler does not offer them to allocations. The disk is subtracted once from the size of the volume that has the alloc dir:
 
 ```yaml
 client_settings:
@@ -127,7 +127,7 @@ client_settings:
 
 ## Draining on shutdown
 
-With `drain_on_shutdown`, stopping the agent (for example for a reboot) drains the node first, so its allocations move before it goes away:
+With `drain_on_shutdown`, the agent drains the node first when you stop the agent, for example for a reboot. So the allocations of the node move before the node goes away:
 
 ```yaml
 client_settings:
@@ -137,44 +137,38 @@ client_settings:
     ignore_system_jobs: false
 ```
 
-The agent drains the node when it leaves gracefully, on SIGINT. The deployer writes `leave_on_interrupt = true` into
-the `norca.hcl` of such a client, and the service stops the agent with SIGINT: `systemctl stop norca`,
-`rc-service norca stop` and a reboot drain the node. The agent waits for the drain before it exits: after the
-deadline and a 5 second margin it stops waiting; with `force` it waits up to the `max_kill_timeout` of the client
-(30s by default, see [`client_settings.max_kill_timeout`](configuration.md#client_settings)); with `deadline: "0"` it waits until the drain ends. A second SIGINT or SIGTERM ends the wait at once. When the
-agent starts again and the drain was its own, it marks the node eligible again.
+The agent drains the node when it leaves gracefully, on SIGINT. So the deployer writes `leave_on_interrupt = true` into the `norca.hcl` of such a client, and the service stops the agent with SIGINT. `systemctl stop norca`, `rc-service norca stop` and a reboot then drain the node.
 
-The restarts of the deployer (`apply`, `upgrade`, `gitops`) are rolling and do not drain: they set the flag file
-`/run/norca/restart-without-drain` before the restart, and the stop of the service sends SIGTERM instead of SIGINT
-when the flag is there. The agent ends at once, with exit status 1; systemd and OpenRC do not count this as a
-crash, because the stop was asked for, and start the agent once. The start removes a flag that was left. A
-`systemctl restart norca` by hand drains the node, like a stop.
+The agent waits for the drain before it exits:
 
-The stop timeout of the service covers the drain: the deadline and 2 minutes, or 2 minutes and the
-`max_kill_timeout` with `force` (the key of `client_settings`, else a literal `max_kill_timeout` in its `extra`), and no limit with `deadline: "0"` (`TimeoutStopSec=infinity`; one year in the
-OpenRC script). Every other node keeps 90 seconds, and a master at least its `worker_shutdown_timeout` and a
-minute. When the stop timeout runs out, systemd sends SIGINT once more, which ends the agent, and SIGKILL after the
-same time again.
+- With a deadline, it stops waiting after the deadline and a margin of 5 seconds.
+- With `force`, it waits up to the `max_kill_timeout` of the client (30s by default, see [`client_settings.max_kill_timeout`](configuration.md#client_settings)) and the same margin of 5 seconds.
+- With `deadline: "0"`, it waits until the drain ends.
 
-Masters do not drain on shutdown: the drain needs `leave_on_interrupt`, which would make the server leave Raft on
-every stop. `drain_on_shutdown` in the `client_settings` of a master is an error; a master does not take it from
-`client_defaults`, and `validate` warns, naming the masters that run a client. Windows clients get no
-`leave_on_interrupt` either, because a Windows service has a single stop, which the deployer's restart sends too;
-`validate` warns about them.
+A second SIGINT or SIGTERM ends the wait at once. When the agent starts again and the drain was its own, it marks the node eligible again.
 
-Scaled nodes ([machines of node scaling](node-scaling-machines.md)) get the same: the install script of their machines writes the unit
-(or the OpenRC script) of an inventory client, with the stop timeout of the drain, and the agent template of
-`node_scaling.client` merged with `client_defaults` gets `leave_on_interrupt = true` with `drain_on_shutdown`.
+The restarts of `apply` are rolling and do not drain. Before the restart, the deployer sets the flag file `/run/norca/restart-without-drain`. If the flag is there, the stop of the service sends SIGTERM instead of SIGINT, and the agent ends at once with exit status 1. systemd and OpenRC do not count this as a crash, because the stop was asked for, and they start the agent once. The start removes a flag that was left. If you run `systemctl restart norca` by hand, it drains the node, as a stop does.
+
+The stop timeout of the service covers the drain:
+
+- With a deadline, it is the deadline and 2 minutes.
+- With `force`, it is 2 minutes and the `max_kill_timeout`. This is the key of `client_settings`, or else a literal `max_kill_timeout` in the `extra` of `client_settings`.
+- With `deadline: "0"`, there is no limit (`TimeoutStopSec=infinity`, and one year in the OpenRC script).
+
+Every other node keeps 90 seconds, and a master has at least its `worker_shutdown_timeout` and a minute. If the stop timeout runs out, systemd sends SIGINT once more, which ends the agent. After the same time again, it sends SIGKILL.
+
+Masters do not drain on shutdown. The drain needs `leave_on_interrupt`, and with it the server leaves Raft on every stop. So the deployer refuses `drain_on_shutdown` in the `client_settings` of a master. A master does not take it from `client_defaults` either, and `validate` warns about this with the names of the masters that run a client.
+
+Windows clients get no `leave_on_interrupt` either, because a Windows service has a single stop, which the restart of the deployer sends too. `validate` warns about these clients.
+
+Scaled nodes ([machines of node scaling](node-scaling-machines.md)) get the same as a client of the inventory. The install script of their machines writes the same unit (or the same OpenRC script), with the stop timeout of the drain. Their agent template is `node_scaling.client` merged with `client_defaults`. With `drain_on_shutdown`, the template gets `leave_on_interrupt = true`.
 
 > [!NOTE]
-> The first `apply` after an upgrade of the deployer changes the unit (or the OpenRC script) of every Linux node,
-> so it restarts each agent once, rolling as usual, with SIGTERM and no drain. The workloads keep running
-> (`KillMode=process`). The clients with `drain_on_shutdown` also get `leave_on_interrupt` in `norca.hcl` in the
-> same restart.
+> The first `apply` after an upgrade of the deployer changes the unit (or the OpenRC script) of every Linux node. So it restarts each agent once, rolling as usual, with SIGTERM and no drain. The workloads keep running (`KillMode=process`). The clients with `drain_on_shutdown` also get `leave_on_interrupt` in `norca.hcl` in the same restart.
 
 ## Dynamic ports
 
-`network.dynamic_ports` sets the range of the dynamic allocation ports on all clients, and the firewall opens the same range ([Networking and tuning](networking-and-tuning.md#firewall)):
+`network.dynamic_ports` sets the range of the dynamic ports of allocations on all clients. The firewall opens the same range ([Networking and tuning](networking-and-tuning.md#firewall)):
 
 ```yaml
 network:
@@ -183,11 +177,18 @@ network:
     max: 29000
 ```
 
-Without it the agents keep their default range 20000-32000 and the configuration is not changed.
+Without it, the agents keep their default range 20000-32000 and the configuration does not change.
 
 ## Settings the deployer does not model
 
-`client_settings.extra` and `server_settings.extra` are appended inside the client or server block of `norca.hcl`, for keys such as `gc_interval`, `cpu_total_compute` or `num_schedulers`. The blocks of Norca that the plan has sections for are written from those sections, which the deployer checks: on the servers [`mtls`](configuration.md#mtls), [`keyring`](configuration.md#keyring), [`admission`](configuration.md#admission), [`autoscaler`](configuration.md#autoscaler), [`native_service_discovery`](configuration.md#native_service_discovery), [`rigger.server`](configuration.md#riggerserver), [`secrets.server`](configuration.md#secretsserver), `backup`, `metrics_store`, `bus` and [`rebalancer`](configuration.md#rebalancer); on the clients the [Norca blocks of `client_settings`](configuration.md#client-blocks-of-norca). Do not write those blocks in `extra` as well:
+The deployer appends `client_settings.extra` and `server_settings.extra` inside the client or server block of `norca.hcl`. Use them for keys such as `gc_interval`, `cpu_total_compute` or `num_schedulers`.
+
+Some blocks of Norca have a section in the plan. The deployer checks these sections and writes the blocks from them, so do not write these blocks in `extra` as well:
+
+- On the servers, they are [`mtls`](configuration.md#mtls), [`keyring`](configuration.md#keyring), [`admission`](configuration.md#admission), [`autoscaler`](configuration.md#autoscaler), [`native_service_discovery`](configuration.md#native_service_discovery), [`rigger.server`](configuration.md#riggerserver), [`secrets.server`](configuration.md#secretsserver), `backup`, `metrics_store`, `bus` and [`rebalancer`](configuration.md#rebalancer).
+- On the clients, they are the [Norca blocks of `client_settings`](configuration.md#client-blocks-of-norca).
+
+This is an example of `extra`:
 
 ```yaml
 client_settings:
@@ -196,7 +197,7 @@ client_settings:
     cpu_total_compute = 8000
 ```
 
-In an HCL plan the settings are the body of an `extra` block ([content keys](configuration.md#content-and-reference-keys)):
+In an HCL plan, these keys are the body of an `extra` block ([content keys](configuration.md#content-and-reference-keys)):
 
 ```hcl
 client_settings {
@@ -207,4 +208,4 @@ client_settings {
 }
 ```
 
-**The deployer does not check these lines**; a mistake shows up when the agent starts (and stops the rollout).
+The deployer checks almost nothing in these lines. In the `extra` of `client_settings` it refuses only `options`, a `max_kill_timeout` that `client_settings` also has, and a NUL byte. A mistake shows up when the agent starts, and the rollout then stops.

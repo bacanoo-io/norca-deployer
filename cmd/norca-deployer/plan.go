@@ -77,9 +77,12 @@ The sign before a change:
 The content of a secret is never shown, only that it differs.
 
 The requests to the servers use the token of --token-file, else NORCA_TOKEN, else the
-management token that apply stored. A smaller token needs operator:read, and the right to
-read the namespaces of the plan, to list the secrets and Variables of secrets.bootstrap,
-and to read the releases of the Rigger stack and the jobs, Variables and secrets in it.
+management token that apply stored. A smaller token needs operator:read, node:read if an
+entry of inventory.decommission has unreachable: true, and the right to read the namespaces
+of the plan, to list the secrets and Variables of secrets.bootstrap, and to read the releases
+of the Rigger stack and the jobs, Variables and secrets in it.
+For the GitOps bindings it needs to read the Variables gitops/<binding>/status: they say
+which bindings an apply leaves out, as they are paused or their version was rejected.
 With --limit it needs only agent:read. The plan names what a token may not read.
 
 Exit codes with --detailed-exitcode:
@@ -95,7 +98,7 @@ Without the flag, a plan that ran to its end has the exit code 0. An interrupt p
 the nodes that were compared until then and ends with 130. The nodes are compared after
 all of them answered or failed to, so an early interrupt shows no change.
 
-With -o json an error has a document too, which has the key error.
+With -o json an error has a document too, which has the key error. With --offline it has none.
 
 With --limit, plan shows what an apply with the same --limit would change, and stops where
 that apply stops. It compares the selected nodes, and reads the servers to know whether they
@@ -293,10 +296,10 @@ func unknownStatus(plan *config.DeploymentPlan) []engine.NodeStatus {
 func asItIs(s string) string { return s }
 
 // printPlan prints the content of the plan. The values of the metadata of the clients are
-// only printed with meta: they can have a secret, which nothing marks as one. Each value of the
+// only printed offline: they can have a secret, which nothing marks as one. Each value of the
 // plan that the user wrote goes through hide. The words of the program do not: a gap in them
 // would tell a password that is such a word.
-func printPlan(out io.Writer, plan *config.DeploymentPlan, meta bool, hide func(string) string) {
+func printPlan(out io.Writer, plan *config.DeploymentPlan, offline bool, hide func(string) string) {
 	fmt.Fprintf(out, "=== Norca Deployment Plan (Dry-Run) ===\n")
 	fmt.Fprintf(out, "Cluster Name:    %s (Region: %s, DC: %s)\n", hide(plan.Metadata.Name), hide(plan.Metadata.Region), hide(plan.Metadata.Datacenter))
 	fmt.Fprintf(out, "Norca Release:   %s (%s)\n", hide(plan.Release.Version), plan.Release.Source)
@@ -306,7 +309,11 @@ func printPlan(out io.Writer, plan *config.DeploymentPlan, meta bool, hide func(
 	fmt.Fprintf(out, "Rolling Restart: servers one by one, clients %d at a time (health timeout %ds)\n",
 		plan.Upgrade.MaxParallelClients, plan.Upgrade.HealthTimeout)
 	fmt.Fprintf(out, "Gossip Encrypt:  %t\n", plan.Security.GossipEncryptionKey != "")
-	fmt.Fprintf(out, "Interface Match: Prefix: %q, Suffix: %q\n", hide(plan.Network.InterfacePrefix), hide(plan.Network.InterfaceSuffix))
+	if plan.Network.ClusterNetwork != "" {
+		fmt.Fprintf(out, "Cluster Network: %s\n", hide(plan.Network.ClusterNetwork))
+	} else {
+		fmt.Fprintf(out, "Interface Match: Prefix: %q, Suffix: %q\n", hide(plan.Network.InterfacePrefix), hide(plan.Network.InterfaceSuffix))
+	}
 	if plan.Network.BindAddress != "" {
 		fmt.Fprintf(out, "Listen Address:  %s\n", hide(plan.Network.BindAddress))
 	} else {
@@ -317,13 +324,20 @@ func printPlan(out io.Writer, plan *config.DeploymentPlan, meta bool, hide func(
 	if td, _ := plan.SPIFFETrustDomain(); td != nil {
 		fmt.Fprintf(out, "SPIFFE IDs:      %s/norca/%s/<server|client>/<node>\n", hide(td.String()), hide(plan.Metadata.Region))
 	}
+	// A plan that reads the nodes has a list of the addresses below.
+	address := func(n *config.NodeConfig) string {
+		if from := addressLater(plan, n); from != "" && offline {
+			return ", address: " + hide(from)
+		}
+		return ""
+	}
 	fmt.Fprintf(out, "Master Nodes (%d nodes):\n", len(plan.Inventory.Masters))
 	for _, m := range plan.Inventory.Masters {
-		fmt.Fprintf(out, "  - %s (%s, %s, mode: %s)%s\n", hide(m.Hostname), hide(m.Host), m.Platform, m.Connection.Mode, nodeLabels(&m, plan, meta, hide))
+		fmt.Fprintf(out, "  - %s (%s, %s, mode: %s)%s%s\n", hide(m.Hostname), hide(m.Host), m.Platform, m.Connection.Mode, address(&m), nodeLabels(&m, plan, offline, hide))
 	}
 	fmt.Fprintf(out, "Client Nodes (%d nodes):\n", len(plan.Inventory.Clients))
 	for _, c := range plan.Inventory.Clients {
-		fmt.Fprintf(out, "  - %s (%s, %s, mode: %s)%s\n", hide(c.Hostname), hide(c.Host), c.Platform, c.Connection.Mode, nodeLabels(&c, plan, meta, hide))
+		fmt.Fprintf(out, "  - %s (%s, %s, mode: %s)%s%s\n", hide(c.Hostname), hide(c.Host), c.Platform, c.Connection.Mode, address(&c), nodeLabels(&c, plan, offline, hide))
 	}
 	if len(plan.NodePools) > 0 {
 		fmt.Fprintf(out, "Node Pools (%d):\n", len(plan.NodePools))
@@ -506,7 +520,14 @@ func printFirewall(out io.Writer, plan *config.DeploymentPlan, hide func(string)
 		if len(eph) > 0 {
 			fmt.Fprintf(out, "  Bridge mode:   %s\n", bridgeModeFilter(fw.DefaultDeny))
 		}
+		return
 	}
+	// ufw and firewalld do not close these ports, so the plan says who reaches them.
+	reach := "ANY source, also on nodes whose ufw or firewalld denies incoming traffic (set default_deny)"
+	if fw.DefaultDeny {
+		reach = "only the sources of extra_ports, by the nftables table " + firewall.NFTTable + " on nodes with nft (not filtered without nft)"
+	}
+	fmt.Fprintf(out, "  Bridge mode:   %s\n", reach)
 }
 
 // bridgeModeFilter says where the sources of the allocation ports limit

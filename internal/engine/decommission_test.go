@@ -7,8 +7,10 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
 	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -312,11 +315,102 @@ func TestUnreachableEntryOfAReusedAddress(t *testing.T) {
 	}
 }
 
+// A node of the plan can have moved, and its old address is that of an entry. The entry is not
+// about this node, whatever else it says.
+func TestDecommission_OldAddressOfAnotherNode(t *testing.T) {
+	for name, tt := range map[string]struct {
+		entry string
+		err   string // "" for an apply that leaves w2 as it is
+		names string // what the apply says of old
+	}{
+		"gone":        {entry: "{hostname: old, host: 10.9.0.2, unreachable: true}", names: "The cluster has no node old"},
+		"no login":    {entry: "{hostname: old, host: 10.9.0.2}", names: "old was decommissioned earlier"},
+		"only a host": {entry: "{host: 10.9.0.2}", err: "decommission 10.9.0.2: the installed node w2 has this address, and it is in masters or clients of the plan (10.9.0.77). If another node leaves, set its hostname"},
+		"host, gone":  {entry: "{host: 10.9.0.2, unreachable: true}", err: "decommission 10.9.0.2: the installed node w2 has this address"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			plan := loadPlan(t, `metadata: {name: prod, region: global}
+inventory:
+  masters: [{host: 10.9.0.1, hostname: s1}]
+  clients: [{host: 10.9.0.77, hostname: w2}]
+  decommission: [`+tt.entry+`]
+`)
+			api := &fakeAPI{servers: []string{"s1"}}
+			r, first, _ := decomRunner(t, planWith([]string{"s1"}, nil), installedWith(map[string]string{"s1": "master", "w2": "client"}), api)
+			r.plan = plan
+			var err error
+			if r.decom, r.unlisted, err = resolveDecommission(plan, r.installed); err == nil {
+				err = checkInventory(plan, r.installed, r.decom)
+			}
+			if tt.err != "" {
+				if err == nil || !strings.HasPrefix(err.Error(), tt.err) {
+					t.Errorf("got %v, want %q", err, tt.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := captureStdout(t, func() { err = r.decommission(first, "") })
+			if err != nil || len(api.events) > 0 || r.installed.Nodes["w2"] == nil || !strings.Contains(out, tt.names) {
+				t.Errorf("err %v, events %q, the list has %+v, printed\n%s", err, api.events, r.installed.Nodes, out)
+			}
+		})
+	}
+}
+
+// Two nodes of the list can have one address, after a run that stopped half way. An entry with
+// nothing else does not say which one leaves.
+func TestDecommission_AddressOfTwoNodes(t *testing.T) {
+	inst := installedWith(map[string]string{"s1": "master", "w2": "client", "x2": "client"})
+	_, _, err := resolveDecommission(planWith([]string{"s1"}, nil, config.DecommissionNode{Host: "10.9.0.2"}), inst)
+	if err == nil || err.Error() != "decommission 10.9.0.2: the installed nodes w2 and x2 have this address. Set the hostname of the one that leaves" {
+		t.Errorf("got %v", err)
+	}
+	decom, _, err := resolveDecommission(planWith([]string{"s1"}, nil, config.DecommissionNode{Host: "10.9.0.2", Hostname: "x2"}), inst)
+	if err != nil || len(decom) != 1 || decom[0].Hostname != "x2" {
+		t.Errorf("with a hostname: %+v, %v", decom, err)
+	}
+}
+
+// The entry has only what is not as in the list: purge_data has to find all directories of the node.
+func TestDecommission_PathsKeyByKey(t *testing.T) {
+	keys := reflect.TypeFor[config.PathConfig]()
+	stored := func() (p config.PathConfig) {
+		for i := range keys.NumField() {
+			reflect.ValueOf(&p).Elem().Field(i).SetString("/stored/" + keys.Field(i).Name)
+		}
+		return p
+	}
+	for i := range keys.NumField() {
+		for _, login := range []config.ConnectionConfig{{}, ownLogin} {
+			inst := installedWith(map[string]string{"s1": "master", "w2": "client"})
+			before := stored()
+			inst.Nodes["w2"].Node.PathOverrides = &before
+			var paths config.PathConfig
+			want := stored()
+			for _, p := range []*config.PathConfig{&paths, &want} {
+				reflect.ValueOf(p).Elem().Field(i).SetString("/entry")
+			}
+			res, _, err := resolveDecommission(planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: "w2", Connection: login, PathOverrides: &paths}), inst)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := res[0].PathOverrides; got == nil || *got != want {
+				t.Errorf("%s, with a login %t: got %+v", keys.Field(i).Name, login.HasConnection(), got)
+			}
+			if before != stored() {
+				t.Errorf("%s: the list has %+v now", keys.Field(i).Name, before)
+			}
+		}
+	}
+}
+
 func TestDecommissionedEntryIsSkippedLater(t *testing.T) {
 	inst := installedWith(map[string]string{"s1": "master"})
 	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: "w2"})
 	decom, done, err := resolveDecommission(plan, inst)
-	if err != nil || len(decom) != 0 || len(done) != 1 || done[0] != "w2" {
+	if err != nil || len(decom) != 0 || len(done) != 1 || done[0].Hostname != "w2" {
 		t.Fatalf("decom=%v done=%v err=%v", decom, done, err)
 	}
 }
@@ -327,6 +421,42 @@ func TestUnknownDecommissionNeedsRole(t *testing.T) {
 		Host: "10.0.0.9", Hostname: "old", Connection: config.ConnectionConfig{SSHUser: "root"}})
 	if _, _, err := resolveDecommission(plan, inst); err == nil || !strings.Contains(err.Error(), "set role") {
 		t.Fatalf("expected a role error, got %v", err)
+	}
+}
+
+// An earlier apply may have removed such a node: its entry had a connection of its own, which the
+// installed list does not remember. The error must not send the user into a second uninstall.
+func TestUnknownDecommissionMayBeRemovedAlready(t *testing.T) {
+	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{
+		Host: "10.0.0.9", Hostname: "old", Connection: config.ConnectionConfig{SSHUser: "root"}})
+	_, _, err := resolveDecommission(plan, installedWith(nil))
+	if err == nil || !strings.Contains(err.Error(), "if an earlier apply removed it, remove the entry") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// Without a host the address of the SSH connection is ":22", which is the machine of the operator.
+func TestUnknownDecommissionNeedsHost(t *testing.T) {
+	ssh := config.ConnectionConfig{SSHUser: "root"}
+	bastion := "gate"
+	for name, tt := range map[string]struct {
+		d    config.DecommissionNode
+		want string
+	}{
+		"direct":          {config.DecommissionNode{Connection: ssh}, "host is required"},
+		"through bastion": {config.DecommissionNode{Connection: config.ConnectionConfig{SSHUser: "root", Bastion: &bastion}}, "host is required"},
+		"with a host":     {config.DecommissionNode{Host: "10.0.0.9", Connection: ssh}, ""},
+		"on this machine": {config.DecommissionNode{Connection: config.ConnectionConfig{Mode: "local"}}, ""},
+		"gone":            {config.DecommissionNode{Connection: ssh, Unreachable: true}, ""},
+	} {
+		tt.d.Hostname, tt.d.Role = "old", config.RoleClient
+		plan := planWith([]string{"s1"}, nil, tt.d)
+		plan.Inventory.Bastions = []config.BastionConfig{{Name: bastion, Host: "192.0.2.1", SSHUser: "root", SSHPassword: "x"}}
+		_, _, err := resolveDecommission(plan, installedWith(nil))
+		if tt.want == "" && err != nil && strings.Contains(err.Error(), "host is required") ||
+			tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
+			t.Errorf("%s: got %v, want %q", name, err, tt.want)
+		}
 	}
 }
 
@@ -357,12 +487,30 @@ type fakeAPI struct {
 	down          map[string]bool // servers whose agent was stopped
 	leaveOnInt    map[string]bool
 	noHCL         map[string]bool   // nodes without a norca.hcl
+	noNorca       map[string]bool   // nodes that have nothing of Norca but its data
+	processes     map[string]string // the command lines of the norca processes of a node
 	hcl           map[string]string // the norca.hcl of a node, when not the default
 	slowStart     map[string]bool
 	clientNode    string // the name of the client node n2; "" is w2
 	// staleNode lists before n2 a node n1 of the same name that is down:
 	// an earlier registration of the node.
 	staleNode bool
+	// twin is staleNode with n1 up: another node of the same name.
+	twin bool
+	// machine are more files on each machine that leaves.
+	machine map[string]string
+	// uuids gives the nodes the IDs that Norca makes.
+	uuids bool
+	// gone: the servers have no node n2 any more. n2Down: it is down.
+	gone, n2Down bool
+	// newServer is another server of this name, with an ID of its own.
+	newServer string
+	// stuckPeers: the removal of a Raft peer has no effect.
+	stuckPeers bool
+	// ends: what the run does to the machine and to the client node lasts for the next run.
+	ends bool
+	// address1 and address2 are the addresses of the nodes n1 and n2; "" is 10.9.0.2 for n2.
+	address1, address2 string
 	// notInSerf are servers Serf no longer lists: the Raft configuration
 	// names them "(unknown)", with their RPC address.
 	notInSerf map[string]bool
@@ -405,8 +553,16 @@ const fakeHCL = "/etc/norca.d/norca.hcl"
 // node is the connection to a node that is decommissioned.
 func (a *fakeAPI) node(name string) *connector.FakeConnector {
 	f := probed(debianProbe)
-	if !a.noHCL[name] {
-		f.Files[fakeHCL] = []byte(cmp.Or(a.hcl[name], "server {\n  enabled = true\n}\n"))
+	f.Files["/var/lib/norca/a.db"] = nil
+	f.Dirs = map[string]os.FileMode{"/var/lib/norca": 0o755}
+	if !a.noNorca[name] {
+		f.Files["/usr/local/bin/norca"] = nil
+		if !a.noHCL[name] {
+			f.Files[fakeHCL] = []byte(cmp.Or(a.hcl[name], "server {\n  enabled = true\n}\n"))
+		}
+	}
+	for path, text := range a.machine {
+		f.Files[path] = []byte(text)
 	}
 	ok := func(body string) (string, error, bool) { return "< HTTP/1.1 200 OK\n" + body, nil, true }
 	f.Handler = func(cmd string) (string, error, bool) {
@@ -415,7 +571,15 @@ func (a *fakeAPI) node(name string) *connector.FakeConnector {
 		if a.down == nil {
 			a.down, a.leaveOnInt = map[string]bool{}, map[string]bool{}
 		}
+		if strings.Contains(cmd, "rm -f "+service.UnitPath) {
+			delete(f.Files, service.UnitPath)
+		}
 		switch {
+		case strings.HasPrefix(cmd, "for norca_proc in /proc/"):
+			if a.processes[name] == "no answer" {
+				return "", nil, true
+			}
+			return a.processes[name] + "norca-end\n", nil, true
 		case strings.Contains(cmd, "systemctl restart norca"):
 			a.events = append(a.events, "restart "+name)
 			a.down[name] = a.slowStart[name]
@@ -429,6 +593,7 @@ func (a *fakeAPI) node(name string) *connector.FakeConnector {
 					a.events = append(a.events, "left "+name)
 				}
 				a.down[name] = true
+				a.n2Down = a.n2Down || a.ends
 			}
 			if strings.HasPrefix(cmd, "systemctl stop norca") {
 				return "", nil, true
@@ -451,6 +616,12 @@ func (a *fakeAPI) node(name string) *connector.FakeConnector {
 			if a.failUninstall[name] {
 				return "rm: cannot remove: Read-only file system", errors.New("exit status 1"), true
 			}
+			if a.ends {
+				a.noNorca[name] = true
+				if strings.Contains(cmd, "rm -rf '/var/lib/norca'") {
+					a.machine = nil
+				}
+			}
 		}
 		return "", nil, false
 	}
@@ -464,12 +635,26 @@ func (a *fakeAPI) conn() *connector.FakeConnector {
 		defer a.mu.Unlock()
 		ok := func(body string) (string, error, bool) { return "< HTTP/1.1 200 OK\n" + body, nil, true }
 		switch {
-		case strings.Contains(cmd, "'/v1/nodes'"):
+		case strings.Contains(cmd, "'/v1/nodes?filter=") || strings.Contains(cmd, "'/v1/nodes'"):
 			name := cmp.Or(a.clientNode, "w2")
-			if a.staleNode {
-				return ok(`[{"ID":"n1","Name":"` + name + `","Status":"down"},{"ID":"n2","Name":"` + name + `","Status":"ready"}]`)
+			if strings.Contains(cmd, "filter=") && !strings.Contains(cmd, url.Values{"filter": {fmt.Sprintf("Name == %q", name)}}.Encode()+"'") {
+				return ok("[]")
 			}
-			return ok(`[{"ID":"n2","Name":"` + name + `","Status":"ready"}]`)
+			status1, status2 := "down", "ready"
+			if a.twin {
+				status1 = "ready"
+			}
+			if a.n2Down {
+				status2 = "down"
+			}
+			var nodes []string
+			if a.twin || a.staleNode {
+				nodes = append(nodes, fmt.Sprintf(`{"ID":"n1","Name":%q,"Status":%q,"Address":%q}`, name, status1, a.address1))
+			}
+			if !a.gone {
+				nodes = append(nodes, fmt.Sprintf(`{"ID":"n2","Name":%q,"Status":%q,"Address":%q}`, name, status2, cmp.Or(a.address2, "10.9.0.2")))
+			}
+			return ok("[" + strings.Join(nodes, ",") + "]")
 		case strings.Contains(cmd, "/v1/node/n1/purge"):
 			a.events = append(a.events, "purge n1")
 			return ok(`{}`)
@@ -481,12 +666,20 @@ func (a *fakeAPI) conn() *connector.FakeConnector {
 			return ok(`{}`)
 		case strings.Contains(cmd, "'/v1/node/n2'"):
 			a.events = append(a.events, "drain-status")
-			return ok(`{"ID":"n2","DrainStrategy":null}`)
+			if a.gone {
+				return "< HTTP/1.1 404 Not Found\nnode not found", errors.New("exit status 1"), true
+			}
+			status := "ready"
+			if a.n2Down {
+				status = "down"
+			}
+			return ok(fmt.Sprintf(`{"ID":"n2","Name":%q,"Status":%q,"DrainStrategy":null}`, cmp.Or(a.clientNode, "w2"), status))
 		case strings.Contains(cmd, "/v1/client/gc"):
 			a.events = append(a.events, "gc")
 			return ok(`{}`)
 		case strings.Contains(cmd, "/v1/node/n2/purge"):
 			a.events = append(a.events, "purge")
+			a.gone = a.gone || a.ends
 			return ok(`{}`)
 		case strings.Contains(cmd, "/v1/operator/raft/configuration"):
 			var servers []string
@@ -500,6 +693,9 @@ func (a *fakeAPI) conn() *connector.FakeConnector {
 					addr = a.raftAddress[s]
 				}
 				servers = append(servers, fmt.Sprintf(`{"ID":"id-%s","Node":"%s.global","Address":"%s"}`, s, s, addr))
+			}
+			if a.newServer != "" {
+				servers = append(servers, fmt.Sprintf(`{"ID":"id-new","Node":"%s.global","Address":"addr-new"}`, a.newServer))
 			}
 			return ok(`{"Servers":[` + strings.Join(servers, ",") + `]}`)
 		case strings.Contains(cmd, "/v1/operator/autopilot/health"):
@@ -523,7 +719,7 @@ func (a *fakeAPI) conn() *connector.FakeConnector {
 				return "< HTTP/1.1 500 Internal Server Error\nNo cluster leader", nil, true
 			}
 			a.events = append(a.events, "remove-peer "+id)
-			a.servers = slices.DeleteFunc(a.servers, func(s string) bool { return s == id })
+			a.servers = slices.DeleteFunc(a.servers, func(s string) bool { return s == id && !a.stuckPeers })
 			return ok(``)
 		case strings.Contains(cmd, "/v1/agent/force-leave"):
 			a.events = append(a.events, "force-leave")
@@ -537,8 +733,25 @@ func (a *fakeAPI) conn() *connector.FakeConnector {
 		}
 		return "", nil, true
 	}
+	if a.uuids {
+		next := f.Handler
+		f.Handler = func(cmd string) (string, error, bool) {
+			for short, id := range nodeUUIDs {
+				cmd = strings.ReplaceAll(cmd, id, short)
+			}
+			out, err, done := next(cmd)
+			for short, id := range nodeUUIDs {
+				out = strings.ReplaceAll(out, `"ID":"`+short+`"`, `"ID":"`+id+`"`)
+			}
+			return out, err, done
+		}
+	}
 	return f
 }
+
+// nodeUUIDs are the IDs of the nodes with fakeAPI.uuids.
+var nodeUUIDs = map[string]string{"n1": "11111111-1111-1111-1111-111111111111", "n2": "22222222-2222-2222-2222-222222222222", "id-s4": "44444444-4444-4444-4444-444444444444",
+	"id-new": "99999999-9999-9999-9999-999999999999"}
 
 func decomRunner(t *testing.T, plan *config.DeploymentPlan, inst *state.Installed, api *fakeAPI) (*Runner, *target, map[string]*connector.FakeConnector) {
 	t.Helper()
@@ -555,7 +768,7 @@ func decomRunner(t *testing.T, plan *config.DeploymentPlan, inst *state.Installe
 	}
 	saved.Nodes = inst.Nodes // same map: the test sees the removals
 	r.installed = saved
-	if r.decom, r.decomDone, err = resolveDecommission(plan, inst); err != nil {
+	if r.decom, r.unlisted, err = resolveDecommission(plan, inst); err != nil {
 		t.Fatal(err)
 	}
 	nodes := map[string]*connector.FakeConnector{}
@@ -594,7 +807,7 @@ func TestDecommissionClientDrainsBeforeUninstallAndPurge(t *testing.T) {
 			t.Errorf("uninstall script lacks %q:\n%s", want, script)
 		}
 	}
-	if _, e := inst.Lookup("w2"); e != nil {
+	if inst.Nodes["w2"] != nil {
 		t.Fatal("the decommissioned node is still in the installed list")
 	}
 }
@@ -752,7 +965,7 @@ func TestDecommissionThreeServersToOne(t *testing.T) {
 		t.Fatalf("raft peers: %s (events %v)", got, api.events)
 	}
 	for _, name := range []string{"s2", "s3"} {
-		if _, e := inst.Lookup(name); e != nil {
+		if inst.Nodes[name] != nil {
 			t.Errorf("%s is still in the installed list", name)
 		}
 	}
@@ -775,7 +988,7 @@ func TestDecommissionTwoServersInOneApply(t *testing.T) {
 		t.Fatalf("raft peers after the apply: %s", got)
 	}
 	for _, name := range []string{"s4", "s5"} {
-		if _, e := inst.Lookup(name); e != nil {
+		if inst.Nodes[name] != nil {
 			t.Errorf("%s is still in the installed list", name)
 		}
 	}
@@ -805,7 +1018,7 @@ func TestDecommissionServerKeepsTheQuorumOfTheRemainingServers(t *testing.T) {
 	if got := strings.Join(api.servers, ","); got != "s1,s2,s3" {
 		t.Fatalf("raft peers: %s", got)
 	}
-	if _, e := inst.Lookup("s3"); e == nil {
+	if inst.Nodes["s3"] == nil {
 		t.Fatal("the server was forgotten")
 	}
 }
@@ -830,7 +1043,7 @@ func TestDecommissionServerIsNotStoppedWithoutAQuorumLeft(t *testing.T) {
 			t.Fatalf("the leaving server was stopped: %v", nodes["s3"].Commands)
 		}
 	}
-	if _, e := inst.Lookup("s3"); e == nil {
+	if inst.Nodes["s3"] == nil {
 		t.Fatal("the server was forgotten")
 	}
 }
@@ -880,7 +1093,7 @@ func TestFailedUninstallKeepsTheNode(t *testing.T) {
 	if slices.Contains(api.events, "purge") {
 		t.Fatalf("purged after a failed uninstall: %v", api.events)
 	}
-	if _, e := inst.Lookup("w2"); e == nil {
+	if inst.Nodes["w2"] == nil {
 		t.Fatal("the node was forgotten after a failed uninstall")
 	}
 }
@@ -909,7 +1122,7 @@ func TestUnreachableNodeNeedsTheKey(t *testing.T) {
 					t.Fatalf("taken out of the cluster although it may still run: %v", api.events)
 				}
 			}
-			if _, e := inst.Lookup(leaving); e == nil {
+			if inst.Nodes[leaving] == nil {
 				t.Fatal("the node was forgotten")
 			}
 		})
@@ -969,7 +1182,7 @@ func TestUnreachableKeySkipsTheUninstall(t *testing.T) {
 		t.Fatalf("events: %s", got)
 	}
 	for _, name := range []string{"w2", "s3"} {
-		if _, e := inst.Lookup(name); e != nil {
+		if inst.Nodes[name] != nil {
 			t.Errorf("%s is still in the installed list", name)
 		}
 	}
@@ -990,9 +1203,8 @@ func TestDecommissionNeedsTokenWithACLs(t *testing.T) {
 // /var/lib/norca-deployer on Linux.
 func TestWindowsUninstallRemovesTheScripts(t *testing.T) {
 	paths := storage.ResolveNodePaths(&config.NodeConfig{Platform: "windows"}, loadPlan(t, "metadata: {name: prod, region: eu}\ninventory: {masters: [{host: 10.0.0.1}]}\n"))
-	remove := `; $dirs | ForEach-Object { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -LiteralPath $_ }; `
 	for purge, more := range map[bool]string{false: "", true: ", " + connector.PSQuote(paths.DataDir) + ", " + connector.PSQuote(paths.LogDir) + ", " + connector.PSQuote(paths.AppsDir)} {
-		if got := windowsUninstallScript(paths, purge); !strings.Contains(got, `; $dirs = 'C:\ProgramData\norca-deployer'`+more+remove) {
+		if got := windowsUninstallScript(paths, purge); !strings.Contains(got, `, 'C:\ProgramData\norca-deployer'`+more+`) + @(Get-Item `) {
 			t.Errorf("purge %t: %s", purge, got)
 		}
 	}

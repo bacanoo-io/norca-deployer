@@ -220,6 +220,13 @@ func (p *DeploymentPlan) validateLibvirtMigration(c *LibvirtConfig) []error {
 			errs = append(errs, fmt.Errorf("libvirt.migration.cidrs: %q is not a CIDR or address", s))
 		}
 	}
+	for _, f := range []struct{ key, path string }{
+		{"libvirt.migration.ca_cert_path", m.CACertPath}, {"libvirt.migration.ca_key_path", m.CAKeyPath},
+	} {
+		if err := CheckPath(f.key, f.path); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	if (m.CACertPath == "") != (m.CAKeyPath == "") {
 		errs = append(errs, errors.New("libvirt.migration: ca_cert_path and ca_key_path go together"))
 	}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -83,6 +84,24 @@ func TestPreviewCluster_LinkRootKey(t *testing.T) {
 			t.Errorf("got %q", got)
 		}
 	})
+}
+
+// An apply with a master key encrypts both keys of ca_dir.
+func TestPreviewCluster_NextLinkRootKey(t *testing.T) {
+	r, first, api := bootstrapRunner(t, strings.Replace(bootstrapPlan, "security:\n", "security:\n  region_links: {ca: AUTO_GENERATE, ca_dir: link-ca}\n", 1))
+	root := writeRoot(t, filepath.Join(r.plan.BaseDir(), "link-ca"), time.Now())
+	next, err := RotateLinkRoot(r.plan, nil, false, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	api.answers["GET "+linkCAStatusPath] = strings.Replace(linkAnswer(root), "{", `{"NextRootFingerprint":"`+next.Fingerprint+`",`, 1)
+	r.vault = testVault(t)
+	got := previewFirst(t, r, first, api, "link CA")
+	const encrypted = " on this machine is encrypted with the master key, which every plan that shares it needs then"
+	want := []string{"update link CA: the key of the link root" + encrypted, "update link CA: the key of the next link root" + encrypted}
+	if !slices.Equal(got, want) || len(r.Notes().Warnings) != 0 {
+		t.Errorf("got %q, warnings %q", got, r.Notes().Warnings)
+	}
 }
 
 // The rotation of the link root: each step that an apply does is there, and the plan

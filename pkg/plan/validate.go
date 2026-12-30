@@ -110,6 +110,9 @@ func (p *DeploymentPlan) validateCluster() error {
 		if err := validateHostFacts(n); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}
+		if err := cmp.Or(validateClusterInterface(n), validateClusterNetwork(n)); err != nil {
+			return fmt.Errorf("%s: %w", what, err)
+		}
 		if err := reachedAt.add(p, what, n, role == "decommission"); err != nil {
 			return err
 		}
@@ -365,6 +368,16 @@ func NodeKey(n *NodeConfig) string {
 		return n.Hostname
 	}
 	return n.Host
+}
+
+// EntryMeans says whether an entry of inventory.decommission is about the node with this name and
+// this host. The name decides when the entry has one: the cluster knows the nodes by it, and
+// another node can have the address by now. An entry that has only a host can have the name in it.
+func EntryMeans(entry *NodeConfig, name, host string) bool {
+	if entry.Hostname != "" {
+		return entry.Hostname == name
+	}
+	return entry.Host != "" && (entry.Host == name || hostSpelling(entry.Host) == hostSpelling(host))
 }
 
 // nodeName names a node in an error about it: by its file and entry when it

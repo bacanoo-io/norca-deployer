@@ -374,6 +374,9 @@ func (s shaper) shape(v any, t reflect.Type, path string, inList bool) (any, err
 				continue
 			}
 			shaped, err := s.shape(obj[key], f.Type, join(path, key), false)
+			if err == nil {
+				err = checkEmptyCard(key, shaped, join(path, key))
+			}
 			if err != nil {
 				return nil, err
 			}

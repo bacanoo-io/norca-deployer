@@ -92,9 +92,11 @@ tuning:
 
 network:
   bind_address: 0.0.0.0             # Listen on all addresses.
-  interface_prefix: wg              # Advertise the address of the first interface whose name starts
-                                    # with "wg" (e.g. a WireGuard VPN); resolved by the agent at start.
+  interface_prefix: wg              # Nodes without cluster_address: their address is on the first
+                                    # interface whose name starts with "wg" (e.g. a WireGuard VPN).
   # interface_suffix: vpn           # Or match the end of the interface name.
+  # cluster_network: 10.8.0.0/16    # In place of both, if the provider names the cards: the address
+                                    # in this range. It counts for scaled machines too.
   ports:
     http: 4646
     rpc: 4647
@@ -104,7 +106,7 @@ network:
   #   max: 29000
 
 security:
-  tls_enabled: true                 # mTLS for HTTP and RPC.
+  tls_enabled: true                 # TLS for HTTP and RPC (mutual TLS for RPC).
   verify_server_hostname: true      # RPC peers must present server.<region>.norca / client.<region>.norca.
   verify_https_client: false        # true: require client certificates on the HTTP API (certs/cli.pem is issued).
   gossip_encryption_key: AUTO_GENERATE   # Or a base64 key, or an "!enc:v1:..." secret.
@@ -199,7 +201,7 @@ mtls:                               # The same mtls block on every server: the C
 # Names in /etc/hosts of the Linux nodes, in a section of the deployer (a few
 # names; DNS for many):
 # hosts:
-#   servers: true                   # The servers at their cluster_address.
+#   servers: true                   # The servers at their address in the cluster.
 #   entries:
 #     - {address: 10.0.5.20, names: [db-1, db-1.example.internal]}
 
@@ -455,7 +457,8 @@ inventory:
   masters:                          # Servers; bootstrap_expect defaults to their count (3).
     - host: 203.0.113.10            # SSH address.
       hostname: norca-server-01     # Node name.
-      cluster_address: 10.8.0.10    # Address the other nodes use (VPN); also in the certificate.
+      cluster_address: 10.8.0.10    # Address the other nodes use (VPN); or: cluster_interface: wg0
+                                    # (you name the card), cluster_network: 10.8.0.0/16 (the provider does).
       connection:
         mode: ssh
         ssh_user: devops

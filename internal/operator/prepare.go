@@ -124,6 +124,9 @@ func (p *Preparer) Prepare(ctx context.Context, b config.GitOpsBinding) (*gitops
 		return nil, err
 	}
 
+	if b.WrittenValues == nil && b.Values != nil {
+		b.WrittenValues = b.Values
+	}
 	if b.Values, err = r.values(ctx, spec, decrypt); err != nil {
 		return nil, err
 	}

@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/bacanoo-io/norca-deployer/internal/gitops"
 )
 
 // objectCluster serves one Binding object as the object API of Norca does:
@@ -125,7 +127,7 @@ func TestGitOpsStatus_ObjectPrintsTheStatusAsGitOpsStatusDoes(t *testing.T) {
 	if code != exitOK {
 		t.Fatalf("code %d stdout %s stderr %s", code, stdout, stderr)
 	}
-	for _, want := range []string{"apps/shop", "Status:  Degraded", "Seen:", "01234567", "Error:    plan failed", "Failures: 2 in a row"} {
+	for _, want := range []string{"apps/shop", "Status:  Degraded", "Seen:", "01234567", "Error:    plan failed", "Failures: 2 in a row, not retried until a new commit or gitops resume"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("stdout lacks %q:\n%s", want, stdout)
 		}
@@ -178,7 +180,7 @@ func TestGitOpsStatus_ObjectAwaitingApproval(t *testing.T) {
 		map[string]any{"repository": map[string]any{"url": "https://git.example/o/r.git"}},
 		map[string]any{"binding": "apps.shop", "phase": "OutOfSync", "rejectedCommit": "0123456789abcdef", "rejectedReason": "Rejected"})
 	if _, stdout, _ = execute(t, "gitops", "status", "--object", "apps/shop", "--server", server); !strings.Contains(stdout,
-		"Rejected: 0123456789ab: not applied again until a new commit or gitops sync") {
+		"Rejected: 0123456789ab: the binding waits for a new commit or gitops sync, which runs the branch or ref of the binding") {
 		t.Fatalf("rejected:\n%s", stdout)
 	}
 
@@ -186,7 +188,7 @@ func TestGitOpsStatus_ObjectAwaitingApproval(t *testing.T) {
 		map[string]any{"repository": map[string]any{"url": "https://git.example/o/r.git"}},
 		map[string]any{"binding": "apps.shop", "phase": "OutOfSync", "rejectedCommit": "0123456789abcdef", "rejectedReason": "Superseded"})
 	if _, stdout, _ = execute(t, "gitops", "status", "--object", "apps/shop", "--server", server); !strings.Contains(stdout,
-		"Replaced: 0123456789ab: replaced by a newer version; not applied again until a new commit or gitops sync") {
+		"Replaced: 0123456789ab: replaced by a newer version; the binding waits for a new commit or gitops sync, which runs the branch or ref of the binding") {
 		t.Fatalf("superseded:\n%s", stdout)
 	}
 }
@@ -533,5 +535,92 @@ region "eu-1" {
 
 	if spec, _ := c.obj["Spec"].(map[string]any); spec["sync_request"] == nil {
 		t.Errorf("the spec after the commands: %v", spec)
+	}
+}
+
+// A running watch says of a rejected commit what a sync of it runs.
+func TestWorkbookStatus_OfAWatchWithARejectedCommit(t *testing.T) {
+	watch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(gitops.TreeWatchStatus{Binding: "acme", Status: &gitops.BindingStatus{Binding: "acme",
+			Phase: gitops.PhaseOutOfSync, RejectedCommit: "0123456789abcdef", RejectedReason: "Rejected"}})
+	}))
+	defer watch.Close()
+
+	code, stdout, stderr := execute(t, "workbook", "status", "--addr", watch.URL)
+	if code != exitOK || !strings.Contains(stdout,
+		"was rejected; the watch waits for a new commit or workbook sync, which runs its branch or ref\n") {
+		t.Fatalf("status: code %d stdout %s stderr %s", code, stdout, stderr)
+	}
+}
+
+// The status of a Binding and of a running watch name the tag that a push chose, in
+// the text and in the JSON.
+func TestStatus_TheFollowedTag(t *testing.T) {
+	const poll = "nothing runs by itself: it follows the tag v2, which its webhook filters no longer let in"
+	_, server := newObjectCluster(t, map[string]any{"repository": map[string]any{"url": "u"}},
+		map[string]any{"binding": "apps.shop", "phase": "InSync", "followedRef": "refs/tags/v2", "followedRepo": "https://git.example/o/r.git"})
+	watch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(gitops.TreeWatchStatus{Binding: "acme", Status: &gitops.BindingStatus{Binding: "acme",
+			Phase: gitops.PhaseInSync, FollowedRef: "refs/tags/v2", LastPollError: poll}})
+	}))
+	defer watch.Close()
+	for _, tc := range []struct{ args, want []string }{
+		{[]string{"gitops", "status", "--object", "apps/shop", "--server", server}, []string{"Follows:  tag v2, which a push chose\n"}},
+		{[]string{"workbook", "status", "--object", "apps/shop", "--server", server, "--format", "json"}, []string{`"followedRef": "refs/tags/v2"`}},
+		{[]string{"workbook", "status", "--addr", watch.URL}, []string{"Follows: tag v2, which a push chose\n", "Last poll: " + poll + "\n"}},
+	} {
+		code, stdout, stderr := execute(t, tc.args...)
+		for _, want := range tc.want {
+			if code != exitOK || !strings.Contains(stdout, want) {
+				t.Errorf("%v: code %d, want %q\nstdout %s\nstderr %s", tc.args, code, want, stdout, stderr)
+			}
+		}
+	}
+}
+
+// The resume of a Binding says what runs it next, as gitops resume does.
+func TestGitOpsResume_ObjectSaysWhenTheNextRunComes(t *testing.T) {
+	tags := map[string]any{"repository": map[string]any{"url": "https://git.example/o/r.git"}, "webhook": map[string]any{"secret": "x", "filter_tags": []any{"v*"}}}
+	refused := func(followed string) map[string]any {
+		return map[string]any{"rejectedCommit": "0123456789abcdef", "rejectedReason": "Rejected", "rejectedSpec": "a1", "followedRef": followed}
+	}
+	const only = "a deployment of the commit 0123456789ab was rejected, so it runs only when there is another one"
+	for name, tc := range map[string]struct {
+		spec, status map[string]any
+		want         string
+	}{
+		"polls":    {map[string]any{"webhook": map[string]any{"secret": "x"}}, nil, "its next poll runs it"},
+		"no polls": {map[string]any{"webhook": map[string]any{"secret": "x"}, "policy": map[string]any{"poll_interval": "off"}}, nil, "its next push runs it, because its polls are off"},
+		"rejected": {tags, refused(""), only + "; gitops sync --object runs this one again"},
+		"rejected, a published stack": {map[string]any{"published": map[string]any{"source": "norca/web"}}, refused(""),
+			"a deployment of the version 0123456789ab was rejected, so it runs only when there is another one; gitops sync --object runs this one again"},
+		"rejected, of a tag": {tags, refused("refs/tags/v2"), only},
+		"a tag that the filters do not let in": {tags, map[string]any{"followedRef": "refs/tags/old-1"},
+			"nothing runs it by itself: it follows the tag old-1, which its webhook filters no longer let in; a push that its webhook filters let in, or gitops sync, ends that"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, server := newObjectCluster(t, tc.spec, tc.status)
+			code, stdout, stderr := execute(t, "gitops", "resume", "--object", "apps/shop", "--server", server)
+			if want := "Binding object apps/shop resumed: " + tc.want + "\n"; code != exitOK || stdout != want {
+				t.Fatalf("code %d\nstdout %s\nstderr %s\nwant %s", code, stdout, stderr, want)
+			}
+		})
+	}
+}
+
+// The resume of a workbook watch says it too, by the status that the watcher answers.
+func TestWorkbookResume_OfAWatchWithARejectedCommit(t *testing.T) {
+	var st gitops.BindingStatus
+	watch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _ = json.NewEncoder(w).Encode(st) }))
+	defer watch.Close()
+	for _, tc := range []struct{ rejected, want string }{
+		{"", "its next poll runs it, or its next push if its polls are off"},
+		{"0123456789abcdef", "a deployment of the commit 0123456789ab was rejected, so it runs only when there is another one"},
+	} {
+		st = gitops.BindingStatus{Binding: "acme", RejectedCommit: tc.rejected, RejectedReason: "Rejected"}
+		code, stdout, stderr := execute(t, "workbook", "resume", "--addr", watch.URL)
+		if want := "workbook watch acme resumed: " + tc.want + " (workbook sync runs its branch or ref now)\n"; code != exitOK || stdout != want {
+			t.Errorf("code %d\nstdout %s\nstderr %s\nwant %s", code, stdout, stderr, want)
+		}
 	}
 }

@@ -90,12 +90,13 @@ rigger:
         verify: {public_keys: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh"]}
 inventory:
   masters:
-    - {host: 10.1.0.1, hostname: s1}
+    - {host: 10.1.0.1, hostname: s1, cluster_address: 10.1.0.1}
   clients:
     - host: 10.1.0.4
       hostname: w1
+      cluster_address: 10.1.0.4
       client_settings: {node_pool: gpu, node_class: fast, meta: {rack: r1, zone: <a&b>}}
-    - {host: 10.1.0.5, hostname: w2}
+    - {host: 10.1.0.5, hostname: w2, cluster_address: 10.1.0.5}
   decommission:
     - {hostname: w9}
     - {hostname: w8}

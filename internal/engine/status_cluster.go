@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
-	"github.com/bacanoo-io/norca-deployer/internal/discovery"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -464,9 +463,13 @@ func (s *statusRun) clientNodes() []*nodeState {
 	return slices.DeleteFunc(slices.Concat(s.servers, s.clients), func(n *nodeState) bool { return !n.needsClient() })
 }
 
-// clientList reads the node list, a page at a time. The next page starts behind the last ID,
-// as the servers sort by it.
 func (s *statusRun) clientList(filter string) ([]clientStub, error) {
+	return nodeList(filter, func(query string, page any) error { return s.get(nodesPath, query, rightNodes, page) })
+}
+
+// nodeList reads the node list, a page at a time. The next page starts behind the last ID,
+// as the servers sort by it.
+func nodeList(filter string, get func(query string, page any) error) ([]clientStub, error) {
 	var res []clientStub
 	q := url.Values{"per_page": {strconv.Itoa(nodesPerPage)}}
 	if filter != "" {
@@ -474,7 +477,7 @@ func (s *statusRun) clientList(filter string) ([]clientStub, error) {
 	}
 	for {
 		var page []clientStub
-		if err := s.get(nodesPath, q.Encode(), rightNodes, &page); err != nil {
+		if err := get(q.Encode(), &page); err != nil {
 			return nil, err
 		}
 		if len(res) > 0 && len(page) > 0 && page[0].ID <= res[len(res)-1].ID {
@@ -501,13 +504,13 @@ func (s *statusRun) clientIDs(filter string) (map[string]bool, error) {
 // the plan it is the name of the machine.
 func (n *nodeState) agentName() string { return cmp.Or(n.node.Hostname, n.name) }
 
-// address is the IP address of a node in the cluster, invalid when the plan does not tell it:
-// it can have a name of the DNS, or let an interface tell the address.
+// address is the IP address of a node in the cluster, invalid when nobody knows it: the plan
+// can have a name of the DNS, or a network card of a node that was never read.
 func (s *statusRun) address(n *nodeState) netip.Addr {
-	if _, _, ok := discovery.InterfaceSelector(&s.plan.Network); ok {
+	if _, ok := s.plan.AddressCard(n.node); ok && n.node.FoundAddress == "" {
 		return netip.Addr{}
 	}
-	return ipOf(ClusterAddress(n.node))
+	return ipOf(n.node.Address())
 }
 
 // ipOf reads an IP address, which can have a port behind it. A text that is none gives an
@@ -986,11 +989,8 @@ func (s *statusRun) otherLines() []StatusLine {
 }
 
 func (s *statusRun) wasInstalled(name string) bool {
-	if s.installed == nil {
-		return false
-	}
-	_, e := s.installed.Lookup(name)
-	return e != nil
+	// The name can also be the address of a node that was installed without a hostname.
+	return s.installed != nil && len(s.installed.KeysOf(&config.NodeConfig{Host: name})) > 0
 }
 
 func (s *statusRun) backupLines() []StatusLine {

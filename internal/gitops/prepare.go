@@ -242,12 +242,14 @@ func (r *Reconciler) startLoops(name string, b *config.GitOpsBinding) {
 func (r *Reconciler) UnregisterBinding(name string) <-chan struct{} {
 	r.mu.Lock()
 	delete(r.bindings, name)
+	delete(r.chosen, name)
+	delete(r.owed, name)
 	var run <-chan struct{}
 	if d, ok := r.debouncers[name]; ok {
 		if d.timer != nil {
 			d.timer.Stop()
 		}
-		d.waiting, d.pending = false, nil
+		d.waiting, d.pending, d.next = false, nil, nil
 		if d.cancel != nil {
 			d.cancel(errUnregistered)
 		}
@@ -263,11 +265,19 @@ func (r *Reconciler) UnregisterBinding(name string) <-chan struct{} {
 		loops.cancel(errUnregistered)
 		delete(r.loops, name)
 	}
+	rec, records := r.recorders[name]
+	if records {
+		rec.cancel(errUnregistered)
+		delete(r.recorders, name)
+	}
 	r.mu.Unlock()
 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		if records {
+			rec.wg.Wait()
+		}
 		if hadLoops {
 			loops.wg.Wait()
 		}

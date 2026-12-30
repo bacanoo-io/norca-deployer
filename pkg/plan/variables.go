@@ -696,7 +696,12 @@ func (w *replaceWalk) valueOf(k, v *yaml.Node, t reflect.Type, path string) (*ya
 			return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", Value: "null", Line: v.Line, Column: v.Column}, nil
 		}
 
-		return w.walk(v, f.Type, at, false)
+		value, err := w.walk(v, f.Type, at, false)
+		if err != nil {
+			return nil, err
+		}
+
+		return value, checkEmptyCard(k.Value, value, at)
 	case reflect.Map:
 		return w.walk(v, t.Elem(), at, false)
 	case reflect.Interface:

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
@@ -347,22 +348,40 @@ const bridgeFilterRemedy = "install nftables with host_packages"
 
 // configureBridgeFilter loads the bridge filter (RenderNFTablesBridgeFilter)
 // for ufw and firewalld, whose own forward rules the client's CNI chain
-// overrides: when the backend denies incoming traffic and the bridge mode
-// rules name sources. Otherwise, as before, it removes the table of an
-// earlier nftables apply, whose input chain would filter what the backend
-// lets in; the bridge filter, when it is wanted, replaces that table whole.
+// overrides: when the backend denies incoming traffic and not every source may
+// reach bridge mode. With default_deny that is so as well when the plan opens
+// no allocation ports: then only the sources of the extra ports come in.
+// Without default_deny such a plan asks for no filter. The rules stay as they
+// are, and a warning says what is open, as the policy of ufw or firewalld lets
+// a person believe that it is closed.
+//
+// Where the filter is not wanted the table of an earlier nftables apply is
+// removed, whose input chain would filter what the backend lets in; the bridge
+// filter, when it is wanted, replaces that table whole.
 //
 // A node without nft, or one whose nft refuses the table, is not filtered:
 // a warning names the gap (and, without nft, the remedy), and the node does
 // not fail, as ufw or firewalld filter the input side anyway. A table that
 // is loaded but not set up for the boot stays loaded, with a warning.
 func configureBridgeFilter(conn connector.Connector, s Spec, res *Result, denies bool) {
-	if !denies || len(s.bridgeSources()) == 0 {
+	reached := fmt.Sprintf("the client's CNI chain accepts them on the bridge %s before %s filters", s.bridge(), res.Backend)
+	switch {
+	case !denies, !s.Client, s.anySourceToBridge():
+		removeNFTables(conn, res)
+		return
+	case !s.DefaultDeny && !s.OpenEphemeral:
+		low, high := s.dynamicRange()
+		res.Warnings = append(res.Warnings, fmt.Sprintf("every source reaches the mapped ports of allocations in bridge mode "+
+			"(%d-%d and the static ports of the jobs), although %s denies incoming traffic: %s; "+
+			"set tuning.firewall.default_deny to close them", low, high, res.Backend, reached))
 		removeNFTables(conn, res)
 		return
 	}
-	gap := fmt.Sprintf("ephemeral_cidrs does not limit allocations in bridge mode: every source reaches their mapped ports "+
-		"(the client's CNI chain accepts them on the bridge %s before %s filters)", s.bridge(), res.Backend)
+	gap := "ephemeral_cidrs does not limit"
+	if !s.OpenEphemeral {
+		gap = "default_deny does not close"
+	}
+	gap += " allocations in bridge mode: every source reaches their mapped ports (" + reached + ")"
 	nft, ok := lookPath(conn, "nft")
 	if !ok {
 		res.Warnings = append(res.Warnings, "no nft on the node: "+gap+"; "+bridgeFilterRemedy)
@@ -388,20 +407,10 @@ func configureBridgeFilter(conn connector.Connector, s Spec, res *Result, denies
 	}
 }
 
-// bridgeSources returns the sources of the bridge mode rules; none when the
-// spec opens no allocation ports of a client or any source may reach them.
-func (s Spec) bridgeSources() []string {
-	var srcs []string
-	for _, r := range s.Rules() {
-		if !r.Forward {
-			continue
-		}
-		if r.Source == "" {
-			return nil
-		}
-		srcs = append(srcs, r.Source)
-	}
-	return srcs
+// anySourceToBridge says whether the rules let every source into the bridge of the
+// client: the allocation ports are open, and no list limits them.
+func (s Spec) anySourceToBridge() bool {
+	return slices.ContainsFunc(s.Rules(), func(r Rule) bool { return r.Forward && r.Source == "" })
 }
 
 // nftHasTable is the condition that the table of the deployer is loaded.

@@ -15,7 +15,6 @@ import (
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
-	"github.com/bacanoo-io/norca-deployer/internal/discovery"
 	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -253,20 +252,24 @@ func (r *Runner) recorded(n *config.NodeConfig) state.InstalledNode {
 // address that nobody knows yet.
 type leftOutNode struct {
 	*target
-	needsCluster, needsMigration bool
-	// cluster and migration are the addresses that were read, and unread is why not.
-	cluster, migration string
-	unread             error
+	// needsRule: the rule for the migration of allocation data misses the address on its network
+	// card. needsMigration: that for the migration of VMs misses one, and overCard says that it is
+	// the same address.
+	needsRule, needsMigration, overCard bool
+	// cards and migration are what was read, and unread is why not.
+	cards     []cardAddress
+	migration string
+	unread    error
 }
 
 // resolveLeftOutAddresses finds the addresses of the nodes that a limited run leaves out, for
 // the firewall rules and the certificates of the nodes that it changes: in the plan, in the list
 // of installed nodes, and else on the node, which is connected for that alone, if a rule needs
-// the address. It comes after resolveMigrationAddresses and resolveAllocMigrateAddresses, which
-// read the nodes of the run.
-func (r *Runner) resolveLeftOutAddresses(all []*target) {
+// the address. It comes after resolveAddresses and resolveMigrationAddresses, which read the
+// nodes of the run.
+func (r *Runner) resolveLeftOutAddresses(all []*target) error {
 	if r.Selection == nil {
-		return
+		return nil
 	}
 	r.libvirtLeaving = map[string]string{}
 	datacenters, vmHosts, vmRules := r.addressesNeeded(all)
@@ -295,21 +298,30 @@ func (r *Runner) resolveLeftOutAddresses(all []*target) {
 				r.libvirtLeaving[key] = addr
 			}
 		}
-		if datacenters[r.plan.NodeDatacenter(t.node)] && t.needsClient() && !t.isWindows() {
-			n.needsCluster = true
-			if addr := r.recorded(t.node).ClusterAddress; addr != "" {
-				r.allocMigrateAddrs[key], n.needsCluster = addr, false
-			}
+		if r.addrs.unknown[key] {
+			n.needsRule = datacenters[r.plan.NodeDatacenter(t.node)] && r.ruleHasAddress(t)
+			n.overCard = n.needsMigration && r.migrationInterface(t.node) == ""
 		}
-		if n.needsCluster || n.needsMigration {
+		if n.needsRule || n.needsMigration {
 			ask = append(ask, n)
 		}
 	}
 	r.askLeftOut(ask)
 	for _, n := range ask {
+		if n.unread == nil && (n.needsRule || n.overCard) {
+			if why := r.takeAddress(n.target, n.cards); why != "" {
+				n.unread = errors.New(why)
+				delete(r.addrs.absent, config.NodeKey(n.node)) // not known, and no reason to stop
+			}
+		}
+	}
+	if problems := r.fillAddresses(); len(problems) > 0 {
+		return addressesRefused(problems)
+	}
+	for _, n := range ask {
 		key := config.NodeKey(n.node)
-		if n.cluster != "" {
-			r.allocMigrateAddrs[key] = n.cluster
+		if n.overCard {
+			n.migration, _, _ = r.plannedMigrationAddress(n.node) // "" while its address is not known
 		}
 		if n.needsMigration && n.migration == "" && records[key] != "" {
 			n.migration = records[key]
@@ -322,35 +334,34 @@ func (r *Runner) resolveLeftOutAddresses(all []*target) {
 			continue
 		}
 		var lost []string
-		if n.needsCluster && n.cluster == "" {
-			r.allocMigrateUnreached[key] = true // so that no node warns of it again
-			lost = append(lost, "allocation data")
+		if n.needsRule && r.addrs.unknown[key] {
+			// The node that gets the allocation opens the connection.
+			lost = append(lost, "allocation data to it")
 		}
 		if n.needsMigration && n.migration == "" {
-			lost = append(lost, "VMs")
+			// Here the node that gives the VM away opens it.
+			lost = append(lost, "VMs from it")
 		}
 		if len(lost) > 0 {
-			r.printf("    [WARN] firewall: the address of %s is not known, as it was not read (%v): the nodes of this run get no rule for the migration of %s from it\n",
-				key, n.unread, strings.Join(lost, " and "))
+			r.printf("    [WARN] firewall: the address of %s is not known, as it was not read (%v): the nodes of this run get no rule for the migration of %s\n",
+				key, n.unread, strings.Join(lost, " and of "))
 		}
 	}
+	return nil
 }
 
 // addressesNeeded says of which nodes the run needs an address: those with a client of some
-// datacenters, by the address of an interface, and the VM hosts, if the run has a VM host. With
+// datacenters, by their address in the cluster, and the VM hosts, if the run has a VM host. With
 // vmRules a firewall rule needs the addresses of the VM hosts, and not only their records.
 func (r *Runner) addressesNeeded(all []*target) (datacenters map[string]bool, vmHosts, vmRules bool) {
 	datacenters = map[string]bool{}
-	_, _, template := discovery.InterfaceSelector(&r.plan.Network)
 	for _, t := range all {
 		if t.leftOut || t.err != nil {
 			continue
 		}
 		vmHosts = vmHosts || r.plan.Libvirt.MigrationOn() && r.plan.LibvirtSelects(t.node, t.isMaster)
-		dc := r.plan.NodeDatacenter(t.node)
-		fw := r.plan.Tuning.Firewall
-		if template && r.plan.Tuning.ApplyFirewallRules && t.needsClient() && !t.isWindows() && (fw == nil || len(fw.MigrateCIDRs[dc]) == 0) {
-			datacenters[dc] = true
+		if r.ruleHasAddress(t) {
+			datacenters[r.plan.NodeDatacenter(t.node)] = true
 		}
 	}
 	return datacenters, vmHosts, vmHosts && r.plan.Tuning.ApplyFirewallRules && len(r.plan.Libvirt.Migration.CIDRs) == 0
@@ -372,31 +383,13 @@ func (r *Runner) askLeftOut(nodes []*leftOutNode) {
 				defer r.closeLeftOut(t.node)
 			}
 		}
-		if n.unread == nil && n.needsCluster {
-			n.cluster, n.unread = r.clusterInterfaceAddress(t)
+		if n.unread == nil && (n.needsRule || n.overCard) {
+			n.cards, n.unread = readCards(t.conn, t.isWindows())
 		}
-		if n.unread == nil && n.needsMigration {
+		if n.unread == nil && n.needsMigration && !n.overCard {
 			n.migration, n.unread = r.migrationAddress(t)
 		}
 	})
-}
-
-// clusterInterfaceAddress reads the address of the interface that the plan names for the
-// cluster, "" when the node has none.
-func (r *Runner) clusterInterfaceAddress(t *target) (string, error) {
-	pick, ok := r.clusterInterface()
-	if !ok {
-		return "", nil
-	}
-	out, err := connector.Query(t.conn, interfaceAddresses)
-	if err != nil {
-		return "", err
-	}
-	addr, ok := pick(out)
-	if !ok {
-		return "", nil
-	}
-	return addr.String(), nil
 }
 
 // peersOfRecords are the migration addresses that the VM hosts of the run have of the others,
@@ -417,7 +410,7 @@ func (r *Runner) peersOfRecords(all []*target) map[string]string {
 }
 
 // movedNodes are the names of the nodes that have another address than at their last apply, by
-// the list of installed nodes: in the plan, or on an interface that the run read.
+// the list of installed nodes: in the plan, or on a network card that the run read.
 func (r *Runner) movedNodes(ts []*target) []string {
 	var names []string
 	for _, t := range ts {
@@ -426,9 +419,8 @@ func (r *Runner) movedNodes(ts []*target) []string {
 		if e == nil || !e.Installed() {
 			continue
 		}
-		differ := func(old, now string) bool { return old != "" && now != "" && old != now }
-		if ClusterAddress(&e.Node) != ClusterAddress(t.node) || differ(e.ClusterAddress, r.allocMigrateAddrs[key]) ||
-			differ(e.MigrationAddress, r.libvirtAddrs[key]) {
+		_, moved := r.moved(t.node)
+		if now := r.libvirtAddrs[key]; moved || now != "" && e.MigrationAddress != "" && now != e.MigrationAddress {
 			names = append(names, key)
 		}
 	}
@@ -834,7 +826,7 @@ func (r *Runner) serverVersions(servers []*target) ([]string, []error) {
 		case stored == "" && r.givenToken != "": // no file, or an empty one
 			return all(errors.New("the deployer has no management token of this cluster, and an apply does not use the token of this plan"))
 		case stored == "":
-			return all(errors.New("the deployer has no management token of this cluster"))
+			return all(errNoManagementToken)
 		}
 		token = cmp.Or(r.givenToken, stored)
 		given = token != stored
@@ -943,9 +935,11 @@ func (r *Runner) stoppedServers(masters []*target) []string {
 // shownNames is how many names the end of a limited run has at most.
 const shownNames = 20
 
-func fewNames(names []string) string {
-	if more := len(names) - shownNames; more > 0 {
-		return fmt.Sprintf("%s and %d more", strings.Join(names[:shownNames], ", "), more)
+func fewNames(names []string) string { return someNames(names, shownNames) }
+
+func someNames(names []string, shown int) string {
+	if more := len(names) - shown; more > 0 {
+		return fmt.Sprintf("%s and %d more", strings.Join(names[:shown], ", "), more)
 	}
 	return strings.Join(names, ", ")
 }
@@ -990,11 +984,16 @@ func (r *Runner) endLimited(all []*target, news othersNews) (told []string) {
 		}
 		r.printf("    The selected nodes keep their firewall rules for the migration of VMs from %s. %s.\n", fewNames(leaving), what)
 	}
-	if len(r.decom) > 0 {
-		var leaving []string
-		for _, d := range r.decom {
-			leaving = append(leaving, cmp.Or(d.Hostname, d.Host))
+	var leaving []string
+	for _, d := range r.decom {
+		leaving = append(leaving, cmp.Or(d.Hostname, d.Host))
+	}
+	for _, d := range r.unlisted {
+		if leavesByName(r.installed, d) {
+			leaving = append(leaving, d.Hostname+" (if the cluster still has it)")
 		}
+	}
+	if len(leaving) > 0 {
 		r.printf("    Still to do: the decommission of %s\n", fewNames(leaving))
 	}
 	if ns := r.plan.NodeScaling; ns != nil && ns.Enabled {

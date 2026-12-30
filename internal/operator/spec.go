@@ -403,6 +403,10 @@ func (s *BindingSpec) GitOpsBinding(namespace, name string) (config.GitOpsBindin
 		values, _ := cloneValue(s.Values).(map[string]any) // a clone of a map is a map
 		b.Values = values
 	}
+	if s.ValuesSecret != "" {
+		// Its values are read per run. That they come from another place is a change.
+		b.WrittenValues = map[string]any{"values": b.Values, "values_secret": s.ValuesSecret}
+	}
 
 	if s.Workbook != nil {
 		b.Tree = &config.GitOpsTree{}

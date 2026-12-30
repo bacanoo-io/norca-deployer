@@ -231,14 +231,14 @@ func (c *readCluster) previewWith(t *testing.T, r *Runner) (res []NodePlan, err 
 	before := dirTree(t, c.plan.BaseDir())
 	files := map[string]map[string][]byte{}
 	for host, h := range c.hosts {
-		files[host] = maps.Clone(h.files)
+		files[host] = filesOf(h)
 	}
 	if out := captureStdout(t, func() { res, err = r.previewNodes(t.Context()) }); out != "" {
 		t.Errorf("printed %q", out)
 	}
 	sameTree(t, before, dirTree(t, c.plan.BaseDir()))
 	for host, h := range c.hosts {
-		if h.writes > 0 || !maps.EqualFunc(files[host], h.files, slices.Equal[[]byte]) {
+		if h.writes > 0 || !maps.EqualFunc(files[host], filesOf(h), slices.Equal[[]byte]) {
 			t.Errorf("%s was written", host)
 		}
 	}
@@ -450,7 +450,7 @@ func TestReadOnly_Refusals(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-		}, []string{"set up with another CA", "trust another libvirt CA"}, "made a new"},
+		}, []string{"set up with another CA", "a gossip key that the deployer does not have", "trust another libvirt CA"}, "made a new"},
 		{"the CA keys are gone and a certificate is due", func(t *testing.T, c *readCluster) {
 			_, caKey, _ := caPaths(c.plan)
 			_, vmKey, _ := libvirtCAPaths(c.plan)

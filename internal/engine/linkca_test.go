@@ -405,7 +405,7 @@ func TestLinkCA_KeyEncryptedWithMasterKey(t *testing.T) {
 		if _, err := tls.X509KeyPair(readBytes(t, filepath.Join(caDir, config.LinkRootCertFile)), []byte(keyPEM)); err != nil {
 			t.Fatalf("the decrypted key is not the root's: %v", err)
 		}
-		if res.KeyInTheClear || strings.Contains(res.String(), "UNENCRYPTED") {
+		if len(res.KeysInTheClear) != 0 || strings.Contains(res.String(), "UNENCRYPTED") {
 			t.Errorf("result %+v: %s", res, res)
 		}
 	})
@@ -429,7 +429,7 @@ func TestLinkCA_KeyEncryptedWithMasterKey(t *testing.T) {
 				t.Fatalf("mode %o, want 600", mode)
 			}
 		}
-		if !res.KeyInTheClear || !strings.Contains(res.String(), "UNENCRYPTED") {
+		if len(res.KeysInTheClear) == 0 || !strings.Contains(res.String(), "UNENCRYPTED") {
 			t.Errorf("result %+v: %s", res, res)
 		}
 	})
@@ -453,7 +453,7 @@ func TestLinkCA_KeyEncryptedWithMasterKey(t *testing.T) {
 		if !slices.Equal(readBytes(t, path), plain) {
 			t.Fatal("a run that may not create the root rewrote its key")
 		}
-		if !res.KeyInTheClear || !strings.Contains(res.Warnings(), "UNENCRYPTED") || res.Changed() {
+		if len(res.KeysInTheClear) == 0 || !strings.Contains(res.Warnings(), "UNENCRYPTED") || res.Changed() {
 			t.Fatalf("daemon run: %+v", res)
 		}
 
@@ -466,7 +466,7 @@ func TestLinkCA_KeyEncryptedWithMasterKey(t *testing.T) {
 		if err != nil {
 			t.Fatalf("key file %.40q: %v", data, err)
 		}
-		if keyPEM != string(plain) || !res.KeyEncrypted || !res.Changed() {
+		if keyPEM != string(plain) || len(res.KeysEncrypted) == 0 || !res.Changed() {
 			t.Fatalf("result %+v", res)
 		}
 		// One line says that the other plans sharing ca_dir need this
@@ -485,7 +485,7 @@ func TestLinkCA_KeyEncryptedWithMasterKey(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if res.KeyEncrypted || res.Warnings() != "" {
+		if len(res.KeysEncrypted) != 0 || res.Warnings() != "" {
 			t.Fatalf("second apply: %+v, warnings %q", res, res.Warnings())
 		}
 	})
@@ -902,7 +902,7 @@ func TestLinkCA_FilesOfARoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !res.Installed || res.RootCreated || res.KeyEncrypted || !slices.Equal(api.rootPEM, certPEM) {
+	if !res.Installed || res.RootCreated || len(res.KeysEncrypted) != 0 || !slices.Equal(api.rootPEM, certPEM) {
 		t.Fatalf("result %+v", res)
 	}
 	if !slices.Equal(readBytes(t, key), keyPEM) {

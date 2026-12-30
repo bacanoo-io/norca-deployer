@@ -41,7 +41,8 @@ func goldenPlans(t *testing.T) map[string]string {
 }
 
 // plan --offline prints byte for byte what plan printed before it read the nodes. The
-// golden files are that output: do not make them again with this program.
+// golden files are that output: do not make them again with this program. The plans tell the
+// addresses of their nodes, so none is on a network card (TestOffline_Addresses).
 func TestPlanOffline_Golden(t *testing.T) {
 	for name, path := range goldenPlans(t) {
 		for _, format := range []string{formatText, formatJSON} {

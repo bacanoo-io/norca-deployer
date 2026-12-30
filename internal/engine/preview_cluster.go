@@ -36,8 +36,8 @@ type Preview struct {
 // of the cluster. It has no secret.
 type ClusterChange struct {
 	// Kind is a connector.ChangeKind: create, update, delete; run for what each apply
-	// looks at anew, which nobody compares before; and unknown for what could not be
-	// compared this time. Or it is ClusterRefused.
+	// looks at anew, which nobody compares before, and for a binding that it skips; and
+	// unknown for what could not be compared this time. Or it is ClusterRefused.
 	Kind string
 	// Name is what changes, Detail says more. It starts with "not compared: " for
 	// the kinds run and unknown, and with "an apply stops here: " for ClusterRefused.
@@ -108,12 +108,23 @@ func clusterReads(planStacks bool) func(method, path string) bool {
 		path, _, _ = strings.Cut(path, "?")
 		switch method + " " + path {
 		case "GET /v1/regions", "GET /v1/acl/token/self", "GET " + autopilotConfigPath, "GET " + linkCAStatusPath,
-			"GET /v1/secrets", "GET /v1/vars", "POST /v1/rigger/stack/check":
+			"GET " + nodesPath, "GET " + raftConfigurationPath, "GET /v1/secrets", "GET /v1/vars", "POST /v1/rigger/stack/check":
 			return true
 		case "PUT /v1/rigger/stack/plan":
 			return planStacks
 		}
+		if binding, ok := strings.CutPrefix(path, "/v1/var/gitops/"); ok && method == http.MethodGet {
+			binding, ok = strings.CutSuffix(binding, "/status")
+			return ok && binding != "" && !strings.Contains(binding, "/")
+		}
 		name, ok := strings.CutPrefix(path, "/v1/namespace/")
+		if !ok {
+			name, ok = strings.CutPrefix(path, "/v1/node/")
+		}
+		if !ok {
+			// The state of a release: whether its version was rejected.
+			name, ok = strings.CutPrefix(path, "/v1/release/")
+		}
 		return ok && method == http.MethodGet && name != "" && !strings.Contains(name, "/")
 	}
 }
@@ -237,6 +248,7 @@ func (r *Runner) clusterParts() []clusterPart {
 		{"node pools", len(p.NodePools) > 0, (*clusterRead).nodePools},
 		{"namespaces", len(p.EnsuredNamespaces()) > 0, (*clusterRead).namespaces},
 		{"secrets", p.Secrets != nil && len(p.Secrets.Bootstrap) > 0, (*clusterRead).secrets},
+		{"node CA", r.caSet != nil && r.caSet.Step.nextSigns(), (*clusterRead).nodeCA},
 		{"node scaling Variables", p.NodeScaling != nil && p.NodeScaling.Enabled, (*clusterRead).nodeScaling},
 		{"Rigger stack", p.Rigger != nil && p.Rigger.HasStack(), (*clusterRead).stack},
 	}
@@ -290,15 +302,70 @@ func (c *clusterRead) steps(first *target, token string) {
 			c.unknown(part.name, err)
 		}
 	}
-	const everyTime = notCompared + "it runs at every apply"
 	p := r.plan
 	for _, b := range p.AllGitOpsBindings() {
-		c.add(connector.ChangeRun, "GitOps binding "+b.Name, everyTime)
+		c.binding(&b, why)
 	}
 	if p.Tree != nil {
-		c.add(connector.ChangeRun, "workbook "+p.Tree.Path, everyTime)
+		c.add(connector.ChangeRun, "workbook "+p.Tree.Path, notCompared+runsEveryTime)
 	}
 }
+
+const runsEveryTime = "it runs at every apply"
+
+// binding says whether an apply runs a GitOps binding, or why it leaves it out. noAnswer
+// is why the servers cannot be asked, nil when they can.
+func (c *clusterRead) binding(b *config.GitOpsBinding, noAnswer error) {
+	name := "GitOps binding " + b.Name
+	run := func(detail string) { c.add(connector.ChangeRun, name, notCompared+detail) }
+	if b.IsTree() {
+		run(workbookBindingSkipped)
+		return
+	}
+
+	st := &gitops.BindingStatus{}
+	runs := runsEveryTime
+	if noAnswer == nil {
+		runner := &gitops.Runner{Client: c.api(gitops.StatusRight(b))}
+		var err error
+		if st, err = runner.LoadStatus(c.ctx, b); err != nil {
+			c.unknown(name, err)
+			return
+		}
+		asks := &gitops.Runner{Client: c.api("to read it")}
+		if st, err = asks.AsDecided(c.ctx, b, st); err != nil {
+			runs += " unless a person rejected its version, but " + err.Error()
+		}
+		if ref := gitops.Following(b, st); ref != "" {
+			runs += ", with the " + ref + ", which a push chose"
+		}
+	} else {
+		runs += " unless it is paused or its version was rejected, which only the servers know"
+	}
+	held, err := st.LeftOut(b, time.Now(), func() (string, error) {
+		if b.IsSource() {
+			// An apply syncs the registry first, which changes something there.
+			return "", errNewVersion
+		}
+		return c.bindingHead(c.ctx, &gitops.Runner{}, b, st)
+	})
+	switch {
+	case errors.Is(err, errNewVersion) && !st.Paused:
+		run("a deployment of the version " + st.RejectedCommit + " was rejected; it runs when the registry has another version, and " + gitops.RunsAgain(b, st))
+	case errors.Is(err, errNewVersion):
+		run("it is paused after a rollback, and runs when the registry has another version than " + st.PausedHead)
+	case err != nil:
+		c.unknown(name, err)
+	case held != "":
+		run("an apply leaves it out now: " + held)
+	default:
+		run(runs)
+	}
+}
+
+// errNewVersion says that a plan does not know which version of a published stack an apply
+// finds.
+var errNewVersion = errors.New("the version is known at the apply")
 
 // localKeys names the keys on this machine that an apply encrypts with the master key
 // (protectCAKey): of the CAs that an earlier apply made. The first characters of a file
@@ -349,7 +416,7 @@ func withoutDir(path string) *strings.Replacer {
 // localCerts compares the client certificates on this machine, as savePKI does it: an
 // apply issues them before all other parts.
 func (c *clusterRead) localCerts() {
-	if c.ca == nil && !c.newCA {
+	if c.ca == nil && !c.newCA || c.withoutKey() {
 		return
 	}
 	for _, cert := range c.localClientCerts() {
@@ -544,9 +611,15 @@ func (c *clusterRead) linkCA() error {
 		c.refused(name, err)
 		return nil
 	}
-	if res.KeyInTheClear && c.vault != nil {
-		res.KeyInTheClear = false
-		c.add(connector.ChangeUpdate, name, "the key of the link root on this machine is encrypted with the master key, which every plan that shares it needs then")
+	if c.vault != nil {
+		for _, path := range res.KeysInTheClear {
+			which := "the next link root"
+			if path == res.RootKey {
+				which = "the link root"
+			}
+			c.add(connector.ChangeUpdate, name, "the key of "+which+" on this machine is encrypted with the master key, which every plan that shares it needs then")
+		}
+		res.KeysInTheClear = nil
 	}
 	for line := range strings.Lines(res.Warnings()) {
 		c.printf("    %s\n", strings.TrimSpace(line))
@@ -687,6 +760,17 @@ func (c *clusterRead) secret(b *config.BootstrapSecret) error {
 	return nil
 }
 
+func (c *clusterRead) nodeCA() error {
+	name := "local certificate " + filepath.Base(nodeCAFiles(c.plan, c.plan.Metadata.Region)[0])
+	switch cert, err := c.nodeCAOfTheOldCA(); {
+	case err != nil:
+		c.refused(name, err)
+	case cert != nil:
+		c.add(connector.ChangeUpdate, name, "the nodes are to trust only the next CA, and the old one signed this: an apply issues it again")
+	}
+	return nil
+}
+
 func (c *clusterRead) nodeScaling() error {
 	vars, err := c.nodeScalingVariables()
 	if err != nil {
@@ -695,7 +779,11 @@ func (c *clusterRead) nodeScaling() error {
 	}
 	for _, v := range vars {
 		prev, _ := c.nodeScalingMarker(v)
-		c.written(v.label(), prev, digest(v.body()))
+		if d := digest(v.body()); prev != d || v.path != nodeScalingBootstrapPath(c.plan.Metadata.Region) || !c.variableWaits() {
+			c.written(v.label(), prev, d)
+		} else {
+			c.add(connector.ChangeUpdate, v.label(), "it is written again for the step of the rotation of the cluster CA")
+		}
 	}
 	return nil
 }

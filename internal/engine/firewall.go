@@ -7,13 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
-	"github.com/bacanoo-io/norca-deployer/internal/discovery"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -61,11 +59,14 @@ func (r *Runner) configureFirewall(t *target) error {
 	if err == nil && t.hostDNSPending != "" {
 		dependsOn(p, "firewall: 53/udp and 53/tcp from the subnet of docker0", t.hostDNSPending)
 	}
+	if res != nil {
+		// Also before an error: a refused rule can say why the next command failed.
+		for _, w := range res.Warnings {
+			r.printf("    [WARN] [%s] firewall (%s): %s\n", t.node.Host, res.Backend, w)
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("firewall: %w", err)
-	}
-	for _, w := range res.Warnings {
-		r.printf("    [WARN] [%s] firewall (%s): %s\n", t.node.Host, res.Backend, w)
 	}
 	return nil
 }
@@ -151,145 +152,6 @@ func (r *Runner) firewallSpecWarnings(t *target) (firewall.Spec, []string) {
 	return spec, warnings
 }
 
-// interfaceAddresses shows the IPv4 addresses of each interface of a node.
-const interfaceAddresses = "ip -4 -o addr show 2>/dev/null || true"
-
-// resolveAllocMigrateAddresses reads, once after the preflight and before
-// any node is prepared, the real cluster address of every reachable client
-// node whose address in the plan is an interface template
-// (network.interface_prefix, interface_suffix or the VPN): the first IPv4
-// address of the first interface (not loopback) the template selects, as
-// the agent takes it. A node that runs a client and cannot be read is
-// left out of the sources of its datacenter's direct migration rule; one
-// warning names them all.
-//
-// The nodes that a limited run leaves out come later (resolveLeftOutAddresses).
-func (r *Runner) resolveAllocMigrateAddresses(ts []*target) {
-	r.allocMigrateAddrs = map[string]string{}
-	r.allocMigrateUnreached = map[string]bool{}
-	pick, ok := r.clusterInterface()
-	if !ok {
-		return
-	}
-	var missed []string
-	for _, t := range ts {
-		if t.isWindows() || !t.needsClient() || t.leftOut {
-			continue
-		}
-		// migrate_cidrs of its datacenter replace the addresses.
-		if fw := r.plan.Tuning.Firewall; fw != nil && len(fw.MigrateCIDRs[r.plan.NodeDatacenter(t.node)]) > 0 {
-			continue
-		}
-		key := config.NodeKey(t.node)
-		if t.err != nil || t.conn == nil {
-			if r.addressKnown(t) {
-				continue
-			}
-			r.allocMigrateUnreached[key] = true
-			missed = append(missed, t.node.Host)
-			continue
-		}
-		out, err := connector.Query(t.conn, interfaceAddresses)
-		if err != nil {
-			if r.addressKnown(t) {
-				continue
-			}
-			r.allocMigrateUnreached[key] = true
-			missed = append(missed, t.node.Host)
-			continue
-		}
-		if addr, ok := pick(out); ok {
-			r.allocMigrateAddrs[key] = addr.String()
-		}
-	}
-	if len(missed) > 0 {
-		r.printf("    [WARN] firewall: %s not reached or not read: their peers get no direct-migration rule for them, "+
-			"and a migration from them uses the relay (mode auto); set tuning.firewall.migrate_cidrs to name their addresses\n",
-			strings.Join(missed, ", "))
-	}
-}
-
-// addressKnown takes the address of a node that cannot be read now from an earlier check of the
-// daemon, or for a limited run from the list of installed nodes, and says whether there is one.
-func (r *Runner) addressKnown(t *target) bool {
-	if addr := r.recorded(t.node).ClusterAddress; addr != "" {
-		r.allocMigrateAddrs[config.NodeKey(t.node)] = addr
-		return true
-	}
-	return r.addressReadBefore(t)
-}
-
-// clusterInterface picks the cluster address of a node from the answer to interfaceAddresses.
-// ok is false when the plan names no interface for it.
-func (r *Runner) clusterInterface() (pick func(out string) (netip.Addr, bool), ok bool) {
-	nameRe, exact, ok := discovery.InterfaceSelector(&r.plan.Network)
-	if !ok {
-		return nil, false
-	}
-	// The prefix and suffix templates match the interface name as a regexp
-	// and take the first IPv4 address; the exact name of the VPN is the
-	// regexp of go-sockaddr's GetInterfaceIP, which also filters and sorts.
-	pattern := nameRe
-	if exact != "" {
-		pattern = exact
-	}
-	re, err := regexp.Compile(pattern)
-	if err != nil {
-		return nil, false
-	}
-	return func(out string) (netip.Addr, bool) { return pickInterfaceAddress(out, re, exact != "") }, true
-}
-
-// nonForwardableV4 are the IPv4 blocks go-sockaddr does not call
-// forwardable (its ForwardingBlacklist, taken from RFC 6890).
-var nonForwardableV4 = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("127.0.0.0/8"),
-	netip.MustParsePrefix("169.254.0.0/16"), netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("198.51.100.0/24"),
-	netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("240.0.0.0/4"),
-	netip.MustParsePrefix("255.255.255.255/32"),
-}
-
-// pickInterfaceAddress picks, from the output of `ip -4 -o addr show`, the
-// address the agent's template takes. With byName (network.vpn.interface_name:
-// {{ GetInterfaceIP "name" }}) it mirrors go-sockaddr's GetInterfaceIP: the
-// name is matched as an unanchored regexp (IfByName), only forwardable
-// addresses stay (IfByFlag "forwardable", the blacklist above), and they are
-// sorted +type,+size: the smaller netmask first, so a /24 comes before a /32
-// (AscNetworkSize compares the masks). The sort is stable, so the order of
-// `ip` breaks ties (go-sockaddr's is not stable). Without byName (prefix or
-// suffix templates: name regexp, IPv4, not loopback, limit 1) it is the first
-// match. Only IPv4 is read: when the agent would take an IPv6 address of the
-// interface (no forwardable IPv4 on it), none is found here and the node
-// falls into the "no address" warning.
-func pickInterfaceAddress(out string, re *regexp.Regexp, byName bool) (netip.Addr, bool) {
-	var found []netip.Prefix
-	for line := range strings.Lines(out) {
-		f := strings.Fields(line)
-		if len(f) < 4 || f[2] != "inet" {
-			continue
-		}
-		p, err := netip.ParsePrefix(f[3])
-		if err != nil || !re.MatchString(strings.TrimSuffix(f[1], ":")) {
-			continue
-		}
-		if !byName {
-			if strings.TrimSuffix(f[1], ":") == "lo" {
-				continue
-			}
-			return p.Addr(), true
-		}
-		if !slices.ContainsFunc(nonForwardableV4, func(b netip.Prefix) bool { return b.Contains(p.Addr()) }) {
-			found = append(found, p)
-		}
-	}
-	if len(found) == 0 {
-		return netip.Addr{}, false
-	}
-	slices.SortStableFunc(found, func(a, b netip.Prefix) int { return a.Bits() - b.Bits() })
-	return found[0].Addr(), true
-}
-
 // allocMigrateExtras is the rule of the direct migration port
 // (network.ports.alloc_migrate) on a node that runs a client: tcp, from
 // tuning.firewall.migrate_cidrs of the node's datacenter, or else from the
@@ -297,11 +159,9 @@ func pickInterfaceAddress(out string, re *regexp.Regexp, byName bool) (netip.Add
 // client in the same datacenter, the node itself included. There is never a
 // path between datacenters: their data goes through the servers.
 //
-// A cluster address that is an interface template is the address
-// resolveAllocMigrateAddresses read from the node. A node with no IP
-// address (not read, or a DNS name) is left out, with one warning per
-// datacenter and apply (a node that was not reached is named by the warning
-// of the pre-pass). With no source at all the rule is not added: empty
+// A node with no IP address (a DNS name) is left out, with one warning per
+// datacenter and apply, and so is one whose address nobody knows, which
+// resolveAddresses names. With no source at all the rule is not added: empty
 // sources would mean any.
 func (r *Runner) allocMigrateExtras(t *target) ([]firewall.Extra, []string) {
 	if t.isWindows() || !t.needsClient() {
@@ -323,15 +183,12 @@ func (r *Runner) allocMigrateExtras(t *target) ([]firewall.Extra, []string) {
 				return
 			}
 			key := config.NodeKey(n)
-			raw := discovery.ResolveNodeAddress(&p.Network, ClusterAddress(n))
-			addr, err := netip.ParseAddr(raw)
-			if err != nil {
-				addr, err = netip.ParseAddr(r.allocMigrateAddrs[key])
+			if r.addrs.unknown[key] {
+				return
 			}
+			addr, err := netip.ParseAddr(n.Address())
 			if err != nil {
-				if !r.allocMigrateUnreached[key] {
-					unresolved = append(unresolved, key)
-				}
+				unresolved = append(unresolved, key)
 				return
 			}
 			if src := netip.PrefixFrom(addr, addr.BitLen()).String(); !known[src] {
@@ -364,17 +221,18 @@ func (r *Runner) allocMigrateExtras(t *target) ([]firewall.Extra, []string) {
 }
 
 // firstWarning is true once per key and apply: the unresolved-address
-// warnings are printed once per datacenter, not once per node, and the one
-// of warnStoppedServers once per server.
+// warnings are printed once per datacenter, not once per node, and those of a
+// check that can run again once per server (warnStoppedServers,
+// resolveAddresses).
 func (r *Runner) firstWarning(key string) bool {
-	r.allocMigrateMu.Lock()
-	defer r.allocMigrateMu.Unlock()
-	if r.allocMigrateWarned == nil {
-		r.allocMigrateWarned = map[string]bool{}
+	r.warnedMu.Lock()
+	defer r.warnedMu.Unlock()
+	if r.warned == nil {
+		r.warned = map[string]bool{}
 	}
-	if r.allocMigrateWarned[key] {
+	if r.warned[key] {
 		return false
 	}
-	r.allocMigrateWarned[key] = true
+	r.warned[key] = true
 	return true
 }

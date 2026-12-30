@@ -46,6 +46,9 @@ func newNodeScalingCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err := engine.LoadAddresses(plan, vault, cmd.ErrOrStderr()); err != nil {
+				return err
+			}
 			res := artifacts.NewResolver(plan, state.OpenReadOnly(plan, vault).CacheDir())
 			// stdout is the script: the downloads of checksum files are
 			// reported on stderr.

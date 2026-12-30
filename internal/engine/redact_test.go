@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -58,6 +59,47 @@ func TestRedactor_Encodings(t *testing.T) {
 	}
 }
 
+// An API can send a request back in its error. A value is in JSON there, or in JSON in JSON, and a
+// key has line breaks.
+func TestRedact_JSON(t *testing.T) {
+	key := "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2Vw\nBCIEIFq+<x>&\"y\"\n-----END PRIVATE KEY-----\n"
+	const token = `Qz<7wX"1`
+	items := map[string]string{"a": key, "c": token}
+	body, err := json.Marshal(items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plain bytes.Buffer
+	enc := json.NewEncoder(&plain)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(items); err != nil {
+		t.Fatal(err)
+	}
+	inJSON, err := json.Marshal(map[string]string{"error": "bad request: " + string(body)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"as it is": key + token, "JSON": string(body), "JSON of Norca": plain.String(), "in JSON": string(inJSON)} {
+		got := withoutValue(withoutValue("HTTP 500 "+text, key), token)
+		for _, part := range []string{"MC4C", "BCIE", "PRIVATE", "7wX"} {
+			if strings.Contains(got, part) {
+				t.Errorf("%s: %q has %q", name, got, part)
+			}
+		}
+		if !strings.HasPrefix(got, "HTTP 500 ") {
+			t.Errorf("%s: %q", name, got)
+		}
+		out, err := redactToken(token, text, errors.New(text))
+		if strings.Contains(out+err.Error(), "7wX") {
+			t.Errorf("%s: the token is in %q or %q", name, out, err)
+		}
+	}
+	var changed *redactedError
+	if _, got := redactToken(token, "", errors.New("other")); errors.As(got, &changed) {
+		t.Errorf("an error without the token is another one now: %v", got)
+	}
+}
+
 func TestRedactor(t *testing.T) {
 	const no = notShown
 	key := "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\nkqhkiG9w0BAQEF\n-----END PRIVATE KEY-----"
@@ -101,7 +143,7 @@ func TestRedactor(t *testing.T) {
 // Every text of the plan whose name sounds like a secret is one that is taken out
 // of the output, or is named here.
 func TestPlanSecrets_Fields(t *testing.T) {
-	notSecret := regexp.MustCompile(`(_file|_path|_paths|_output|_name|_ref)$|^(key|keys|keyring|key_url|public_keys|trusted_keys|host_key_checking|allow_credential_specs|secret|secrets|secret_store|auto_generate_age_key)$`)
+	notSecret := regexp.MustCompile(`(_file|_path|_paths|_output|_name|_ref)$|^(key|keys|keyring|key_url|public_keys|trusted_keys|host_key_checking|allow_credential_specs|secret|secrets|secret_store)$`)
 	sounds := regexp.MustCompile(`(?i)pass|pwd|secret|token|cred|key|auth`)
 	seen := map[reflect.Type]bool{}
 	var found []string

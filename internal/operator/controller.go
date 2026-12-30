@@ -371,8 +371,12 @@ func (c *bindingController) keep(ctx context.Context, rec *gitops.Reconciler, ob
 		return err
 	}
 
+	// A changed spec is no word about the version: it runs the tag or branch
+	// that the binding follows, and only a sync request the branch of the spec.
 	if !scheduled && changed {
-		rec.ScheduleTrigger(name, gitops.TriggerManual, nil)
+		if err := rec.ScheduleFollowed(ctx, name); err != nil {
+			return err
+		}
 	}
 
 	return c.status.Update(ctx, obj.Key, func(s *Status) {
@@ -550,12 +554,7 @@ func (s *loopSource) Run(ctx context.Context, sc *controller.SourceContext) {
 // meanwhile is acted on after them, and the cached one never overrides it.
 // The runs under way when the term ends are cancelled and waited for.
 func (c *bindingController) runLoop(ctx context.Context, objects []*controller.Object) {
-	rec := gitops.NewReconciler(c.ring, c.client, c.debounce)
-	rec.SetStore(c.status)
-	rec.SetPreparer(c.prepare)
-	rec.SetMetrics(c.metrics)
-	rec.SetNotifier(c.notifier)
-	rec.SetSources(c.sources)
+	rec := c.newLoop()
 	// A Binding created or changed during the term gets its loops, at its
 	// intervals, when its reconcile registers it.
 	rec.SetLoopsOnRegister(true)
@@ -625,6 +624,20 @@ func (c *bindingController) runLoop(ctx context.Context, objects []*controller.O
 
 	rec.PollAll(ctx)
 	<-ctx.Done()
+}
+
+// newLoop returns the gitops loop of a term, without bindings.
+func (c *bindingController) newLoop() *gitops.Reconciler {
+	rec := gitops.NewReconciler(c.ring, c.client, c.debounce)
+	rec.SetStore(c.status)
+	rec.SetPreparer(c.prepare)
+	rec.SetMetrics(c.metrics)
+	rec.SetNotifier(c.notifier)
+	rec.SetSources(c.sources)
+	// The loop closes after the log of the runs was written out for the last time.
+	rec.SetErrorOutput(slog.NewLogLogger(c.logger.Handler(), slog.LevelWarn).Writer())
+
+	return rec
 }
 
 // stopLoop ends the gitops loop rec of a term.

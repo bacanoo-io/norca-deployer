@@ -364,7 +364,15 @@ func TestNodeCheck_NeighbourNotReached(t *testing.T) {
 		}
 	}
 
-	// A check that never read the address cannot compare these rules, and says so.
+	// A check that never read the address has it from the last apply.
+	for _, n := range c.check(t, c.checker(nil)).Nodes {
+		if got := counted(n); len(got) > 0 {
+			t.Errorf("%s: %q", n.Key, got)
+		}
+	}
+
+	// When nobody knows it, the check cannot compare these rules, and says so.
+	c.changeList(t, olderList)
 	res := c.check(t, c.checker(nil))
 	const unknown = "unknown firewall rules: the address of c2 is not known, as it was not read"
 	for host, want := range map[string][]string{"10.0.0.1": nil, "10.0.0.2": {unknown}, "10.0.0.3": nil, "10.0.0.4": {unknown}} {
@@ -382,7 +390,7 @@ func TestNodeCheck_NeighbourAddressFails(t *testing.T) {
 		name, plan, question, host string
 	}{
 		{"of allocation data", strings.Replace(twoClientsPlan, "security:", "network: {interface_prefix: eth}\ntuning: {apply_firewall_rules: true}\nsecurity:", 1) +
-			"    - {host: 10.0.0.4, hostname: c3}\n", interfaceAddresses, "10.0.0.3"},
+			"    - {host: 10.0.0.4, hostname: c3}\n", linuxCards, "10.0.0.3"},
 		{"of VMs", strings.NewReplacer("migration: {enabled: true}", "migration: {enabled: true, interface: eth0}", "libvirt:\n", "tuning: {apply_firewall_rules: true}\nlibvirt:\n").Replace(readOnlyPlan) +
 			"    - {host: 10.0.0.5, hostname: vm-02, cluster_address: 10.1.0.5}\n    - {host: 10.0.0.6, hostname: vm-03, cluster_address: 10.1.0.6}\n",
 			"ip -4 -o addr show dev ", "10.0.0.5"},

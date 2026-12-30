@@ -23,8 +23,7 @@ const defaultNodePool = "default"
 type RiggerNode struct {
 	// Name is the key of the node in the map: its hostname, else its host.
 	Name string
-	// Address is the address the other nodes reach it on: cluster_address,
-	// else host.
+	// Address is the address the other nodes reach it on (NodeConfig.Address).
 	Address string
 	// Host is the address the deployer reaches it on (SSH).
 	Host string
@@ -63,7 +62,7 @@ func (p *DeploymentPlan) RiggerNodes() []RiggerNode {
 func (p *DeploymentPlan) riggerNode(n *NodeConfig, master bool) RiggerNode {
 	rn := RiggerNode{
 		Name:       riggerNodeName(n),
-		Address:    serverAddress(n),
+		Address:    n.Address(),
 		Host:       n.Host,
 		Hostname:   n.Hostname,
 		Datacenter: p.NodeDatacenter(n),

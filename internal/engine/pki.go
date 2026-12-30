@@ -5,6 +5,7 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -16,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,8 +34,14 @@ func caPaths(plan *config.DeploymentPlan) (cert, key string, configured bool) {
 	if p := plan.Security.PKI; p != nil && p.CACertPath != "" && p.CAKeyPath != "" {
 		return plan.ResolveLocalPath(p.CACertPath), plan.ResolveLocalPath(p.CAKeyPath), true
 	}
+	cert, key = ownCAPaths(plan)
+	return cert, key, false
+}
+
+// ownCAPaths returns where the CA is that the deployer keeps.
+func ownCAPaths(plan *config.DeploymentPlan) (cert, key string) {
 	dir := filepath.Join(plan.BaseDir(), "certs")
-	return filepath.Join(dir, "norca-ca.pem"), filepath.Join(dir, "norca-ca-key.pem"), false
+	return filepath.Join(dir, "norca-ca.pem"), filepath.Join(dir, "norca-ca-key.pem")
 }
 
 // initPKI loads or makes the CA and keeps it (loadPKI and savePKI).
@@ -57,6 +65,9 @@ func (r *Runner) loadPKI() error {
 		return err
 	}
 	r.trustDomain = td
+	if done, err := r.loadRotatingCA(); done || err != nil {
+		return err
+	}
 
 	caCert, caKey, configured := caPaths(r.plan)
 
@@ -74,7 +85,7 @@ func (r *Runner) loadPKI() error {
 		r.printf("    Existing CA reused (%s)\n", caCert)
 		switch {
 		case noKey:
-			r.printf("    [WARN] The key of the CA is missing (%s does not exist): this apply keeps the certificates and can issue none\n", caKey)
+			r.printf("    [WARN] The key of the CA is missing (%s does not exist): this apply keeps the certificates and can issue none%s\n", caKey, r.keyHint())
 		case !configured && r.reading == nil:
 			if err := r.protectCAKey(r.secretStore(), caKey, ca); err != nil {
 				return err
@@ -95,6 +106,15 @@ func (r *Runner) loadPKI() error {
 	}
 	r.ca = ca
 	return nil
+}
+
+// keyHint says what a user can do without the key of the CA of this run. A rotation of another CA
+// is in the way of --lost-key.
+func (r *Runner) keyHint() string {
+	if r.caSet == nil && r.rotation != nil {
+		return ""
+	}
+	return keyHint(r.caSet)
 }
 
 // readCA loads a CA of the plan. noKey says that its key file does not exist:
@@ -152,6 +172,9 @@ func (r *Runner) savePKI() error {
 		r.printf("    New internal mTLS CA generated (valid for 10 years)\n")
 	}
 
+	if r.withoutKey() {
+		return nil // checkCAKey named those that are due
+	}
 	for _, c := range r.localClientCerts() {
 		if err := r.issueLocalClientCert(c); err != nil {
 			return err
@@ -160,18 +183,23 @@ func (r *Runner) savePKI() error {
 	return nil
 }
 
+// withoutKey says that this step of a rotation cannot issue anything, as the key is lost.
+func (r *Runner) withoutKey() bool { return r.caSet.cannotIssue() }
+
 // checkCAKey refuses an apply that has to issue a certificate without the key
 // of the CA, and says why each one is needed. It runs after the probe of the
 // nodes and before the first change on any of them. A node that it lets pass
 // needs none later in this apply either (certsCheckedAt).
 func (r *Runner) checkCAKey(ts []*target) error {
-	r.certsCheckedAt = time.Time{}
+	r.certsCheckedAt, r.firstCertEnd = time.Time{}, nil
 	if r.ca == nil || r.ca.PrivateKey != nil || r.reading != nil && !r.reading.noCAKey {
 		return nil
 	}
 	// Without the monotonic clock, as the end of a certificate has none.
 	r.certsCheckedAt = time.Now().Round(0)
 	var due, unknown []string
+	var ends []certEnd
+	ended, endedServers := 0, 0
 	for _, t := range ts {
 		if t.conn == nil || t.err != nil || t.leftOut {
 			continue // not reached, or not of a limited run: this apply does not change it either
@@ -181,13 +209,24 @@ func (r *Runner) checkCAKey(ts []*target) error {
 			return err
 		}
 		certPath, keyPath := t.nodeCertPaths()
-		why, err := r.certDue(t.conn.ReadFile, certPath, keyPath, id)
+		why, err := r.certDue(t.notingEnd(certPath), certPath, keyPath, id)
 		switch {
 		case err != nil:
 			unknown = append(unknown, fmt.Sprintf("node [%s]: %v", t.node.Host, err))
 		case why != "":
 			due = append(due, fmt.Sprintf("node [%s]: %s", t.node.Host, why))
+			if !t.certEnd.IsZero() && !time.Now().Before(t.certEnd) {
+				ended++
+				if t.isMaster {
+					endedServers++
+				}
+			}
+		default:
+			ends = append(ends, nodeCertEnd(t.node, t.certEnd))
 		}
+	}
+	if r.withoutKey() {
+		r.sayCertEnds(ends)
 	}
 	for _, c := range r.localClientCerts() {
 		id, err := r.localClientIdentity(c)
@@ -196,6 +235,14 @@ func (r *Runner) checkCAKey(ts []*target) error {
 		}
 		why, err := r.certDue(os.ReadFile, c.certPath, c.keyPath, id)
 		switch {
+		case r.withoutKey():
+			// No agent has it, and no run of the deployer uses it. So it is no reason to keep the old CA.
+			if err != nil {
+				why = err.Error()
+			}
+			if why != "" {
+				r.printf("    [WARN] A client certificate on this computer is due, and only the step %q of the rotation issues it: %s\n", caIssue, why)
+			}
 		case err != nil:
 			unknown = append(unknown, err.Error())
 		case why != "":
@@ -209,10 +256,22 @@ func (r *Runner) checkCAKey(ts []*target) error {
 	if len(due) == 0 {
 		return nil
 	}
-	caCert, caKey, _ := caPaths(r.plan)
+	caCert, caKey := r.signerPaths()
+	if r.withoutKey() {
+		more := endedText(ended, endedServers, len(r.plan.Inventory.Masters))
+		if r.onlyMachinesMissing(ts) {
+			more += ". The rotation waits only for machines outside the plan now. `norca-deployer pki rotate-ca --immediately` goes on to the " +
+				"step \"issue\" without them, and they lose the cluster"
+		}
+		return fmt.Errorf("%w, and a new certificate must be issued (nothing was changed):\n - %s\n"+
+			"The CA is %s, and its key %s is lost. Only the next CA can issue these certificates, from the step %q of the rotation on. "+
+			"The step %q has to end before that, and it keeps the certificates of today. So take a new node out of the plan, give a server "+
+			"its old addresses and names back, and apply again. After the step %q, change the plan as you want it%s",
+			errNoCAKey, strings.Join(due, "\n - "), caCert, caKey, caIssue, caTrust, caIssue, more)
+	}
 	return fmt.Errorf("%w, and a new certificate must be issued (nothing was changed):\n - %s\n"+
-		"The CA is %s, and its key %s does not exist. Put the key there, for example from a backup, and apply again",
-		errNoCAKey, strings.Join(due, "\n - "), caCert, caKey)
+		"The CA is %s, and its key %s does not exist. Put the key there, for example from a backup, and apply again%s",
+		errNoCAKey, strings.Join(due, "\n - "), caCert, caKey, r.keyHint())
 }
 
 // checkClusterCA refuses an apply whose CA is not the CA the nodes were set
@@ -223,22 +282,39 @@ func (r *Runner) checkCAKey(ts []*target) error {
 // would cut the cluster apart one node at a time. It runs after the probe of
 // the nodes and before the first change on any of them.
 func (r *Runner) checkClusterCA(ts []*target) error {
-	if r.ca == nil && !r.newCA {
+	if r.caSet != nil {
+		return r.checkRotatingCA(ts)
+	}
+	if !r.hasCA() {
 		return nil
 	}
-	var others, unknown []string
+	var others, unknown, more []string
 	for _, t := range ts {
 		if t.conn == nil || t.err != nil {
 			continue // not reached: this apply does not change it either
 		}
 		path := joinPath(t.paths, t.paths.TLSDir, "ca.pem")
-		cert, err := nodeCA(t.conn, path)
+		certs, err := nodeCAs(t.conn, path)
 		switch {
 		case err != nil:
 			unknown = append(unknown, fmt.Sprintf("node [%s]: %s: %v", t.node.Host, path, err))
-		case cert != nil && (r.ca == nil || !bytes.Equal(cert.Raw, r.ca.Certificate.Raw)):
-			others = append(others, fmt.Sprintf("node [%s]: %s holds %s", t.node.Host, path, describeCA(cert)))
+		case len(certs) == 0:
+		case r.ca == nil || !certs[0].Equal(r.ca.Certificate):
+			// The first one signs. If it is another one, an apply cuts the node off from the rest.
+			others = append(others, fmt.Sprintf("node [%s]: %s holds %s", t.node.Host, path, describeCAs(certs)))
+		default:
+			known := pemCertificates(r.ca.CertPEM)
+			for _, c := range certs {
+				if !slices.ContainsFunc(known, c.Equal) {
+					more = append(more, fmt.Sprintf("node [%s]: %s holds %s too", t.node.Host, path, describeCA(c)))
+				}
+			}
 		}
+	}
+	if len(more) > 0 {
+		r.printf("    [WARN] Nodes trust a CA that this directory does not know, and an apply takes it from them. This directory can be "+
+			"an old copy: when a rotation of the cluster CA runs, use the one in which `norca-deployer pki rotate-ca` ran: %s\n",
+			strings.Join(more, "; "))
 	}
 	if len(unknown) > 0 {
 		return fmt.Errorf("cannot tell which CA the nodes were set up with (nothing was changed):\n - %s",
@@ -271,57 +347,86 @@ func (r *Runner) checkClusterCA(ts []*target) error {
 		if configured {
 			source = "named by security.pki.ca_cert_path"
 		}
-		fmt.Fprintf(&b, "The CA of this apply is %s (%s, %s). The deployer has no CA rotation: agents restarted with "+
-			"certificates of this CA would not be trusted by the others.\n", caCert, describeCA(r.ca.Certificate), source)
+		fmt.Fprintf(&b, "The CA of this apply is %s (%s, %s). Agents restarted with certificates of this CA would not be "+
+			"trusted by the others.\n", caCert, describeCA(r.ca.Certificate), source)
 		b.WriteString("Do one of these:\n" +
-			" - use the CA of the cluster: security.pki.ca_cert_path and ca_key_path, or the certs/ of the directory that set up the cluster;\n" +
+			" - use the CA of the cluster: security.pki.ca_cert_path and ca_key_path, or the certs/ of the directory that set up the cluster. " +
+			"Then `norca-deployer pki rotate-ca` can replace it, one step in each apply;\n" +
 			" - decommission the nodes, or reset them (stop Norca and remove its configuration and data), to set up a new cluster with this CA.")
+	}
+	if r.rotation != nil {
+		fmt.Fprintf(&b, "\nThe rotation in %s is of another CA than the one of this plan.",
+			filepath.Join(r.plan.BaseDir(), "certs", caRotationFile))
 	}
 	return errors.New(b.String())
 }
 
-// nodeCA returns the first certificate of the CA file of a node: nil when
+// hasCA says whether the agents of the plan get certificates. A run that only reads has no CA
+// yet when the first apply will make it.
+func (r *Runner) hasCA() bool { return r.ca != nil || r.newCA }
+
+// sharesCA says whether one of the certificates in the CA file of a machine is a CA of this plan,
+// or of the rotation that runs: a node that was away has the CAs of an earlier step.
+func (r *Runner) sharesCA(certs []*x509.Certificate) bool {
+	if r.ca == nil {
+		return false
+	}
+	own := pemCertificates(r.ca.CertPEM)
+	if r.caSet != nil {
+		own = append(own, r.rotation.old, r.rotation.next)
+	}
+	return slices.ContainsFunc(own, func(ca *x509.Certificate) bool { return slices.ContainsFunc(certs, ca.Equal) })
+}
+
+// nodeCAs returns the certificates of the CA file of a node: none when
 // the file does not exist or holds no certificate, an error when the node
 // cannot tell.
+func nodeCAs(conn connector.Connector, path string) ([]*x509.Certificate, error) {
+	data, _, err := readNodeFile(conn, path)
+	return pemCertificates(data), err
+}
+
+// nodeCA returns the first certificate of nodeCAs, nil for none.
 func nodeCA(conn connector.Connector, path string) (*x509.Certificate, error) {
-	exists, err := conn.FileExists(path)
-	if err != nil {
+	certs, err := nodeCAs(conn, path)
+	if len(certs) == 0 {
 		return nil, err
 	}
-	if !exists {
-		return nil, nil
+	return certs[0], nil
+}
+
+// readNodeFile reads a file of a node that need not exist.
+func readNodeFile(conn connector.Connector, path string) (data []byte, there bool, err error) {
+	if there, err = conn.FileExists(path); err != nil || !there {
+		return nil, false, err
 	}
-	data, err := conn.ReadFile(path)
-	if err != nil {
-		return nil, err
+	data, err = conn.ReadFile(path)
+	return data, true, err
+}
+
+// describeCAs is describeCA for the certificates of one file.
+func describeCAs(certs []*x509.Certificate) string {
+	var res []string
+	for _, c := range certs {
+		res = append(res, describeCA(c))
 	}
-	for rest := data; ; {
-		var block *pem.Block
-		block, rest = pem.Decode(rest)
-		if block == nil {
-			return nil, nil
-		}
-		if block.Type != "CERTIFICATE" {
-			continue
-		}
-		cert, err := x509.ParseCertificate(block.Bytes)
-		if err != nil {
-			return nil, nil //nolint:nilerr // a file that is no CA certificate is no CA a cluster could trust
-		}
-		return cert, nil
-	}
+	return strings.Join(res, " and ")
 }
 
 // describeCA names a CA certificate by its subject and its SHA-256
 // fingerprint, as openssl x509 -fingerprint -sha256 prints it.
 func describeCA(cert *x509.Certificate) string {
+	return fmt.Sprintf("%q, SHA-256 fingerprint %s", cert.Subject.CommonName, colonFingerprint(cert))
+}
+
+func colonFingerprint(cert *x509.Certificate) string {
 	sum := sha256.Sum256(cert.Raw)
 	hexSum := strings.ToUpper(hex.EncodeToString(sum[:]))
 	pairs := make([]string, 0, len(sum))
 	for i := 0; i < len(hexSum); i += 2 {
 		pairs = append(pairs, hexSum[i:i+2])
 	}
-	return fmt.Sprintf("%q, SHA-256 fingerprint %s", cert.Subject.CommonName, strings.Join(pairs, ":"))
+	return strings.Join(pairs, ":")
 }
 
 // checkCATrustDomain reports a CA whose SPIFFE ID does not fit the plan. A
@@ -414,7 +519,7 @@ func (r *Runner) issueLocalClientCert(c localClientCert) error {
 const leafYears = 3
 
 // caExpiryWarning is the remaining validity of the CA below which apply
-// warns: the deployer has no CA rotation, and every leaf ends with the CA.
+// warns: every leaf ends with the CA, and a rotation takes time.
 const caExpiryWarning = 180 * 24 * time.Hour
 
 // issueLeaf signs a node or local client certificate for leafYears, but
@@ -422,7 +527,7 @@ const caExpiryWarning = 180 * 24 * time.Hour
 // or the file in the error of a CA without its key.
 func (r *Runner) issueLeaf(id pki.Identity, holder string) (*pki.CertificateBundle, error) {
 	if r.ca.PrivateKey == nil {
-		caCert, _, _ := caPaths(r.plan)
+		caCert, _ := r.signerPaths()
 		return nil, fmt.Errorf("no new certificate for %s: %w (CA %s)", holder, errNoCAKey, caCert)
 	}
 	return r.ca.IssueFor(id, time.Until(time.Now().AddDate(leafYears, 0, 0)))
@@ -436,7 +541,13 @@ func (r *Runner) issueLeaf(id pki.Identity, holder string) (*pki.CertificateBund
 // After a checkCAKey without the key it is counted from the time of that check:
 // a certificate that passes the limit while the apply runs is good for weeks, so
 // it is no reason to stop in the middle.
+//
+// In a rotation with a lost key a certificate is kept until its end. Nobody can issue another one
+// before the next step, and the cluster needs the time until then.
 func (r *Runner) leafMinValidity() time.Duration {
+	if r.withoutKey() {
+		return 0
+	}
 	if at := r.certsCheckedAt; !at.IsZero() {
 		return min(certMinValidity, r.ca.Certificate.NotAfter.Sub(at)-time.Hour) - time.Since(at)
 	}
@@ -532,23 +643,30 @@ func (r *Runner) renewLeaf(read func(string) ([]byte, error), certPath, keyPath 
 	}
 	bundle, err := r.issueLeaf(id, holder)
 	if errors.Is(err, errNoCAKey) {
-		return nil, fmt.Errorf("%w; it is needed because %s", err, why)
+		return nil, fmt.Errorf("%w; it is needed because %s%s", err, why, r.keyHint())
 	}
 	return bundle, err
 }
 
 // warnCAExpiry warns when the cluster CA ends within caExpiryWarning.
 func (r *Runner) warnCAExpiry(ca *pki.CertificateAuthority) {
-	r.warnExpiry(ca, "The CA", "the node certificates")
+	next := "`norca-deployer pki rotate-ca` replaces it, one step in each apply"
+	if r.caSet != nil {
+		next = "finish the rotation that runs"
+		if r.caSet.Step == caIssue || r.caSet.Step == caDrop {
+			next += ", and begin another one before that day"
+		}
+	}
+	r.warnExpiry(ca, "The CA", "the node certificates", next)
 }
 
 // warnExpiry warns when a CA ends within caExpiryWarning; leaves names the
-// certificates that end with it.
-func (r *Runner) warnExpiry(ca *pki.CertificateAuthority, name, leaves string) {
+// certificates that end with it, and next says what to do.
+func (r *Runner) warnExpiry(ca *pki.CertificateAuthority, name, leaves, next string) {
 	end := ca.Certificate.NotAfter
 	if left := time.Until(end); left < caExpiryWarning {
-		r.printf("    [WARN] %s expires on %s (in %d days); %s end with it and the deployer has no CA rotation\n",
-			name, end.Format(time.DateOnly), int(left.Hours()/24), leaves)
+		r.printf("    [WARN] %s expires on %s (in %d days), and %s end with it: %s\n",
+			name, end.Format(time.DateOnly), int(left.Hours()/24), leaves, next)
 	}
 }
 
@@ -559,8 +677,8 @@ func (r *Runner) nodeIdentity(t *target) (pki.Identity, error) {
 	if t.isMaster {
 		role = config.RoleMaster
 		ips := []string{t.node.Host}
-		if t.node.ClusterAddress != "" {
-			ips = append(ips, t.node.ClusterAddress)
+		if addr := cmp.Or(t.node.ClusterAddress, t.node.FoundAddress); addr != "" {
+			ips = append(ips, addr)
 		}
 		var extraDNS []string
 		if p := r.plan.Security.PKI; p != nil {
@@ -611,7 +729,7 @@ func (t *target) nodeCertPaths() (cert, key string) {
 func (r *Runner) provisionCertificates(t *target) (bool, error) {
 	conn, paths := t.conn, t.paths
 	caPath := joinPath(paths, paths.TLSDir, "ca.pem")
-	changed, err := connector.SyncFile(conn, caPath, certPEMOf(r.ca), 0644)
+	changed, err := connector.SyncFile(conn, caPath, r.trustedCAs(), 0644)
 	if err != nil {
 		return false, err
 	}
@@ -665,11 +783,21 @@ func (r *Runner) provisionCertificates(t *target) (bool, error) {
 // clusterCA loads the cluster CA with its key, for a command that issues with
 // it.
 func clusterCA(plan *config.DeploymentPlan, vault *crypto.Vault) (*pki.CertificateAuthority, error) {
+	store := state.OpenReadOnly(plan, vault)
+	set, err := rotatingSet(plan, store)
+	switch {
+	case err != nil:
+		return nil, err
+	case set != nil && set.NoKey:
+		return nil, fmt.Errorf("cluster CA (%s): %w: %s does not exist%s", set.CertPath, errNoCAKey, set.KeyPath, keyHint(set))
+	case set != nil:
+		return set.Signer, nil
+	}
 	caCert, caKey, _ := caPaths(plan)
-	ca, err := loadCA(state.OpenReadOnly(plan, vault), caCert, caKey)
+	ca, err := loadCA(store, caCert, caKey)
 	switch {
 	case errors.Is(err, errNoCAKey):
-		return nil, fmt.Errorf("cluster CA (%s): %w", caCert, err)
+		return nil, fmt.Errorf("cluster CA (%s): %w%s", caCert, err, keyHint(nil))
 	case err != nil:
 		return nil, fmt.Errorf("cluster CA (%s): %w (run apply first)", caCert, err)
 	}
@@ -720,18 +848,12 @@ func IssueNodeCA(plan *config.DeploymentPlan, o NodeCAOptions) ([]string, error)
 	if err != nil {
 		return nil, err
 	}
-	td, err := plan.SPIFFETrustDomain()
-	if err != nil {
-		return nil, err
-	}
-	bundle, err := ca.IssueNodeCA(fmt.Sprintf("%s %s Node CA", plan.Metadata.Name, o.Region), o.Region, validity, td)
+	bundle, err := signNodeCA(plan, ca, o.Region, validity)
 	if err != nil {
 		return nil, err
 	}
 
-	dir := filepath.Join(plan.BaseDir(), "certs")
-	prefix := filepath.Join(dir, "node-ca-"+o.Region)
-	files := []string{prefix + ".pem", prefix + "-key.pem", prefix + "-chain.pem"}
+	files := nodeCAFiles(plan, o.Region)
 	if !o.Force {
 		for _, f := range files {
 			if _, err := os.Stat(f); err == nil {
@@ -739,11 +861,10 @@ func IssueNodeCA(plan *config.DeploymentPlan, o NodeCAOptions) ([]string, error)
 			}
 		}
 	}
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(files[0]), 0700); err != nil {
 		return nil, err
 	}
-	chain := append(append([]byte{}, bundle.CertPEM...), ca.CertPEM...)
-	for i, data := range [][]byte{bundle.CertPEM, bundle.KeyPEM, chain} {
+	for i, data := range [][]byte{bundle.CertPEM, bundle.KeyPEM, slices.Concat(bundle.CertPEM, ca.CertPEM)} {
 		mode := os.FileMode(0644)
 		if i == 1 {
 			mode = 0600
@@ -753,6 +874,20 @@ func IssueNodeCA(plan *config.DeploymentPlan, o NodeCAOptions) ([]string, error)
 		}
 	}
 	return files, nil
+}
+
+// nodeCAFiles are the files of the node CA of a region: the certificate, the key and the chain.
+func nodeCAFiles(plan *config.DeploymentPlan, region string) []string {
+	prefix := filepath.Join(plan.BaseDir(), "certs", "node-ca-"+region)
+	return []string{prefix + ".pem", prefix + "-key.pem", prefix + "-chain.pem"}
+}
+
+func signNodeCA(plan *config.DeploymentPlan, ca *pki.CertificateAuthority, region string, validity time.Duration) (*pki.CertificateBundle, error) {
+	td, err := plan.SPIFFETrustDomain()
+	if err != nil {
+		return nil, err
+	}
+	return ca.IssueNodeCA(fmt.Sprintf("%s %s Node CA", plan.Metadata.Name, region), region, validity, td)
 }
 
 var intermediateNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
@@ -887,13 +1022,12 @@ func (r *Runner) protectCAKey(store *state.Store, keyPath string, ca *pki.Certif
 	if strings.HasPrefix(strings.TrimSpace(string(data)), crypto.EncryptedPrefix) {
 		return nil
 	}
-	plain, err := store.WriteSecret(keyPath, string(ca.KeyPEM))
-	if err != nil {
-		return fmt.Errorf("failed to encrypt the CA key: %w", err)
-	}
-	if plain {
+	if !store.HasMasterKey() {
 		r.warnPlainCAKey(true, keyPath)
 		return nil
+	}
+	if _, err := store.WriteSecret(keyPath, string(ca.KeyPEM)); err != nil {
+		return fmt.Errorf("failed to encrypt the CA key: %w", err)
 	}
 	r.printf("    CA key %s encrypted with the master key\n", keyPath)
 	return nil

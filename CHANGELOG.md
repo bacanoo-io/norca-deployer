@@ -7,6 +7,26 @@ GitHub release.
 
 ### Added
 
+- `apply` remembers the nodes that it decommissioned, in the list of installed nodes (`removed` in
+  `.norca-deployer/nodes-<region>.json`). So each entry of `inventory.decommission` can stay in the plan: a later
+  `apply` says that the node was decommissioned earlier, and does not connect to its machine. With a login of its own
+  in the entry, each `apply` uninstalled Norca from the machine again and, with `purge_data`, deleted the directories
+  again, also when the machine was a node of another cluster by then. Without `role` it stopped. If `purge_data` comes
+  into the entry after the removal, `apply` and `plan` name the directories that stayed, and nothing is deleted. The
+  deployer forgets the removal when it installs a node of the name again, and after an `apply` without `--limit` when no
+  entry names the node any more.
+- Before a decommission changes anything for a node, it looks whether the machine is still this node. `apply` stops at
+  a machine whose CA is another one than that of the plan, or whose `norca.hcl` has another `region` or `name`: it
+  belongs to another cluster, or is another node by now. It also stops at a machine that has the service or a running
+  agent of Norca, but no `norca.hcl` in the directories of the node, and at one whose service or running agent uses a
+  configuration in another directory: `path_overrides` in the entry names the right directories, also in an entry without
+  a login. If the old node is gone, `unreachable: true` takes it out of the cluster and leaves the machine alone. When a
+  part of this cannot be compared, for example because `norca.hcl` or the service cannot be read, a warning says what is
+  missing, and Norca is uninstalled. On a machine without Norca nothing is uninstalled: the node leaves the cluster,
+  `purge_data` deletes nothing, and a warning names the directory of the deployer and the libvirt setup that stay. If
+  an `apply` only began to install the node, the machine is still that of the node, and what the `apply` left there is
+  removed. `plan` shows all of this. The uninstall removes the service first, and the CA and `norca.hcl` last, so an
+  `apply` after one that broke off goes on with it.
 - `inventory.dir`: the machines of a plan in a directory, which the plans of all regions can share. A plan reads the
   files of its own region (`<dir>/<region>/`, in HCL, YAML or JSON) and the files `defaults` of the directory and of
   the region, with what all nodes, the servers or the clients have in common. Blocks are joined key by key, and a
@@ -83,6 +103,33 @@ GitHub release.
   the SSH keys of the nodes, the master key and the state of `apply` (`.norca-deployer` and `certs` beside the plan),
   and does not start without a key that it needs. It does not need the key of the CA. When the files of the plan
   change, each check fails until the daemon is restarted.
+- `cluster_interface` of a node, also in the `defaults` of an inventory directory: the name of the network card with
+  the address that the other nodes use, in place of `cluster_address`. The deployer reads the address there before the
+  first change, and uses it in the lists of the servers, the certificates, `/etc/hosts`, `deployer_nodes`, the firewall
+  rules and the migration of libvirt. The run stops when the card is not there or has no IPv4 address, and when two
+  nodes have the same address, and the message names the cards of the machine. `plan` shows each address with its card
+  (`address`, `address_from` and `address_before` in JSON) and says when it is another one than before. An agent reads
+  its card only when it starts, so `apply` restarts the agent of a node whose card has another address since then. If
+  the card has no address at that start, the agent stops with a message, and its service starts it again. A server with
+  another address restarts before the other servers, and the next one waits until it votes again. If the old address of
+  a server can still answer, `apply` keeps its agent stopped until the other servers give that address up, for two
+  minutes at most. Norca can move the allocations of a server that is also a client in that time, and a cluster with
+  one or two voters has no leader. If the addresses of most servers change together, on their cards or in the plan, and
+  the servers have no leader, the run stops before its first change and says how to go back. If the servers of a first
+  installation never had a leader, the next `apply` stops their agents and starts them together as a new cluster, so
+  a wrong card or address can be corrected in the plan. A warning names the nodes whose address on a card is in none
+  of the `cluster_cidrs` when `default_deny` is on. `plan --offline` and `validate -o json` say `wg0, read at apply`.
+  See [The address of a node](doc/networking-and-tuning.md#the-address-of-a-node).
+- `cluster_network`, for machines whose provider gives the network card its name: the IPv4 range of the cluster network, for
+  example `10.8.0.0/16`, in place of `cluster_interface`. The address of a node is the one of the machine in this range, and
+  `plan` shows the card that has it. The run stops before its first change when a machine has no address there, or has
+  addresses there on more than one card. The bridges that Docker and Norca make for containers, such as `docker0`, do not
+  count, for the deployer and for the agent. `network.cluster_network` is one line for all nodes, and cannot stand beside
+  the other keys of `network` for the card. It counts for the machines of the node scaling operator too: their agent
+  told the servers the first private address of the machine until now. An agent that finds no address in the range
+  stops with a message, and its service starts it again. A change from `cluster_interface` to `cluster_network` with the
+  same address restarts each agent once. See
+  [The address of a scaled machine](doc/node-scaling-machines.md#the-address-of-a-scaled-machine).
 - `client_settings.driver_options` (also in `client_defaults` and `node_scaling.client`): what jobs may ask of the
   drivers, which Norca refuses by default. `docker` has `allow_privileged`, `allow_devices`, `allow_seccomp_profiles`,
   `allow_credential_specs` (Windows), `allow_caps`, `allow_runtimes` and `volumes.enabled`, and the limits
@@ -101,6 +148,9 @@ GitHub release.
   local files with public keys: a backup that the servers have no record of is restored only when one of them signed
   it. The keys are checked before a node is changed, and a key with a password is refused. See
   [Signed backups](doc/configuration.md#signed-backups).
+- `secret show-token` prints the ACL management token that `apply` stored, and nothing else, so that a shell can give it
+  to `NORCA_TOKEN`. Until now no command decrypted this file when a master key exists, although the first steps in the
+  documentation read it with `cat`. See [Getting started](doc/getting-started.md#first-deployment).
 - `secret encrypt --file <path>` encrypts the whole content of a file and prints only the encrypted value, so that it
   can be written to a file that the plan names, such as `backup.signing.key_file`. The errors of `secret encrypt` no
   longer repeat what was given to it, such as a PEM without `--` before it. A line break at the end of the encrypted
@@ -305,9 +355,70 @@ GitHub release.
   a line that names the flag of the command that ran (`apply`, `workbook apply` or `gitops run`), and the warning
   of `validate` about such an object says that moving it needs `--adopt` once. See
   [Next to a node plan](doc/workbook.md#next-to-a-node-plan).
+- The cluster CA can be replaced without an interruption. `pki rotate-ca` makes the next CA next to the plan, and each
+  `apply` after it does one step on all nodes, with a rolling restart of the agents: first they trust both CAs, then the
+  next one signs, then they trust only the next one. A step begins when every node of every region with a list of
+  installed nodes in this directory has the last one, and `apply` and `pki rotate-ca --show` name the nodes that are
+  missing. An `apply` that comes too early does its normal work, and one with `--limit` never begins a step. A machine
+  that was away or restored gets the files of the step over SSH; when most nodes have later files than the state in
+  `certs/ca-rotation.json`, `apply` stops, because the directory is an old copy. If that copy is all you have left,
+  `pki rotate-ca --step-from-nodes` takes the step from the nodes, also when they are in the middle of one. Make a new backup of the directory after each step,
+  as `apply` says. `pki rotate-ca --cancel` gives the rotation up before the next CA signs, and keeps the next CA with
+  its key in `certs/retired/`. It refuses if an agent uses the next CA already, and asks if it cannot know that. With
+  `keyring.seal = "shares"`, `apply` waits until each server is unsealed before it restarts the next one. A CA of your
+  own (`security.pki.ca_cert_path`) needs the files of the next one (`--ca-cert`, `--ca-key`), and the plan has to name
+  them before the last step. A client that somebody joined by hand gets nothing from an `apply`: `apply` and `plan` name
+  it, and the next step waits until you give it the CAs and run `apply --ca-rotation-confirm` with the name of the step.
+  With `node_scaling`, each step waits until the operator has the new CAs and every machine that it made was replaced or
+  got a new certificate. Without `norca-join` that can take as long as a certificate is valid, and
+  `apply --replace-machines` has the operator replace them at once. `apply` issues the node CA again when the next CA
+  signs.
+- With node scaling, a step of the rotation also waits until the machines that boot when it begins can no longer join. This
+  takes the longest `join.deadline` of the node groups and five minutes more. `apply`, `plan`, `status` and
+  `pki rotate-ca --show` name the time. `status` has a line about the rotation (`ca_rotation`).
+- If nobody has the key of the cluster CA any more, `pki rotate-ca --lost-key` replaces the CA. In its first step no
+  certificate can be issued. An `apply` that needs one for a node stops before the first change and says what to do. A
+  certificate that is still valid stays in use until its end, also with less than 30 days left. The step `issue` has to
+  be done before that. The command, `plan`, `apply` and `status` name the certificate that ends first and the time,
+  also when the file of the key is there and nobody can open it. A node whose certificate ended can leave the cluster
+  and come back at the step `issue`, and `apply` says how. The cluster stops when the certificates of most servers end.
+  Only the key of the old CA or a new cluster is left then. The client certificates next to the plan wait for the next
+  step. The messages about the missing key name this command.
+- If the key of the cluster CA was stolen, `pki rotate-ca --immediately` has one `apply` do all steps of the rotation,
+  with a rolling restart for each step. It waits for no machine outside the plan, and names those that lose the
+  cluster. With several regions it says in which order to apply their plans. The command shows these machines and the
+  number of unseals before it asks. It works during a rotation too, from the present step on. `plan` and the check of
+  `gitops run` say that one `apply` does all steps that are left.
+- Runs of `apply` with TLS that use one directory share a lock (`certs/ca-rotation.lock`), so nobody can begin a
+  rotation of the cluster CA while one runs. Plans of several regions in one directory still run side by side.
 
 ### Changed
 
+- A GitOps version whose deployment was rejected is not submitted for approval again by an `apply` or by `gitops run`.
+  Until now an `apply` that only added a node asked the operators again for what they had rejected. `apply` leaves the
+  binding out, names the commit and what runs it, and goes on. `gitops run` ends with the exit code 3, also when
+  `--tag`, `--branch`, `--ref` or `--commit` names the rejected version, and runs it with `--force`. `plan` says it
+  before. A new commit runs as before, and so does a version whose deployment a newer version replaced. The commands
+  ask the Git host for the commit of the binding first when its status names a rejected one.
+- `norca-deployer plan` says which GitOps bindings an `apply` leaves out now, and why: a pause, or a closed change
+  window. It names the tag or branch that a push chose for a binding. After a rollback it asks the Git host for the head
+  of the binding, as a new commit ends that pause. A token of `--token-file` needs to read the Variables
+  `gitops/<binding>/status` for it.
+- `gitops run` does not run a binding of the plan that is paused or outside its change window. It says why and what
+  ends that, and ends with the exit code 3. The new flag `--force` runs the binding anyway. It ends no pause, and a
+  freeze file, the mode `plan-only` and the limits of the policy still count. A run with `--mode plan-only` is not
+  stopped, and a run with `--url` has no status. A binding whose webhook filters let in a tag or branch runs at that
+  one; `--branch`, `--tag`, `--ref` and `--commit` count before it. The token needs to read the Variable
+  `gitops/<binding>/status`: without this right the command prints a warning and runs the binding, and any other error
+  of the read ends it. The command reads only the secrets of the binding that it runs.
+- `apply` reads the status of each GitOps binding before it runs it. It leaves out a binding that is paused, by
+  `gitops pause`, `gitops rollback` or `gitops destroy`, and one that is outside its change window. It prints why, and
+  what ends that, and goes on. Until now an `apply` that only added a node undid a rollback, installed a destroyed
+  binding again, and applied outside the window. After a rollback a new commit runs, as in the daemon. A binding whose
+  webhook filters let in a tag or branch runs at that one, and no longer at the branch of the plan. `apply` reads only
+  the secrets of the bindings that it runs.
+- The error for a node of another cluster names each certificate in the CA file of the node. A machine that leaves
+  belongs to the cluster when one of them is a CA of the plan, or of a rotation of the cluster CA that runs.
 - `norca-deployer plan` connects to the nodes and needs the SSH keys and the master key as `apply` does. In a CI job
   that cannot reach the nodes, use `plan --offline`: it connects to nothing and prints what `plan` printed until now.
   Without `--offline` the output no longer has the values of `meta`, only their names, because a value can be a
@@ -318,10 +429,21 @@ GitHub release.
   was only stopped, and keeps the records of what was written to it. No `apply` starts a voter without the state of a
   server while a standby or an observer that runs already belongs to a cluster and no voter runs. See
   [A cluster whose servers all stopped](doc/how-apply-works.md#a-cluster-whose-servers-all-stopped).
+- With `network.interface_prefix`, `interface_suffix` or `network.vpn`, all places take the address of the card as the
+  agent does: the lists of the servers, the certificates, `/etc/hosts`, `deployer_nodes` and the migration of libvirt
+  took `cluster_address` or `host` until now. A `cluster_address` counts more than these keys, now also for the agent,
+  and must be an IP address. The template of the agent takes the first IPv4 address of the card in the order of the
+  system, also for `network.vpn.interface_name`. **The agents of such a plan restart once at the next `apply`.** Run
+  `norca-deployer plan` first, and set `cluster_address` on a node for which it shows an address that you do not want.
+  Without the program `ip`, a server now stops the run and a client is left out with an error, unless the node has
+  `cluster_address`. For a plan without these keys nothing changes.
+- `init` writes `cluster_interface: wg0` into the sample in place of the interface keys of `network`.
 - `apply` works without the key of the cluster CA (`certs/norca-ca-key.pem` or `security.pki.ca_key_path`) while no
   certificate is due, and prints a warning. When a node or a client certificate next to the plan needs a new one, `apply`
   stops before it changes a node and names what needs it and why. A missing key always stopped it before. A key file
   that is there and cannot be read or decrypted still does.
+- `apply`, `plan` and the check of the nodes by `gitops daemon` warn when the CA file of a node has a CA that the
+  directory of the plan does not know. The directory can be an old copy, and an `apply` takes that CA from the node.
 - `apply` takes the items of an entry of `secrets.bootstrap` in the order of their names, and changes the owner of the
   directory of a host volume only when it differs. It looks for something to remove before it removes it, and the check
   of the directories on a Windows node leaves out a file that vanishes during the check. The result is the same as
@@ -428,7 +550,7 @@ GitHub release.
   `security.acl.management_token_output`.
 - The plan key `credentials_file` is gone: it was taken and used nowhere. A plan that sets it is refused as having an
   unknown key; give the credentials with `!enc:` or `!file:` values where they are used.
-- Building from source needs Go 1.27.4 (`go 1.27.4`), for `norca-deployer` as well as `norca-gitops`.
+- Building from source needs Go 1.27.5 (`go 1.27.5`), for `norca-deployer` as well as `norca-gitops`.
 - A GitOps binding without a `verify` block may apply, and may plan what a webhook, the poll or a change window
   brings, on servers that evaluate stacks in a process of their own (Norca with the isolated evaluation of Rigger).
   Before it sends such a stack, a run asks the servers of the region `GET /v1/rigger/info` (once per run and region,
@@ -452,6 +574,8 @@ GitHub release.
 
 ### Removed
 
+- `backup.encryption.auto_generate_age_key`: nothing read this key, and Norca makes no age key. A plan that has it gets
+  the error of an unknown key. The recipients in `backup.encryption.recipients` are public keys that you make yourself.
 - `rigger.run_on`, `rigger.mode` and `rigger.binary`: every stack is evaluated by the servers. A plan with one of
   them is refused with `rigger.<key> is no longer supported: every stack is evaluated by the servers; remove it`.
   `norca rigger` on the first server, the `rigger` program of the operator machine and the local port the deployer
@@ -459,6 +583,212 @@ GitHub release.
 
 ### Fixed
 
+- A push of a version that was rejected, and a changed `Binding` at one, no longer hold up a sync request that waits
+  for its run. They run nothing, so the sync runs in their place, and not only at the next poll.
+- A sync request of a `Binding` that could run only later, for example because the Git host was away, no longer takes
+  back a tag or branch that was pushed after the request. It runs the branch of the plan once, and the binding goes on
+  with the push. The status has a new field `syncRequestedAt`.
+- `gitops resume` and `workbook resume` say what is true for a binding that waits: a rejected version runs only after
+  `gitops sync` or `gitops run --force`, and a binding whose followed tag the webhook filters no longer let in runs
+  nothing by itself. They said that the next poll runs it.
+- `apply`, its plan and `gitops run` ask the servers whether the deployment of the last submitted version of a GitOps
+  binding was rejected. Until the daemon had looked, they submitted a rejected version again. When nothing was rejected
+  and a release was not read, a warning names the release, and the right that the token lacks. Then the status of the
+  binding decides.
+- A rejection of a GitOps version counts only for what the binding deployed then: its source, subpath, values and
+  target. After a change of one of them the commit runs again, in the daemon, `apply` and `gitops run`. A changed poll
+  interval, change window, webhook or notification of a `Binding` object no longer submits the rejected version again.
+  The same holds for a version that failed and is not retried.
+- A daemon that writes the tag or branch of a push late, after its servers were away, no longer replaces a newer one
+  that another daemon recorded in the meantime.
+- Only a run that applies the branch or ref of the plan serves the `sync_request` of a `Binding` object. After a
+  restart of the operator, a push of a tag or a run outside the change window ended the request, and the branch
+  was never applied. The sync runs first now, and a push after it.
+- A push to a GitOps binding runs nothing when the plan changed before its turn and no longer takes it: another
+  repository, other filters or events, or no webhook. The status says why. The push ran its tag or branch in the new
+  repository, where nobody had pushed it.
+- A changed `Binding` object runs also when a push or another run comes first, and when its version failed before. The
+  push took the place of the run and was then left out, so a repaired `Binding` stayed `Failed`.
+- When the change window of a GitOps binding opens and the Git host or the status cannot be read, the run waits for the
+  next poll, or for one minute. The run applied the tip of the branch or tag, also when its version was rejected.
+- A run of a GitOps binding that ends before it knows its commit is tried again. The Git host was away, a secret or
+  the status was not read, or the daemon stopped. When `gitops sync` or `gitops resume` had asked for such a run at the
+  last good commit, nothing ran it later. Such a run is no failure of the commit any more: it does not make the
+  binding `Degraded`, and it does not end a sync request. A request for a commit that can never work, for example one
+  without a valid signature, ends with its second failure. A request for a branch that does not exist ends after
+  `max_failures` failures, and the status says so.
+- A `gitops sync` that ended before it knew its commit runs again as a sync: also a version that was rejected, and also
+  outside the change window. The next poll took it for a run that nobody asked for, so a rejected version never ran.
+  The status has a new field `syncDue`.
+- A GitOps binding that goes back to its last good commit runs it, when a later version waits for its approval or was
+  rejected. When only a poll saw the change, nothing ran: values that had changed since were not applied, and a
+  person could still approve the later version. The status has a new field `goodSpec`.
+- A push whose head the daemon cannot read does not run while the last version that the binding saw is a rejected one.
+- When a run of a GitOps binding failed, a person resumed the binding, and its branch or plan then went back to the
+  version before, that version runs again. The binding stayed `OutOfSync` and ran nothing until the next commit.
+- The run at the opening of the change window of a GitOps binding does not submit a version again whose deployment was
+  rejected, or that failed and waits for a new commit or `gitops resume`.
+- `gitops run --commit` takes a commit that only its tag signs, when the `filter_tags` of the binding let the tag in, as
+  `gitops rollback --commit` does.
+- `gitops resume` and `workbook resume` say when the next run comes: at the next poll, or at the next push if the plan
+  turns the polls off. Until now they named both, and without polls nothing ran.
+- `gitops status` names the tag or branch that a push chose for a GitOps binding, and what the binding waits for when its
+  filters no longer let the tag in. `workbook status` of a running watch does too, and it shows the error of the last
+  poll.
+- The error of `apply` and `gitops run` for a GitOps binding whose followed tag or branch was deleted on the Git host
+  says that it is gone, and that `gitops sync` goes back to the branch of the plan. Until now it was only the error of
+  the fetch.
+- The messages that name a change window (`policy.window`) without a zone say which zone counted, with its offset.
+  Such a window is in the local time of the machine that asks, which can be another one for the daemon than for
+  `apply` and `gitops run`.
+- `gitops run`, its warning with `--force`, `apply` and `plan` name each reason that holds a GitOps binding. Until now
+  they named the first one only, so a person who gave `--force` for a closed change window also ended up with a commit
+  that was rolled back, and did not read about it.
+- The tag or branch that a push chose for a GitOps binding is written into the status when its webhook is accepted, before
+  the debounce time, and the answer of the webhook waits up to three seconds for it. Until now a daemon that was killed
+  before the run lost the push. When the servers do not answer, the daemon keeps the choice, tries again every
+  30 seconds, also for a binding without polls, and warns once. A daemon that stops while the servers do not answer also
+  prints the warning to its error output. A push whose turn comes after a change of the plan runs only if the plan still
+  lets it in, and not when another daemon recorded a newer choice.
+- When events of a GitOps binding come within the debounce time, a `gitops sync` comes first, then a push, then a changed
+  Binding, then the change window or a poll. Until now a changed Binding could take the place of the sync that a person
+  asked for, and an event after it could take the place of a push. A push to another tag or branch after the sync runs
+  after it, and the commit of a push is never run in place of the head.
+- A GitOps binding follows the tag or branch of a push only while its present webhook filters let it in, and only in the
+  repository of that push, which the status names in the new field `followedRepo`. Until now an old tag came back when
+  a `ref` or a change of the filters was taken back, and a branch that the filters no longer let in still ran. A branch
+  that no longer counts gives way to the branch of the plan, and so does a tag when the plan has no `filter_tags` any
+  more. While there are tag filters that do not let the followed tag in, the binding runs nothing by itself. The status
+  says so in `lastPollError`, `apply` leaves the binding out, and `gitops run` ends with the exit code 3 and runs the tag
+  with `--force`. A push that the filters let in, or `gitops sync`, ends that.
+- The status of a GitOps binding is written with check-and-set, by the daemon, the operator and the commands. Two
+  writers at the same time lost one of the two changes: a `gitops pause` could take back the tag that the daemon had
+  just recorded, and the binding then went to the head of its branch. A write that other writers come before five times
+  is an error.
+- `gitops resume` runs a failed commit again also when an earlier run of the same commit had succeeded. The binding
+  stayed `OutOfSync` until a new commit or `gitops sync`.
+- A GitOps binding with `verify` accepts a signed tag only under the name that was signed. A signed tag that was pushed
+  again under another name counted as the signature of its commit, so it could pass `filter_tags`.
+- `gitops rollback` of a binding that `gitops pause` or `gitops destroy` had paused leaves this pause: only
+  `gitops resume` ends it, and the command says so. The pause became one that the next commit ended.
+- The texts about a binding that has stopped name the command that runs the same version again. A failed or Degraded
+  binding waits for a new commit or `gitops resume`. The texts said `gitops sync`, which runs the branch or ref that the
+  binding names: for a binding that follows a pushed tag this is a version that nobody released. A commit whose
+  deployment was rejected waits for a new commit or `gitops sync`, and the texts say what the sync runs. The
+  notification about a binding that does not run until it is changed no longer names `max_failures`.
+- `workbook apply PLAN_FILE` with other prune flags than the saved plan was made with is a usage error (exit code 2),
+  which names the flags of the plan. Without `--prune` it left out a release that the approved plan removes, said that
+  there is nothing to do and ended with 0, and `--replan` said that the plan still holds. A flag that the plan did not
+  have was a stale plan (exit code 3) before.
+- A run of a workbook binding with `prune = true`, and of the `workbook` block of a plan with `prune: true`, fails when
+  it cannot look for the releases of removed namespace directories, as `workbook apply --prune` does. It only warned, so
+  the commit counted as applied and the releases stayed. A run that failed because the servers answered with an error of
+  their own, here or at the check of the versions, is tried again.
+- `apply` leaves a workbook binding to `gitops daemon` and `gitops run`, prints one line that says so, and goes on with
+  the bindings after it and the workbook of the plan. It stopped there with an error, after the nodes were done. `plan`
+  says the same of such a binding, and no longer that it runs at every apply.
+- `gitops rollback` and the heal of a workbook binding accept a commit that only its tag signs, when `filter_tags` lets
+  the tag in, as the webhook and the poll do. They refused it with `commit ... has no signature`, so a project that signs
+  its tags and not its commits could not roll back.
+- GitOps: a binding with `filter_tags` or `filter_branches` keeps to the tag or branch of the last push that they let in.
+  The status names it in the new field `followedRef`, whatever became of its run, and the poll, the retry of a failed
+  run, the run at the opening of the change window and `gitops rollback` all look at it. Only the poll did, and only
+  after a run that succeeded, so the others took the head of the binding's branch, which nobody had released:
+  - The opening of the change window applied the head of the branch in place of the tag that was pushed.
+  - The next poll after a `gitops rollback` applied the version again that was rolled back.
+  - When the first run of a new tag failed, or its deployments waited for an approval, the next poll applied the version
+    before it. The tag was not tried again, and the failure was gone from the status.
+  - A tag that was pushed while the binding was paused, or shortly before the daemon stopped, was never applied.
+  - After `gitops destroy` and `gitops resume`, or after a change of the spec of a `Binding` object, the head of the
+    branch was applied.
+
+  A poll that cannot read the status of such a binding looks at nothing and reports it. `gitops sync` still goes back to
+  the branch of the plan, and one that a pause skips changes nothing.
+- `gitops pause` after a `gitops rollback` holds the binding until `gitops resume`. The next commit ended the pause, as
+  it ends the pause of a rollback.
+- `gitops run --mode plan-only` writes nothing into the `ca_dir` of the region links. When an earlier run had stopped in
+  the middle of a change of the link root, it finished this change, although it says that it only plans. Now it reports
+  the open change, which the next `apply` finishes.
+- The error of `apply` for a region that missed the whole rotation of the link root names the way out: the servers of the
+  region have to trust the new root first, with `norca mtls link-ca trust`. See
+  [Multi-region](doc/multi-region.md).
+- `workbook sync`, `pause`, `resume` and `status` with `--object` refuse `--addr` and `--api-token-env`, as `gitops sync`
+  does. They ignored them, so a command that was meant for a running watcher changed the Binding object.
+- A decommission entry with a connection of its own, for a node that is not in the list of installed nodes, has to name
+  the `host`. Without it the deployer connected to the machine on which it runs. The error for such an entry without
+  `role` now says first that the entry has to go when an earlier `apply` removed the node.
+- A node leaves the cluster by its ID, and no longer by its name alone. Another machine can have the same name, because
+  both were made from one image, or because it took the place of the old one. The decommission drained and purged it too,
+  and a removal that broke off could go on with a new server of the name. `apply` now writes the ID of the client and of
+  the server of each node into the list of installed nodes (`client_id` and `server_id`). For a decommission the ID in
+  the data directory of the machine counts first, then the one of the list, and a warning names both if they differ. The
+  servers give the name of this ID, and `apply` stops if the entry has another one. With `unreachable: true` a node with
+  a `hostname` then leaves only the list, and nothing changes in the cluster. Earlier registrations of the node that are
+  down go too, if they have its address. Every other node with the name stays, and a warning names it. If nobody has the
+  ID, a node with a `hostname` leaves by its name. `apply` stops before the drain if the node of this name that runs can
+  be another machine: several of them run, one that is down has the address of the node, the machine has no Norca, or the
+  installation broke off. The error names the nodes and the ways on. If the servers do not know the ID, nothing is
+  drained, and Norca is uninstalled only if the machine is surely the one of the node. An installation that broke off
+  before its agent ran changes nothing in the cluster. If two nodes of the list have one ID, because a machine was
+  copied, `apply` warns when it writes the ID, and the decommission of one of them stops. An older list has no IDs until
+  the next `apply`.
+- A node that was installed without a `hostname` can be decommissioned: its entry has the `host` and, as `hostname`, the
+  name that the machine has in the cluster. With only a `host` the entry was refused, and with both it counted as
+  decommissioned earlier while the `apply` stopped because the node was missing from the plan. `unreachable: true` works
+  for such a node when the list has its ID. Without it, the error names the commands to take the node out by hand.
+- A decommission entry with `path_overrides` keeps the directories that it does not name. One key in the entry dropped
+  all directories that the list of installed nodes had for the node. So `purge_data` deleted the default ones, and the
+  data stayed.
+- The uninstall of a decommissioned Linux node looks whether the program, the certificates, the directory of the
+  deployer and, with `purge_data`, the directories are gone. If something stays, for example behind a mount that is in
+  use, the `apply` fails and names it, and the next `apply` tries again. It said that all was removed, and forgot the
+  node. The uninstall of a Windows node did this for directories, and does it now for the files too.
+- If an entry of `inventory.decommission` has a `hostname`, only the name decides which node leaves. An entry whose
+  `host` was the old address of another installed node took this other node out of the cluster, also a node of the
+  plan. An entry with only a `host` stops the `apply` when the node with this address is still in the plan, and when
+  the list has several nodes with it.
+- An entry of `inventory.decommission` with `unreachable: true` is worked on by its `hostname` too when the node is not
+  in the list of installed nodes, for example because `.norca-deployer/` was lost: `apply` asks the cluster for the
+  name, and takes the client, or the server, out of it. It said "decommissioned earlier" before, and the node stayed in
+  the cluster. If the cluster has no node of the name, it says so. With ACLs this needs the management token.
+  `plan` asks the cluster too, for which a token of `--token-file` needs `node:read`.
+  `status` and the end of an `apply --limit` name such an entry as well.
+- With `gossip_encryption_key: AUTO_GENERATE`, `apply` stops before its first change when the servers have a gossip key
+  and the deployer has none, for example because `.norca-deployer/` was lost. It made a new key without a word: the
+  servers kept the old one, and a server that was added later could not join them. The message names the ways out:
+  restore `.norca-deployer/`, or set `security.gossip_encryption_key` to the key of the servers. `plan` says it too.
+- Security: the key of the next link root (`link-root-next.key` in the `ca_dir` of the region links) is as safe as the
+  one of the root. When that one is encrypted and a run has no master key, or another one, `apply`, `gitops run` and
+  `gitops daemon` make no next root: they say that it is due and needs the master key, and `gitops` goes on with its
+  bindings. They wrote the new key in the clear before. The switch to the next root waits for the master key in the
+  same way: a run without it moved the root in `ca_dir`, and then every `gitops run` of the region ended with an error
+  before its bindings. Now a warning says how long the present root is good. `apply` still stops without the master
+  key, because it reads the key of the root in every run, and it changes nothing before. `pki rotate-link-root`
+  without `--immediately` refuses it too. An `apply` with the master key encrypts a `link-root-next.key` in the clear in
+  place. If you committed such a key, replace the root with `pki rotate-link-root --immediately` and a master key.
+- With `default_deny`, a ufw that refuses the policy or does not turn on is an error of the node, as with nftables. It
+  was a warning, and the node stayed open. A refused rule for a port of SSH, or for the HTTP, RPC or Serf port of a
+  server, ends the firewall step before ufw denies anything: ufw denied after it, and could lock the deployer out or
+  cut the server off from the cluster. A refused rule for another port is still a warning.
+- With `default_deny` and without `open_ephemeral_ports`, a client whose ufw or firewalld is on closes bridge mode too:
+  only the sources of `extra_ports` reach the mapped ports of allocations, as on a node with nftables only. Before this,
+  every source reached them. A workload in bridge mode that others use needs its port in `extra_ports` now, or
+  `open_ephemeral_ports`. Without `default_deny` nothing changes, and `apply` and `plan` warn that these ports are open
+  although ufw or firewalld denies incoming traffic. The firewall lines of `plan` have `Bridge mode:` in both cases.
+- The warnings about a client whose address is not known name the right direction: the other nodes have no rule for it,
+  so a migration of allocation data to it uses the relay. They said "from it".
+- The error about another libvirt CA on the VM hosts says where the master key comes from. It named `.norca-deployer/`,
+  which never has it.
+- The message about RHEL 8 names glibc 2.31, which the release of Norca needs, and not 2.34. With
+  `node_scaling.machine.install: boot`, the next `apply` writes the bootstrap Variable again, because the install script
+  has this text.
+- The example `examples/workbook/watch` gives the watcher `read-secret` in its namespaces. Each plan of a stack reads
+  the generated values of the stack, which are a secret.
+- Two runs of `apply` for two regions in one directory can load the same release at the same time. On Windows one of them
+  ended with an error about the file `norca.part` in the cache.
+- On Windows, a run waits up to two seconds when another process reads a file of the deployer's state that the run
+  replaces, such as `plan` or the daemon beside an `apply`. The run ended with `Access is denied` there.
+- An `apply` without a master key does not write the key file of the cluster CA again when nothing in it changes.
 - A plan, a file of `inventory.dir` or a file of a workbook at which the parser panics is an error that names the place:
   in YAML with a merge key (`<<`) beside a key that is a list, in HCL with a text that has an escape such as `\400`.
   The program ended there, and the message showed the text.
@@ -466,6 +796,10 @@ GitHub release.
   reason, and no text of the file. A forgotten `=` in `ssh_password = "..."`, a `*` at the beginning of an unquoted value
   in YAML, or a text where a number belongs showed the value, which can be a password. What Rigger says about a stack
   that it evaluates is not changed, and it can have a text of the stack.
+- An error of `apply` about a secret or a Variable that it writes, about the management token or about a stack has no part
+  of a secret, also when the connection breaks off in the middle of an answer. It has the status of the answer, and the
+  text of the servers only if that surely has no value. It names the command that shows whether the secret or the
+  Variable is there.
 - An error about a name in a plan, such as an unknown key or the name of a secret item, does not show a name that can
   have a value in it, as after a forgotten colon. An error about a URL shows none that can have a login in it.
 - A YAML plan without the line of `ssh_private_key` before the text of the key is an error that shows no value. The text
@@ -473,6 +807,11 @@ GitHub release.
   private key.
 - An error in HCL about a list or a block where a text, a number, `true` or `false` belongs names the key. An error in a
   `.hcl` file with JSON names the place of the mistake first.
+- A plan that has the text of a key or a certificate in `security.pki.ca_cert_path` or `ca_key_path`, where the path of
+  the file belongs, is an error that shows no value. The same is true for the two keys in `libvirt.migration`. `validate`
+  took such a plan, and the errors of `apply` and of the `pki` commands showed the private key.
+- `apply` waits until a secret that it writes next to the plan, such as the management token, is on the disk under its
+  name. A power failure a moment later could take the file back.
 - `SaveToFile` of the Go package `pkg/plan` writes every text so that it loads to the same one. A text of many lines that
   begins with an empty line, a space or a tab gave a file that did not load or lost a line.
 - A client that asked `gitops daemon` or `norca-gitops` for `/metrics` and then did not read the answer could stop the
@@ -509,8 +848,9 @@ GitHub release.
   an earlier `apply` left open are not in its record: compare `firewall-cmd --permanent --list-ports` with the plan
   and remove them by hand.
 - A decommission of a Windows node is not finished while one of the directories that it removes is still there, for
-  example the data directory with `purge_data`, in which a file is open. The error names each of them, and the next
-  `apply` tries again. Only the last directory counted, so data stayed on the node without a word.
+  example the data directory with `purge_data`, in which a file is open. The error names each of them and says that a
+  task or a program that still runs can hold a file, and the next `apply` tries again. Only the last directory counted,
+  so data stayed on the node without a word.
 - A decommission of a Windows node no longer fails when the last directory that it removes does not exist. The node had
   nothing of Norca any more, but it stayed in the installed list with `uninstall ... failed`.
 - Two runs of the deployer on one cluster no longer take the token or the request of each other. The private files with

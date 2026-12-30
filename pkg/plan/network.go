@@ -4,6 +4,7 @@
 package plan
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -18,17 +19,6 @@ import (
 
 var portRangeRe = regexp.MustCompile(`^[1-9][0-9]{0,4}(-[1-9][0-9]{0,4})?$`)
 
-// MatchesInterface reports whether the cluster address of the nodes comes
-// from an interface match (network.interface_prefix/suffix or network.vpn)
-// rather than from their configured addresses.
-func (n *NetworkConfig) MatchesInterface() bool {
-	if n.InterfacePrefix != "" || n.InterfaceSuffix != "" {
-		return true
-	}
-	v := n.VPN
-	return v != nil && v.Enabled && (v.InterfacePrefix != "" || v.InterfaceSuffix != "" || v.InterfaceName != "")
-}
-
 // SPIFFETrustDomain returns the trust domain URI, or nil when SPIFFE IDs are
 // off.
 func (p *DeploymentPlan) SPIFFETrustDomain() (*url.URL, error) {
@@ -39,12 +29,25 @@ func (p *DeploymentPlan) SPIFFETrustDomain() (*url.URL, error) {
 	return pki.TrustDomain(s.SPIFFE.TrustDomain)
 }
 
+// CheckPath is the error of a value that is the text of a file, for example a private key, in
+// the place of its path. Errors name paths, so the key would be in them. This error does not show
+// the value. key is where the value is from.
+func CheckPath(key, path string) error {
+	if strings.Contains(path, "-----BEGIN") || strings.ContainsAny(path, "\r\n") {
+		return fmt.Errorf("%s takes the path of a file, not its content", key)
+	}
+	return nil
+}
+
 // validatePKI checks that a configured CA names both of its files: with only
 // one of them the engine would generate a CA the user did not choose.
 func (p *DeploymentPlan) validatePKI() error {
 	s := p.Security.PKI
 	if s == nil {
 		return nil
+	}
+	if err := errors.Join(CheckPath("security.pki.ca_cert_path", s.CACertPath), CheckPath("security.pki.ca_key_path", s.CAKeyPath)); err != nil {
+		return err
 	}
 	if (s.CACertPath == "") != (s.CAKeyPath == "") {
 		return fmt.Errorf("security.pki.ca_cert_path and ca_key_path go together: set both to use your own CA, or neither")
@@ -213,19 +216,21 @@ func (p *DeploymentPlan) validateNetwork() error {
 	if b := p.Network.BindAddress; b != "" && net.ParseIP(b) == nil && !strings.HasPrefix(strings.TrimSpace(b), "{{") {
 		return fmt.Errorf("network.bind_address %q must be an IP address or a go-sockaddr template ({{ GetPrivateIP }})", b)
 	}
+	if err := p.Network.validateClusterNetwork(); err != nil {
+		return err
+	}
 	// Without bind_address each node listens on its cluster address, which
 	// must then be an IP address (the agent cannot bind to a DNS name).
-	if p.Network.BindAddress == "" && !p.Network.MatchesInterface() {
+	if p.Network.BindAddress == "" {
 		nodes := append(append([]NodeConfig{}, p.Inventory.Masters...), p.Inventory.Clients...)
 		for i := range nodes {
 			n := &nodes[i]
-			addr := n.ClusterAddress
-			if addr == "" {
-				addr = n.Host
+			if _, ok := p.AddressCard(n); ok {
+				continue // the agent finds the address on the card
 			}
-			if net.ParseIP(addr) == nil {
+			if addr := n.Address(); net.ParseIP(addr) == nil {
 				return fmt.Errorf("%s: the agent listens on its cluster address, which must be an IP address (%q); "+
-					"set cluster_address, network.interface_prefix, or network.bind_address", placeOf(n, "node "+NodeKey(n)), addr)
+					"set cluster_address, cluster_interface, cluster_network, network.interface_prefix, or network.bind_address", placeOf(n, "node "+NodeKey(n)), addr)
 			}
 		}
 	}

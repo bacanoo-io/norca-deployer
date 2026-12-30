@@ -630,3 +630,41 @@ func TestRemoteAPI_ReadOfAStack(t *testing.T) {
 		t.Errorf("a write: err %v, commands %q", err, node.Commands)
 	}
 }
+
+// A server without a leader says it with an error, to the question for its health and to the one for the
+// leader, which can come after an election began. Another error is not the same.
+func TestHealthy_NoLeader(t *testing.T) {
+	const failed = "< HTTP/1.1 500 Internal Server Error\n"
+	for _, tt := range []struct{ name, health, leader, want string }{
+		{"the health", failed + `{"server":{"ok":false,"message":"No cluster leader"}}`, "", seesNoLeader},
+		{"the leader", answer200 + `{"server":{"ok":true}}`, failed + "No cluster leader", seesNoLeader},
+		{"an empty leader", answer200 + `{"server":{"ok":true}}`, answer200 + `""`, seesNoLeader},
+		{"another error", failed + "rpc error", "", "agent health 500: rpc error"},
+		{"another error of the leader", answer200 + `{"server":{"ok":true}}`, failed + "rpc error", "leader 500: rpc error"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newReadCluster(t, serversPlan(1))
+			answerFirst(c.hosts["10.0.0.1"], func(cmd string) (string, error, bool) {
+				answer := tt.leader
+				if strings.Contains(cmd, "/v1/agent/health") {
+					answer = tt.health
+				}
+				var err error
+				if strings.HasPrefix(answer, failed) {
+					err = errors.New("exit status 1")
+				}
+				return answer, err, strings.Contains(cmd, "'operator' 'api'")
+			})
+			r := c.runner()
+			conn, err := c.connection("10.0.0.1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			node := &c.plan.Inventory.Masters[0]
+			server := &target{isMaster: true, node: node, conn: conn, paths: storage.ResolveNodePaths(node, c.plan)}
+			if ok, got := server.cli(r, "").healthy(0); ok || got != tt.want {
+				t.Errorf("%t, %q, want %q", ok, got, tt.want)
+			}
+		})
+	}
+}

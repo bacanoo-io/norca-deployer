@@ -289,6 +289,22 @@ func TestResolveMigrationAddressesPrecedence(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "node [10.0.0.11]: libvirt migration_address 10.30.0.11 is not an address of the node (nothing was changed)") {
 		t.Fatalf("error %v", err)
 	}
+	// The first address of an interface that is the one of a machine.
+	addrs["10.0.0.11"] = map[string][]string{"ens7": {"10.30.0.11/24"}}
+	addrs["10.0.0.12"]["ens6"] = []string{"0.0.0.0/8", "127.0.0.5/8", "224.0.0.1/4", "10.31.0.12/24"}
+	if err := r.resolveMigrationAddresses(migTargets(plan, addrs)); err != nil || r.libvirtAddrs["vm-02"] != "10.31.0.12" {
+		t.Errorf("address %s, error %v", r.libvirtAddrs["vm-02"], err)
+	}
+	addrs["10.0.0.12"]["ens6"] = []string{"0.0.0.0/8"}
+	err = r.resolveMigrationAddresses(migTargets(plan, addrs))
+	if err == nil || !strings.Contains(err.Error(), "node [10.0.0.12]: libvirt migration interface ens6 has no IPv4 address (nothing was changed)") {
+		t.Errorf("error %v", err)
+	}
+	// Two VM hosts with a cable between them can have such addresses.
+	addrs["10.0.0.12"]["ens6"] = []string{"169.254.7.7/16"}
+	if err := r.resolveMigrationAddresses(migTargets(plan, addrs)); err != nil || r.libvirtAddrs["vm-02"] != "169.254.7.7" {
+		t.Errorf("address %s, error %v", r.libvirtAddrs["vm-02"], err)
+	}
 	// An interface without an IPv4 address.
 	addrs["10.0.0.11"] = map[string][]string{"ens7": {"10.30.0.11/24"}}
 	delete(addrs["10.0.0.12"], "ens6")

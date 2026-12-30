@@ -243,6 +243,11 @@ func WriteSavedPlan(path string, sp *SavedPlan) error {
 	return os.WriteFile(path, append(data, '\n'), 0o600)
 }
 
+// PruneFlags names the prune flags that the plan was made with.
+func (sp *SavedPlan) PruneFlags() string {
+	return Guards{Prune: sp.Prune, PruneJobs: sp.PruneJobs, PruneData: sp.PruneData}.PruneFlags()
+}
+
 // ReadSavedPlan reads a saved plan. It is data to compare with, never
 // instructions: an edited file can only make the apply refuse.
 func ReadSavedPlan(path string) (*SavedPlan, error) {
@@ -284,9 +289,9 @@ func minors(vs []string) string {
 }
 
 // CheckApply checks that a fresh plan may apply a saved one (design §7.13):
-// the same tree, region, versions (major.minor) and changes, flags no wider
-// than at plan time, and a plan not older than maxAge. The differences come
-// back wrapped in ErrBlocked as a stale plan.
+// the same tree, region, versions (major.minor), changes and flags, and a
+// plan not older than maxAge. The differences come back wrapped in ErrBlocked
+// as a stale plan.
 func CheckApply(saved, fresh *SavedPlan, maxAge time.Duration, now time.Time) error {
 	var diffs []string
 
@@ -306,13 +311,10 @@ func CheckApply(saved, fresh *SavedPlan, maxAge time.Duration, now time.Time) er
 		diffs = append(diffs, fmt.Sprintf("the servers ran Norca %s, now %s", strings.Join(saved.Norca, ", "), strings.Join(fresh.Norca, ", ")))
 	}
 
-	for _, wider := range []struct {
-		flag         string
-		saved, fresh bool
-	}{{"--prune", saved.Prune, fresh.Prune}, {"--prune-jobs", saved.PruneJobs, fresh.PruneJobs}, {"--prune-data", saved.PruneData, fresh.PruneData}} {
-		if wider.fresh && !wider.saved {
-			diffs = append(diffs, "the plan was made without "+wider.flag)
-		}
+	// Wider flags would delete what nobody approved. Without a flag the run
+	// would leave out an approved removal, and the changes do not show it.
+	if made, given := saved.PruneFlags(), fresh.PruneFlags(); made != given {
+		diffs = append(diffs, fmt.Sprintf("the plan was made with %s, this run with %s", made, given))
 	}
 
 	if saved.Full != fresh.Full {

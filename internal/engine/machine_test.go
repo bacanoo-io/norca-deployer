@@ -440,6 +440,47 @@ func TestInstallScriptBootMode(t *testing.T) {
 	}
 }
 
+// The script of the first boot looks for the address of its machine, as nobody could ask the machine
+// before. A script for an image runs on another machine, and has nothing of it.
+func TestInstallScriptClusterNetwork(t *testing.T) {
+	withNetwork := func(machine string) string {
+		return generate(t, loadPlan(t, "network: {cluster_network: 10.8.0.0/16}\n"+machinePlan(officialRelease, machine)), MachineScriptOptions{})
+	}
+	if script := withNetwork(joinMachine); strings.Contains(script, "10.8.0.0") || strings.Contains(script, "address_number") {
+		t.Error("the script for an image looks for an address")
+	}
+	script := withNetwork("  machine: {install: boot}")
+	_, block, found := strings.Cut(script, "\n# The address of this machine")
+	block, _, end := strings.Cut(block, "\nif [ \"$changed\" = 1 ]")
+	if !found || !end {
+		t.Fatal("the script of the first boot does not look for an address")
+	}
+	const none = "WARN: this machine has no address in the network 10.8.0.0/16 (network.cluster_network). It has "
+	const later = ". The agent stops and starts again until there is one"
+	for name, argv := range machineShells(t) {
+		for _, tt := range []struct{ name, cards, want string }{
+			{"an address", "1: lo    inet 127.0.0.1/8 scope host lo\n2: eth0    inet 203.0.113.5/24 brd 203.0.113.255\n3: enp7s0@if5    inet 10.8.255.9/24 scope global\n",
+				"the address of this machine in the cluster is 10.8.255.9 (enp7s0)"},
+			{"two cards", "2: eth1    inet 10.8.0.3/32 scope global\n3: eth2    inet 10.8.0.2/16\n", "the address of this machine in the cluster is 10.8.0.3 (eth1)"},
+			{"bridges for containers", "2: docker0    inet 10.8.0.1/24\n3: br-0123456789ab    inet 10.8.1.1/24\n4: docker_gwbridge    inet 10.8.2.1/24\n5: nomad    inet 10.8.3.1/24\n6: br-lan    inet 10.8.4.2/24\n",
+				"the address of this machine in the cluster is 10.8.4.2 (br-lan)"},
+			{"only bridges for containers", "2: eth0    inet 10.9.0.2/24\n3: docker0@if2    inet 10.8.0.1/24\n4: br-0123456789ab    inet 10.8.1.1/24\n",
+				none + "10.9.0.2 (eth0), 10.8.0.1 (docker0, a bridge for containers), 10.8.1.1 (br-0123456789ab, a bridge for containers)" + later},
+			{"none", "1: lo    inet 127.0.0.1/8\n2: eth0    inet 10.9.0.0/8\n3: eth1    inet 169.254.3.4/16\n4: wg0    inet 10.7.255.255 peer 10.8.0.1/32\n",
+				none + "10.9.0.0 (eth0), 10.7.255.255 (wg0)" + later},
+			{"no network", "1: lo    inet 127.0.0.1/8\n", none + "no other one either" + later},
+		} {
+			prog := scriptHelpers(t, script) + "\nip() {\n[ \"$*\" = '-4 -o addr show' ] || exit 7\ncat <<'CARDS'\n" + tt.cards + "CARDS\n}\n#" + block
+			c := exec.Command(argv[0], argv[1:]...)
+			c.Stdin = strings.NewReader(prog)
+			out, err := c.CombinedOutput()
+			if err != nil || string(out) != "[norca-node-install] "+tt.want+"\n" {
+				t.Errorf("%s, %s: %v\n%swant %s", name, tt.name, err, out, tt.want)
+			}
+		}
+	}
+}
+
 // consulDNSMachinePlan is a machine plan with consul.dns_forwarding (and
 // docker).
 func consulDNSMachinePlan() string {

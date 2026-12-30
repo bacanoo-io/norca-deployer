@@ -72,10 +72,10 @@ var statusLimit = 10 * time.Second
 // facts behind it, as far as they are known.
 type StatusLine struct {
 	Level string
-	// Kind says what the line is about: node, installed_nodes (the list of them on this
-	// machine); acl_token, leader, peers, autopilot,
+	// Kind says what the line is about: node, addresses (one that two nodes have),
+	// installed_nodes (the list of them on this machine); acl_token, leader, peers, autopilot,
 	// server; client; scaled_node, joined_node, other_node (when it cannot be told
-	// which of the two); cluster_ca, node_ca,
+	// which of the two); cluster_ca, ca_rotation, node_ca,
 	// libvirt_ca, link_root, node_certificate, local_certificate, scaled_certificate,
 	// join_record; backup.
 	Kind string
@@ -174,6 +174,9 @@ type nodeState struct {
 	pendingErr error
 	cert       *x509.Certificate
 	certErr    error
+	// cards are the addresses of its network cards, if the plan names one for its address.
+	cards    []cardAddress
+	cardsErr error
 	// api is the CLI of a server, and leader what the server says of the leader.
 	api       *remoteCLI
 	leader    string
@@ -194,6 +197,8 @@ type statusRun struct {
 	report           *StatusReport
 	// listLine is there when the list of the installed nodes cannot be used.
 	listLine *StatusLine
+	// addressLines are about addresses that more than one node has.
+	addressLines []StatusLine
 }
 
 // Status says how the nodes, the cluster and the certificates are. It changes nothing: not
@@ -218,6 +223,7 @@ func (r *Runner) Status(ctx context.Context, token string) (*StatusReport, error
 	s.servers, s.clients = statesOf(masters), statesOf(clients)
 	r.openBastions(s.ctx)
 	s.askNodes(s.askedNodes())
+	s.findAddresses(s.askedNodes())
 	s.askCluster(token)
 	s.report.Certificates = s.certificateLines() // it asks the servers too
 	s.askSeal()
@@ -285,7 +291,7 @@ func (s *statusRun) loadInstalled() {
 		return
 	}
 	s.installed = inst
-	if s.decom, _, err = resolveDecommission(s.plan, inst); err != nil {
+	if s.decom, s.unlisted, err = resolveDecommission(s.plan, inst); err != nil {
 		s.decom = nil
 		s.listLine = &StatusLine{Level: LevelWarn, Kind: "installed_nodes", Name: "decommission", Detail: err.Error()}
 	}
@@ -329,12 +335,30 @@ func (s *statusRun) askNodes(nodes []*nodeState) {
 	})
 }
 
+// findAddresses gives the nodes the addresses that were read on their network cards. The others
+// get those of their last apply, by which the servers know them.
+func (s *statusRun) findAddresses(asked []*nodeState) {
+	s.addrs = newFoundAddresses()
+	for _, n := range asked {
+		card, ok := s.plan.AddressCard(n.node)
+		if ok && n.asked && n.cardsErr == nil {
+			s.addrs.take(config.NodeKey(n.node), card, n.cards)
+		}
+	}
+	for _, problem := range s.fillAddresses() {
+		s.addressLines = append(s.addressLines, StatusLine{Level: LevelWarn, Kind: "addresses", Name: "addresses", Detail: "an apply stops: " + problem})
+	}
+}
+
 func (s *statusRun) askNode(n *nodeState) {
 	n.running = n.drivers.Service.IsRunning(n.conn)
 	n.askProgram()
 	n.pending, n.pendingErr = n.conn.FileExists(restartMarker(n.target))
 	if s.plan.Security.TLSEnabled {
 		n.cert, n.certErr = nodeCertificate(n.target)
+	}
+	if _, ok := s.plan.AddressCard(n.node); ok {
+		n.cards, n.cardsErr = readCards(n.conn, n.isWindows())
 	}
 	// Each question takes no answer for "no".
 	if err := connector.Answers(n.conn); err != nil {
@@ -436,6 +460,7 @@ func (s *statusRun) nodeLines() []StatusLine {
 	for _, n := range s.ownNodes() {
 		res = append(res, s.nodeLine(n))
 	}
+	res = append(res, s.addressLines...)
 	if s.listLine != nil {
 		res = append(res, *s.listLine)
 	}
@@ -448,9 +473,7 @@ func (s *statusRun) nodeLines() []StatusLine {
 	}
 	leaving := map[string]*config.NodeConfig{}
 	for _, d := range s.decom {
-		if key, e := s.installed.Lookup(config.NodeKey(&d.NodeConfig)); e != nil {
-			leaving[key] = &d.NodeConfig
-		}
+		leaving[leavingKey(s.installed, d)] = &d.NodeConfig
 	}
 	for _, key := range s.installed.Keys() {
 		if inPlan[key] {
@@ -466,6 +489,13 @@ func (s *statusRun) nodeLines() []StatusLine {
 			d.say(LevelUnknown, "not read: the next apply decommissions it")
 		}
 		res = append(res, d.line())
+	}
+	for _, n := range s.unlisted {
+		if leavesByName(s.installed, n) {
+			d := lineDraft{Kind: "node", Name: n.Hostname, Host: n.Host, Role: n.Role}
+			d.say(LevelUnknown, "not read: the next apply decommissions it, if the cluster still has it")
+			res = append(res, d.line())
+		}
 	}
 	return res
 }
@@ -520,6 +550,11 @@ func (s *statusRun) nodeLine(n *nodeState) StatusLine {
 	}
 	if n.running {
 		s.sayAgentVersion(&d, n)
+	}
+	if card, ok := s.plan.AddressCard(n.node); ok && n.cardsErr != nil {
+		d.say(LevelWarn, "%v", n.cardsErr)
+	} else if ok && addressOf(card, n.cards) == "" {
+		d.say(LevelWarn, "%s", noAddress(card, n.cards))
 	}
 	if n.clockOff.Abs() > clockLimit {
 		where := "ahead of"

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -125,7 +126,7 @@ func TestBindingStatus_Runs(t *testing.T) {
 	st.Failed("b2", &apiError{Status: http.StatusServiceUnavailable}, 3, now)
 	st.Failed("b2", &apiError{Status: http.StatusServiceUnavailable}, 3, now)
 
-	if ok, why := st.ShouldRun("b2", 3, now.Add(time.Hour)); st.Phase != PhaseDegraded || ok || !strings.Contains(why, "Degraded after 3 failed runs") {
+	if ok, why := st.ShouldRun("b2", 3, now.Add(time.Hour)); st.Phase != PhaseDegraded || ok || why != "the binding is Degraded after 3 failed runs: it waits for a new commit or gitops resume" {
 		t.Fatalf("Degraded: %+v, %v %q", st, ok, why)
 	}
 
@@ -139,6 +140,10 @@ func TestBindingStatus_Runs(t *testing.T) {
 		t.Fatalf("a failure that can't pass %+v", st)
 	}
 
+	if _, why := st.ShouldRun("c3", 3, now); why != "the commit c3 failed and is not retried until a new commit or gitops resume" {
+		t.Fatalf("a failure that can't pass: %q", why)
+	}
+
 	// The good commit again (a revert): it runs, the failure is past.
 	if !st.NeedsRun("a1", 3, now) {
 		t.Fatal("a revert to the good commit does not run")
@@ -150,14 +155,26 @@ func TestBindingStatus_Runs(t *testing.T) {
 	}
 }
 
-// vars is a fake of the Variables API.
+// vars is a fake of the Variables API. afterRead runs between a read and its
+// answer, as another writer does.
 type vars struct {
-	mu    sync.Mutex
-	items map[string]map[string]string
-	puts  int
+	mu        sync.Mutex
+	items     map[string]map[string]string
+	index     map[string]uint64
+	puts      int
+	afterRead func()
 }
 
-func (v *vars) API(_ context.Context, method, path string, body []byte) (int, string, error) {
+func (v *vars) API(ctx context.Context, method, path string, body []byte) (int, string, error) {
+	status, answer, err := v.api(ctx, method, path, body)
+	if method == http.MethodGet && v.afterRead != nil {
+		v.afterRead()
+	}
+
+	return status, answer, err
+}
+
+func (v *vars) api(_ context.Context, method, path string, body []byte) (int, string, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
@@ -175,7 +192,7 @@ func (v *vars) API(_ context.Context, method, path string, body []byte) (int, st
 			return http.StatusNotFound, "variable not found", nil
 		}
 
-		data, _ := json.Marshal(map[string]any{"Items": items})
+		data, _ := json.Marshal(map[string]any{"Items": items, "ModifyIndex": v.index[key]})
 
 		return http.StatusOK, string(data), nil
 	case http.MethodPut:
@@ -192,10 +209,15 @@ func (v *vars) API(_ context.Context, method, path string, body []byte) (int, st
 		}
 
 		if v.items == nil {
-			v.items = map[string]map[string]string{}
+			v.items, v.index = map[string]map[string]string{}, map[string]uint64{}
+		}
+
+		if cas := u.Query().Get("cas"); cas != "" && cas != strconv.FormatUint(v.index[key], 10) {
+			return http.StatusConflict, `{"ModifyIndex":` + strconv.FormatUint(v.index[key], 10) + `}`, nil
 		}
 
 		v.items[key] = in.Items
+		v.index[key] = uint64(v.puts) + 10
 		v.puts++
 
 		return http.StatusOK, "{}", nil
@@ -251,6 +273,10 @@ func TestHeadCommit(t *testing.T) {
 		"a ref":            {FetchOptions{Ref: "v1"}, first, ""},
 		"a pinned commit":  {FetchOptions{Branch: branch, CommitSHA: first}, first, ""},
 		"a missing branch": {FetchOptions{Branch: "nope"}, "", "branch nope: not in the repository"},
+		// The order of the fetch: another one would look at a commit that does not run.
+		"a ref before a branch": {FetchOptions{Ref: "v1", Branch: branch}, first, ""},
+		"a ref before a tag":    {FetchOptions{Ref: branch, Tag: "v1"}, second, ""},
+		"a tag before a branch": {FetchOptions{Tag: "v1", Branch: branch}, first, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			opts := tc.opts
@@ -404,6 +430,9 @@ func TestReconciler_AWebhookRunsTheCurrentHead(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newPollFixture(t, 2)
 			f.head.Store(head)
+			b, _ := f.r.binding("b")
+			b.Webhook = &config.WebhookConfig{SecretKey: "s", Events: []string{"push", "release"}, FilterTags: []string{"v*"}}
+			f.r.RegisterBinding(b)
 			f.r.Schedule("b", event)
 			waitFor(t, func() bool { return f.norca.count(planCall) == 1 })
 			if got := f.norca.asked()[0].Origin["commit"]; got != head {
@@ -424,12 +453,13 @@ func newTarballServer(t *testing.T) string {
 	return newTarballServerOf(t, map[string]string{"r/stack.hcl": stackHCL})
 }
 
-// newTarballServerOf is a Git host whose archive API answers these files.
+// newTarballServerOf is a Git host whose archive API answers these files, at the
+// commit sha: the archives of the hosts name their commit.
 func newTarballServerOf(t *testing.T, files map[string]string) string {
 	t.Helper()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write(tarball(t, "", files))
+		_, _ = w.Write(tarball(t, sha, files))
 	}))
 	t.Cleanup(srv.Close)
 
@@ -804,4 +834,68 @@ func TestCheckDriftWaitsForTheRun(t *testing.T) {
 	if st, _ := store.Load(t.Context(), &b); len(st.Drifted) != 0 || !st.LastDriftCheck.IsZero() {
 		t.Fatalf("checked during the run: %+v", st)
 	}
+}
+
+// Two writers of a status keep what each of them wrote: a write that comes
+// between the read and the write of another one is read again. A status that is
+// written again and again in between is an error, and not a loss.
+func TestUpdateStatus_TwoWriters(t *testing.T) {
+	b := &config.GitOpsBinding{Name: "shop"}
+	for name, had := range map[string]bool{"the first status": false, "a status that is there": true} {
+		t.Run(name, func(t *testing.T) {
+			api := &vars{}
+			store := &VariableStore{Client: api}
+			if had {
+				if _, err := UpdateStatus(t.Context(), store, b, func(st *BindingStatus) { st.LastSeenCommit = "c1" }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The daemon records a pushed tag while gitops pause runs.
+			api.afterRead = func() {
+				api.afterRead = nil
+				if _, err := UpdateStatus(t.Context(), store, b, func(st *BindingStatus) { st.FollowedRef = "refs/tags/v1" }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			st, err := UpdateStatus(t.Context(), store, b, func(st *BindingStatus) { st.Pause("incident") })
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved, err := store.Load(t.Context(), b)
+			st.Updated, saved.Updated = time.Time{}, time.Time{}
+			if err != nil || !reflect.DeepEqual(st, saved) {
+				t.Fatalf("returned %+v, saved %+v, %v", st, saved, err)
+			}
+			if !saved.Paused || saved.FollowedRef != "refs/tags/v1" || (saved.LastSeenCommit != "") != had {
+				t.Fatalf("a write is lost: %+v", saved)
+			}
+		})
+	}
+
+	t.Run("no end", func(t *testing.T) {
+		api := &vars{}
+		store := &VariableStore{Client: api}
+		reads := 0
+		api.afterRead = func() {
+			reads++
+			body := []byte(`{"Namespace":"default","Path":"gitops/shop/status","Items":{"status":"{\"lastSeenCommit\":\"other\"}"}}`)
+			if status, answer, _ := api.api(t.Context(), http.MethodPut, "/v1/var/gitops/shop/status?namespace=default", body); status != http.StatusOK {
+				t.Fatal(answer)
+			}
+		}
+		_, err := UpdateStatus(t.Context(), store, b, func(st *BindingStatus) { st.Pause("incident") })
+		if err == nil || !strings.Contains(err.Error(), "shop") || reads > 20 {
+			t.Fatalf("error %v after %d reads", err, reads)
+		}
+		api.afterRead = nil
+		if saved, err := store.Load(t.Context(), b); err != nil || saved.LastSeenCommit != "other" || saved.Paused {
+			t.Fatalf("saved %+v, %v", saved, err)
+		}
+	})
+}
+
+// Save puts a status in the place of the one of a binding.
+func (v *VariableStore) Save(ctx context.Context, b *config.GitOpsBinding, st *BindingStatus) error {
+	_, err := v.Change(ctx, b, func(cur *BindingStatus) { *cur = *st })
+	return err
 }

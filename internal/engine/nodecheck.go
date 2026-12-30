@@ -38,6 +38,9 @@ type NodeCheck struct {
 	// CertificateFaults say why one that is there is not in Certificates.
 	CertificateFaults []string
 	Notes             Notes
+	// Rotation says what the next apply does beside the differences, when a rotation of the cluster
+	// CA does all its steps in one apply.
+	Rotation string
 	// Stopped: the check took too long, and the nodes that were left were not
 	// compared.
 	Stopped bool
@@ -53,7 +56,7 @@ type NodeChecker struct {
 	plan  *config.DeploymentPlan
 	vault *crypto.Vault
 	limit time.Duration
-	// addresses are those of the interfaces that the checks read, by config.NodeKey.
+	// addresses are those of the network cards that the checks read, by config.NodeKey.
 	addresses map[string]string
 	// connect is Runner.connect in a test.
 	connect func(*config.NodeConfig) (connector.Connector, error)
@@ -74,9 +77,12 @@ type nodeCheckRun struct {
 	notRead map[string]string
 }
 
-// runner is that of one check: a runner reads once.
+// runner is that of one check: a runner reads once. It writes the addresses of the nodes into its
+// plan, so it has nodes of its own, and the other readers of the plan never see it.
 func (c *NodeChecker) runner() *Runner {
-	r := NewRunner(c.plan, c.vault)
+	plan := *c.plan
+	plan.Inventory.Masters, plan.Inventory.Clients = slices.Clone(plan.Inventory.Masters), slices.Clone(plan.Inventory.Clients)
+	r := NewRunner(&plan, c.vault)
 	if c.connect != nil {
 		r.connect = c.connect
 	}
@@ -129,14 +135,14 @@ func (c *NodeChecker) Check(ctx context.Context) (res NodeCheck, err error) {
 	case err != nil:
 		return NodeCheck{}, r.redactor().err(err)
 	}
-	maps.Copy(c.addresses, r.allocMigrateAddrs)
+	maps.Copy(c.addresses, r.addrs.found)
 	var installed []*target
 	for _, t := range slices.Concat(masters, clients) {
 		if !errors.Is(t.err, errNotInstalled) {
 			installed = append(installed, t)
 		}
 	}
-	res = NodeCheck{Nodes: r.nodePlans(installed), Notes: r.Notes(), Stopped: limited.Err() != nil}
+	res = NodeCheck{Nodes: r.nodePlans(installed), Notes: r.Notes(), Rotation: r.hurryText(), Stopped: limited.Err() != nil}
 	res.Certificates, res.CertificateFaults = r.localCertificateEnds()
 	if changed := r.store.ChangedUserFiles(); len(changed) > 0 {
 		return NodeCheck{ChangedFiles: changed}, nil
@@ -170,24 +176,6 @@ func (r *Runner) installedOnly(all []*target) (toRead, mustAnswer []*target, err
 func (r *Runner) isInstalled(n *config.NodeConfig) bool {
 	e := r.installed.Nodes[config.NodeKey(n)]
 	return e != nil && e.Installed()
-}
-
-// addressReadBefore takes the address of a node that is not read now from an earlier
-// check of the daemon, and says whether there is one. Without it, each other node of the
-// datacenter would differ in its firewall while this one is away.
-func (r *Runner) addressReadBefore(t *target) bool {
-	if r.check == nil {
-		return false
-	}
-	key := config.NodeKey(t.node)
-	if addr := r.check.addresses[key]; addr != "" {
-		r.allocMigrateAddrs[key] = addr
-		return true
-	}
-	if !errors.Is(t.err, errNotInstalled) {
-		r.check.notRead[r.plan.NodeDatacenter(t.node)] = key
-	}
-	return false
 }
 
 // sourceNotRead names a node of which the firewall of t needs an address that no check

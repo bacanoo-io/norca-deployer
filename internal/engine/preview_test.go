@@ -102,7 +102,9 @@ func (h *previewHost) FileExists(p string) (bool, error) {
 
 func (h *previewHost) MkdirAll(p string, mode os.FileMode) error {
 	h.mu.Lock()
-	h.writes++
+	if p != cliStateDir {
+		h.writes++
+	}
 	h.dirs[p] = true
 	h.mu.Unlock()
 	return h.equivHost.MkdirAll(p, mode)
@@ -110,7 +112,9 @@ func (h *previewHost) MkdirAll(p string, mode os.FileMode) error {
 
 func (h *previewHost) CopyFile(src io.Reader, dest string, mode os.FileMode) error {
 	h.mu.Lock()
-	h.writes++
+	if !strings.HasPrefix(dest, cliStateDir+"/cli-") { // the files of a request, which go with it
+		h.writes++
+	}
 	h.mu.Unlock()
 	return h.equivHost.CopyFile(src, dest, mode)
 }
@@ -199,7 +203,7 @@ func TestPrepareNode_Preview(t *testing.T) {
 			}
 			h.fresh = true
 			t2, p := previewNode(t, r, tg, h)
-			if _, e := inst.Lookup(tg.node.Host); e != nil {
+			if e := inst.Nodes[config.NodeKey(tg.node)]; e != nil {
 				t.Errorf("the preview put the node into the list of the installed ones: %+v", e)
 			}
 			got := changesOf(p)

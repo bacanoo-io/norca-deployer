@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"text/template"
 
+	"github.com/bacanoo-io/norca-deployer/internal/discovery"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 	"github.com/hashicorp/hcl"
 )
@@ -118,6 +120,34 @@ func TestGenerateNodeTemplate(t *testing.T) {
 	}
 }
 
+// A scaled machine cannot be asked for its address before it exists. With a range for all nodes its agent
+// looks for the address itself. The operator renders the file as a template of its own, and the template of
+// the agent comes through that as it is.
+func TestGenerateNodeTemplate_ClusterNetwork(t *testing.T) {
+	plan := loadPlan(t, "network: {cluster_network: 10.8.0.0/16}\n"+nodeScalingPlan)
+	cfg := renderTemplate(t, GenerateNodeTemplate(plan), nodeData(""))
+	var parsed struct {
+		Advertise []map[string]string `hcl:"advertise"`
+	}
+	if err := hcl.Decode(&parsed, cfg); err != nil {
+		t.Fatalf("the rendered configuration is not HCL: %v\n%s", err, cfg)
+	}
+	node := &config.NodeConfig{ClusterNetwork: "10.8.0.0/16"}
+	want := map[string]string{"http": discovery.ResolveAdvertiseAddress(plan, node, 4646), "rpc": discovery.ResolveAdvertiseAddress(plan, node, 4647)}
+	got := map[string]string{}
+	for _, m := range parsed.Advertise {
+		maps.Copy(got, m)
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("the agent tells the addresses\n%v\nwant\n%v", got, want)
+	}
+	// A card by its name can come later, for example a tunnel. Then the agent finds its address as before.
+	plan = loadPlan(t, "network: {interface_prefix: wg}\n"+nodeScalingPlan)
+	if cfg := GenerateNodeTemplate(plan); strings.Contains(cfg, "advertise {") {
+		t.Errorf("the file has an address:\n%s", cfg)
+	}
+}
+
 // nodeScalingVolumesPlan is nodeScalingPlan with host volumes in
 // client_defaults and the log rotation of the agent.
 func nodeScalingVolumesPlan() string {
@@ -150,18 +180,19 @@ func TestGenerateNodeTemplateVolumesAndLog(t *testing.T) {
 
 func TestNodeScalingBootstrap(t *testing.T) {
 	plan := loadPlan(t, nodeScalingPlan)
-	if err := storeRunner(plan, nil).initPKI(); err != nil {
+	r := storeRunner(plan, nil)
+	if err := r.initPKI(); err != nil {
 		t.Fatal(err)
 	}
 	// Without a node CA the bootstrap says how to make one.
-	if _, err := nodeScalingBootstrap(plan); err == nil || !strings.Contains(err.Error(), "pki issue-node-ca") {
+	if _, err := nodeScalingBootstrap(plan, nil); err == nil || !strings.Contains(err.Error(), "pki issue-node-ca") {
 		t.Fatalf("want a missing node CA, got %v", err)
 	}
 	files, err := IssueNodeCA(plan, NodeCAOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	items, err := nodeScalingBootstrap(plan)
+	items, err := r.nodeScalingBootstrapItems()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,35 +219,42 @@ func TestNodeScalingBootstrap(t *testing.T) {
 	}
 }
 
+// During a rotation the machines get the CAs that the nodes get, also when the plan names the CA.
+func TestNodeScalingBootstrap_Rotation(t *testing.T) {
+	for _, configured := range []bool{false, true} {
+		for step, want := range map[caStep]string{caPrepared: "old", caTrust: "old next", caIssue: "next old", caDrop: "next", caCancel: "old"} {
+			c := newRotationCase(t, nil, configured).at(t, step)
+			c.plan.NodeScaling = &config.NodeScalingConfig{Enabled: true}
+			if _, err := IssueNodeCA(c.plan, NodeCAOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			items, err := c.loaded(t).nodeScalingBootstrapItems()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.names([]byte(items["ca"])); got != want {
+				t.Errorf("%s, configured %t: the machines get %q, want %q", step, configured, got, want)
+			}
+		}
+	}
+}
+
 // An error of the server about a node scaling Variable keeps its text; only
-// the secret item, the key of the node CA, is redacted (review 2026-11-28
-// S8.8: every item of 4 characters or more was, "service": "norca" among
-// them, so the error read `namespace "<redacted>-system" not found`).
+// the secret item, the key of the node CA, is no part of it. The others, as
+// the service "norca", are no secrets.
 func TestPublishNodeScalingErrorIsReadable(t *testing.T) {
 	r, first, api := bootstrapRunner(t, nodeScalingPlan)
 	if err := r.initPKI(); err != nil {
 		t.Fatal(err)
 	}
-	files, err := IssueNodeCA(r.plan, NodeCAOptions{})
-	if err != nil {
+	if _, err := IssueNodeCA(r.plan, NodeCAOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	nodeKey, err := os.ReadFile(files[1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	api.answers["PUT /v1/var/"+nodeScalingBootstrapPath("eu")] = "< HTTP/1.1 404 Not Found\n" +
-		`namespace "norca-system" not found (` + strings.TrimSpace(string(nodeKey)) + ")"
+	const text = `namespace "norca-system" not found`
+	api.answers["PUT /v1/var/"+nodeScalingBootstrapPath("eu")] = answerOf("404 Not Found", text, len(text))
 
-	err = r.publishNodeScaling(first, "token")
-	if err == nil {
-		t.Fatal("no error")
-	}
-	if !strings.Contains(err.Error(), `namespace "norca-system" not found`) {
+	if err := r.publishNodeScaling(first, "token"); err == nil || !strings.Contains(err.Error(), "HTTP 404: "+text) {
 		t.Errorf("the error of the server was rewritten: %v", err)
-	}
-	if strings.Contains(err.Error(), "PRIVATE KEY") || !strings.Contains(err.Error(), "<redacted>") {
-		t.Errorf("the key of the node CA is not redacted: %v", err)
 	}
 }
 
@@ -277,11 +315,8 @@ func TestPublishNodeScalingBootstrapErrors(t *testing.T) {
 	}
 }
 
-// The error answer of a node scaling Variable is shown as it is: its items
-// (service "norca", paths, the template) are no secrets, and redacting them
-// turned "norca-system" into "<redacted>-system". Only the key of the node
-// CA is redacted.
-func TestPublishNodeScalingErrorIsNotRedacted(t *testing.T) {
+// An error answer with the key of the node CA in it is not shown at all.
+func TestPublishNodeScalingErrorWithTheKey(t *testing.T) {
 	r, first, api := bootstrapRunner(t, nodeScalingPlan)
 	if err := r.initPKI(); err != nil {
 		t.Fatal(err)
@@ -291,12 +326,16 @@ func TestPublishNodeScalingErrorIsNotRedacted(t *testing.T) {
 		t.Fatal(err)
 	}
 	key, _ := os.ReadFile(files[1])
+	inJSON, err := json.Marshal(map[string]string{"node_ca_key": string(key)})
+	if err != nil {
+		t.Fatal(err)
+	}
 	api.answers["PUT /v1/var/"+nodeScalingBootstrapPath("eu")] = "< HTTP/1.1 404 Not Found\n" +
-		`namespace "norca-system" not found; body: ` + string(key)
+		`namespace "norca-system" not found; body: ` + string(key) + string(inJSON)
 
 	err = r.publishNodeScaling(first, "token")
-	if err == nil || !strings.Contains(err.Error(), `namespace "norca-system" not found`) {
-		t.Fatalf("err = %v, want the answer as it is", err)
+	if err == nil || !strings.Contains(err.Error(), "HTTP 404 (the text is not shown") {
+		t.Fatalf("err = %v, want only the status", err)
 	}
 	if strings.Contains(err.Error(), "PRIVATE KEY") {
 		t.Fatalf("the key of the node CA is in the error: %v", err)

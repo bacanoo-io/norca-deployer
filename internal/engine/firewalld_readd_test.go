@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
 	"github.com/bacanoo-io/norca-deployer/internal/shelltest"
 )
 
@@ -76,6 +77,9 @@ inventory:
 		answerFirst(h, fw.answer)
 		uninstalled := false
 		answerFirst(h, func(cmd string) (string, error, bool) {
+			if strings.HasPrefix(cmd, "# apply: norca service removed\n") {
+				h.remove(service.UnitPath)
+			}
 			if strings.HasPrefix(cmd, "# apply: norca files removed\n") {
 				if !strings.Contains(cmd, deployerDirCleanup) {
 					t.Fatalf("the uninstall has another part for the directory of the deployer:\n%s", cmd)

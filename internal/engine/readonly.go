@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
-	"github.com/bacanoo-io/norca-deployer/internal/discovery"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/libvirt"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
@@ -196,6 +195,9 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 	if err := r.loadLocal(); err != nil {
 		return nil, nil, err
 	}
+	if err := r.refuseLimited(); err != nil {
+		r.reading.refuse(err)
+	}
 	if err := r.newLogins(r.reading.ctx); err != nil {
 		return nil, nil, err
 	}
@@ -223,8 +225,13 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 			r.askAhead(t)
 		}
 	})
-	for _, check := range r.checksBeforeChange(mustAnswer, all) {
+	for _, check := range r.checksBeforeChange(ctx, mustAnswer, all) {
 		if err := check(); err != nil && ctx.Err() == nil {
+			r.reading.refuse(err)
+		}
+	}
+	if r.check == nil { // a check of the daemon compares with the step of now
+		if err := r.previewRotation(ctx, all); err != nil && ctx.Err() == nil {
 			r.reading.refuse(err)
 		}
 	}
@@ -257,7 +264,8 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 	return masters, clients, nil
 }
 
-// askAhead asks a node what checksBeforeChange will ask it, and drops the answers. A
+// askAhead asks a node what checksBeforeChange will ask the nodes one after the other, and
+// drops the answers. (resolveAddresses asks them side by side itself.) A
 // node can answer one question and hang at the next, for example at a file on a disk
 // that is gone. TestPreviewNodes_HangInChecks has these questions.
 func (r *Runner) askAhead(t *target) {
@@ -265,10 +273,7 @@ func (r *Runner) askAhead(t *target) {
 		_, _ = r.migrationAddress(t)
 		_, _, _ = libvirt.ReadRecord(t.conn)
 	}
-	if _, _, ok := discovery.InterfaceSelector(&r.plan.Network); ok && !t.isWindows() && t.needsClient() {
-		_, _ = connector.Query(t.conn, interfaceAddresses)
-	}
-	if r.ca != nil || r.newCA {
+	if r.hasCA() {
 		_, _ = nodeCA(t.conn, joinPath(t.paths, t.paths.TLSDir, "ca.pem"))
 	}
 	if r.ca != nil && r.reading.noCAKey {

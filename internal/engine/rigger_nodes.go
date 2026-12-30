@@ -36,6 +36,13 @@ func (r *Runner) riggerNodes(rc *config.RiggerConfig) (any, error) {
 		return nil, nil
 	}
 
+	for _, n := range planNodes(r.plan) {
+		if key := config.NodeKey(n.NodeConfig); r.addrs.unknown[key] && r.firstWarning("deployer_nodes\x00"+key) {
+			card, _ := r.plan.AddressCard(n.NodeConfig)
+			r.printf("    [WARN] rigger: the address of %s (%s) is not known, as it was not read: deployer_nodes has its host %s\n", key, card, n.Host)
+		}
+	}
+
 	v := riggerNodesValue(r.plan.RiggerNodes())
 
 	raw, err := ctyjson.Marshal(v, v.Type())

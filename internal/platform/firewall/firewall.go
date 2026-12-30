@@ -561,6 +561,15 @@ func ufwFamilySpec(printed, anySource string) string {
 // ufwEgress lets allocations in bridge mode reach the network.
 func ufwEgress(bridge string) string { return "route allow in on " + bridge }
 
+// needed are the rules without which default_deny cuts the node off: from the administrator (SSH)
+// and, as a server, from the cluster.
+func (s Spec) needed() []Rule {
+	return Spec{DefaultDeny: true, SSHPorts: s.SSHPorts, Server: s.Server, Ports: Ports{HTTP: s.Ports.HTTP, RPC: s.Ports.RPC, Serf: s.Ports.Serf},
+		APICIDRs: s.APICIDRs, ClusterCIDRs: s.ClusterCIDRs}.Rules()
+}
+
+// configureUFW writes the rules of the spec, and with default_deny the policy. enable
+// says that ufw is off, and default_deny turns it on.
 func configureUFW(conn connector.Connector, s Spec, enable bool) (*Result, error) {
 	res := &Result{Backend: "ufw"}
 
@@ -589,26 +598,36 @@ func configureUFW(conn connector.Connector, s Spec, enable bool) (*Result, error
 	// families they are wanted for; wantIDs the comments they get.
 	want := map[string]ufwFamilies{}
 	wantIDs := map[string]bool{}
-	allow := func(spec, id, what string, families ufwFamilies) {
+	allow := func(spec, id, what string, families ufwFamilies) error {
 		printed := normalizeUFWSpec(spec)
 		want[printed] |= families
 		wantIDs[id] = true
 		// The same rule of the administrator already allows it; adding it
 		// with a comment would rewrite the administrator's comment, and the
 		// rule would be deleted as the deployer's later.
-		if !foreign[printed] {
-			c := added(what, !marked[[2]string{printed, id}])
-			if own[printed] {
-				c.kind = connector.ChangeUpdate // it has another comment
-			}
-			res.run(conn, c, "ufw "+spec+" comment "+connector.ShellQuote(id))
+		if foreign[printed] {
+			return nil
 		}
+		c := added(what, !marked[[2]string{printed, id}])
+		if own[printed] {
+			c.kind = connector.ChangeUpdate // it has another comment
+		}
+		return res.must(conn, c, "ufw "+spec+" comment "+connector.ShellQuote(id))
 	}
 	for _, r := range s.Rules() {
-		allow(ufwSpec(r), r.ID(), r.String(), ruleFamilies(r.Source))
+		err := allow(ufwSpec(r), r.ID(), r.String(), ruleFamilies(r.Source))
+		switch {
+		case err == nil:
+		case s.DefaultDeny && slices.Contains(s.needed(), r):
+			return res, fmt.Errorf("default_deny: a port that the node needs (SSH, HTTP, RPC, Serf) was not opened, so ufw was not told to deny: %w", err)
+		default:
+			res.Warnings = append(res.Warnings, err.Error())
+		}
 	}
 	if s.Client {
-		allow(ufwEgress(s.bridge()), idPrefix+"cni-egress", egressText(s.bridge()), ufwBoth)
+		if err := allow(ufwEgress(s.bridge()), idPrefix+"cni-egress", egressText(s.bridge()), ufwBoth); err != nil {
+			res.Warnings = append(res.Warnings, err.Error())
+		}
 	}
 	// ufw stays on with deny incoming when default_deny is turned off (the
 	// deployer does not turn it off), so the SSH rules it made for
@@ -665,17 +684,22 @@ func configureUFW(conn connector.Connector, s Spec, enable bool) (*Result, error
 			"ephemeral_cidrs limits allocations in bridge mode through the nftables table "+NFTTable+", not through this policy")
 	}
 
-	if enable || s.DefaultDeny {
-		res.run(conn, change{kind: connector.ChangeUpdate, what: "ufw denies incoming traffic", needed: func() (bool, error) {
+	if s.DefaultDeny {
+		// Without this policy, or with ufw off, every port of the node is open.
+		if err := res.must(conn, change{kind: connector.ChangeUpdate, what: "ufw denies incoming traffic", needed: func() (bool, error) {
 			out, err := connector.Query(conn, "ufw status verbose")
 			return !strings.Contains(out, "deny (incoming)"), err
-		}}, "ufw default deny incoming")
+		}}, "ufw default deny incoming"); err != nil {
+			return res, fmt.Errorf("default_deny: %w", err)
+		}
 		// The outgoing policy of a ufw that was already active is the
 		// administrator's.
 		if enable {
 			res.run(conn, change{kind: connector.ChangeUpdate, what: "ufw allows outgoing traffic"}, "ufw default allow outgoing")
 		}
-		res.run(conn, change{kind: connector.ChangeUpdate, what: "ufw is turned on", needed: known(enable)}, "ufw --force enable")
+		if err := res.must(conn, change{kind: connector.ChangeUpdate, what: "ufw is turned on", needed: known(enable)}, "ufw --force enable"); err != nil {
+			return res, fmt.Errorf("default_deny: %w", err)
+		}
 	} else {
 		// The rules above are the change; ufw reads its own files again.
 		res.run(conn, change{what: "ufw loads its rules again", needed: known(false)}, "ufw reload")

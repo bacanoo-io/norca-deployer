@@ -177,6 +177,40 @@ func (o *bindingObject) binding(ref objectRef) *config.GitOpsBinding {
 	return b
 }
 
+// objectBinding is the binding of a spec as far as nextRun needs it: what it polls, and
+// which pushes it takes.
+func objectBinding(spec map[string]any) *config.GitOpsBinding {
+	b := &config.GitOpsBinding{Policy: &config.GitOpsPolicy{}, Forgejo: &config.RepoConfig{}}
+	if repo, ok := spec["repository"].(map[string]any); ok {
+		b.Forgejo.URL, _ = repo["url"].(string)
+		b.Forgejo.Branch, _ = repo["branch"].(string)
+		b.Forgejo.Ref, _ = repo["ref"].(string)
+	}
+	if published, ok := spec["published"].(map[string]any); ok {
+		b.Source, _ = published["source"].(string)
+	}
+	if policy, ok := spec["policy"].(map[string]any); ok {
+		b.Policy.PollInterval, _ = policy["poll_interval"].(string)
+	}
+	if spec["webhook"] != nil {
+		webhook, _ := spec["webhook"].(map[string]any)
+		b.Webhook = &config.WebhookConfig{FilterTags: textsOf(webhook["filter_tags"]), FilterBranches: textsOf(webhook["filter_branches"])}
+	}
+	return b
+}
+
+// textsOf are the texts of a list in a spec.
+func textsOf(list any) []string {
+	var texts []string
+	values, _ := list.([]any)
+	for _, v := range values {
+		if text, ok := v.(string); ok {
+			texts = append(texts, text)
+		}
+	}
+	return texts
+}
+
 // statusFields are the fields of a binding's status under their JSON names.
 func statusFields(st *gitops.BindingStatus) (map[string]any, error) {
 	raw, err := json.Marshal(st)
@@ -349,7 +383,9 @@ func (f *objectFlag) status(cmd *cobra.Command, newClient clusterClient, format 
 		return enc.Encode(objectStatusJSON{Object: ref.String(), SpecPaused: paused, SpecPauseReason: reason, BindingStatus: st})
 	}
 	fmt.Fprintf(out, "Binding:   %s (object)\n", ref)
-	writeStatusRows(out, &st)
+	// The operator takes a tag that no longer counts out of the status, or says in the
+	// status what the binding waits for.
+	writeStatusRows(out, &st, st.Followed(), "")
 	if paused && !st.Paused {
 		// The operator has not seen the pause yet.
 		fmt.Fprintf(out, "  Spec:    paused%s\n", reasonSuffix(reason))
@@ -363,7 +399,21 @@ func (f *objectFlag) pause(cmd *cobra.Command, newClient clusterClient, pause bo
 	if err != nil {
 		return err
 	}
+	obj, err := api.get(cmd.Context(), ref)
+	if err != nil {
+		return err
+	}
+	st, err := obj.bindingStatus(ref)
+	if err != nil {
+		return err
+	}
+	// The operator runs a changed Binding by itself, so a rejection that its status has is
+	// one of the present spec. The binding here is too small to compare.
+	st.RejectedSpec = ""
+	next := ""
 	err = api.update(cmd.Context(), ref, func(spec map[string]any) {
+		b := objectBinding(spec)
+		next = nextRun(b, &st, syncsAgain(cmd.Parent().Name()+" sync --object", b, &st))
 		if pause {
 			spec["paused"] = true
 			if why != "" {
@@ -384,7 +434,7 @@ func (f *objectFlag) pause(cmd *cobra.Command, newClient clusterClient, pause bo
 	if pause {
 		fmt.Fprintf(out, "Binding object %s paused\n", ref)
 	} else {
-		fmt.Fprintf(out, "Binding object %s resumed: the operator runs it on its next poll or push\n", ref)
+		fmt.Fprintf(out, "Binding object %s resumed: %s\n", ref, next)
 	}
 	return nil
 }
