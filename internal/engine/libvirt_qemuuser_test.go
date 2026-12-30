@@ -537,6 +537,25 @@ func TestAlpine_QEMUUserRunningVMs(t *testing.T) {
 	}
 }
 
+// Without the group kvm QEMU cannot open /dev/kvm as its user. An apply and a plan say it.
+func TestAlpine_QEMUUserNotInKVM(t *testing.T) {
+	r, tg, h := alpineHost(t)
+	h.Responses["timeout 20 id -nG 'qemu'"] = "qemu\n"
+	h.Responses["timeout 20 stat -c '%a %G' /dev/kvm"] = "660 kvm\n"
+	const want = "[WARN] [10.0.0.11] libvirt: the user qemu is not in the group kvm, "
+	if out := mustApplyLibvirt(t, r, tg); strings.Count(out, want) != 1 || !hasQEMUUser(h) {
+		t.Errorf("output %q", out)
+	}
+	tg.conn = connector.Preview(h)
+	if out := captureStdout(t, func() {
+		if err := r.libvirtStep(tg); err != nil {
+			t.Fatal(err)
+		}
+	}); strings.Count(out, want) != 1 {
+		t.Errorf("preview: %q", out)
+	}
+}
+
 // On the other families the package sets the user, so the deployer asks nothing and leaves
 // the file alone, whatever it says.
 func TestDebian_NoQEMUUser(t *testing.T) {

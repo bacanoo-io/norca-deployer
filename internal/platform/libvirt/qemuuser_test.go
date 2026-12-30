@@ -120,6 +120,47 @@ echo 36; exit `
 	}
 }
 
+// QEMU opens /dev/kvm by the group of the device, unless everybody can.
+func TestKVMGroupWarning(t *testing.T) {
+	const want = "the user qemu is not in the group kvm, so a VM that uses KVM does not start: run 'addgroup qemu kvm' on the node, then restart libvirtd"
+	alpine, err := ProfileFor(facts("alpine", "3.22"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct{ groups, dev, want string }{
+		{"kvm\n", "660 kvm\n", ""},      // as the package makes it
+		{"qemu kvm\n", "660 kvm\n", ""}, // by the list of members alone
+		{"qemu\n", "660 kvm\n", want},
+		{"qemu kvm2 xkvm\n", "660 kvm\n", want},
+		{"qemu\n", "664 kvm\n", want},
+		{"qemu\n", "666 kvm\n", ""},
+		{"qemu\n", "660 root\n", ""}, // KVMWarning says what is wrong
+		{"qemu\n", "", ""},           // no device: the VMs run without KVM
+		{"", "660 kvm\n", ""},        // no answer
+	} {
+		c := connector.NewFakeConnector()
+		c.Stderr = "sudo: unable to resolve host vm-01: Name or service not known"
+		c.Responses["timeout 20 id -nG 'qemu'"] = tt.groups
+		c.Responses["timeout 20 stat -c '%a %G' /dev/kvm"] = tt.dev
+		if got := KVMGroupWarning(connector.Preview(c), alpine); got != tt.want {
+			t.Errorf("groups %q, device %q: %q, want %q", tt.groups, tt.dev, got, tt.want)
+		}
+	}
+	c := connector.NewFakeConnector()
+	c.Failures["timeout"] = errors.New("connection lost")
+	if got := KVMGroupWarning(c, alpine); got != "" {
+		t.Errorf("a lost connection: %q", got)
+	}
+	debian, err := ProfileFor(facts("debian", "12"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c = connector.NewFakeConnector()
+	if got := KVMGroupWarning(c, debian); got != "" || len(c.Commands) != 0 {
+		t.Errorf("debian: %q, commands %q", got, c.Commands)
+	}
+}
+
 // Each domain has a file with the number of its QEMU process. A file can be left from before
 // a crash, and its number can be that of another program by now.
 func TestDomainsAsRoot(t *testing.T) {

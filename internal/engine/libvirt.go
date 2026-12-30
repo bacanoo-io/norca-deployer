@@ -672,6 +672,9 @@ func (r *Runner) libvirtStep(t *target) error {
 	if w := libvirt.KVMWarning(t.conn); w != "" {
 		r.printf("    [WARN] [%s] libvirt: %s\n", t.node.Host, w)
 	}
+	if w := libvirt.KVMGroupWarning(t.conn, daemon); w != "" {
+		r.printf("    [WARN] [%s] libvirt: %s\n", t.node.Host, w)
+	}
 	if daemon.QEMUUser != "" {
 		if vms := libvirt.DomainsAsRoot(t.conn); len(vms) > 0 {
 			r.printf("    [WARN] [%s] libvirt: QEMU still runs as root for %s: a VM keeps its user until it is stopped and started again\n",

@@ -39,19 +39,22 @@ func KVMWarning(conn connector.Connector) string {
 		return "no /dev/kvm although the CPU has virtualization extensions: load the kvm module (kvm_intel or kvm_amd); " +
 			"until then VMs run with QEMU's emulation (TCG), much slower"
 	}
-	out, err := connector.QueryStdout(conn, probe+"stat -c '%a %G' /dev/kvm")
-	if err != nil {
-		return ""
-	}
-	f := strings.Fields(out)
-	if len(f) != 2 {
-		return ""
-	}
+	mode, group, ok := kvmDevice(conn)
 	// 0666 root:kvm is what the udev rules of RHEL ship.
-	if (f[0] != "660" && f[0] != "666") || f[1] != "kvm" {
-		return fmt.Sprintf("/dev/kvm is 0%s %s, expected 0660 kvm", f[0], f[1])
+	if ok && ((mode != "660" && mode != "666") || group != "kvm") {
+		return fmt.Sprintf("/dev/kvm is 0%s %s, expected 0660 kvm", mode, group)
 	}
 	return ""
+}
+
+// kvmDevice returns the mode and the group of /dev/kvm. ok is false without a clear answer.
+func kvmDevice(conn connector.Connector) (mode, group string, ok bool) {
+	out, err := connector.QueryStdout(conn, probe+"stat -c '%a %G' /dev/kvm")
+	f := strings.Fields(out)
+	if err != nil || len(f) != 2 {
+		return "", "", false
+	}
+	return f[0], f[1], true
 }
 
 // probeTrue runs test, a shell condition, on the node: answered reports

@@ -5,6 +5,7 @@ package libvirt
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
@@ -121,4 +122,24 @@ func DomainsAsRoot(conn connector.Connector) []string {
 		}
 	}
 	return names
+}
+
+// KVMGroupWarning warns when the user of QEMUUserKeys cannot open /dev/kvm by the group of the
+// device: libvirt starts QEMU with the groups of the user. The package puts the user into the
+// group, but a person who made the account may not have. "" when KVMWarning has something to say
+// about the device, when everybody can open it, and without a clear answer.
+func KVMGroupWarning(conn connector.Connector, p *Profile) string {
+	if p.QEMUUser == "" {
+		return ""
+	}
+	out, err := connector.QueryStdout(conn, probe+"id -nG "+connector.ShellQuote(p.QEMUUser))
+	groups := strings.Fields(out)
+	if err != nil || len(groups) == 0 || slices.Contains(groups, "kvm") {
+		return ""
+	}
+	if mode, group, ok := kvmDevice(conn); !ok || group != "kvm" || mode == "666" {
+		return ""
+	}
+	return fmt.Sprintf("the user %s is not in the group kvm, so a VM that uses KVM does not start: "+
+		"run 'addgroup %s kvm' on the node, then restart libvirtd", p.QEMUUser, p.QEMUUser)
 }
