@@ -504,6 +504,10 @@ func (f *runFlags) run(cmd *cobra.Command) error {
 		if f.namesRevision() {
 			opts = gitops.FetchOptionsFor(b)
 		}
+		if f.commit != "" {
+			// As a rollback: a tag that the filters let in vouches for its commit.
+			opts = gitops.PinnedOptions(b, f.commit)
+		}
 		flags(opts)
 		opts.Path = path
 		return b, opts, nil

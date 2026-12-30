@@ -485,6 +485,8 @@ GitHub release.
 
 ### Fixed
 
+- `gitops run --commit` takes a commit that only its tag signs, when the `filter_tags` of the binding let the tag in, as
+  `gitops rollback --commit` does.
 - `gitops resume` and `workbook resume` say when the next run comes: at the next poll, or at the next push if the plan
   turns the polls off. Until now they named both, and without polls nothing ran.
 - `gitops status` names the tag or branch that a push chose for a GitOps binding, and what the binding waits for when its

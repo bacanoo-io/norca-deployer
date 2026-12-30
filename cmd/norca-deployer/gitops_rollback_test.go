@@ -384,7 +384,7 @@ func (k pgpKey) public(t *testing.T) []byte {
 
 // A project that signs its tags and not its commits rolls back to a release
 // that ran before: the tag that filter_tags let in vouches for its commit.
-// No other tag does.
+// No other tag does. gitops run --commit takes the same commits.
 func TestGitOpsRollback_TheTagSignsTheCommit(t *testing.T) {
 	_, server := newBindingCluster(t)
 	release, stranger := newPGPKey(t, "release"), newPGPKey(t, "stranger")
@@ -439,7 +439,11 @@ func TestGitOpsRollback_TheTagSignsTheCommit(t *testing.T) {
 		{"no tag", noTag, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			code, stdout, stderr := execute(t, "gitops", "rollback", "platform", "-c", plan, "--server", server, "--commit", tc.commit)
+			code, stdout, stderr := execute(t, "gitops", "run", "-c", plan, "--server", server, "--commit", tc.commit, "--force")
+			if (code == exitOK) != tc.ok || strings.Contains(stdout, "tag v1 signed by release") != tc.ok || strings.Contains(stderr, "signature verification failed") == tc.ok {
+				t.Errorf("gitops run --commit: code %d\nstdout %s\nstderr %s", code, stdout, stderr)
+			}
+			code, stdout, stderr = execute(t, "gitops", "rollback", "platform", "-c", plan, "--server", server, "--commit", tc.commit)
 			if tc.ok {
 				if code != exitOK || !strings.Contains(stdout, "tag v1 signed by release") || !strings.Contains(stdout, "rolled back to "+tc.commit) {
 					t.Fatalf("code %d\nstdout %s\nstderr %s", code, stdout, stderr)
