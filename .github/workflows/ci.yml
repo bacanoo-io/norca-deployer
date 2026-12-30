@@ -64,14 +64,52 @@ jobs:
           deps="$(go list -deps ./cmd/norca-deployer | grep -v -x github.com/bacanoo-io/norca/norca/api/mtls/linkca || true)"
           test "$(grep -c bacanoo-io/norca/norca <<<"$deps")" = 0 || { grep bacanoo-io/norca/norca <<<"$deps"; exit 1; }
 
+      # The tests of internal/engine run in the job test-engine.
       - name: Test
-        run: go test -race -shuffle=on -count=1 ./...
+        run: >-
+          go list ./... | grep -v -x github.com/bacanoo-io/norca-deployer/internal/engine |
+          xargs go test -race -shuffle=on -count=1
 
       - name: Cross-build
         run: |
           GOOS=linux   GOARCH=arm64 go build ./cmd/...
           GOOS=darwin  GOARCH=arm64 go build ./cmd/...
           GOOS=windows GOARCH=amd64 go build ./cmd/...
+
+  # The tests of internal/engine alone took 8 of the 10 minutes that go test
+  # gives a package. The second part skips what the first one runs, so every
+  # test is in exactly one of them, a new one too.
+  test-engine:
+    name: Test engine (${{ matrix.part }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: A to L
+            tests: -run=^Test[A-L]
+          - part: others
+            tests: -skip=^Test[A-L]
+    defaults:
+      run:
+        working-directory: norca-deployer
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: norca-deployer
+
+      - uses: actions/checkout@v7
+        with:
+          repository: bacanoo-io/norca
+          path: norca
+
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: norca-deployer/go.mod
+          cache-dependency-path: norca-deployer/go.sum
+
+      - name: Test
+        run: go test -race -shuffle=on -count=1 '${{ matrix.tests }}' ./internal/engine
 
   lint:
     name: Lint
