@@ -331,6 +331,9 @@ func TestRead_NextServer(t *testing.T) {
 	if len(got.Nodes) != 2 || got.Nodes[0].Error != "" {
 		t.Errorf("%+v", got.Nodes)
 	}
+	if len(got.Notes) != 1 || !strings.Contains(got.Notes[0], "the server 127.0.0.99 of the options was not read: ") {
+		t.Errorf("notes: %q", got.Notes)
+	}
 	o.Servers = []string{"127.0.0.98", "127.0.0.99"}
 	_, err := Read(t.Context(), o, c.connect)
 	if err == nil || !strings.Contains(err.Error(), "127.0.0.98") || !strings.Contains(err.Error(), "127.0.0.99") {

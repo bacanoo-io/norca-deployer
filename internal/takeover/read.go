@@ -162,9 +162,9 @@ func Read(ctx context.Context, o Options, connect Connect) (*Cluster, error) {
 			if _, ok := errors.AsType[*RefusedError](err); ok || ctx.Err() != nil {
 				return nil, cmp.Or(ctx.Err(), err)
 			}
-			errs = append(errs, fmt.Errorf("%s: %w", s, err))
+			errs = append(errs, fmt.Errorf("%s of the options was not read: %w", s, err))
 		} else if m.Error != "" {
-			errs = append(errs, fmt.Errorf("%s: %s", s, m.Error))
+			errs = append(errs, fmt.Errorf("%s of the options was not read: %s", s, m.Error))
 		}
 	}
 	if lists == nil {
@@ -172,6 +172,9 @@ func Read(ctx context.Context, o Options, connect Connect) (*Cluster, error) {
 	}
 	c.Region, c.Releases, c.Bindings, c.Notes = lists.region, lists.releases, lists.bindings, lists.notes
 	c.Nodes = lists.nodes
+	for _, err := range errs {
+		c.Notes = append(c.Notes, fmt.Sprintf("the server %v", err))
+	}
 	if err := c.foreign(given, first); err != nil {
 		return nil, err
 	}
