@@ -1,0 +1,435 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package engine
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/bacanoo-io/norca-deployer/internal/crypto"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+	"github.com/bacanoo-io/norca-pki"
+)
+
+// copyHost is a machine outside the plan. It understands the scripts of remoteFiles, which other
+// tests run in real shells.
+type copyHost struct {
+	*previewHost
+
+	// services are those that the machine has, and restarts those that restarted, in this order.
+	services, restarts []string
+	// broken: a restart fails.
+	broken bool
+	// calls is how many commands it got.
+	calls int
+}
+
+const copiedCA = "/etc/prometheus/norca-ca.pem"
+
+var remoteFileRe = regexp.MustCompile(`^norca_file='([^']*)'(?:; norca_up='([^']*)')?`)
+
+func (h *copyHost) answer(cmd string) (string, error, bool) {
+	h.calls++
+	m := remoteFileRe.FindStringSubmatch(cmd)
+	switch {
+	case m != nil && m[2] == "":
+		out := "norca-is new\n"
+		if _, ok := h.file(m[1]); ok {
+			out = "norca-is file\n"
+		}
+		if _, ok := h.file(m[1] + openSuffix); ok {
+			out += "norca-is open\n"
+		}
+		return out, nil, true
+	case m != nil:
+		h.rename(m[2], m[1])
+		if strings.Contains(cmd, openSuffix) {
+			h.mu.Lock()
+			h.files[m[1]+openSuffix] = nil
+			h.mu.Unlock()
+		}
+		return "", nil, true
+	case strings.HasPrefix(cmd, "set -e\ncp -p "):
+		for line := range strings.Lines(cmd) {
+			if w := unquote(line); w[0] == "cp" {
+				data, _ := h.file(w[2])
+				h.mu.Lock()
+				h.files[w[2]+keptSuffix] = data
+				h.mu.Unlock()
+			}
+		}
+		return "", nil, true
+	case strings.HasPrefix(cmd, "rm -f "):
+		h.remove(unquote(cmd)[2])
+		return "", nil, true
+	case strings.HasPrefix(cmd, "if {\nsystemctl cat -- "):
+		if slices.Contains(h.services, unquote(strings.Split(cmd, "\n")[1])[3]) {
+			return "norca yes\n", nil, true
+		}
+		return "norca no\n", nil, true
+	case strings.HasPrefix(cmd, "systemctl try-restart -- "):
+		if h.broken {
+			return "Job failed", errors.New("exit status 1"), true
+		}
+		h.restarts = append(h.restarts, unquote(cmd)[3])
+		return "", nil, true
+	}
+	return "", nil, false
+}
+
+// put gives the machine a file with these CAs.
+func (h *copyHost) put(path string, cas ...*pki.CertificateAuthority) {
+	var data []byte
+	for _, ca := range cas {
+		data = append(data, ca.CertPEM...)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.files[path] = data
+}
+
+// copyTo puts a machine with a Prometheus into the plan.
+func (c *caCluster) copyTo(name, address string) *copyHost {
+	h := c.machine(address)
+	h.services = []string{"prometheus"}
+	c.name(config.CACopyConfig{Name: name, Address: address, Path: copiedCA, Restart: "prometheus"})
+	return h
+}
+
+func (c *caCluster) machine(address string) *copyHost {
+	h := &copyHost{previewHost: newPreviewHost(c.plan, "amd64", debianProbe)}
+	h.previewHost.answer = h.answer
+	c.hosts[address] = h.previewHost
+	return h
+}
+
+func (c *caCluster) name(m config.CACopyConfig) {
+	if c.plan.Security.PKI == nil {
+		c.plan.Security.PKI = &config.PKIConfig{}
+	}
+	m.Connection = config.ConnectionConfig{SSHUser: "ops", SSHKeyPath: "~/.ssh/id"}
+	c.plan.Security.PKI.CACopies = append(c.plan.Security.PKI.CACopies, m)
+}
+
+// now is the CA of the cluster, without its key.
+func (c *caCluster) now() *pki.CertificateAuthority {
+	c.t.Helper()
+	data := c.disk("certs/norca-ca.pem")
+	return &pki.CertificateAuthority{CertPEM: data, Certificate: pemCertificates(data)[0]}
+}
+
+// disk is a file of the directory of the plan.
+func (c *caCluster) disk(name string) []byte {
+	c.t.Helper()
+	data, err := os.ReadFile(filepath.Join(c.plan.BaseDir(), filepath.FromSlash(name)))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return data
+}
+
+func (c *caCluster) send(to ...config.CACopyConfig) (*CACopies, string, error) {
+	c.t.Helper()
+	r, out := c.newRun()
+	res, err := r.SendCA(c.t.Context(), to)
+	return res, out.String(), err
+}
+
+func (c *caCluster) show(to ...config.CACopyConfig) (*CACopies, error) {
+	c.t.Helper()
+	r, out := c.newRun()
+	res, err := r.ShowCA(c.t.Context(), to)
+	if out.Len() > 0 {
+		c.t.Errorf("a look printed %s", out)
+	}
+	return res, err
+}
+
+func states(res *CACopies) string {
+	if res == nil {
+		return "nothing"
+	}
+	var list []string
+	for _, m := range res.Machines {
+		list = append(list, string(m.State))
+	}
+	return strings.Join(list, " ")
+}
+
+func (h *copyHost) wantCAs(t *testing.T, path string, want ...*pki.CertificateAuthority) {
+	t.Helper()
+	data, _ := h.file(path)
+	got := pemCertificates(data)
+	if len(got) != len(want) {
+		t.Fatalf("%s has %s, want %d CAs", path, describeCAs(got), len(want))
+	}
+	for i, ca := range want {
+		if !got[i].Equal(ca.Certificate) {
+			t.Errorf("%s has %s at %d, want %s", path, describeCA(got[i]), i, describeCA(ca.Certificate))
+		}
+	}
+}
+
+func TestSendCA(t *testing.T) {
+	c := newCACluster(t)
+	other := newTestCA(t, "other")
+	old, fresh := c.copyTo("monitoring", "10.0.0.50"), c.copyTo("spare", "10.0.0.51")
+	old.put(copiedCA, other)
+
+	before := maps.Clone(old.files)
+	res, err := c.show()
+	if err != nil || states(res) != "behind behind" || len(res.Missing()) != 2 {
+		t.Fatalf("got %s, %v", states(res), err)
+	}
+	if !strings.Contains(res.Machines[1].Detail, "is not there yet") || !strings.Contains(res.Machines[0].Foreign, `"other Root CA"`) {
+		t.Errorf("got %+v", res.Machines)
+	}
+	if !maps.EqualFunc(before, old.files, slices.Equal) {
+		t.Error("a look changed the machine")
+	}
+
+	res, out, err := c.send()
+	if err != nil || states(res) != "new new" {
+		t.Fatalf("got %s, %v\n%s", states(res), err, out)
+	}
+	old.wantCAs(t, copiedCA, c.now(), other)
+	old.wantCAs(t, copiedCA+keptSuffix, other)
+	fresh.wantCAs(t, copiedCA, c.now())
+	if _, ok := fresh.file(copiedCA + keptSuffix); ok {
+		t.Error("a file that was not there was kept")
+	}
+	for _, h := range []*copyHost{old, fresh} {
+		if !slices.Equal(h.restarts, []string{"prometheus"}) {
+			t.Errorf("the restarts are %q", h.restarts)
+		}
+		if _, ok := h.file(copiedCA + openSuffix); ok {
+			t.Error("the restart is still open")
+		}
+		if h.modes[copiedCA] != 0o600 { // the script gives it the right one
+			t.Errorf("the upload has the mode %o", h.modes[copiedCA])
+		}
+	}
+
+	// The next run changes nothing and keeps the copy.
+	res, _, err = c.send()
+	if err != nil || states(res) != "has has" || len(old.restarts) != 1 {
+		t.Errorf("got %s, %v and the restarts %q", states(res), err, old.restarts)
+	}
+	old.wantCAs(t, copiedCA+keptSuffix, other)
+	if res, err := c.show(); err != nil || states(res) != "has has" || len(res.Missing()) != 0 {
+		t.Errorf("got %s, %v", states(res), err)
+	}
+}
+
+// What a machine has at each step of a rotation is what the nodes have.
+func TestSendCA_Rotation(t *testing.T) {
+	c := newCACluster(t)
+	m := c.copyTo("monitoring", "10.0.0.50")
+	old := c.now()
+	mustSend := func(want string) {
+		t.Helper()
+		if res, out, err := c.send(); err != nil || states(res) != want {
+			t.Fatalf("got %s, %v\n%s", states(res), err, out)
+		}
+	}
+	mustSend("new")
+	c.rotate(RotateCAOptions{})
+	mustSend("has")
+	c.to(caTrust)
+	next := &pki.CertificateAuthority{Certificate: pemCertificates(c.disk("certs/norca-ca-next.pem"))[0]}
+	mustSend("new")
+	m.wantCAs(t, copiedCA, old, next)
+	c.to(caIssue)
+	restarts := len(m.restarts)
+	mustSend("has") // only the order is another one
+	if len(m.restarts) != restarts {
+		t.Error("the step issue restarted a service for nothing")
+	}
+	if res, err := c.show(); err != nil || res.Step != string(caIssue) || len(res.CAs) != 2 {
+		t.Errorf("got %+v, %v", res, err)
+	}
+	c.applied() // drop, and the end of the rotation
+	if res, err := c.show(); err != nil || states(res) != "behind" || !strings.Contains(res.Machines[0].Detail, "still has "+describeCA(old.Certificate)) {
+		t.Errorf("got %+v, %v", res, err)
+	}
+	mustSend("new")
+	m.wantCAs(t, copiedCA, next)
+}
+
+// A machine that fails does not stop the others, and the error names it.
+func TestSendCA_Fails(t *testing.T) {
+	c := newCACluster(t)
+	key := c.copyTo("key", "10.0.0.50")
+	key.put(copiedCA, c.now())
+	key.files[copiedCA] = append(key.files[copiedCA], newTestCA(t, "x").KeyPEM...)
+	had := slices.Clone(key.files[copiedCA])
+	c.copyTo("away", "10.0.0.51")
+	c.down["10.0.0.51"] = true
+	noService := c.copyTo("typo", "10.0.0.52")
+	noService.services = nil
+	broken := c.copyTo("broken", "10.0.0.53")
+	broken.broken = true
+	good := c.copyTo("good", "10.0.0.54")
+
+	res, out, err := c.send()
+	if err == nil || states(res) != "failed failed failed failed new" {
+		t.Fatalf("got %s, %v\n%s", states(res), err, out)
+	}
+	for _, want := range []string{"4 of 5", "key (10.0.0.50", "away (10.0.0.51", "typo (", "broken ("} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the error has no %q: %v", want, err)
+		}
+	}
+	good.wantCAs(t, copiedCA, c.now())
+	if !slices.Equal(had, key.files[copiedCA]) || len(key.files) != 1 {
+		t.Error("a file with a key was changed")
+	}
+	if !strings.Contains(res.Machines[0].Detail, "stays as it is: it has a private key") {
+		t.Errorf("got %q", res.Machines[0].Detail)
+	}
+	if len(noService.files) != 0 {
+		t.Errorf("a machine without the service got files: %v", slices.Collect(maps.Keys(noService.files)))
+	}
+	broken.wantCAs(t, copiedCA, c.now())
+	if res, err := c.show(); err != nil || res.Machines[3].State != CACopyBehind || !strings.Contains(res.Machines[3].Detail, "did not restart yet") {
+		t.Errorf("got %+v, %v", res, err)
+	}
+	// The next run restarts the service whose file is right already, and keeps no copy of it.
+	broken.broken = false
+	if res, _, err := c.send(); err == nil || res.Machines[3].State != CACopyNew || len(broken.restarts) != 1 {
+		t.Errorf("got %s, %v and the restarts %q", states(res), err, broken.restarts)
+	}
+	if _, ok := broken.file(copiedCA + keptSuffix); ok {
+		t.Error("a run that only restarts kept a copy")
+	}
+}
+
+func TestSendCA_To(t *testing.T) {
+	c := newCACluster(t)
+	listed, laptop := c.copyTo("monitoring", "10.0.0.50"), c.machine("10.0.0.61")
+	to, err := config.ParseCACopyTarget("anna@10.0.0.61:/home/anna/norca-ca.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	to.Connection.SSHKeyPath = "~/.ssh/id"
+	if res, out, err := c.send(to); err != nil || states(res) != "new" || !strings.Contains(out, "[OK] anna@10.0.0.61:/home/anna/norca-ca.pem has the CA now") {
+		t.Fatalf("got %s, %v\n%s", states(res), err, out)
+	}
+	laptop.wantCAs(t, "/home/anna/norca-ca.pem", c.now())
+	if len(listed.files) != 0 {
+		t.Error("the machine of the plan got the CA too")
+	}
+	if res, err := c.show(to); err != nil || states(res) != "has" {
+		t.Errorf("got %s, %v", states(res), err)
+	}
+	to.Address = "10.0.0.1"
+	if _, _, err := c.send(to); err == nil || !strings.Contains(err.Error(), "is the node s1 of the plan") {
+		t.Errorf("got the error %v", err)
+	}
+}
+
+func TestSendCA_Refuses(t *testing.T) {
+	if _, _, err := newCACluster(t).send(); !errors.Is(err, errNoCopies) {
+		t.Errorf("without a machine: %v", err)
+	}
+	t.Run("no CA yet", func(t *testing.T) {
+		c := caClusterOf(t, loadPlan(t, caPlanEU))
+		c.copyTo("monitoring", "10.0.0.50")
+		if _, _, err := c.send(); !errors.Is(err, errNoCAYet) {
+			t.Errorf("got %v", err)
+		}
+		if _, err := c.show(); !errors.Is(err, errNoCAYet) {
+			t.Errorf("got %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(c.plan.BaseDir(), "certs", "norca-ca.pem")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the command made a CA: %v", err)
+		}
+	})
+	t.Run("another run", func(t *testing.T) {
+		c := newCACluster(t)
+		m := c.copyTo("monitoring", "10.0.0.50")
+		r, _ := c.newRun()
+		unlock, err := r.caRotationFiles().takeLock(true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unlock()
+		if _, _, err := c.send(); !errors.Is(err, errFileLocked) || m.calls != 0 {
+			t.Errorf("got %v after %d calls", err, m.calls)
+		}
+		if _, err := c.show(); err != nil { // a look waits for nobody
+			t.Error(err)
+		}
+	})
+	t.Run("an old directory", func(t *testing.T) {
+		c := newCACluster(t)
+		m := c.copyTo("monitoring", "10.0.0.50")
+		copied := t.TempDir()
+		certs := filepath.Join(c.plan.BaseDir(), "certs")
+		if err := os.CopyFS(copied, os.DirFS(certs)); err != nil {
+			t.Fatal(err)
+		}
+		c.rotate(RotateCAOptions{})
+		for range 3 {
+			c.applied()
+		}
+		if err := errors.Join(os.RemoveAll(certs), os.CopyFS(certs, os.DirFS(copied))); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := c.send(); err == nil || !strings.Contains(err.Error(), "another CA") || m.calls != 0 {
+			t.Errorf("got %v after %d calls", err, m.calls)
+		}
+		// Nobody can tell when no server answers.
+		for _, n := range c.plan.Inventory.Masters {
+			c.down[n.Host] = true
+		}
+		if _, _, err := c.send(); !errors.Is(err, errNoServer) || m.calls != 0 {
+			t.Errorf("got %v after %d calls", err, m.calls)
+		}
+		res, err := c.show()
+		if err != nil || len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "an old copy") {
+			t.Errorf("got %+v, %v", res, err)
+		}
+	})
+}
+
+// An interrupt lets the machine whose turn it is end, and the error names the others.
+func TestSendCA_Interrupt(t *testing.T) {
+	c := newCACluster(t)
+	first, second := c.copyTo("first", "10.0.0.50"), c.copyTo("second", "10.0.0.51")
+	ctx, stop := context.WithCancel(t.Context())
+	first.before = func(cmd string) {
+		if strings.HasPrefix(cmd, "systemctl try-restart") {
+			stop()
+		}
+	}
+	r, _ := c.newRun()
+	res, err := r.SendCA(ctx, nil)
+	if !errors.Is(err, context.Canceled) || states(res) != "new left" || !strings.Contains(err.Error(), "second (") || len(second.files) != 0 {
+		t.Errorf("got %s, %v and the files %v", states(res), err, second.files)
+	}
+}
+
+// ShowCA needs no key: a person without the master key can look.
+func TestShowCA_NoKey(t *testing.T) {
+	vault, err := crypto.NewVault([]byte(strings.Repeat("a", 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := caClusterOf(t, loadPlan(t, caPlanEU))
+	c.vault = vault
+	c.applied()
+	c.copyTo("monitoring", "10.0.0.50")
+	c.vault = nil
+	if res, err := c.show(); err != nil || states(res) != "behind" {
+		t.Errorf("got %s, %v", states(res), err)
+	}
+}

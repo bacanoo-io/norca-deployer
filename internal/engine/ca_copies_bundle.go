@@ -8,11 +8,14 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/bacanoo-io/norca-deployer/internal/state"
 )
 
 // The CA file of a machine outside the plan. It can have CAs of others too, which stay. So the
@@ -56,32 +59,107 @@ func readBundle(data []byte) ([]*x509.Certificate, error) {
 
 // clusterCAs are the CAs of this cluster: those that the nodes trust now, and those that they do
 // not trust now, of the rotation that runs and of earlier ones.
-type clusterCAs struct{ trusted, others []*x509.Certificate }
+type clusterCAs struct {
+	trusted, others []*x509.Certificate
+	// sent are those that send-ca gave to somebody.
+	sent []*x509.Certificate
+}
 
-// mergeBundle is the file that a machine gets in place of one with the certificates there. fits
-// says that it has the right CAs already: their order does not matter to a reader, and it changes
-// in a rotation. foreign are the certificates that the deployer does not know, which stay.
-func (c clusterCAs) mergeBundle(there []*x509.Certificate) (data []byte, fits bool, foreign []*x509.Certificate) {
-	fits = true
+// caBundle is the CA file that a machine gets, compared with the one that it has.
+type caBundle struct {
+	data []byte
+	// missing are the CAs that the nodes trust and the machine does not have, and old those of the
+	// cluster that go.
+	missing, old []*x509.Certificate
+	// foreign are the certificates that the deployer does not know. They stay.
+	foreign []*x509.Certificate
+}
+
+// fits says that the machine has the right CAs. Their order does not matter to a reader, and it
+// changes in a rotation, so it is no reason to restart a service.
+func (b *caBundle) fits() bool { return len(b.missing) == 0 && len(b.old) == 0 }
+
+// mergeBundle is the file for a machine that has one with the certificates there.
+func (c clusterCAs) mergeBundle(there []*x509.Certificate) caBundle {
+	var b caBundle
 	for _, ca := range c.trusted {
-		fits = fits && slices.ContainsFunc(there, ca.Equal)
+		if !slices.ContainsFunc(there, ca.Equal) {
+			b.missing = append(b.missing, ca)
+		}
 	}
 	for _, cert := range there {
 		switch {
 		case slices.ContainsFunc(c.trusted, cert.Equal):
 		case slices.ContainsFunc(c.others, cert.Equal):
-			fits = false
+			b.old = append(b.old, cert)
 		default:
-			foreign = append(foreign, cert)
+			b.foreign = append(b.foreign, cert)
 		}
 	}
-	for _, cert := range slices.Concat(c.trusted, foreign) {
-		data = append(data, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})...)
+	b.data = pemOf(slices.Concat(c.trusted, b.foreign))
+	return b
+}
+
+// foreignShown is how many certificates of others one line names.
+const foreignShown = 10
+
+// foreignText names the certificates that stay. One with the name of a CA of the cluster comes
+// first: it can be an earlier one whose file is lost, and only a person can tell.
+func (c clusterCAs) foreignText(foreign []*x509.Certificate) string {
+	if len(foreign) == 0 {
+		return ""
 	}
-	return data, fits, foreign
+	var alike, others []string
+	for _, cert := range foreign {
+		if slices.ContainsFunc(c.trusted, func(ca *x509.Certificate) bool { return ca.Subject.CommonName == cert.Subject.CommonName }) {
+			alike = append(alike, describeCA(cert))
+		} else {
+			others = append(others, describeCA(cert))
+		}
+	}
+	what := "1 certificate there is not known here, and it stays: "
+	if len(foreign) > 1 {
+		what = fmt.Sprintf("%d certificates there are not known here, and they stay: ", len(foreign))
+	}
+	text := what + someNames(slices.Concat(alike, others), max(foreignShown, len(alike)))
+	if len(alike) > 0 {
+		text += ". A CA with the name of this cluster can be an earlier one of it, whose file is lost. If the cluster does not need it any more, take it out by hand"
+	}
+	return text
 }
 
 var retiredCARe = regexp.MustCompile(`^norca-ca-[0-9a-f]{16}\.pem$`)
+
+// sentCAs is the file with the CAs that send-ca gave to somebody. After a rotation of a CA of the
+// user, or without the files of an earlier CA, nothing else says that this CA was one of the cluster.
+func (f caRotationFiles) sentCAs() string { return filepath.Join(f.dir, "norca-ca-sent.pem") }
+
+// noteSent writes the CAs down that a machine gets now. The caller has the lock alone.
+func (r *Runner) noteSent(cas *clusterCAs) error {
+	list := slices.Clone(cas.sent)
+	for _, ca := range cas.trusted {
+		if !slices.ContainsFunc(list, ca.Equal) {
+			list = append(list, ca)
+		}
+	}
+	if len(list) == len(cas.sent) {
+		return nil
+	}
+	files := r.caRotationFiles()
+	if err := files.disk.write(files.sentCAs(), pemOf(list), 0o644); err != nil {
+		return fmt.Errorf("the list of the CAs that were sent: %w", err)
+	}
+	cas.sent = list
+	return nil
+}
+
+func pemOf(certs []*x509.Certificate) []byte {
+	var data []byte
+	for _, cert := range certs {
+		data = append(data, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})...)
+	}
+	return data
+}
 
 // clusterCAs reads the CAs that this cluster has and had, as far as the directory has their files.
 // The CA of the run is loaded.
@@ -92,6 +170,12 @@ func (r *Runner) clusterCAs() (clusterCAs, error) {
 	if r.caSet != nil && r.caSet.Step != caPrepared {
 		res.others = append(res.others, r.rotation.old, r.rotation.next)
 	}
+	sent, err := state.ReadFile(files.sentCAs())
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return res, err
+	}
+	res.sent = pemCertificates(sent)
+	res.others = append(res.others, res.sent...)
 	entries, err := os.ReadDir(files.retired)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return res, err

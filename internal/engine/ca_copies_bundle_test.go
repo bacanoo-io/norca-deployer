@@ -5,6 +5,7 @@ package engine
 
 import (
 	"crypto/x509"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -95,15 +96,38 @@ func TestMergeBundle(t *testing.T) {
 		"right after the last change": {last, list(next, x), list(next, x), list(x), true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			data, fits, foreign := tt.cas.mergeBundle(tt.there)
-			got, err := readBundle(data)
+			b := tt.cas.mergeBundle(tt.there)
+			got, err := readBundle(b.data)
 			if err != nil || !slices.EqualFunc(got, tt.want, (*x509.Certificate).Equal) {
 				t.Errorf("got %s, %v\nwant %s", describeCAs(got), err, describeCAs(tt.want))
 			}
-			if fits != tt.fits || !slices.EqualFunc(foreign, tt.foreign, (*x509.Certificate).Equal) {
-				t.Errorf("got fits %t and the others %s", fits, describeCAs(foreign))
+			if b.fits() != tt.fits || !slices.EqualFunc(b.foreign, tt.foreign, (*x509.Certificate).Equal) {
+				t.Errorf("got fits %t and the others %s", b.fits(), describeCAs(b.foreign))
 			}
 		})
+	}
+}
+
+func TestForeignText(t *testing.T) {
+	cas := clusterCAs{trusted: []*x509.Certificate{newTestCA(t, "prod").Certificate}}
+	if got := cas.foreignText(nil); got != "" {
+		t.Errorf("got %q for nothing", got)
+	}
+	var foreign []*x509.Certificate
+	for range foreignShown + 1 {
+		foreign = append(foreign, newTestCA(t, "x").Certificate)
+	}
+	if got := cas.foreignText(foreign); !strings.HasPrefix(got, "11 certificates") || !strings.HasSuffix(got, "and 1 more") {
+		t.Errorf("got %q", got)
+	}
+	// A CA that can be one of the cluster is always named, and comes first.
+	earlier := newTestCA(t, "prod").Certificate
+	got := cas.foreignText(append(foreign, earlier))
+	if !strings.Contains(got, "stay: "+describeCA(earlier)) || !strings.Contains(got, "take it out by hand") {
+		t.Errorf("got %q", got)
+	}
+	if got := cas.foreignText(foreign[:1]); !strings.HasPrefix(got, "1 certificate there is") || strings.Contains(got, "by hand") {
+		t.Errorf("got %q", got)
 	}
 }
 
@@ -142,6 +166,35 @@ func TestClusterCAs(t *testing.T) {
 			}
 			if !strings.Contains(names(cas.others), "earlier") {
 				t.Errorf("the CA of the earlier rotation is not known: %s", describeCAs(cas.others))
+			}
+		})
+	}
+	// After the end the certificate in retired/ says which CA was one of the cluster. Files of the
+	// user are not copied to there, but what send-ca gave to somebody is noted.
+	for name, configured := range map[string]bool{"ended": false, "ended with the files of the user": true} {
+		t.Run(name, func(t *testing.T) {
+			c := newRotationCase(t, nil, configured).at(t, caTrust)
+			if configured {
+				r := c.loaded(t)
+				cas, err := r.clusterCAs()
+				if err := errors.Join(err, r.noteSent(&cas), r.noteSent(&cas)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, step := range []caStep{caIssue, caDrop} {
+				if configured && step == caDrop {
+					c.nameCA(nextCACert, nextCAKey)
+				}
+				if err := c.files().advance(c.rot, step); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := c.files().end(c.rot); err != nil {
+				t.Fatal(err)
+			}
+			cas, err := c.loaded(t).clusterCAs()
+			if err != nil || !slices.ContainsFunc(cas.others, c.old.Certificate.Equal) || !slices.EqualFunc(cas.trusted, []*x509.Certificate{c.next.Certificate}, (*x509.Certificate).Equal) {
+				t.Errorf("got trusted %s and others %s, %v", describeCAs(cas.trusted), describeCAs(cas.others), err)
 			}
 		})
 	}
