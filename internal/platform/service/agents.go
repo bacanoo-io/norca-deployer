@@ -35,6 +35,19 @@ var (
 // started: for each one the configurations that it has in its command line. The rest of the command
 // line can have a secret, so nobody gets it.
 func Agents(conn connector.Connector, windows bool) ([][]string, error) {
+	lines, err := agentLines(conn, windows)
+	if err != nil {
+		return nil, err
+	}
+	var res [][]string
+	for _, line := range lines {
+		res = append(res, configsIn(line))
+	}
+	return res, nil
+}
+
+// agentLines are the command lines of the agents, with everything that is in them.
+func agentLines(conn connector.Connector, windows bool) ([]string, error) {
 	question, query := askProcesses, connector.QueryStdout
 	if windows {
 		question, query = askProcessesWindows, connector.Query
@@ -46,11 +59,7 @@ func Agents(conn connector.Connector, windows bool) ([][]string, error) {
 	if !strings.HasSuffix(strings.TrimSpace(out), "norca-end") {
 		return nil, fmt.Errorf("the processes of norca: the answer has no end")
 	}
-	var res [][]string
-	for _, line := range agentLineRe.FindAllString(out, -1) {
-		res = append(res, configsIn(line))
-	}
-	return res, nil
+	return agentLineRe.FindAllString(out, -1), nil
 }
 
 // configsIn are the values of -config in a command line.

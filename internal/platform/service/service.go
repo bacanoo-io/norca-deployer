@@ -365,9 +365,11 @@ func (Windows) IsInstalled(conn connector.Connector) (bool, error) {
 	return out == "present", nil
 }
 
+const askImagePath = `(Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\norca' -Name ImagePath -ErrorAction Stop).ImagePath`
+
 // Configs implements Manager.
 func (Windows) Configs(conn connector.Connector) ([]string, error) {
-	out, err := connector.Query(conn, `(Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\norca' -Name ImagePath -ErrorAction Stop).ImagePath`)
+	out, err := connector.Query(conn, askImagePath)
 	if err != nil {
 		return nil, fmt.Errorf("the command line of the service %s cannot be read: %w", Name, err)
 	}

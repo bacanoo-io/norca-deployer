@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/host"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
 	"github.com/bacanoo-io/norca-deployer/internal/shelltest"
 )
@@ -115,4 +116,63 @@ func TestAgents_InTheShell(t *testing.T) {
 			t.Errorf("%v, got %q, want %q", err, out, want)
 		}
 	})
+}
+
+// The configuration of an agent is what its command line says, whoever wrote it.
+func TestLoadedCommand(t *testing.T) {
+	systemd := func(line string) string {
+		return "ExecStart={ path=/n/norca ; argv[]=" + line + " ; ignore_errors=no ; start_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\n"
+	}
+	all := AgentCommand{Configs: []string{"/a", "/b"}, Region: "eu", DataDir: "/d", StateDir: "/s", Server: true}
+	for name, tt := range map[string]struct {
+		init host.Init
+		text string
+		want AgentCommand
+	}{
+		"systemd":       {host.InitSystemd, systemd("/n/norca agent -config=/a -region eu -config /b --data-dir=/d -state-dir=/s -server -encrypt=k"), all},
+		"no server":     {host.InitSystemd, systemd("/n/norca agent -config=/a -server=false -servers=x -region="), AgentCommand{Configs: []string{"/a"}}},
+		"the last flag": {host.InitSystemd, systemd("/n/norca agent -config=/a -server"), AgentCommand{Configs: []string{"/a"}, Server: true}},
+		"no config":     {host.InitSystemd, systemd("/n/norca agent -dev"), AgentCommand{}},
+		"no service":    {host.InitSystemd, "", AgentCommand{}},
+		"OpenRC": {host.InitOpenRC, "# agent -config=/x\ncommand_args=\"agent -config=/a -region=eu -config=/b -data-dir=/d -state-dir=/s -server\"\n",
+			all},
+		"Windows": {host.InitWindows, `"C:\n\norca.exe" agent -config="C:\x y\a.hcl" -data-dir="D:\a b" -region=eu` + "\r\n",
+			AgentCommand{Configs: []string{`C:\x y\a.hcl`}, DataDir: `D:\a b`, Region: "eu"}},
+	} {
+		conn := connector.NewFakeConnector()
+		conn.Responses["systemctl show --property=ExecStart -- norca.service"] = tt.text
+		conn.Responses["(Get-ItemProperty -LiteralPath 'HKLM:"] = tt.text
+		conn.Files[InitScriptPath] = []byte(tt.text)
+		got, err := LoadedCommand(conn, tt.init)
+		if (err != nil) != (tt.want.Configs == nil) || err == nil && !got.Equal(tt.want) {
+			t.Errorf("%s: %+v, %v, want %+v", name, got, err, tt.want)
+		}
+	}
+	conn := connector.NewFakeConnector()
+	conn.Failures["systemctl show"] = errors.New("the connection broke")
+	for _, init := range []host.Init{host.InitSystemd, host.InitOpenRC} {
+		if got, err := LoadedCommand(conn, init); err == nil {
+			t.Errorf("no answer: %+v", got)
+		}
+	}
+}
+
+func TestRunningCommands(t *testing.T) {
+	conn := connector.NewFakeConnector()
+	conn.Responses["for norca_proc in"] = "/n/norca agent -config=/a -region=eu \n/n/norca executor {} \n/n/norca agent -server \nnorca-end\n"
+	got, err := RunningCommands(conn, false)
+	if want := []AgentCommand{{Configs: []string{"/a"}, Region: "eu"}, {Server: true}}; err != nil || !slices.EqualFunc(got, want, AgentCommand.Equal) {
+		t.Errorf("got %+v, %v", got, err)
+	}
+	conn.Responses["for norca_proc in"] = "/n/norca agent \n"
+	if got, err := RunningCommands(conn, false); err == nil {
+		t.Errorf("an answer without an end: %+v", got)
+	}
+	a := AgentCommand{Configs: []string{"/a"}, Region: "r", DataDir: "d", StateDir: "s", Server: true}
+	for _, b := range []AgentCommand{{}, {[]string{"/b"}, "r", "d", "s", true}, {a.Configs, "x", "d", "s", true}, {a.Configs, "r", "x", "s", true},
+		{a.Configs, "r", "d", "x", true}, {a.Configs, "r", "d", "s", false}} {
+		if a.Equal(b) {
+			t.Errorf("%+v is equal to %+v", a, b)
+		}
+	}
 }
