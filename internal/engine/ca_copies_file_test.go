@@ -500,6 +500,24 @@ func TestRemoteFiles_LinkOfOthers(t *testing.T) {
 	})
 }
 
+// A directory of root can have an access list that lets others write there. The mode says so with a
+// "+" and shows the group as a writer.
+func TestRemoteFiles_LinkInAccessList(t *testing.T) {
+	linkShells(t, func(t *testing.T, shell []string) {
+		c := newShellConn(t, shell)
+		c.mkdir("open", "real")
+		c.write("real/ca.pem", "", 0o600)
+		c.link("../real/ca.pem", "open/ca.pem")
+		first := c.first
+		for mode, ok := range map[string]bool{"drwxr-xr-x+": true, "drwxrwxr-x": true, "drwxrwxr-x.": true, "drwxrwxr-x+": false, "drwxrwx---+": false, "drwxrwxr-t+": true} {
+			c.first = first + "ls() { case $2 in */open) echo " + mode + " 2 0 0 0 Jan 1 00:00 open ;; *) command ls \"$@\" ;; esac; }\n"
+			if f, err := c.files().look(c.path("open/ca.pem")); (err == nil) != ok {
+				t.Errorf("a directory with the mode %s: got %+v, %v", mode, f, err)
+			}
+		}
+	})
+}
+
 // The owner of the directory puts links into it after the look. No other file changes, and no file
 // comes into another directory.
 func TestRemoteFiles_LinkAfterTheLook(t *testing.T) {

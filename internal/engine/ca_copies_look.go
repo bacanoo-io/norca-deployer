@@ -36,8 +36,9 @@ type remoteFile struct {
 func (f remoteFile) mark() string { return f.path + openSuffix }
 
 // lookPosix goes along the path name by name and says of each link who could change it: the owners
-// of the directories on the way, and others who can write to one of them. In a directory such as
-// /tmp only the owner of a name can change it.
+// of the directories on the way, and others who can write to one of them. The group of root counts as
+// root, but not with an access list, which is the "+" after the mode: ls shows no more of it. In a
+// directory such as /tmp only the owner of a name can change it.
 const lookPosix = `norca_who() (
   set -f
   norca_entry=$1/$2
@@ -46,6 +47,7 @@ const lookPosix = `norca_who() (
   echo "$3"
   case $1 in
     ????????w*) ;;
+    ?????w*+) ;;
     ?????w*) if [ "$4" = 0 ]; then exit 0; fi ;;
     *) exit 0 ;;
   esac
