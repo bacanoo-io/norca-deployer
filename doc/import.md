@@ -26,6 +26,7 @@ These clusters are refused, with a message that says why:
 - Two nodes have one name. Give each agent a name of its own.
 - A server cannot be read. A plan needs all servers.
 - The cluster runs without TLS, and you give a CA. An `apply` cannot turn on TLS on one node after the other.
+- TLS is not the same for all nodes, or a node has only one of `tls.http` and `tls.rpc`. Turn on both on all nodes by hand first. Set `tls.rpc_upgrade_mode` on all nodes until the last one has TLS. You can also turn off TLS on all nodes.
 - The servers that you give are from several regions. Import each region alone.
 
 ## The import
@@ -97,7 +98,7 @@ A client that `import` cannot read is not in the plan. The file `clients.hcl` ha
 
 The plan has the values that `import` found, not the defaults of the deployer. For example, it has the drivers of each client and the limit of open files. It has `cni.install: false`, because an `apply` would otherwise install the CNI plugins of the deployer on all nodes. So a new node gets no CNI plugins either, until you change this key.
 
-If the servers do not agree about TLS or ACLs, the plan has the stricter value. If they run several versions, the plan has the newest one. `IMPORT.md` says so in both cases. The gossip key is the one that the servers use now, which can be another one than that of their configuration.
+If the servers do not agree about ACLs or about the checks of the certificates, the plan has the stricter value. If they run several versions, the plan has the newest one. `IMPORT.md` says so in both cases. The gossip key is the one that the servers use now, which can be another one than that of their configuration.
 
 ## The report
 

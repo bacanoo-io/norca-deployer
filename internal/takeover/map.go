@@ -153,6 +153,10 @@ func (m *mapper) make() (*config.DeploymentPlan, []Rest, error) {
 		return nil, nil, errors.New(strings.Join(append([]string{"no server was read, and a plan needs one"}, errs...), "\n"))
 	}
 
+	if err := m.sameTLS(); err != nil {
+		return nil, nil, err
+	}
+
 	// A key without a place takes its whole block into the extra of the node, because
 	// the agent refuses a file that has the block twice. The next plan is without
 	// these blocks, and can so be without that of another node too: it is made again
@@ -189,6 +193,37 @@ func (m *mapper) make() (*config.DeploymentPlan, []Rest, error) {
 		rest = append(rest, n.rest(p, made[i])...)
 	}
 	return p, append(rest, m.certificates(p)...), nil
+}
+
+// sameTLS refuses a cluster in which TLS is on for a part. A plan has it for all or for none, and
+// an apply restarts one node after the other: a server that wants TLS closes the connections of
+// the nodes that do not have it yet.
+func (m *mapper) sameTLS() error {
+	states := []string{"on", "off", "only on for RPC (tls.rpc)", "only on for HTTP (tls.http)"}
+	nodes := map[string][]string{}
+	for _, n := range m.nodes {
+		state := states[0]
+		switch rpc, http := n.value("tls", "rpc") == "true", n.value("tls", "http") == "true"; {
+		case !rpc && !http:
+			state = states[1]
+		case !http:
+			state = states[2]
+		case !rpc:
+			state = states[3]
+		}
+		nodes[state] = append(nodes[state], n.Name)
+	}
+	if len(nodes) == 1 && (nodes[states[0]] != nil || nodes[states[1]] != nil) {
+		return nil
+	}
+	var parts []string
+	for _, state := range states {
+		if names := nodes[state]; len(names) > 0 {
+			parts = append(parts, state+" ("+someNodes(names)+")")
+		}
+	}
+	return &RefusedError{[]string{"TLS is not the same for all: " + strings.Join(parts, ", ") + ". A plan has it for all nodes or for none, and an apply cannot turn it on one node after the other. " +
+		"Turn on `tls.rpc` and `tls.http` on all nodes by hand first, with `tls.rpc_upgrade_mode` until the last one has them, or turn both off on all"}}
 }
 
 type mapper struct {
@@ -428,11 +463,11 @@ func (n *nodePlan) network() {
 	}
 }
 
-// security is TLS, which a plan has for all or for none. An agent without the check of
+// security is TLS, which a plan has for all or for none (sameTLS). An agent without the check of
 // the names must not get it by the way: its certificates may not have them.
 func (n *nodePlan) security() {
 	s := &n.own.Security
-	s.TLSEnabled = n.value("tls", "http") == "true" || n.value("tls", "rpc") == "true"
+	s.TLSEnabled = n.value("tls", "rpc") == "true"
 	if s.TLSEnabled && s.VerifyServerHostname == nil {
 		s.VerifyServerHostname = new(bool)
 	}
@@ -649,7 +684,7 @@ type clusterKey struct {
 // about them, however many clients say something else. If the servers have two values, it
 // is the one that is better than the others.
 var byServers = map[string]func(a, b reflect.Value) bool{
-	"security.tls_enabled": stricter, "security.acl.enabled": stricter,
+	"security.acl.enabled":            stricter,
 	"security.verify_server_hostname": stricter, "security.verify_https_client": stricter,
 	"release.version": func(a, b reflect.Value) bool { return engine.NewerRelease(a.String(), b.String()) },
 }

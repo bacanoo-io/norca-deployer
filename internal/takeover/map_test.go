@@ -5,6 +5,7 @@ package takeover
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -866,8 +867,8 @@ chroot_env {
 func TestMap_ExtraIsRead(t *testing.T) {
 	data := caseFiles(t, filepath.Join("testdata", "agent", "mixed1"))
 	n := aNode("s1", RoleServer, "10.0.0.11", "")
-	n.Config = data
-	tree, err := ParseAgentConfig(data)
+	n.Config = append(data, ConfigFile{Path: argumentsFile, Data: []byte(`{"tls":{"http":true,"rpc":true}}`)})
+	tree, err := ParseAgentConfig(n.Config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1369,12 +1370,12 @@ func TestMap_ServersDecide(t *testing.T) {
 		clients = append(clients, n)
 	}
 	half := strings.Replace(strings.Replace(checks, "verify_https_client = true", "verify_https_client = false", 1), "acl { enabled = true }", "acl { enabled = false }", 1)
-	p, rest := mapNodes(t, append([]Node{server(1, "", "1.3.0-rc.2"), server(2, checks, "1.3.0-rc.10"), server(3, half, "1.2.9")}, clients...)...)
+	p, rest := mapNodes(t, append([]Node{server(1, strings.NewReplacer("acl { enabled = true }\n", "", "verify_server_hostname = true, ", "").Replace(checks), "1.3.0-rc.2"), server(2, checks, "1.3.0-rc.10"), server(3, half, "1.2.9")}, clients...)...)
 	if s := p.Security; !s.TLSEnabled || s.ACL == nil || !s.ACL.Enabled || s.VerifyServerHostname == nil || !*s.VerifyServerHostname || !s.VerifyHTTPSClient || p.Release.Version != "v1.3.0-rc.10" {
 		t.Errorf("%+v %+v", p.Security, p.Release)
 	}
 	lines := restOf(rest)
-	for _, want := range []string{"s1 +acl.enabled = true", "s1 +tls.verify_server_hostname = true", "s1 +tls.http = true", "s1 the version of the program = 1.3.0-rc.2",
+	for _, want := range []string{"s1 +acl.enabled = true", "s1 +tls.verify_server_hostname = true", "s1 the version of the program = 1.3.0-rc.2",
 		"s3 acl.enabled = false", "s3 tls.verify_https_client = false", "s3 the version of the program = 1.2.9",
 		"c4 +acl.enabled = true", "c4 tls.verify_server_hostname = false", "c4 the version of the program = 1.4.0"} {
 		if !slices.Contains(lines, want) {
@@ -1386,8 +1387,11 @@ func TestMap_ServersDecide(t *testing.T) {
 	}
 
 	// What only the clients have is no setting of the cluster.
-	p, rest = mapNodes(t, append(clients, server(1, "", "1.3.0"))...)
-	if p.Security.TLSEnabled || p.Security.ACL != nil || p.Release.Version != "v1.3.0" || !slices.Contains(restOf(rest), "c0 tls.rpc = true") {
+	for i := range clients {
+		clients[i].Config[0].Data = []byte("acl { enabled = true }\n" + string(clients[i].Config[0].Data))
+	}
+	p, rest = mapNodes(t, append(clients, server(1, weak, "1.3.0"))...)
+	if p.Security.ACL != nil || p.Release.Version != "v1.3.0" || !slices.Contains(restOf(rest), "c0 acl.enabled = true") {
 		t.Errorf("%+v %+v %q", p.Security, p.Release, restOf(rest))
 	}
 }
@@ -1496,13 +1500,27 @@ func TestMap_Service(t *testing.T) {
 	}
 }
 
-// TLS for one of the two: the plan has it for both or for none.
+// The plan has TLS for all or for none, and an apply cannot turn it on one node after the other.
 func TestMap_HalfTLS(t *testing.T) {
-	for has, not := range map[string]string{"rpc": "http", "http": "rpc"} {
-		p, rest := mapNodes(t, aNode("s1", RoleServer, "10.0.0.11", "tls { "+has+" = true, ca_file = \"/etc/norca.d/tls/ca.pem\", cert_file = \"/etc/norca.d/tls/server.pem\", key_file = \"/etc/norca.d/tls/server-key.pem\" }\n"+aServer))
-		sameLines(t, restOf(rest), []string{"s1 +tls." + not + " = true"})
-		if !p.Security.TLSEnabled {
-			t.Error("TLS is off")
+	server := func(name, tls string) Node { return aNode(name, RoleServer, "10.0.0.11", tls+aServer) }
+	client := aNode("c1", RoleClient, "10.0.0.21", clientTLS)
+	for name, test := range map[string]struct {
+		nodes []Node
+		want  string
+	}{
+		"only RPC":                {[]Node{server("s1", "tls { rpc = true }\n")}, "only on for RPC (tls.rpc) (s1). "},
+		"only HTTP":               {[]Node{server("s1", "tls { http = true, rpc = false }\n")}, "only on for HTTP (tls.http) (s1). "},
+		"servers that differ":     {[]Node{server("s1", serverTLS), server("s2", ""), client}, "on (s1, c1), off (s2). "},
+		"a client without":        {[]Node{server("s1", serverTLS), aNode("c1", RoleClient, "10.0.0.21", "client { enabled = true }\n")}, "on (s1), off (c1). "},
+		"only the clients":        {[]Node{server("s1", ""), client}, "on (c1), off (s1). "},
+		"one node with a half":    {[]Node{server("s1", serverTLS), aNode("c1", RoleClient, "10.0.0.21", "client { enabled = true }\ntls { rpc = true }\n")}, "on (s1), only on for RPC (tls.rpc) (c1). "},
+		"the same":                {[]Node{server("s1", serverTLS), client}, ""},
+		"none, said and not said": {[]Node{server("s1", "tls { rpc = false }\n"), server("s2", "")}, ""},
+	} {
+		_, _, err := Map(&Cluster{Region: "eu", Nodes: test.nodes})
+		_, refused := errors.AsType[*RefusedError](err)
+		if (test.want == "") != (err == nil) || err != nil && (!refused || !strings.Contains(err.Error(), "TLS is not the same for all: "+test.want) || !strings.Contains(err.Error(), "tls.rpc_upgrade_mode")) {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }
