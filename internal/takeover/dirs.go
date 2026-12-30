@@ -96,14 +96,21 @@ func dirsOf(n *Node, tree *yaml.Node) *ownDirs {
 	for _, key := range [][]string{{"plugin_dir"}, {"client", "state_dir"}, {"client", "alloc_dir"}, {"server", "data_dir"}, {"server", "autoscaler", "plugin_dir"}} {
 		o.trees = append(o.trees, full(valueOf(tree, key...)))
 	}
-	for _, p := range []string{full(valueOf(tree, "log_file")), full(valueOf(tree, "server", "secrets", "audit_file")), joinDir(usual.LogDir, "norca.log")} {
+	// logrotate puts a number or a day behind the name.
+	log := func(dir, pattern string) {
+		o.logs = append(o.logs, logFiles{dir, regexp.MustCompile("^" + pattern + `([.-]\d[\d.-]*)?(\.(gz|bz2|xz|zst))?$`)})
+	}
+	for _, p := range []string{full(valueOf(tree, "log_file")), joinDir(usual.LogDir, "norca.log")} {
 		if p != "" {
 			name := cmp.Or(nameOf(p), "norca.log") // as the agent does it
 			ext := path.Ext(name)
-			// The agent puts the time before the end of the name, and logrotate a number or a day behind it.
-			o.logs = append(o.logs, logFiles{dirOf(p), regexp.MustCompile("^" + regexp.QuoteMeta(strings.TrimSuffix(name, ext)) + `(-\d+)?` +
-				"(" + regexp.QuoteMeta(ext) + `|\.log)([.-]\d[\d.-]*)?(\.(gz|bz2|xz|zst))?$`)})
+			// The agent puts the time before the end of the name.
+			log(dirOf(p), regexp.QuoteMeta(strings.TrimSuffix(name, ext))+`(-\d+)?`+"("+regexp.QuoteMeta(ext)+`|\.log)`)
 		}
+	}
+	if p := full(valueOf(tree, "server", "secrets", "audit_file")); p != "" {
+		// The agent puts the time in UTC behind the name, with all digits of the second.
+		log(dirOf(p), regexp.QuoteMeta(nameOf(p))+`(\.\d{8}T\d{6}\.\d{9}Z)?`)
 	}
 
 	volumes := hostVolumes(tree)
