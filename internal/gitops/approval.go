@@ -192,10 +192,10 @@ func (r *Reconciler) checkApproval(ctx context.Context, env *runEnv, st *Binding
 			if cur.Phase == PhaseAwaitingApproval {
 				// A failed apply: not retried by itself.
 				cur.Failed(commit, decided, b.MaxFailures(), r.now())
-				cur.FailedApprovalCommit = commit
+				cur.FailedApprovalCommit, cur.FailedSpec = commit, cur.ApprovalSpec
 				degraded = cur.Phase == PhaseDegraded
 			}
-			cur.AwaitingApproval, cur.ApprovalCommit = nil, ""
+			cur.AwaitingApproval, cur.ApprovalCommit, cur.ApprovalSpec = nil, "", ""
 		case len(look.waiting) == 0:
 			applied = cur.Phase == PhaseAwaitingApproval
 			cur.Approved()

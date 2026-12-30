@@ -927,6 +927,10 @@ type GitOpsBinding struct {
 	// decrypted (or took from the generated secrets): a run redacts them
 	// from what it reports.
 	SecretValues []string `yaml:"-" json:"-"`
+	// WrittenValues are Values as they were written, once Values has the secrets in
+	// their place; nil before that. Two bindings are compared by them, so that no
+	// secret goes into the comparison (gitops.deployPrint).
+	WrittenValues any `yaml:"-" json:"-"`
 	// Source makes the binding one of a published stack
 	// (gitops-rigger-design.md 5.2 (b)): <namespace>/<name> in the global
 	// registry, <name> in another registry the servers have synced. The

@@ -76,6 +76,7 @@ func RunsAgain(b *config.GitOpsBinding, st *BindingStatus) string {
 
 // held is Held, and reports whether a rejected version is the only reason.
 func (st *BindingStatus) held(b *config.GitOpsBinding, now time.Time, named bool, head func() (string, error)) (why string, rejected bool, err error) {
+	st = st.countsFor(b)
 	var reasons []string
 	paused := "it is paused" + reason(st.PauseReason)
 	if st.hardPaused() {

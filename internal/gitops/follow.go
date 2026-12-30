@@ -218,6 +218,8 @@ const waitsPrefix = "nothing runs by itself: "
 // the binding follows when the run starts.
 const eventFollowed = "followed"
 
+func (e *WebhookEvent) isFollowed() bool { return e != nil && e.Event == eventFollowed }
+
 // ScheduleFollowed runs a binding by hand (TriggerManual) at the tag or
 // branch that it follows: a changed Binding runs the version that it has. It
 // is not gitops sync, which goes back to the branch of the plan.

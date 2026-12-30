@@ -5,6 +5,8 @@ package gitops
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -123,6 +125,13 @@ type BindingStatus struct {
 	// again; it waits for UntilSync.
 	RejectedCommit string `json:"rejectedCommit,omitempty"`
 	RejectedReason string `json:"rejectedReason,omitempty"`
+	// ApprovalSpec, RejectedSpec and FailedSpec say what the binding deployed with
+	// ApprovalCommit, RejectedCommit and LastFailedCommit (deployPrint). A rejection
+	// or a failure counts only for that (countsFor). "", in the status of an earlier
+	// version, counts for each.
+	ApprovalSpec string `json:"approvalSpec,omitempty"`
+	RejectedSpec string `json:"rejectedSpec,omitempty"`
+	FailedSpec   string `json:"failedSpec,omitempty"`
 	// FailedApprovalCommit is a commit whose deployment failed after its
 	// approval: while it is the last failed commit no drift is healed, as
 	// the heal would submit the failed version for approval again.
@@ -482,7 +491,7 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 	st.LastRun, st.Updated = now, now
 	st.endPause(res.Commit)
 	st.ConsecutiveFailures, st.LastError, st.LastFailedCommit, st.Retryable, st.NextRetry, st.FailedEarly = 0, "", "", false, time.Time{}, false
-	st.RejectedCommit, st.RejectedReason, st.FailedApprovalCommit = "", "", ""
+	st.RejectedCommit, st.RejectedReason, st.RejectedSpec, st.FailedApprovalCommit, st.FailedSpec = "", "", "", "", ""
 	st.LastPollError = "" // without polls nothing else takes it away
 
 	waits := len(res.Gated) > 0 && (res.Outcome == OutcomeApplied || res.Outcome == OutcomeInSync)
@@ -527,9 +536,9 @@ func (st *BindingStatus) Succeeded(res *Result, now time.Time) {
 	switch {
 	case waits:
 		st.Phase = PhaseAwaitingApproval
-		st.AwaitingApproval, st.ApprovalCommit = res.Gated, res.Commit
+		st.AwaitingApproval, st.ApprovalCommit, st.ApprovalSpec = res.Gated, res.Commit, res.spec
 	case res.Outcome != OutcomePlanned:
-		st.AwaitingApproval, st.ApprovalCommit = nil, ""
+		st.AwaitingApproval, st.ApprovalCommit, st.ApprovalSpec = nil, "", ""
 	}
 
 	// A tree with stacks left for a person is not in sync.
@@ -550,7 +559,7 @@ func (st *BindingStatus) Approved() {
 			st.LastGoodCommit = st.ApprovalCommit
 		}
 	}
-	st.AwaitingApproval, st.ApprovalCommit = nil, ""
+	st.AwaitingApproval, st.ApprovalCommit, st.ApprovalSpec = nil, "", ""
 }
 
 // Rejected records that a deployment that waited for approval was rejected
@@ -562,8 +571,49 @@ func (st *BindingStatus) Rejected(reason string) {
 	if st.Phase == PhaseAwaitingApproval {
 		st.Phase = PhaseOutOfSync
 	}
-	st.RejectedCommit, st.RejectedReason = st.ApprovalCommit, reason
-	st.AwaitingApproval, st.ApprovalCommit = nil, ""
+	st.RejectedCommit, st.RejectedReason, st.RejectedSpec = st.ApprovalCommit, reason, st.ApprovalSpec
+	st.AwaitingApproval, st.ApprovalCommit, st.ApprovalSpec = nil, "", ""
+}
+
+// countsFor is the status as it counts for a binding: a rejection, or a failure that
+// is not retried, is of a commit with the values and the target of then. When the
+// binding deploys something else now, the commit runs again.
+func (st *BindingStatus) countsFor(b *config.GitOpsBinding) *BindingStatus {
+	spec := deployPrint(b)
+	other := func(of string) bool { return of != "" && of != spec }
+	cp := *st
+	if other(st.RejectedSpec) {
+		cp.RejectedCommit, cp.RejectedReason, cp.RejectedSpec = "", "", ""
+	}
+	if other(st.FailedSpec) {
+		// The cluster may be left in between: no commit is the good one.
+		cp.LastFailedCommit, cp.FailedSpec, cp.LastGoodCommit = "", "", ""
+		cp.ConsecutiveFailures, cp.Retryable, cp.NextRetry = 0, false, time.Time{}
+	}
+	return &cp
+}
+
+// deployPrint is a fingerprint of what a binding deploys besides the commit: from
+// where, with which values, and to where. How it is polled, paused, announced or
+// verified is not in it, nor is the branch or ref, whose commit says it. The values are
+// as they were written: the status has nothing that is made of a secret.
+func deployPrint(b *config.GitOpsBinding) string {
+	repo := b.EffectiveRepo()
+	written := b.WrittenValues
+	if written == nil && len(b.Values) > 0 {
+		written = b.Values
+	}
+	host, _ := repoHostPath(repo.URL)
+	out, err := json.Marshal([]any{
+		host, repoPath(repo.URL), strings.Trim(repo.Subpath, "/"), b.Source, b.Registry,
+		namespaceOf(b), b.Region, b.IsTree(), written,
+		append([]string{}, b.ValuesFiles...), append([]string{}, b.SyncRegistries...),
+	})
+	if err != nil {
+		return "" // it counts for each
+	}
+	sum := sha256.Sum256(out)
+	return hex.EncodeToString(sum[:8])
 }
 
 // Replaced reports whether the deployment of the rejected commit was

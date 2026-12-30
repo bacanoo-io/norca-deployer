@@ -306,7 +306,7 @@ func (r *Reconciler) updateStatus(ctx context.Context, b *config.GitOpsBinding, 
 // write of the status makes the run due, and gitops sync goes to the branch of the
 // plan then too.
 func (r *Reconciler) owe(b *config.GitOpsBinding, event *WebhookEvent) {
-	if event != nil && event.Event == eventFollowed {
+	if event.isFollowed() {
 		return // the status has it (ScheduleFollowed)
 	}
 	ref, _ := chosenRef(b, event)
@@ -511,7 +511,7 @@ const rankSync = 5
 // opening of the change window, a poll and a heal.
 func triggerRank(trigger string, event *WebhookEvent) int {
 	switch {
-	case trigger == TriggerManual && (event == nil || event.Event != eventFollowed):
+	case trigger == TriggerManual && !event.isFollowed():
 		return rankSync
 	case trigger == triggerWebhook:
 		return 4
@@ -608,7 +608,7 @@ func (r *Reconciler) ScheduleRequest(ctx context.Context, name string, req RunRe
 // recorded. A poll read the head before, and outside the change window a run that
 // no person started only plans.
 func (r *Reconciler) servesRequest(b *config.GitOpsBinding, trigger string, event *WebhookEvent) bool {
-	if trigger == TriggerManual && (event == nil || event.Event != eventFollowed) {
+	if trigger == TriggerManual && !event.isFollowed() {
 		return true
 	}
 	if ref, _ := chosenRef(b, event); ref != "" || trigger == triggerPoll {
@@ -771,7 +771,7 @@ func (r *Reconciler) stillNeeded(ctx context.Context, name string, event *Webhoo
 		return true
 	}
 	// Applying after its end: the run was stopped and wrote no outcome.
-	return st.Phase == PhaseApplying || st.NeedsRun(getEventCommit(event), b.MaxFailures(), r.now())
+	return st.Phase == PhaseApplying || st.countsFor(&b).NeedsRun(getEventCommit(event), b.MaxFailures(), r.now())
 }
 
 // ReconcileBinding runs a binding: it fetches its stack directory and has
@@ -866,6 +866,7 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 			st = cur
 		}
 	}
+	st = st.countsFor(&registered)
 	// The run takes what was asked for until now, with the binding as it is now:
 	// one that changed since the start of the run still needs a run.
 	asked := st.RunAsked
@@ -884,7 +885,7 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 	}
 	// The opening of the change window and a changed Binding name no tag or
 	// branch: the run takes the one that the binding follows.
-	if trigger == triggerWindow || (event != nil && event.Event == eventFollowed) {
+	if trigger == triggerWindow || event.isFollowed() {
 		event = followedEvent(&binding, st)
 		if waits := followsOf(&binding, st).waits; waits != "" {
 			log("SKIPPED", "Nothing runs by itself: "+waits, nil)
@@ -933,7 +934,9 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 		return nil
 	}
 	if ok, why := st.ShouldRun(getEventCommit(event), binding.MaxFailures(), r.now()); !ok {
-		if trigger != TriggerManual || st.Paused {
+		// A changed Binding is no word about the version either, so it does not run a
+		// rejected one. It runs one that failed: its run is due.
+		if trigger != TriggerManual || st.Paused || event.isFollowed() {
 			log("SKIPPED", why, nil)
 			// A paused binding does not run, and its pause is a person's too:
 			// the requests end here, and are asked again after the pause.
@@ -951,7 +954,7 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 	}
 	// gitops sync goes back to the branch of the plan, once it runs: one that
 	// a pause skips changes nothing.
-	if trigger == TriggerManual && (event == nil || event.Event != eventFollowed) {
+	if trigger == TriggerManual && !event.isFollowed() {
 		ref, _ := chosenRef(&binding, event)
 		r.chooseForRun(&binding, event, ref)
 	}
@@ -984,6 +987,9 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 		r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
 			was := st.Phase
 			st.Failed(failed, err, binding.MaxFailures(), r.now())
+			if failed != "" {
+				st.FailedSpec = deployPrint(&registered)
+			}
 			st.take(asked)
 			if entry.Operation != "" {
 				st.LastOperation = entry.Operation
@@ -1130,6 +1136,7 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 
 	log("SUCCESS", fmt.Sprintf("%s, in %dms", res, time.Since(start).Milliseconds()), nil)
 	r.saveStatus(ctx, &binding, log, func(st *BindingStatus) {
+		res.spec = deployPrint(&registered) // as the polls and the next runs see the binding
 		st.Succeeded(res, r.now())
 		st.take(asked)
 		st.endRequest(req)
@@ -1522,12 +1529,13 @@ func (r *Reconciler) PollOnce(ctx context.Context, name string) {
 			// runs it.
 			return
 		}
-		run = st.NeedsRun(head, b.MaxFailures(), r.now())
+		now := st.countsFor(&b)
+		run = now.NeedsRun(head, b.MaxFailures(), r.now())
 		if !run && st.Phase == PhaseApplying && !r.active(name) {
 			// No run of this process is behind the Applying: a run or heal
 			// was stopped (a shutdown, a lost lease) and wrote nothing
 			// more. It runs again, the good commit too, as it may.
-			run, _ = st.ShouldRun(head, b.MaxFailures(), r.now())
+			run, _ = now.ShouldRun(head, b.MaxFailures(), r.now())
 		}
 		// Watched also while paused or Degraded.
 		st.LastSeenCommit = head

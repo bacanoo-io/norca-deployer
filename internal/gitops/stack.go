@@ -116,6 +116,9 @@ type Event struct {
 
 // Result is how a run ended.
 type Result struct {
+	// spec is what the run deployed besides the commit (deployPrint).
+	spec string
+
 	Outcome   string
 	Stack     string
 	Commit    string
@@ -700,6 +703,14 @@ const treeManifest = "workbook.hcl"
 // apply it (Sync). The secrets of the binding are resolved; opts are its
 // fetch options, as an event or a flag changed them.
 func (r *Runner) Run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOptions, values map[string]any) (*Result, error) {
+	res, err := r.run(ctx, b, opts, values)
+	if res != nil {
+		res.spec = deployPrint(b)
+	}
+	return res, err
+}
+
+func (r *Runner) run(ctx context.Context, b *config.GitOpsBinding, opts *FetchOptions, values map[string]any) (*Result, error) {
 	// The binding's region first: a run the servers would refuse fetches
 	// nothing.
 	if err := r.checkRegion(ctx, b); err != nil {

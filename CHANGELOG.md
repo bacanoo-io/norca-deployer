@@ -485,6 +485,10 @@ GitHub release.
 
 ### Fixed
 
+- A rejection of a GitOps version counts only for what the binding deployed then: its source, subpath, values and
+  target. After a change of one of them the commit runs again, in the daemon, `apply` and `gitops run`. A changed poll
+  interval, change window, webhook or notification of a `Binding` object no longer submits the rejected version again.
+  The same holds for a version that failed and is not retried.
 - A daemon that writes the tag or branch of a push late, after its servers were away, no longer replaces a newer one
   that another daemon recorded in the meantime.
 - Only a run that applies the branch or ref of the plan serves the `sync_request` of a `Binding` object. After a

@@ -331,7 +331,7 @@ func (r *Reconciler) CheckDrift(ctx context.Context, name string) {
 		}
 		if len(gated) > 0 && st.Phase == PhaseInSync {
 			st.Phase, entered = PhaseAwaitingApproval, true
-			st.AwaitingApproval, st.ApprovalCommit = gated, st.LastGoodCommit
+			st.AwaitingApproval, st.ApprovalCommit, st.ApprovalSpec = gated, st.LastGoodCommit, deployPrint(&b)
 		}
 	})
 	if unregistered(ctx) {
