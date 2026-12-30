@@ -351,7 +351,7 @@ func (r *Runner) Apply(ctx context.Context) error {
 	all := append(append([]*target{}, masters...), clients...)
 	r.openBastions(ctx)
 	r.probeAll(ctx, all)
-	for _, check := range r.checksBeforeChange(masters, all) {
+	for _, check := range r.checksBeforeChange(ctx, masters, all) {
 		if err := check(); err != nil {
 			return err
 		}
@@ -526,7 +526,7 @@ func (r *Runner) unreadServers(err error) error {
 // checksBeforeChange are the checks between the probe of the nodes and the first
 // change, in their order. An apply stops at the first error. A run that only
 // reads goes through all of them.
-func (r *Runner) checksBeforeChange(masters, all []*target) []func() error {
+func (r *Runner) checksBeforeChange(ctx context.Context, masters, all []*target) []func() error {
 	checks := []func() error{
 		func() error {
 			if err := collect(answeringMasters(masters)); err != nil {
@@ -549,6 +549,7 @@ func (r *Runner) checksBeforeChange(masters, all []*target) []func() error {
 		func() error { return r.checkCAKey(all) },
 		func() error { return r.checkLibvirtCA(all) },
 		func() error { return r.checkFullStart(all) },
+		func() error { return r.checkMovedServers(ctx, all) },
 		func() error {
 			if err := r.resolveArtifacts(all); err != nil {
 				return fmt.Errorf("artifacts (nothing was changed): %w", err)

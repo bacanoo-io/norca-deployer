@@ -374,6 +374,9 @@ func apiError(what string, status int, out string, err error) error {
 	return fmt.Errorf("%s: %w: %s", what, err, out)
 }
 
+// seesNoLeader is why a server that answers is not healthy when it sees no leader.
+const seesNoLeader = "no leader elected yet"
+
 // healthy reports whether the local agent answers /v1/agent/health for its
 // role. Servers must also see a leader and the expected number of peers.
 func (c *remoteCLI) healthy(expectPeers int) (bool, string) {
@@ -402,7 +405,7 @@ func (c *remoteCLI) healthy(expectPeers int) (bool, string) {
 	}
 	var leader string
 	if json.Unmarshal([]byte(body), &leader) != nil || leader == "" {
-		return false, "no leader elected yet"
+		return false, seesNoLeader
 	}
 	peers, err := c.peers()
 	if err != nil {

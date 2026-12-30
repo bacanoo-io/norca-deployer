@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -326,20 +327,133 @@ func TestApply_AllCountAsLost(t *testing.T) {
 	}
 }
 
-// The cards of all servers have other addresses. There is no leader that a restart can cost, and one
-// server after the other gets its restart as before.
+// The cards of all servers have other addresses, or those of most. No server reaches another one, and the
+// restart of one does not change that. An apply stops before its first change and says the way back, and
+// a plan says so too. The way back works to its end.
 func TestApply_AllServersMoved(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		moved int
+		names string
+		limit []string
+	}{
+		{"all", 3, "s1 (10.8.0.1, and 10.8.0.71 now), s2 (10.8.0.2, and 10.8.0.72 now), s3 (10.8.0.3, and 10.8.0.73 now)", nil},
+		{"most", 2, "s1 (10.8.0.1, and 10.8.0.71 now), s2 (10.8.0.2, and 10.8.0.72 now)", nil},
+		{"a limited run about one that did not", 2, "s1 (10.8.0.1, and 10.8.0.71 now), s2 (10.8.0.2, and 10.8.0.72 now)", []string{"s3"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, f := appliedRaftServers(t, serversPlan(3))
+			hosts := []string{"10.0.0.1", "10.0.0.2", "10.0.0.3"}
+			for i, host := range hosts[:tt.moved] {
+				f.move(host, fmt.Sprintf("10.8.0.7%d", i+1))
+			}
+			patience := noPatience(t, c)
+			want := "most servers have another address on their network card than their agents, and no server sees a leader (nothing was changed).\n" +
+				"  The agents of these servers still have the addresses from before, so the others do not reach them: " + tt.names + ".\n" +
+				"  An apply does not repair that: give their network cards the old addresses back and apply again. " +
+				"Then change the address of one server at a time, with an apply after each"
+			run := c.limitedApply(t, nil, tt.limit...)
+			if run.err == nil || run.err.Error() != want || len(f.events) != 0 {
+				t.Errorf("err = %v\nwant  %s\nevents %q", run.err, want, f.events)
+			}
+			for host := range c.hosts {
+				// The private directory of a call is there already.
+				changes := slices.DeleteFunc(run.logs[host].changes(), func(line string) bool { return line == "> /var/lib/norca-deployer/ 0700" })
+				if len(changes) > 0 {
+					t.Errorf("%s was changed: %q", host, changes)
+				}
+			}
+			c.noLongerNew()
+			r := c.runner()
+			var nodes []NodePlan
+			var err error
+			files := filesOf(c.hosts["10.0.0.1"])
+			out := captureStdout(t, func() { nodes, err = r.previewNodes(t.Context()) })
+			if err != nil || out != "" || !maps.EqualFunc(files, filesOf(c.hosts["10.0.0.1"]), slices.Equal[[]byte]) {
+				t.Fatalf("err = %v, printed %q, or it wrote to a node", err, out)
+			}
+			if got := r.Notes().Refusals; !slices.Equal(got, []Refusal{{want}}) {
+				t.Errorf("the plan refuses with\n%v\nwant\n%s", got, want)
+			}
+			for _, n := range nodes {
+				if n.Key == "s1" && n.AddressBefore != "10.8.0.1" {
+					t.Errorf("the plan has %q for %s before", n.AddressBefore, n.Key)
+				}
+			}
+
+			patience()
+			for i, host := range hosts[:tt.moved] {
+				f.move(host, fmt.Sprintf("10.8.0.%d", i+1))
+			}
+			f.restartsOnly(t, c.limitedApply(t, nil)) // the agents have these addresses
+			for i, host := range hosts[:tt.moved] {
+				f.move(host, fmt.Sprintf("10.8.0.7%d", i+1))
+				run := c.limitedApply(t, nil)
+				f.restartsOnly(t, run, slices.Concat([]string{host}, slices.DeleteFunc(slices.Clone(hosts), func(o string) bool { return o == host }))...)
+			}
+		})
+	}
+}
+
+// Most cards have another address first, but the old ones still work, so there is a leader. An election
+// is on at the first look. The run waits for its end, and one server restarts after the other. A run
+// about a client does not ask.
+func TestApply_MostServersMovedWithLeader(t *testing.T) {
 	c, f := appliedRaftServers(t, serversPlan(3))
 	for i, m := range c.plan.Inventory.Masters {
-		f.move(m.Host, fmt.Sprintf("10.8.0.7%d", i))
+		next := fmt.Sprintf("10.8.0.7%d", i+1)
+		f.next[m.Host], f.starting[m.Host] = next, 3
+		hasCards(c.hosts[m.Host], next+" wg0", m.Address()+" wg0")
+	}
+	const says = "    Not going on yet: most servers have another address on their network card than their agents, and no server sees a leader\n"
+	if run := c.limitedApply(t, nil, "c1"); run.err != nil || strings.Contains(run.out, says) || len(f.events) != 0 {
+		t.Errorf("a client: err = %v, events %q\n%s", run.err, f.events, run.out)
+	}
+	run := c.limitedApply(t, nil)
+	f.restartsOnly(t, run, "10.0.0.1", "10.0.0.2", "10.0.0.3")
+	if strings.Count(run.out, says) != 1 {
+		t.Errorf("want once %q in\n%s", says, run.out)
+	}
+}
+
+// An interrupt ends the wait for a leader before the first change.
+func TestApply_InterruptedWhileMostServersMoved(t *testing.T) {
+	c, f := appliedRaftServers(t, serversPlan(3))
+	for i, m := range c.plan.Inventory.Masters {
+		f.move(m.Host, fmt.Sprintf("10.8.0.7%d", i+1))
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	run := c.limitedApplyUntil(ctx, t, func(r *Runner) {
+		r.Out = lineReader(func(p []byte) (int, error) {
+			if strings.Contains(string(p), "Not going on yet") {
+				cancel()
+			}
+			return os.Stdout.Write(p)
+		})
+	})
+	if run.err == nil || run.err.Error() != "interrupted before the first change: context canceled" || len(f.events) != 0 {
+		t.Errorf("err = %v, events %q", run.err, f.events)
+	}
+}
+
+// Nobody could ask the servers before the first change, and most of them moved. Then the run stops before
+// the first restart, with the same way back.
+func TestApply_MostServersMovedAskedLater(t *testing.T) {
+	c, f := appliedRaftServers(t, serversPlan(3))
+	for i, m := range c.plan.Inventory.Masters {
+		f.move(m.Host, fmt.Sprintf("10.8.0.7%d", i+1))
+		h := c.hosts[m.Host]
+		answerFirst(h, func(cmd string) (string, error, bool) {
+			file, _ := h.file(agentConfig)
+			return "connection refused", errors.New("exit status 1"), strings.Contains(cmd, "/v1/agent/health") && !strings.Contains(string(file), "10.8.0.71")
+		})
 	}
 	noPatience(t, c)
 	run := c.limitedApply(t, nil)
-	if run.err == nil || !strings.Contains(run.err.Error(), "node [10.0.0.1] not healthy after 0s: no leader elected yet") || !slices.Equal(f.events, []string{"restart 10.0.0.1"}) {
-		t.Errorf("err = %v, events %q", run.err, f.events)
-	}
-	if want := "    [10.0.0.1] no server sees a leader after 0s, so its restart costs none\n"; !strings.Contains(run.out, want) {
-		t.Errorf("want %q in\n%s", want, run.out)
+	const want = "server [10.0.0.1]: most servers have another address on their network card than their agents, and no server sees a leader.\n"
+	if run.err == nil || !strings.HasPrefix(run.err.Error(), want) || !strings.Contains(run.err.Error(), "give their network cards the old addresses back and apply again") || len(f.events) != 0 {
+		t.Errorf("err = %v\nwant  %s\nevents %q", run.err, want, f.events)
 	}
 }
 

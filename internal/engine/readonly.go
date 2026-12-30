@@ -222,7 +222,7 @@ func (r *Runner) readNodes(ctx context.Context) (masters, clients []*target, err
 			r.askAhead(t)
 		}
 	})
-	for _, check := range r.checksBeforeChange(mustAnswer, all) {
+	for _, check := range r.checksBeforeChange(ctx, mustAnswer, all) {
 		if err := check(); err != nil && ctx.Err() == nil {
 			r.reading.refuse(err)
 		}

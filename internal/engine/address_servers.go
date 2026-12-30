@@ -5,8 +5,10 @@ package engine
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -218,6 +220,76 @@ func (r *Runner) lostServers(masters []*target) map[*target]string {
 	return lost
 }
 
+// mostMoved says whether the voters without another address are too few for a leader. moved has the
+// addresses that the agents of the others still have. The only voter needs nobody.
+func mostMoved(masters []*target, moved map[*target]string) bool {
+	voters, stay := planVoters(masters), 0
+	for _, m := range masters {
+		if isVoter(m.node) && moved[m] == "" {
+			stay++
+		}
+	}
+	return voters > 1 && stay*2 <= voters
+}
+
+const mostMovedText = "most servers have another address on their network card than their agents, and no server sees a leader"
+
+// mostMovedError stops a run when most servers moved and there is no leader. until is what the run did not
+// do until now.
+func mostMovedError(masters []*target, moved map[*target]string, until string) error {
+	return fmt.Errorf("%s%s.\n  %s.\n"+
+		"  An apply does not repair that: %s", mostMovedText, until, movedServers(masters, moved), addressesBack)
+}
+
+// checkMovedServers stops a run about servers before its first change when the addresses of most of
+// them changed together and there is no leader. The run would restart one that nobody takes back.
+func (r *Runner) checkMovedServers(ctx context.Context, all []*target) error {
+	servers := slices.DeleteFunc(slices.Clone(all), func(t *target) bool { return !t.isMaster })
+	if len(takingPart(servers)) == 0 || slices.ContainsFunc(servers, func(t *target) bool { return t.err != nil }) {
+		return nil // it restarts none, or a plan has said the errors of the servers
+	}
+	moved := map[*target]string{}
+	for _, t := range servers {
+		if before, is := r.agentMoved(t.node); is {
+			moved[t] = before
+		}
+	}
+	if !mostMoved(servers, moved) {
+		return nil
+	}
+	if err := r.askRunning(servers); err != nil {
+		return err
+	}
+	running := slices.DeleteFunc(slices.Clone(servers), func(t *target) bool { return !t.wasRunning })
+	maps.DeleteFunc(moved, func(t *target, _ string) bool { return !t.wasRunning }) // it starts with the new one
+	if !mostMoved(servers, moved) {
+		return nil
+	}
+	said := false
+	for deadline := time.Now().Add(voteTimeout); ; { // an election can be on
+		answered := false
+		for _, t := range running {
+			ok, reason := t.cli(r, "").healthy(0)
+			if ok {
+				return nil // the old addresses still work
+			}
+			answered = answered || reason == seesNoLeader
+		}
+		switch {
+		case !answered:
+			return nil // nobody knows it yet. waitVoters asks again
+		case r.reading != nil || time.Now().After(deadline):
+			return mostMovedError(servers, moved, " (nothing was changed)")
+		case !said:
+			said = true
+			r.printf("    Not going on yet: %s\n", mostMovedText)
+		}
+		if err := sleep(ctx, healthPollInterval); err != nil {
+			return interrupted(ctx, "the first change")
+		}
+	}
+}
+
 // readOpenRestarts asks the servers that a limited run leaves out whether an earlier apply left their
 // restart open. The others were asked when they were prepared (loadRestartMarker).
 func readOpenRestarts(masters []*target) (err error) {
@@ -278,18 +350,30 @@ func lostHint(o *target, masters []*target, lost map[*target]string) string {
 	if o.openRestart && !o.wasRunning && !o.settled {
 		return "\n  An earlier apply stopped before it started its agent. An apply that selects it starts it first"
 	}
+	text := movedServers(masters, lost)
+	if text == "" {
+		return ""
+	}
+	return fmt.Sprintf("\n  %s.\n"+
+		"  If the others are not more than half, the cluster has no leader, and an apply does not repair that: %s", text, addressesBack)
+}
+
+// addressesBack is the way out when most servers moved.
+const addressesBack = "give their network cards the old addresses back and apply again. " +
+	"Then change the address of one server at a time, with an apply after each"
+
+// movedServers names the servers whose agents have an address from before, "" for none.
+func movedServers(masters []*target, moved map[*target]string) string {
 	var names []string
 	for _, t := range masters {
-		if lost[t] != "" {
-			names = append(names, fmt.Sprintf("%s (%s, and %s now)", config.NodeKey(t.node), lost[t], t.node.Address()))
+		if moved[t] != "" {
+			names = append(names, fmt.Sprintf("%s (%s, and %s now)", config.NodeKey(t.node), moved[t], t.node.Address()))
 		}
 	}
 	if len(names) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("\n  The agents of these servers still have the addresses from before, so the others do not reach them: %s.\n"+
-		"  If the others are not more than half, the cluster has no leader, and an apply does not repair that: give their network cards the old addresses back and apply again. "+
-		"Then change the address of one server at a time, with an apply after each", strings.Join(names, ", "))
+	return "The agents of these servers still have the addresses from before, so the others do not reach them: " + strings.Join(names, ", ")
 }
 
 // addressChange is what the restart of a server does to its address in the cluster.

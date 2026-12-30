@@ -333,6 +333,9 @@ func (r *Runner) waitVoters(ctx context.Context, t *target, masters []*target, l
 		return reason == "", reason
 	})
 	if nobody && ctx.Err() == nil {
+		if mostMoved(masters, lost) {
+			return fmt.Errorf("server [%s]: %w", t.node.Host, mostMovedError(masters, lost, ""))
+		}
 		r.printf("    [%s] no server sees a leader after %.0fs, so its restart costs none\n", t.node.Host, r.timeout(voteTimeout).Seconds())
 		return nil
 	}

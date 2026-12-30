@@ -418,43 +418,6 @@ func TestApply_StartBesideMovedServer(t *testing.T) {
 	f.restartsOnly(t, c.limitedApply(t, nil), "10.0.0.1", "10.0.0.3", "10.0.0.2", "10.0.0.4", "10.0.0.5")
 }
 
-// With the majority gone there is no leader, and an apply repairs nothing. It says what the cause
-// is. With the old addresses back the next apply finds a cluster with a leader.
-func TestApply_MostServersMoved(t *testing.T) {
-	c, f := appliedRaftServers(t, serversPlan(3))
-	f.move("10.0.0.2", "10.8.0.72")
-	f.move("10.0.0.3", "10.8.0.73")
-	c.plan.Upgrade.HealthTimeout = 0
-	run := c.limitedApply(t, nil)
-	const want = "server [10.0.0.1] is not healthy (no leader elected yet): restarting [10.0.0.2] now could lose the quorum; bring it back first\n" +
-		"  The agents of these servers still have the addresses from before, so the others do not reach them: s2 (10.8.0.2, and 10.8.0.72 now), s3 (10.8.0.3, and 10.8.0.73 now).\n" +
-		"  If the others are not more than half, the cluster has no leader, and an apply does not repair that: give their network cards the old addresses back and apply again. " +
-		"Then change the address of one server at a time, with an apply after each (rolling restart stopped; the remaining servers were not restarted)"
-	if run.err == nil || run.err.Error() != want {
-		t.Errorf("err = %v\nwant  %s", run.err, want)
-	}
-	if len(f.events) != 0 {
-		t.Errorf("events %q", f.events)
-	}
-	// The files have the new addresses. A plan still knows which ones the agents have.
-	c.noLongerNew()
-	for _, n := range c.preview(t) {
-		if want := map[string]string{"s2": "10.8.0.2", "s3": "10.8.0.3"}[n.Key]; n.AddressBefore != want {
-			t.Errorf("the plan has %q for %s before, want %q", n.AddressBefore, n.Key, want)
-		}
-	}
-
-	c.plan.Upgrade.HealthTimeout = 60
-	f.move("10.0.0.2", "10.8.0.2")
-	f.move("10.0.0.3", "10.8.0.3")
-	run = c.limitedApply(t, nil)
-	// The first run found other addresses and did not come to its end, so these two are first.
-	f.restartsOnly(t, run, "10.0.0.2", "10.0.0.3", "10.0.0.1")
-	if strings.Contains(run.out, "its vote") {
-		t.Errorf("it waits for a vote that nobody lost:\n%s", run.out)
-	}
-}
-
 // A run that leaves the moved server out cannot restart another one, and says which one it needs.
 func TestApplyLimit_MovedServerLeftOut(t *testing.T) {
 	c, f := appliedRaftServers(t, serversPlan(3))
