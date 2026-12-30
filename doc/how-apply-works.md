@@ -545,6 +545,7 @@ So `apply` compares the `ca.pem` in the TLS directory of each node with its own 
 
 - Restore `certs/` and `.norca-deployer/` from a backup of the directory that set up the cluster. If their files are encrypted, the deployer also needs the same [master key](security.md#the-master-key), which is in neither of these directories.
 - Set `security.pki.ca_cert_path` and `ca_key_path` to the CA of the cluster, and `security.gossip_encryption_key` to its gossip key.
+- If there is no backup, write a new directory from the running cluster with [`norca-deployer import`](import.md).
 - To set up a new cluster, decommission the nodes, or remove Norca from them.
 
 The same check stops an `apply` whose `ca_cert_path` names another CA than the cluster has. To give a running cluster another CA, use `pki rotate-ca` (see [A CA of your own](ca-rotation.md#a-ca-of-your-own)).

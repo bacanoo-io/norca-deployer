@@ -7,6 +7,7 @@ The Norca deployer installs and maintains [Norca](https://github.com/bacanoo-io/
 | Document | Topic |
 | --- | --- |
 | [Getting started](getting-started.md) | Install the deployer, write a first plan, deploy, update |
+| [Taking over a running cluster](import.md) | `norca-deployer import` writes the plan and the local state of a cluster that has none, for example after both were lost, and shows what an `apply` would change |
 | [How apply works](how-apply-works.md) | The stages, how changes are found, rolling restarts, why a second run changes nothing, the local state, and what `plan` shows before an `apply` |
 | [Status of a cluster](status.md) | `norca-deployer status` shows nodes, servers, clients, certificates and backups at a glance. A monitoring system can use it as a check |
 | [Configuration reference](configuration.md) | Every key of the plan with its default, in YAML and HCL |

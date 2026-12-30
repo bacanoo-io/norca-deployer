@@ -11,7 +11,7 @@
 
 ## What cannot be done
 
-- 1 node was not read, and so not in the plan: c2. The reasons are in `inventory/eu/clients.hcl`. Repair them and import the cluster again, or take the `#` away there.
+- 1 node was not read, and so not in the plan: c2. The reasons are in `inventory/eu/clients.hcl`. Repair them and import the cluster again. If you take the `#` away there instead, an apply gives them only the settings that you write.
 - The cluster has ACLs, and no token was given. An apply skips the steps that need one.
 - A new node gets no CNI plugins, because the plan has `cni.install = false`. With `true`, an apply installs the plugins of the plan on all nodes.
 

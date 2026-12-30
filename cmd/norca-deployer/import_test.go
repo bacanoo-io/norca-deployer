@@ -437,3 +437,24 @@ func TestImportFlags_Login(t *testing.T) {
 		}
 	}
 }
+
+// The list of an import counts as that of an apply: when all servers are stopped, an apply does
+// not make a new cluster of them.
+func TestImport_StoppedCluster(t *testing.T) {
+	c := newLostCluster(t, importHead, 1, 1, nil)
+	if code, stdout, stderr := c.run("--ca-key", c.caFile("norca-ca-key.pem")); code != exitOK {
+		t.Fatalf("exit code %d, stderr %q\n%s", code, stderr, stdout)
+	}
+	c.nodes["s1"].halt()
+	written := c.noWrites()
+	file := filepath.Join(c.out, "cluster.hcl")
+	if code, _, stderr := execute(t, "apply", "-c", file); code != exitError || !strings.Contains(stderr, "--start-stopped-cluster") {
+		t.Errorf("exit code %d, stderr %q", code, stderr)
+	}
+	if w := written(); len(w) > 0 {
+		t.Errorf("the apply wrote %q", w)
+	}
+	if code, stdout, stderr := execute(t, "apply", "-c", file, "--start-stopped-cluster"); code != exitOK {
+		t.Errorf("with the flag: exit code %d, stderr %q\n%s", code, stderr, stdout)
+	}
+}

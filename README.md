@@ -156,6 +156,7 @@ The changes of each release are in [CHANGELOG.md](CHANGELOG.md). The user docume
 
 - [Getting started](doc/getting-started.md)
 - [Supported systems](doc/supported-platforms.md)
+- [Taking over a running cluster](doc/import.md)
 - [How apply works](doc/how-apply-works.md)
 - [Status of a cluster](doc/status.md)
 - [Configuration reference](doc/configuration.md)

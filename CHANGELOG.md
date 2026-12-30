@@ -7,6 +7,13 @@ GitHub release.
 
 ### Added
 
+- `norca-deployer import` takes over a running cluster that has no plan, or whose plan or local state is lost. It logs in
+  to a server and to each node, reads the configuration of the agents, and writes a new directory: the plan with its
+  inventory, the CA, the gossip key, the token, the host keys and the list of installed nodes. It changes nothing on the
+  nodes. At the end it compares the nodes with the new plan and writes the result into `IMPORT.md`, with the settings
+  that have no place in the plan. The secrets are written encrypted, so it needs a master key. Without the key of the CA
+  the nodes can be changed, and no node can be added before `pki rotate-ca --lost-key`. See
+  [Taking over a running cluster](doc/import.md).
 - `doc/commands.md`: every command of `norca-deployer` with its parameters and flags, the global flags and the exit
   codes. The page comes from the help texts of the program, and a test fails when they differ. The README names the
   commands and links to it.

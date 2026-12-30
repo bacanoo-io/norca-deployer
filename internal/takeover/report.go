@@ -222,7 +222,7 @@ func (w *writer) cannot(r *reportWriter) {
 		r.item("The cluster runs without TLS. An apply cannot turn TLS on one node after the other.")
 	}
 	if left := w.res.LeftOut; len(left) > 0 {
-		r.item("%s not read, and so not in the plan: %s. The reasons are in `%s/%s/clients.hcl`. Repair them and import the cluster again, or take the `#` away there.",
+		r.item("%s not read, and so not in the plan: %s. The reasons are in `%s/%s/clients.hcl`. Repair them and import the cluster again. If you take the `#` away there instead, an apply gives them only the settings that you write.",
 			counted(len(left), "node was", "nodes were"), someNodes(left), inventoryDir, w.cluster.Region)
 	}
 	if acl := w.plan.Security.ACL; acl != nil && acl.Enabled && w.options.Token == "" {

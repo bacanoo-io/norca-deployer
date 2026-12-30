@@ -1,0 +1,147 @@
+# Taking Over a Running Cluster
+
+<!-- description: Write the plan and the local state for a cluster that somebody set up by hand, or whose plan is lost. -->
+
+`norca-deployer import` writes a plan for a cluster that runs already. Use it in two cases:
+
+- Somebody set up the cluster without the deployer.
+- The deployer set up the cluster, and its plan or its [local state](getting-started.md#keep-the-local-state) is lost.
+
+If you have a backup of the plan with `certs/` and `.norca-deployer/`, restore it. That is always better than an import, because an import cannot bring everything back.
+
+`import` changes nothing on a node or in the cluster. It reads the configuration of each agent, writes a new directory, and shows what an `apply` would change. The cluster changes only when you run `apply` with the new plan.
+
+## Before you begin
+
+You need:
+
+- A login to all machines with the same user and the same key, over SSH on port 22. A user other than `root` needs `sudo` or `doas` without a password.
+- A management token, if the cluster has ACLs.
+- The private key of the cluster CA, if you still have it. It is on no node. The deployer can use only an ECDSA key.
+- A [master key](security.md#the-master-key). `import` writes the gossip key, the token and the key of the CA encrypted, and does not run without a master key.
+
+These clusters are refused, with a message that says why:
+
+- The service of an agent has another name than `norca`, or no service runs the agent. An `apply` would start a second agent beside it. Rename the service first.
+- Two nodes have one name. Give each agent a name of its own.
+- A server cannot be read. A plan needs all servers.
+- The cluster runs without TLS, and you give a CA. An `apply` cannot turn on TLS on one node after the other.
+- The servers that you give are from several regions. Import each region alone.
+
+## The import
+
+<!-- steps -->
+
+1. **Make a master key, if you have none.**
+
+   ```sh
+   norca-deployer secret create-key      # writes .norca-deployer.key (keep it safe)
+   ```
+
+2. **Run the import.** The address of one server is enough, because the server knows the others:
+
+   ```sh
+   norca-deployer import --server 10.0.0.11 --ssh-user root --ssh-key ~/.ssh/ops \
+     --token-file mgmt.token --ca-cert ca.pem --ca-key ca-key.pem --out ./prod
+   ```
+
+   The directory `./prod` must be new or empty. If the import fails or you interrupt it, it leaves no directory.
+
+3. **Read `prod/IMPORT.md`.** It says what cannot be done, what an `apply` would change, and which settings have no place in the plan.
+
+4. **Complete the plan.** Change `prod/cluster.hcl` and the files in `prod/inventory/`, and look at the result, until `plan` shows only what you expect:
+
+   ```sh
+   norca-deployer plan -c prod/cluster.hcl
+   ```
+
+5. **Take over one client first.**
+
+   ```sh
+   norca-deployer apply -c prod/cluster.hcl --limit client-1
+   ```
+
+6. **Take over the rest,** when this client is healthy and its jobs run:
+
+   ```sh
+   norca-deployer apply -c prod/cluster.hcl
+   ```
+
+<!-- /steps -->
+
+The deployer looks for `.norca-deployer.key` in the directory in which you run it. So run these commands where you ran the import, or name the key with `--secret-key-file`.
+
+All flags are in the [command reference](commands.md#import).
+
+### Nodes with other addresses
+
+`import` connects to each node at the address that the node has in the cluster. If you reach a node at another address, name it with `--node`. If the machines are behind a machine with SSH, name that one with `--bastion`:
+
+```sh
+norca-deployer import --server 10.0.0.11 --bastion ops@gate.example.com \
+  --node client-7=192.0.2.27 --ssh-key ~/.ssh/ops --out ./prod
+```
+
+A client that `import` cannot read is not in the plan. The file `clients.hcl` has it as a comment, with the reason. The cluster keeps this client, and no `apply` changes it. To take it over, repair what is wrong and run the import again with another directory. You can also remove the comment signs, but then the client gets only the settings that you write into its entry.
+
+## What the import writes
+
+| File | Content |
+| --- | --- |
+| `cluster.hcl` | The plan, with what all nodes have together |
+| `inventory/<region>/defaults.hcl` | The login to the machines, and the bastion |
+| `inventory/<region>/servers.hcl`, `clients.hcl` | The nodes, each with the settings that only it has (see [Inventory directory](inventory.md)) |
+| `IMPORT.md` | The report |
+| `certs/` | The certificate of the CA, and its key if you gave it. A cluster without TLS has no such directory |
+| `.norca-deployer/` | The list of installed nodes, the gossip key, the management token and the host keys. The key and the token are encrypted |
+
+The plan has the values that `import` found, not the defaults of the deployer. For example, it has the drivers of each client and the limit of open files. It has `cni.install: false`, because an `apply` would otherwise install the CNI plugins of the deployer on all nodes. So a new node gets no CNI plugins either, until you change this key.
+
+If the servers do not agree about TLS or ACLs, the plan has the stricter value. If they run several versions, the plan has the newest one. `IMPORT.md` says so in both cases. The gossip key is the one that the servers use now, which can be another one than that of their configuration.
+
+## The report
+
+### What an apply would change
+
+At the end, `import` compares the nodes with the new plan, as [`plan`](how-apply-works.md#see-the-changes-first-with-plan) does. For that it downloads the release of the cluster. If the machine of the operator cannot download it, `IMPORT.md` says that the nodes were not compared. Then set `source: local-path` and `local_binary_path` in the section [`release`](configuration.md#release), and run `plan`.
+
+For a cluster that the deployer set up, the comparison usually finds nothing. For a cluster that somebody set up by hand, a new unit file and another order of the keys in `norca.hcl` are usual. An agent whose configuration or unit file changes restarts, the servers one after the other.
+
+If an `apply` refuses the plan as it is, `import` writes the directory all the same. `IMPORT.md` says what to complete, and the nodes are not compared.
+
+### Settings without a place in the plan
+
+The agent has settings that no key of the plan has. If a setting is in the `server` or `client` block, `import` keeps it in [`extra`](configuration.md#server_settings). The report lists the others, each with its file and line. The first `apply` removes them from the nodes.
+
+The report never shows a secret. If a value is a secret, or its key has a name like one, the report has only the key, and the plan does not have the value. The first `apply` removes it from the node. If a node needs the value, write it into the plan before the first `apply`.
+
+### What a lost state takes with it
+
+Some secrets are on no node, or only as copies that the deployer cannot use. An import cannot bring them back:
+
+- The link root of [region links](multi-region.md#region-links). Without it, nobody can renew the link CA of the region.
+- The [libvirt CA](security.md#the-libvirt-ca-per-region) of VM hosts that migrate machines over TLS.
+- The private key that signs the backups. Bring it to the new directory and name it in `backup.signing.key_file` before the first `apply`. An `apply` of a plan without this key deletes it from the servers.
+- The values that `!generate:` and `!nkey-seed:` made.
+
+### What import does not look at
+
+`import` does not look at libvirt on the hosts, at programs that are no part of Norca, or at the rights on the directories of Windows nodes. It also reads no packages, scripts, kernel settings, firewall rules or `/etc/hosts`. If the deployer has to manage them, add them to the plan.
+
+## An import without the key of the CA
+
+Without `--ca-key`, the plan has only the certificate of the CA. `plan` works, and `apply` can change a node whose certificate stays. Nobody can add a node, and nobody can change the address of a server. Before you do that, replace the CA with `pki rotate-ca --lost-key` (see [A lost key](ca-rotation.md#a-lost-key)).
+
+The same is true if the key is not an ECDSA key, for example an RSA key, or if it belongs to another certificate. If you find the key later, write it to `certs/norca-ca-key.pem`.
+
+If the plan has `security.verify_https_client: true`, begin the rotation before the first `apply`. The machine of the operator needs a client certificate then, and nobody can issue it.
+
+## The objects of the cluster
+
+The plan has no namespaces, policies, node pools, Variables or jobs, and an `apply` changes none of them. It only creates the namespace `norca-system` if the cluster does not have it. To write these objects as files, use [`workbook import`](workbook.md#taking-over-an-existing-platform).
+
+The report also lists:
+
+- The releases of Rigger with their owners. The plan has no `rigger` section, because the source of a release is not in the cluster.
+- The bindings of a GitOps daemon, by their names. They were in the plan of that daemon, so write them again. The `Binding` objects of `norca-gitops` are in the cluster and go on working.
+- The machines of [node scaling](node-scaling-machines.md). They are not in the inventory. `cluster.hcl` has a `node_scaling` section as a comment, with the values that the cluster knows.
