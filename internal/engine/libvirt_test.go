@@ -207,7 +207,7 @@ func TestLibvirtStepNeverRestartsAgent(t *testing.T) {
 	r := NewRunner(plan, nil)
 	for _, f := range []*host.Facts{libvirtFacts("debian", "12", "amd64"), libvirtFacts("rocky", "9.6", "amd64"), libvirtFacts("alpine", "3.22", "amd64")} {
 		t.Run(f.OSID, func(t *testing.T) {
-			h := &equivHost{files: map[string][]byte{}, modes: map[string]os.FileMode{}, fresh: true}
+			h := &equivHost{files: map[string][]byte{"/etc/libvirt/qemu.conf": nil}, modes: map[string]os.FileMode{}, fresh: true}
 			tg := &target{node: &config.NodeConfig{Host: "10.0.0.5", Platform: "linux"}, facts: f, conn: h}
 			captureStdout(t, func() {
 				if err := r.libvirtStep(tg); err != nil {

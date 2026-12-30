@@ -459,6 +459,12 @@ GitHub release.
 
 ### Changed
 
+- On Alpine, QEMU does not run as root any more on the nodes of the `libvirt` block: the deployer sets `user = "qemu"`
+  and `group = "qemu"` in `/etc/libvirt/qemu.conf`, also without `migration`, and restarts `libvirtd` once. A VM that
+  runs keeps its user until it is stopped and started again, and `apply` and `plan` warn while there is one. Another
+  user or group that the operator set is an error before any change, and a node without the user or the group `qemu`
+  fails before the file is changed. `migration: {enabled: false}` leaves the two lines, and without the block or the
+  daemon they go. See [The user of QEMU](doc/libvirt.md#the-user-of-qemu).
 - `apply` reads the status of the workbook of the plan before it applies it, and leaves the workbook out while it is
   paused. `gitops pause --workbook` and `gitops resume --workbook` pause it and end the pause. `plan` says it before. A
   GitOps binding with the name `workbook` is another thing and has a pause of its own.

@@ -101,9 +101,14 @@ func (r *Runner) checkLibvirtFacts(t *target) []error {
 	if f.PackageManager == "" || f.PackageManager == config.PackageManagerNone {
 		return []error{errors.New("libvirt: the node has no package manager (host_facts.package_manager none): libvirt is installed with the package manager of the node")}
 	}
-	if r.plan.Libvirt.MigrationOn() && t.conn != nil {
-		if errs := r.libvirtMigrationPreflight(t); len(errs) > 0 {
-			return errs
+	if t.conn != nil {
+		if err := r.libvirtUserPreflight(t); err != nil {
+			return []error{err}
+		}
+		if r.plan.Libvirt.MigrationOn() {
+			if errs := r.libvirtMigrationPreflight(t); len(errs) > 0 {
+				return errs
+			}
 		}
 	}
 	for _, w := range []string{libvirt.ArchWarning(f), libvirt.UntestedWarning(f)} {
@@ -122,6 +127,25 @@ func (r *Runner) checkLibvirtFacts(t *target) []error {
 func (r *Runner) libvirtWantedKeys(p *libvirt.Profile, addr string) map[string][]libvirt.Key {
 	lo, hi := r.plan.Libvirt.MigrationPorts()
 	return libvirt.MigrationKeys(p, AllowedDN(r.plan), addr, lo, hi)
+}
+
+// libvirtUserPreflight refuses a node where the operator gave QEMU another
+// user than the deployer would (libvirt.QEMUUserKeys). Whether the node has the
+// user is asked later, as the packages of this apply can bring it.
+func (r *Runner) libvirtUserPreflight(t *target) error {
+	p, err := libvirt.ProfileFor(t.facts)
+	if err != nil {
+		return err
+	}
+	keys := libvirt.QEMUUserKeys(p)
+	if len(keys) == 0 || !r.plan.Libvirt.DaemonOn() {
+		return nil
+	}
+	rec, _, err := libvirt.ReadRecord(t.conn)
+	if err != nil {
+		return err
+	}
+	return r.libvirtConfigConflict(t, p, keys, rec)
 }
 
 // libvirtMigrationPreflight is the part of the preflight that live
@@ -146,7 +170,7 @@ func (r *Runner) libvirtMigrationPreflight(t *target) []error {
 	if err != nil {
 		return []error{err}
 	}
-	if err := r.libvirtConfigConflict(t, p, addr, rec); err != nil {
+	if err := r.libvirtConfigConflict(t, p, r.libvirtWantedKeys(p, addr), rec); err != nil {
 		return []error{err}
 	}
 	if err := libvirtdListenConflict(t, p); err != nil {
@@ -352,10 +376,9 @@ func hasListen(args string) bool {
 }
 
 // libvirtConfigConflict reads the configuration files that exist on the
-// node and refuses a managed key with a third value (section 6.1).
-func (r *Runner) libvirtConfigConflict(t *target, p *libvirt.Profile, addr string, rec *libvirt.Record) error {
+// node and refuses a wanted key with a third value (section 6.1).
+func (r *Runner) libvirtConfigConflict(t *target, p *libvirt.Profile, wanted map[string][]libvirt.Key, rec *libvirt.Record) error {
 	defaults := libvirt.ShippedDefaults(p)
-	wanted := r.libvirtWantedKeys(p, addr)
 	for _, file := range slices.Sorted(maps.Keys(wanted)) {
 		keys := wanted[file]
 		ok, err := t.conn.FileExists(file)
@@ -562,9 +585,13 @@ func (r *Runner) libvirtCRB(t *target) error {
 // wants (the block removed, the node not selected, migration off) gets the
 // removal (removeLibvirt) instead of the migration part.
 //
+// On Alpine the step also gives QEMU a user (libvirtQEMUUser), with and without
+// migration.
+//
 // The sockets of the daemon that the daemon steps could not start (their
 // service ran) start inside the one restart of the apply: the migration
-// part's or the removal's when it restarts, else one of their own.
+// part's or the removal's when it restarts, else one of their own. A new user
+// of QEMU goes the same way.
 func (r *Runner) libvirtStep(t *target) error {
 	c := r.plan.Libvirt
 	removes := r.libvirtRemoves(t)
@@ -594,9 +621,12 @@ func (r *Runner) libvirtStep(t *target) error {
 	// every apply.
 	setUp := t.wrote
 	t.wrote = t.wrote || wrote
-	var sockets *libvirtStart
+	var start *libvirtStart
 	if err == nil {
-		sockets, err = r.libvirtSocketStart(t, daemon)
+		start, err = r.libvirtSocketStart(t, daemon)
+	}
+	if err == nil {
+		start, err = r.libvirtQEMUUser(t, daemon, start)
 	}
 	restarted := false
 	switch {
@@ -605,22 +635,22 @@ func (r *Runner) libvirtStep(t *target) error {
 		// The removal restarts the daemon itself, with the marker of an
 		// earlier deferral.
 		var took bool
-		took, err = r.removeLibvirt(t, sockets)
+		took, err = r.removeLibvirt(t, start)
 		restarted = true
 		if took {
-			sockets = nil
+			start = nil
 		}
 	default:
-		restarted, err = r.libvirtMigration(t, daemon, sockets)
+		restarted, err = r.libvirtMigration(t, daemon, start)
 		if restarted {
-			sockets = nil
+			start = nil
 		}
 	}
-	// No other restart took the sockets: they start in one of their own,
-	// which also does a restart an earlier apply deferred.
-	if err == nil && sockets != nil {
+	// No other restart took it: it gets one of its own, which also does a
+	// restart an earlier apply deferred.
+	if err == nil && start != nil {
 		restarted = true
-		_, err = r.restartLibvirtWith(t, sockets.reason, c.MigrationOn(), sockets.before)
+		_, err = r.restartLibvirtWith(t, start.reason, c.MigrationOn(), start.before)
 	}
 	// A restart an earlier apply deferred runs now, unless this apply's
 	// own restart (or its deferral) took its place.
@@ -642,12 +672,58 @@ func (r *Runner) libvirtStep(t *target) error {
 	if w := libvirt.KVMWarning(t.conn); w != "" {
 		r.printf("    [WARN] [%s] libvirt: %s\n", t.node.Host, w)
 	}
+	if daemon.QEMUUser != "" {
+		if vms := libvirt.DomainsAsRoot(t.conn); len(vms) > 0 {
+			r.printf("    [WARN] [%s] libvirt: QEMU still runs as root for %s: a VM keeps its user until it is stopped and started again\n",
+				t.node.Host, strings.Join(vms, ", "))
+		}
+	}
 	return r.libvirtVersions(t)
 }
 
-// libvirtStart is a start of units that stops a libvirt daemon, so it runs
-// inside the guarded restart, after the migration check: reason names it
-// in the restart's log, before runs it.
+// libvirtQEMUUser sets the user of the QEMU processes on a node whose package
+// leaves them root (libvirt.QEMUUserKeys), and returns start with the restart
+// that this needs. libvirtd reads the user only when it starts.
+//
+// The marker of the restart comes before the file: an apply that is cut off
+// between the two leaves the restart to the next one, which finds the file as
+// it has to be.
+func (r *Runner) libvirtQEMUUser(t *target, p *libvirt.Profile, start *libvirtStart) (*libvirtStart, error) {
+	keys := libvirt.QEMUUserKeys(p)
+	if len(keys) == 0 {
+		return start, nil
+	}
+	reason := "QEMU runs as the user " + p.QEMUUser
+	reasons, before := withStart(start, []string{reason}, nil)
+	restart := &libvirtStart{reason: strings.Join(reasons, "; "), before: before}
+	missing, err := libvirt.MissingQEMUAccounts(t.conn, p)
+	if err != nil {
+		return nil, fmt.Errorf("libvirt: %w", err)
+	}
+	if len(missing) > 0 && r.pendingLibvirtPackage(t, false) == "" {
+		names := strings.Join(missing, " and ")
+		if t.leftOpen("libvirt: "+reason, "the node does not have "+names) {
+			return restart, nil
+		}
+		return nil, fmt.Errorf("libvirt: the node does not have %s, which the packages of QEMU make, so QEMU would go on as root: "+
+			"make it (a system account without a login, the user in the group kvm) and apply again (the configuration of libvirt was not changed)", names)
+	}
+	rec, _, err := libvirt.ReadRecord(t.conn)
+	if err != nil {
+		return nil, err
+	}
+	w := &libvirtRecorder{r: r, t: t, rec: rec, ahead: func() error { return r.markLibvirtRestart(t, reason) }}
+	changed, err := w.editKeys(keys, libvirt.ShippedDefaults(p))
+	if err != nil || !changed {
+		return start, err
+	}
+	return restart, nil
+}
+
+// libvirtStart is something that needs the guarded restart of the libvirt
+// daemons: reason names it in the restart's log. before, when not nil, is a
+// start of units that stops a daemon, so it runs inside the restart, after the
+// migration check.
 type libvirtStart struct {
 	reason string
 	before func() error
@@ -689,8 +765,11 @@ func withStart(s *libvirtStart, reasons []string, before func() error) ([]string
 		return reasons, before
 	}
 	reasons = append([]string{s.reason}, reasons...)
-	if before == nil {
+	switch {
+	case before == nil:
 		return reasons, s.before
+	case s.before == nil:
+		return reasons, before
 	}
 	return reasons, func() error {
 		if err := s.before(); err != nil {
@@ -793,14 +872,8 @@ func (r *Runner) restartLibvirtAs(t *target, reason string, qemu bool, before fu
 			"libvirt: %s %s (%s); while a migration runs that waits for the next apply", strings.Join(units, " "), what, reason)})
 		return true, nil
 	}
-	// Written ahead: the marker stays until the restart succeeded, so a
-	// failed or interrupted restart is retried by the next apply.
-	if err := t.conn.MkdirAll(cliStateDir, 0o700); err != nil {
-		return false, fmt.Errorf("libvirt restart marker: %w", err)
-	}
-	note := "written by norca-deployer: a libvirt restart (" + reason + ") is not done yet\n"
-	if err := t.conn.CopyFile(strings.NewReader(note), libvirt.RestartMarker, 0o600); err != nil {
-		return false, fmt.Errorf("libvirt restart marker: %w", err)
+	if err := r.markLibvirtRestart(t, reason); err != nil {
+		return false, err
 	}
 	svc := strings.Join(units, " ")
 	busy, unknown := libvirt.MigrationsRunning(t.conn)
@@ -846,6 +919,23 @@ func (r *Runner) restartLibvirtAs(t *target, reason string, qemu bool, before fu
 		return false, fmt.Errorf("libvirt restart marker: %w (output: %s)", err, strings.TrimSpace(out))
 	}
 	return true, nil
+}
+
+// markLibvirtRestart writes the marker of a restart that is due. It is written
+// ahead and stays until the restart succeeded, so a failed or interrupted one is
+// retried by the next apply. A preview has none.
+func (r *Runner) markLibvirtRestart(t *target, reason string) error {
+	if t.preview() != nil {
+		return nil
+	}
+	if err := t.conn.MkdirAll(cliStateDir, 0o700); err != nil {
+		return fmt.Errorf("libvirt restart marker: %w", err)
+	}
+	note := "written by norca-deployer: a libvirt restart (" + reason + ") is not done yet\n"
+	if err := t.conn.CopyFile(strings.NewReader(note), libvirt.RestartMarker, 0o600); err != nil {
+		return fmt.Errorf("libvirt restart marker: %w", err)
+	}
+	return nil
 }
 
 // libvirtDaemonDown reports whether every daemon unit is certainly not
@@ -1171,10 +1261,10 @@ func migrationExtras(sources []string, lo, hi int) []firewall.Extra {
 // enabled is not recorded. The record also keeps the peers' addresses the
 // firewall allows, and the node's own address and port range, for the
 // firewall while a removal waits.
-// p is the profile of the daemon the node runs. sockets, when not nil,
-// start inside the restart when there is one. restarted reports that
-// restartLibvirt ran (or deferred), with the sockets.
-func (r *Runner) libvirtMigration(t *target, p *libvirt.Profile, sockets *libvirtStart) (restarted bool, err error) {
+// p is the profile of the daemon the node runs. start, when not nil, goes
+// into the restart when there is one. restarted reports that restartLibvirt
+// ran (or deferred), with it.
+func (r *Runner) libvirtMigration(t *target, p *libvirt.Profile, start *libvirtStart) (restarted bool, err error) {
 	if !r.plan.Libvirt.MigrationOn() {
 		return false, nil
 	}
@@ -1285,7 +1375,7 @@ func (r *Runner) libvirtMigration(t *target, p *libvirt.Profile, sockets *libvir
 	if len(reasons) == 0 {
 		return false, nil
 	}
-	reasons, before = withStart(sockets, reasons, before)
+	reasons, before = withStart(start, reasons, before)
 	_, err = r.restartLibvirtWith(t, strings.Join(reasons, "; "), true, before)
 	return true, err
 }
@@ -1296,6 +1386,8 @@ type libvirtRecorder struct {
 	r   *Runner
 	t   *target
 	rec *libvirt.Record
+	// ahead, when set, runs before each change of a configuration file.
+	ahead func() error
 }
 
 // save writes the record (only when its content changed).
@@ -1396,6 +1488,11 @@ func (w *libvirtRecorder) editKeys(want map[string][]libvirt.Key, defaults []lib
 		if err := w.save(); err != nil {
 			return changed, err
 		}
+		if w.ahead != nil {
+			if err := w.ahead(); err != nil {
+				return changed, err
+			}
+		}
 		ch, err := w.writeConf(file, out)
 		if err != nil {
 			return changed, err
@@ -1482,20 +1579,31 @@ func (w *libvirtRecorder) writeConf(file string, content []byte) (bool, error) {
 }
 
 // libvirtRemoves reports whether a node gets the removal (section 8 of the
-// design): a Linux node whose probed record names a migration setup, which
-// the plan no longer wants on it (the block removed, the node not
-// selected, the daemon or migration off).
+// design): a Linux node whose probed record names something that the plan no
+// longer wants on it. That is all of it without the block, on a node that is
+// not selected and with the daemon off, and the migration setup with migration
+// off.
 func (r *Runner) libvirtRemoves(t *target) bool {
 	rec := t.libvirtRecord
-	if rec == nil || !rec.Removable() || t.facts == nil || t.isWindows() {
+	if rec == nil || t.facts == nil || t.isWindows() {
 		return false
 	}
-	c := r.plan.Libvirt
-	return !r.libvirtSelects(t) || !c.DaemonOn() || !c.MigrationOn()
+	if !r.libvirtDaemonOn(t) {
+		// An empty record is that of a removal without its restart.
+		return rec.Removable() || rec.Empty()
+	}
+	migration, _ := rec.SplitQEMUUser()
+	return !r.plan.Libvirt.MigrationOn() && migration.Removable()
+}
+
+// libvirtDaemonOn reports whether the plan wants the libvirt daemon on a node.
+func (r *Runner) libvirtDaemonOn(t *target) bool {
+	return r.libvirtSelects(t) && r.plan.Libvirt.DaemonOn()
 }
 
 // removeLibvirt removes what the deployer added for live migration on a
-// node, by its record and only what it names (section 8). The
+// node, by its record and only what it names (section 8). The user of QEMU goes
+// with it only when the plan does not want the daemon any more. The
 // configuration lines are restored at once when they still read what the
 // deployer wrote (a changed one stays, with a warning), on OpenRC with the
 // --listen token: the daemons read them only at start. The recorded files
@@ -1505,29 +1613,42 @@ func (r *Runner) libvirtRemoves(t *target) bool {
 // again, and a daemon its socket starts needs the CA. The record then
 // keeps the files and the listener, the firewall keeps the node's
 // migration rules, and the next apply finishes. The record shrinks after
-// each part and is deleted at the end, unless CRB is left in it. The
-// packages, the daemon, libvirt-guests and the domains stay. sockets, when
-// not nil, start inside its restart; restarts reports that the restart ran
-// or was deferred, with them.
-func (r *Runner) removeLibvirt(t *target, sockets *libvirtStart) (restarts bool, err error) {
+// each part and is deleted at the end, unless CRB or the user of QEMU is left
+// in it. The packages, the daemon, libvirt-guests and the domains stay. start,
+// when not nil, goes into its restart; restarts reports that the restart ran
+// or was deferred, with it.
+func (r *Runner) removeLibvirt(t *target, start *libvirtStart) (restarts bool, err error) {
 	rec, ok, err := libvirt.ReadRecord(t.conn)
 	if err != nil {
 		return false, err
 	}
-	if !ok || !rec.Removable() {
+	if !ok || !rec.Removable() && !rec.Empty() {
 		t.libvirtRecord = nil
 		return false, nil
 	}
 	t.libvirtRecord = rec
-	conf, err := readLibvirtConf(t.conn, rec)
+	gone, setup := rec, rec.SetupName()
+	var kept []libvirt.RecordedKey
+	if r.libvirtDaemonOn(t) {
+		gone, kept = rec.SplitQEMUUser()
+		setup = gone.SetupName()
+	}
+	conf, err := readLibvirtConf(t.conn, gone)
 	if err != nil {
 		return false, err
 	}
-	restore, withRestart, notes := libvirt.RemovalSteps(rec, conf)
+	restore, withRestart, notes := libvirt.RemovalSteps(gone, conf)
 	for _, n := range notes {
 		r.printf("    [WARN] [%s] libvirt: %s\n", t.node.Host, n)
 	}
 	w := &libvirtRecorder{r: r, t: t, rec: rec}
+	// The files of a migration setup keep the removal open until the restart. The
+	// user of QEMU has none, so the marker comes first, as in libvirtQEMUUser.
+	if _, user := gone.SplitQEMUUser(); len(user) > 0 && len(restore) > 0 {
+		if err := r.markLibvirtRestart(t, setup+" removed"); err != nil {
+			return false, err
+		}
+	}
 	changed := false
 	for _, s := range restore {
 		ch, err := w.run(s)
@@ -1540,6 +1661,7 @@ func (r *Runner) removeLibvirt(t *target, sockets *libvirtStart) (restarts bool,
 		changed = changed || ch
 	}
 	rec.DropRestored()
+	rec.Keys = kept
 	if err := w.save(); err != nil {
 		return false, err
 	}
@@ -1548,8 +1670,7 @@ func (r *Runner) removeLibvirt(t *target, sockets *libvirtStart) (restarts bool,
 		return false, fmt.Errorf("libvirt restart marker: %w", err)
 	}
 	if changed || pending || rec.ListenerPending() || len(rec.Files) > 0 {
-		// The sockets of the daemon, when given, start in this restart.
-		reasons, before := withStart(sockets, []string{"migration setup removed"}, func() error {
+		reasons, before := withStart(start, []string{setup + " removed"}, func() error {
 			for _, s := range withRestart {
 				if _, err := w.run(s); err != nil {
 					return err
@@ -1570,7 +1691,7 @@ func (r *Runner) removeLibvirt(t *target, sockets *libvirtStart) (restarts bool,
 		}
 	}
 	rec.DropTLS()
-	if rec.OnlyCRB() {
+	if !rec.Empty() {
 		if err := w.save(); err != nil {
 			return restarts, err
 		}
@@ -1578,7 +1699,7 @@ func (r *Runner) removeLibvirt(t *target, sockets *libvirtStart) (restarts bool,
 		return restarts, err
 	}
 	t.libvirtRecord = nil
-	r.printf("    -> [%s] libvirt: the migration setup removed (packages, daemon and domains kept)\n", t.node.Host)
+	r.printf("    -> [%s] libvirt: the %s removed (packages, daemon and domains kept)\n", t.node.Host, setup)
 	return restarts, nil
 }
 
@@ -1634,7 +1755,7 @@ func (r *Runner) libvirtUninstallFragment(conn connector.Connector, facts *host.
 		p, err = libvirt.DetectMonolithic(conn, p)
 	}
 	if err != nil {
-		r.printf("    [WARN] [%s] libvirt: the migration setup is not removed: %v\n", nodeHost, err)
+		r.printf("    [WARN] [%s] libvirt: the %s is not removed: %v\n", nodeHost, rec.SetupName(), err)
 		return "", nil
 	}
 	conf, err := readLibvirtConf(conn, rec)

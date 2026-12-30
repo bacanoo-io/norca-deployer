@@ -12,6 +12,8 @@ With `migration`, the block sets up live migration between the VM hosts over TLS
 - The keys of the QEMU configuration that turn on the encryption of the data stream.
 - The firewall rules between the VM hosts.
 
+On Alpine, the block also gives QEMU [a user](#the-user-of-qemu), because QEMU runs as root there without it.
+
 The block does not do this:
 
 - It does not configure the VM driver in `norca.hcl`. That comes with the driver.
@@ -156,6 +158,27 @@ This table shows what the packages bring and what the deployer starts:
 - The deployer leaves the `default` network of libvirt (`virbr0`) alone. When the step sets the daemon up (the first apply), it reports this network from its definition in `/etc/libvirt/qemu/networks/default.xml`: `libvirt: the default network (virbr0) is defined and left alone`.
 - The deployer never enables plain TCP (port 16509, `libvirtd-tcp.socket`).
 
+### The user of QEMU
+
+QEMU must not run as root, because a guest that breaks out of its VM has the rights of the QEMU process. On Debian, Ubuntu and the RHEL family, the packages of libvirt give QEMU a user of its own, and the deployer does not change it.
+
+On Alpine, the packages make the user `qemu`, but QEMU runs as root until the configuration names that user. So the deployer sets two keys in `/etc/libvirt/qemu.conf` on every Alpine VM host with `daemon: true`, with and without `migration`:
+
+| Key | Value |
+| --- | --- |
+| `user` | `"qemu"` |
+| `group` | `"qemu"` |
+
+> [!WARNING]
+> On Alpine, libvirt has no security driver (sVirt or AppArmor) that separates the VMs. Only this user stands between a guest and its VM host, and all VMs of the host have the same user.
+
+- libvirt reads the keys only when it starts. The deployer restarts `libvirtd` once for them, and [the restart waits for a migration](#the-restart-waits-for-a-migration) that runs.
+- A VM that runs keeps its user until it is stopped and started again. A reboot from inside the guest is not enough, because the QEMU process goes on. While a VM runs as root, `apply` and `plan` warn: `libvirt: QEMU still runs as root for <VMs>: a VM keeps its user until it is stopped and started again`.
+- When a VM starts, libvirt gives its disks to the user `qemu`. This user must also be able to pass every directory above a disk. A directory with the mode 0711 is enough.
+- The user `qemu` is in the group `kvm` and gets `/dev/kvm` from it. If the deployer warns about the mode or the group of `/dev/kvm` (see [below](#devkvm-and-nested-virtualization)), a VM with KVM does not start.
+- If you gave QEMU another user or group, the deployer refuses the node before any change and does not overwrite the value (see [How the configuration files are edited](#how-the-configuration-files-are-edited)). If the file already has the two values of the table, the deployer writes nothing, and the lines stay yours. An active line with the value `"root"` is the default of the package, so the deployer replaces it.
+- libvirt does not start with a user or a group that the node does not have. So the deployer looks for both after the install of the packages. If one is missing, the node fails, and the configuration of libvirt stays as it is: `libvirt: the node does not have the user qemu, which the packages of QEMU make, ...`.
+
 ### Where a package comes from
 
 On every package manager, the deployer installs the packages of the table only if they are missing, and it never upgrades them. So a VM host never gets an unplanned upgrade of libvirt or QEMU, and the versions of the migration peers do not drift. To pin or move a version, name the package in `host_packages`, because its entry wins.
@@ -211,7 +234,7 @@ The firewall rules open both, from the other VM hosts only. The shared disks (RB
 
 ### The qemu.conf keys
 
-The deployer sets these keys of `/etc/libvirt/qemu.conf`:
+For live migration, the deployer sets these keys of `/etc/libvirt/qemu.conf`. On Alpine, it also sets [the user of QEMU](#the-user-of-qemu) there.
 
 | Key | Value | Meaning |
 | --- | --- | --- |
@@ -306,6 +329,8 @@ With migration, `metadata.name` has rules, because it is the `O` of the DN. It c
 
 ### Files and settings on a VM host
 
+The deployer has these files on a VM host with live migration. Without it, the deployer edits only `/etc/libvirt/qemu.conf` on Alpine, for [the user of QEMU](#the-user-of-qemu), and has the last two files.
+
 | Path | Content | Owner, mode |
 | --- | --- | --- |
 | `/etc/pki/CA/cacert.pem` | the libvirt CA of the region | root, 0644 |
@@ -337,13 +362,13 @@ libvirt has no drop-in directory for its configuration. So the deployer manages 
 - A TLS file is not the deployer's. A target path of the TLS files exists, the record does not name it, and it is not what the deployer would write: `node [<host>]: <path> exists and was not written by norca-deployer; move it away or remove it (nothing was changed)`. But the deployer adopts a CA copy that holds the CA of the region, and it never deletes it later. It also takes over a certificate and key that belong to the CA of the region and to this node. In the cases of [Host certificates](#host-certificates), it issues them again. The removal deletes them.
 - Another program uses port 16514: `port 16514 is in use by another program (<program>)`. The TLS socket unit of the node's own libvirt is no conflict.
 - A systemd `libvirtd` runs with `--listen`, which cannot be combined with socket activation: `node [<host>]: libvirtd runs with --listen (<file>); remove it so <tls unit> can take over, then apply again (nothing was changed)`. The token can be in the `ExecStart` of the unit, or in the `LIBVIRTD_ARGS` that ExecStart passes, set by `Environment=` or by an `EnvironmentFile=` of the unit and its drop-ins. A comment after the value does not count.
-- A configuration key has a third value or is a duplicate (above).
+- A configuration key has a third value or is a duplicate (above). On Alpine, this includes the user and the group of QEMU, also without `migration`.
 - The system is not supported: Debian 11, Ubuntu 20.04, and other families, versions and architectures (above).
 - A migration address cannot be resolved (above).
 
 ### The restart waits for a migration
 
-If the TLS files, the keys or the listener changed, the daemons that read them restart once. These are `libvirtd`, or `virtproxyd` and `virtqemud` on the modular RHEL family. On Alpine, it is the `libvirtd` service. The restart does not stop running VMs, because the QEMU processes are separate, and the daemon takes them over again.
+If the TLS files, the keys (also the user of QEMU on Alpine) or the listener changed, the daemons that read them restart once. These are `libvirtd`, or `virtproxyd` and `virtqemud` on the modular RHEL family. On Alpine, it is the `libvirtd` service. The restart does not stop running VMs, because the QEMU processes are separate, and the daemon takes them over again.
 
 But the deployer never restarts a daemon during a migration. Before the restart, the step asks the local daemon with these commands:
 
@@ -441,7 +466,7 @@ The order on each node is this ([Host packages and scripts](host-packages-and-sc
 1. The `pre_install` scripts.
 2. On the RHEL family with `enable_crb`, the CRB repository. Then the repositories and one install transaction, which includes the libvirt packages. The deployer checks each package for a candidate first.
 3. On OpenRC, the init system is made ready.
-4. The libvirt step. It enables and starts the units of the daemon, and disables `libvirt-guests` (`disable_guests_service`). With migration, it writes the TLS files and the configuration keys and sets up the TLS listener. Then it does the one restart, or defers it. At the end come the note about the default network and the check of `/dev/kvm`.
+4. The libvirt step. It enables and starts the units of the daemon, and disables `libvirt-guests` (`disable_guests_service`). On Alpine, it sets the user of QEMU. With migration, it writes the TLS files and the configuration keys and sets up the TLS listener. Then it does the one restart, or defers it. At the end come the note about the default network and the check of `/dev/kvm`.
 5. The `post_packages` scripts. They can use a running libvirt, for example to define a storage pool or a secret.
 6. Tuning, directories, the Norca binary, CNI, certificates, `norca.hcl`, the firewall with the libvirt rules, and the service.
 7. The `post_install` scripts.
@@ -453,6 +478,8 @@ A second apply with the same plan changes nothing on the VM hosts. It installs n
 ## Removal
 
 The deployer removes the migration setup if you remove the `libvirt` block, if `migration.enabled` turns false, or if a node leaves the selection. The deployer cannot know from the plan which nodes an earlier plan prepared. So it looks on every Linux node of the inventory for the record `/var/lib/norca-deployer/libvirt` (one file test). A node with a record gets the removal, and a node without one gets nothing.
+
+On Alpine, [the user of QEMU](#the-user-of-qemu) stays when you only turn `migration` off. It goes with the block, with `daemon: false`, or when the node leaves the selection. QEMU then runs as root again on this node, for each VM that starts after that. If you go on with VMs there, set `user` and `group` in `/etc/libvirt/qemu.conf` yourself.
 
 The deployer removes only what the record names:
 

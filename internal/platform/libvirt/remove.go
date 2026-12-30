@@ -15,8 +15,9 @@ import (
 )
 
 // The removal (section 8 of the design): what the deployer added for live
-// migration goes, by the record and only what it names. The packages, the
-// daemon, libvirt-guests and every domain stay; so does an enabled CRB.
+// migration goes, by the record and only what it names, and the user of QEMU
+// with the block (SplitQEMUUser). The packages, the daemon, libvirt-guests and
+// every domain stay; so does an enabled CRB.
 
 // ConfFile is a configuration file the record names, as the node has it.
 type ConfFile struct {
@@ -50,9 +51,9 @@ func (r *Record) Removable() bool {
 // the node's migration rules meanwhile.
 func (r *Record) ListenerPending() bool { return r.TLS || len(r.Units) > 0 }
 
-// OnlyCRB reports whether CRB is all the record names: such a record stays,
-// any other one without removable parts is deleted.
-func (r *Record) OnlyCRB() bool { return r.CRB && !r.Removable() }
+// Empty reports whether the record names nothing any more: the removal deletes
+// it after its restart. One with CRB stays.
+func (r *Record) Empty() bool { return !r.CRB && !r.Removable() }
 
 // DropRestored takes out of the record what the restore of the
 // configuration settled: the lines (restored, or the operator's now) and
@@ -186,7 +187,7 @@ func UninstallScript(p *Profile, rec *Record, conf map[string]ConfFile, nodeHost
 	}
 	q := connector.ShellQuote
 	var b strings.Builder
-	b.WriteString("# libvirt: what norca-deployer added for live migration (its record)\n")
+	b.WriteString("# libvirt: what norca-deployer set up there (its record)\n")
 	restored, notes := restoreConf(rec, conf)
 	for _, file := range rec.ConfPaths() {
 		if c, ok := restored[file]; ok {
@@ -214,7 +215,7 @@ func UninstallScript(p *Profile, rec *Record, conf map[string]ConfFile, nodeHost
 		b.WriteString("  rm -f " + strings.Join(files, " ") + "\n")
 	}
 	b.WriteString("  " + restart + "\n")
-	b.WriteString("  log " + q("libvirt: the migration setup removed; "+strings.Join(units, " ")+" restarted when running") + "\n")
+	b.WriteString("  log " + q("libvirt: the "+rec.SetupName()+" removed; "+strings.Join(units, " ")+" restarted when running") + "\n")
 	b.WriteString("else\n")
 	for _, u := range rec.Units {
 		b.WriteString("  systemctl disable " + q(u) + "\n")

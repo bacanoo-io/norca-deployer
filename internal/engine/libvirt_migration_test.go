@@ -56,6 +56,11 @@ type migHost struct {
 	// service runs); a guarded start (SocketsStartCommand) makes the ones
 	// it names active.
 	inactive []string
+	// noAccount are the accounts of QEMU that the node lacks: user, group. With
+	// "answer" the question for them gets none.
+	noAccount []string
+	// asRoot are the domains whose QEMU process runs as root.
+	asRoot []string
 }
 
 // tlsStartRe is the start of a TLS socket; the fake makes it active.
@@ -86,6 +91,17 @@ func newMigHost(addrs map[string][]string) *migHost {
 			}
 		}
 		switch {
+		case strings.Contains(cmd, "/etc/group"):
+			if slices.Contains(h.noAccount, "answer") {
+				return "", nil, true
+			}
+			var b strings.Builder
+			for _, a := range []string{"user", "group"} {
+				b.WriteString(a + map[bool]string{false: " yes\n", true: " no\n"}[slices.Contains(h.noAccount, a)])
+			}
+			return b.String(), nil, true
+		case strings.Contains(cmd, "/run/libvirt/qemu/*.pid"):
+			return strings.Join(h.asRoot, "\n"), nil, true
 		case strings.HasPrefix(cmd, "for s in "):
 			var b strings.Builder
 			for _, s := range h.inactive {

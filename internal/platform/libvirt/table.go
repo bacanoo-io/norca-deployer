@@ -28,8 +28,10 @@ type Profile struct {
 	Family host.Family
 	// Modular is the RHEL family's set of per-driver daemons.
 	Modular bool
-	// QEMUGroup is the group of the QEMU processes; QEMUBinary the binary.
-	QEMUGroup, QEMUBinary string
+	// QEMUUser is the user of the QEMU processes where the deployer has to set
+	// it (QEMUUserKeys), "" where the package does. QEMUGroup is their group;
+	// QEMUBinary the binary.
+	QEMUUser, QEMUGroup, QEMUBinary string
 	// ServerConf is the file with the TLS keys of the server.
 	ServerConf string
 	// DaemonVersionCmd prints the version of the daemon.
@@ -118,7 +120,7 @@ func ProfileFor(f *host.Facts) (*Profile, error) {
 			ServerService: "virtproxyd.service", GuestsUnit: "libvirt-guests.service"}
 		minName, minVer = "RHEL", "9"
 	case f.Family == host.FamilyAlpine && f.Init == host.InitOpenRC:
-		p = Profile{Family: host.FamilyAlpine, OpenRC: true, QEMUGroup: "qemu", QEMUBinary: "/usr/bin/qemu-system-x86_64",
+		p = Profile{Family: host.FamilyAlpine, OpenRC: true, QEMUUser: "qemu", QEMUGroup: "qemu", QEMUBinary: "/usr/bin/qemu-system-x86_64",
 			ServerConf: "/etc/libvirt/libvirtd.conf", DaemonVersionCmd: "libvirtd --version",
 			Services: []string{"libvirtd", "virtlogd"}, ServerService: "libvirtd", GuestsUnit: "libvirt-guests"}
 		minName, minVer = "Alpine", "3.22"
@@ -282,6 +284,9 @@ func ShippedDefaults(p *Profile) []Default {
 			Default{p.ServerConf, "listen_tls", "1", false},
 			Default{p.ServerConf, "listen_tcp", "0", false},
 			Default{"/etc/conf.d/libvirtd", "LIBVIRTD_OPTS", "", false})
+	}
+	if p.QEMUUser != "" {
+		d = append(d, Default{qemuConf, "user", "root", false}, Default{qemuConf, "group", "root", false})
 	}
 	return d
 }
