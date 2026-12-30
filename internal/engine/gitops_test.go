@@ -682,3 +682,41 @@ func TestDeployGitOpsAFollowedTagThatIsGone(t *testing.T) {
 		})
 	}
 }
+
+// waits is a status whose last version waits for approval, and releaseReady the answer of
+// the servers for its release.
+func waits(commit string) gitops.BindingStatus {
+	return gitops.BindingStatus{Binding: "platform", Phase: gitops.PhaseAwaitingApproval, ApprovalCommit: commit,
+		AwaitingApproval: []gitops.GatedRelease{{Stack: "demo", Namespace: "production", Release: "cache"}}}
+}
+
+func releaseReady(status, reason string) string {
+	return "< HTTP/1.1 200 OK\n" + `{"Namespace":"production","Name":"cache","Status":{"phase":"deployed","conditions":[{"type":"Ready","status":"` + status + `","reason":"` + reason + `"}]}}`
+}
+
+// An apply asks the servers whether the last version was rejected: no daemon may have
+// looked since.
+func TestDeployGitOpsARejectionThatTheStatusDoesNotHave(t *testing.T) {
+	url, key, commit := signedStackRepo(t)
+	for name, tc := range map[string]struct {
+		release, says string
+		runs          bool
+	}{
+		"rejected": {releaseReady("False", "Rejected"), "is left out: a deployment of the commit " + commit[:12] + " was rejected", false},
+		"it waits": {releaseReady("Unknown", "AwaitingApproval"), "[OK] GitOps binding platform", true},
+		"no answer": {"< HTTP/1.1 500 Internal Server Error\nno leader",
+			"[WARN] GitOps binding platform: the deployments that wait for approval were not looked at: ", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, first, api := gitopsRunner(t, gitopsPlan(t, url, key, ""))
+			api.answers[bindingStatusCall] = bindingStatus(t, waits(commit))
+			api.answers["GET /v1/release/cache"] = tc.release
+			api.answers["PUT /v1/rigger/stack/plan"] = "< HTTP/1.1 200 OK\n" + strings.Replace(gitopsPlanAnswer, `"install"`, `"unchanged"`, 1)
+			var err error
+			out := captureStdout(t, func() { err = r.deployGitOps(first, "token") })
+			if err != nil || !strings.Contains(out, tc.says) || strings.Contains(out, "[OK] GitOps binding platform") != tc.runs {
+				t.Fatalf("error %v, printed\n%s", err, out)
+			}
+		})
+	}
+}

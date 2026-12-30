@@ -111,6 +111,7 @@ type bindingCluster struct {
 	changes   bool              // the stacks are not in sync
 	writes    int               // the index of the last write of a Variable
 	onRead    func()            // runs once, after the next read of a Variable
+	release   string            // the answer for the release cache, "" for an error
 }
 
 // answer is a Variable with its index, as the servers give it.
@@ -160,6 +161,10 @@ func (c *bindingCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(body)
 	case variable && c.variables[name] != "":
 		_, _ = w.Write(c.answer(name))
+	case r.URL.Path == "/v1/release/cache" && c.release == "":
+		http.Error(w, "no leader", http.StatusInternalServerError)
+	case r.URL.Path == "/v1/release/cache":
+		_, _ = w.Write([]byte(c.release))
 	case r.URL.Path == "/v1/rigger/info":
 		_, _ = w.Write([]byte(`{"Version":"0.4.0","Evaluation":{"Mode":"process","MaxMemory":1073741824,"MemoryEnforced":true,"MaxTime":300000000000}}`))
 	case r.URL.Path == "/v1/rigger/stack/plan":

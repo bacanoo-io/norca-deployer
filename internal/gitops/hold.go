@@ -33,6 +33,27 @@ func (r *Runner) LoadStatus(ctx context.Context, b *config.GitOpsBinding) (*Bind
 	return st, nil
 }
 
+// AsDecided is the status of a binding with what the servers say now of the deployments
+// that wait for approval, as the daemon looks at them (lookAtGates): a rejection counts
+// from the moment that the servers have it, and the daemon writes it down only at its
+// next look. With an error the servers did not say it, and the status is the given
+// one. Nothing is written.
+func (r *Runner) AsDecided(ctx context.Context, b *config.GitOpsBinding, st *BindingStatus) (*BindingStatus, error) {
+	if len(st.AwaitingApproval) == 0 {
+		return st, nil
+	}
+	look, err := lookAtGates(ctx, &runEnv{binding: *b, client: r.Client, tree: r.Tree}, st)
+	if err != nil {
+		return st, fmt.Errorf("the deployments that wait for approval were not looked at: %w", err)
+	}
+	if !look.notApplied() {
+		return st, nil
+	}
+	now := *st
+	now.Rejected(look.notAppliedReason())
+	return &now, nil
+}
+
 // StatusRight is the right that a token needs to read the status of a binding.
 func StatusRight(b *config.GitOpsBinding) string {
 	return "to read the Variable " + statusPath(b.Name) + " in the namespace " + namespaceOf(b)

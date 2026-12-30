@@ -534,6 +534,10 @@ func (r *Runner) bindingState(ctx context.Context, runner *gitops.Runner, b *con
 	if err != nil {
 		return nil, "", err
 	}
+	st, err = runner.AsDecided(ctx, b, st)
+	if err != nil {
+		r.printf("    [WARN] GitOps binding %s: %v. The apply goes by the status of the binding, which may not have a rejection yet\n", b.Name, err)
+	}
 	held, err := st.LeftOut(b, time.Now(), func() (string, error) { return r.bindingHead(ctx, runner, b, st) })
 	return st, held, err
 }

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -309,5 +310,44 @@ func TestRunner_Head(t *testing.T) {
 	opts.CommitSHA = "1.2.3"
 	if head, err := r.Head(t.Context(), stack, opts); err != nil || head != "1.2.3" {
 		t.Errorf("the version of a flag: %s, %v", head, err)
+	}
+}
+
+// The servers know of a rejection before the status does. A run by hand goes by a copy
+// of the status: one with the rejection, and the given one as long as nobody decided.
+func TestRunner_AsDecided(t *testing.T) {
+	t.Parallel()
+	b := &config.GitOpsBinding{Name: "web", Namespace: "production"}
+	for name, tc := range map[string]struct {
+		release fakeAnswer
+		reason  string // "" for the given status
+		fails   bool
+	}{
+		"it waits":  {release: awaiting},
+		"approved":  {release: deployed},
+		"rejected":  {release: rejected, reason: reasonRejected},
+		"replaced":  {release: releaseAnswer("False", reasonSuperseded, ""), reason: reasonSuperseded},
+		"no answer": {release: fakeAnswer{status: http.StatusInternalServerError, body: "no leader"}, fails: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			api := &fakeNorca{}
+			api.setRelease("cache", tc.release)
+			st := &BindingStatus{Phase: PhaseAwaitingApproval, ApprovalCommit: sha, ApprovalSpec: "a1", AwaitingApproval: []GatedRelease{waitingCache}}
+			before := *st
+			got, err := (&Runner{Client: api}).AsDecided(t.Context(), b, st)
+			if (err != nil) != tc.fails || !reflect.DeepEqual(*st, before) {
+				t.Fatalf("error %v, the given status is %+v", err, st)
+			}
+			if tc.reason == "" {
+				if got != st {
+					t.Fatalf("status %+v, want the given one", got)
+				}
+				return
+			}
+			if got.RejectedCommit != sha || got.RejectedReason != tc.reason || got.RejectedSpec != "a1" || len(got.AwaitingApproval) != 0 {
+				t.Fatalf("status %+v", got)
+			}
+		})
 	}
 }

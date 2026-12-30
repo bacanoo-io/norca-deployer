@@ -658,3 +658,47 @@ func TestGitOpsResume_SaysWhenTheNextRunComes(t *testing.T) {
 		})
 	}
 }
+
+// readyAnswer is a release whose Ready condition has the status and the reason.
+func readyAnswer(status, reason string) string {
+	return `{"Namespace":"production","Name":"cache","Status":{"phase":"deployed","conditions":[{"type":"Ready","status":"` + status + `","reason":"` + reason + `"}]}}`
+}
+
+// A person rejected the last version, and no daemon has looked since: gitops run asks
+// the servers. When they do not say it, the run warns and goes on. The status is not
+// written.
+func TestGitOpsRun_ARejectionThatTheStatusDoesNotHave(t *testing.T) {
+	repo := newBoundRepo(t)
+	const warns = "[WARN] GitOps binding platform: the deployments that wait for approval were not looked at: "
+	for name, tc := range map[string]struct {
+		release, stderr string
+		commit          string
+		runs            bool
+		flags           []string
+	}{
+		"rejected":             {release: readyAnswer("False", "Rejected"), stderr: "was rejected; a new commit runs", commit: repo.first},
+		"rejected, --force":    {release: readyAnswer("False", "Rejected"), stderr: "[WARN] --force runs the binding platform", commit: repo.first, runs: true, flags: []string{"--force"}},
+		"rejected, a new one":  {release: readyAnswer("False", "Rejected"), commit: "b2b2b2", runs: true},
+		"replaced":             {release: readyAnswer("False", "Superseded"), commit: repo.first, runs: true},
+		"it waits":             {release: readyAnswer("Unknown", "AwaitingApproval"), commit: repo.first, runs: true},
+		"approved":             {release: readyAnswer("True", "Deployed"), commit: repo.first, runs: true},
+		"the servers say none": {stderr: warns, commit: repo.first, runs: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, server := newBindingCluster(t)
+			c.release = tc.release
+			c.has(t, func(st *gitops.BindingStatus) {
+				st.Phase, st.ApprovalCommit = gitops.PhaseAwaitingApproval, tc.commit
+				st.AwaitingApproval = []gitops.GatedRelease{{Stack: "demo", Namespace: "production", Release: "cache"}}
+			})
+			before := maps.Clone(c.variables)
+			code, stdout, stderr := execute(t, append([]string{"gitops", "run", "-c", repo.plan(t, "", ""), "--server", server}, tc.flags...)...)
+			if (code == exitOK) != tc.runs || (len(c.plans()) == 1) != tc.runs || !strings.Contains(stderr, tc.stderr) || (tc.stderr == "") != (stderr == "") {
+				t.Fatalf("code %d, ran %v\nstdout %s\nstderr %s", code, c.plans(), stdout, stderr)
+			}
+			if !maps.Equal(before, c.variables) {
+				t.Fatalf("the status changed: %v", c.variables)
+			}
+		})
+	}
+}

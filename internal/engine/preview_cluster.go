@@ -118,6 +118,10 @@ func clusterReads(planStacks bool) func(method, path string) bool {
 			return ok && binding != "" && !strings.Contains(binding, "/")
 		}
 		name, ok := strings.CutPrefix(path, "/v1/namespace/")
+		if !ok {
+			// The state of a release: whether its version was rejected.
+			name, ok = strings.CutPrefix(path, "/v1/release/")
+		}
 		return ok && method == http.MethodGet && name != "" && !strings.Contains(name, "/")
 	}
 }
@@ -323,6 +327,10 @@ func (c *clusterRead) binding(b *config.GitOpsBinding, noAnswer error) {
 		if st, err = runner.LoadStatus(c.ctx, b); err != nil {
 			c.unknown(name, err)
 			return
+		}
+		asks := &gitops.Runner{Client: c.api("to read it")}
+		if st, err = asks.AsDecided(c.ctx, b, st); err != nil {
+			runs += " unless a person rejected its version, but " + err.Error()
 		}
 		if ref := gitops.Following(b, st); ref != "" {
 			runs += ", with the " + ref + ", which a push chose"

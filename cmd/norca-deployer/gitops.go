@@ -453,6 +453,11 @@ func (f *runFlags) state(ctx context.Context, cmd *cobra.Command, runner *gitops
 		return st, nil
 	}
 
+	st, err = runner.AsDecided(ctx, ofPlan, st)
+	if err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "[WARN] GitOps binding %s: %v. The run goes by the status of the binding, which may not have a rejection yet.\n", ofPlan.Name, err)
+	}
+
 	held, err := st.Held(b, time.Now(), !follows, func() (string, error) { return head(st) })
 	switch {
 	case err != nil:

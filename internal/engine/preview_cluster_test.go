@@ -249,6 +249,7 @@ func TestPreviewCluster_GitOpsBindings(t *testing.T) {
 		binding string
 		set     func(*gitops.BindingStatus)
 		answer  string // in place of a status
+		release string // the answer for the release cache
 		want    string
 	}{
 		"no status":          {binding: git(url, notHere), answer: "< HTTP/1.1 404 Not Found\nno variable", want: runs},
@@ -272,6 +273,13 @@ func TestPreviewCluster_GitOpsBindings(t *testing.T) {
 		"replaced by a newer version": {binding: git(url, notHere), set: reject(commit, "Superseded"), want: runs},
 		"rejected, a published stack": {binding: "source: norca/web, version: \"~> 1.0\", sync_registries: [global]", set: reject("1.0.2", "Rejected"),
 			want: name + "a deployment of the version 1.0.2 was rejected; it runs when the registry has another version, and " + sync},
+		"a rejection that the status does not have": {binding: git(url, ""), set: func(st *gitops.BindingStatus) { *st = waits(commit) }, release: releaseReady("False", "Rejected"),
+			want: leftOut + "a deployment of the commit " + commit[:12] + " was rejected; a new commit runs, and " + sync},
+		"a version that waits": {binding: git(url, notHere), set: func(st *gitops.BindingStatus) { *st = waits(commit) }, release: releaseReady("Unknown", "AwaitingApproval"), want: runs},
+		"a version that waits, no answer": {binding: git(url, notHere), set: func(st *gitops.BindingStatus) { *st = waits(commit) }, release: "< HTTP/1.1 500 Internal Server Error\nno leader",
+			want: runs + " unless a person rejected its version, but the deployments that wait for approval were not looked at: the release production/cache: HTTP 500: no leader"},
+		"a version that waits, no right": {binding: git(url, notHere), set: func(st *gitops.BindingStatus) { *st = waits(commit) }, release: "< HTTP/1.1 403 Forbidden\nPermission denied",
+			want: runs + " unless a person rejected its version, but the deployments that wait for approval were not looked at: the release production/cache: the token has no right to read it"},
 		"a pushed tag": {binding: git(url, notHere) + filter, set: func(st *gitops.BindingStatus) { st.FollowedRef = "refs/tags/v2" },
 			want: runs + ", with the tag v2, which a push chose"},
 		"a tag that the filters no longer let in": {binding: git(url, notHere) + filter, set: func(st *gitops.BindingStatus) { st.FollowedRef = "refs/tags/rel-1" },
@@ -291,6 +299,9 @@ func TestPreviewCluster_GitOpsBindings(t *testing.T) {
 					tc.set(&st)
 				}
 				f.answers[read] = bindingStatus(t, st)
+			}
+			if tc.release != "" {
+				f.answers["GET /v1/release/cache"] = tc.release
 			}
 			got := clusterOf(t, c, c.runner(), "")
 			if len(got) != 1 || !strings.HasPrefix(got[0], tc.want) || (tc.want == runs && got[0] != runs) {
@@ -737,6 +748,7 @@ func TestClusterReads(t *testing.T) {
 		"GET /v1/client/gc?node_id=a": false, "GET /v1/secret/a": false, "GET /v1/var/a": false, "PUT /v1/namespace/a": false, "DELETE /v1/namespace/a": false,
 		"POST /v1/regions": false, "PUT /v1/rigger/stack/apply": false, "PUT /v1/rigger/registry/a/sync": false, "GET /v1/namespace/../client/gc": false,
 		"GET /v1/var/gitops/a/status?namespace=b": true, "PUT /v1/var/gitops/a/status": false, "GET /v1/var/gitops/a": false, "GET /v1/var/gitops//status": false,
+		"GET /v1/release/a?namespace=b": true, "PUT /v1/release/a": false, "GET /v1/release/a/values": false, "GET /v1/release/": false,
 		"GET /v1/var/gitops/a/b/status": false, "GET /v1/var/gitops/../../status": false,
 	} {
 		method, path, _ := strings.Cut(call, " ")
