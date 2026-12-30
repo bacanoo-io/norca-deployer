@@ -127,7 +127,7 @@ If an `apply` refuses the plan as it is, `import` writes the directory all the s
 An `apply` sets the owner and the rights of the directories in the plan, so the plan has only directories of Norca alone. The name of a directory says nothing about that. `import` asks each node what is in the directory, and takes it only if everything there is known:
 
 - The files that the agent and the deployer write, such as `server`, `client`, `alloc` and `plugins` in `data_dir`, and the log files.
-- The configuration files and the files that the configuration names, such as the certificates.
+- The configuration files and the files that the configuration names, such as the certificates. If the configuration does not name a certificate, `import` knows it only in the default directory of the deployer.
 
 A directory of the system, the home of a user, a directory with a host volume and a directory that `import` cannot read are not taken. If a path leads over a link, the directory at its end decides. In place of the others, the plan has the default of the deployer. The report has a line for each with the old directory, the new one and the reason. The directories of programs that all users can read, such as `/usr/local/bin` or `/opt/cni/bin`, stay as they are.
 

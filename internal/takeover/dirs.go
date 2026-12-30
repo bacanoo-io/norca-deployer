@@ -78,13 +78,12 @@ func dirsOf(n *Node, tree *yaml.Node) *ownDirs {
 	for _, key := range []string{"ca_file", "cert_file", "key_file", "distrusted_ca_file"} {
 		o.files = append(o.files, full(valueOf(tree, "tls", key)))
 	}
-	// What the deployer writes, in its own directories too: they can be there from an earlier plan.
+	// What the deployer writes can be in its default directories from an earlier plan. In any other
+	// directory a file with such a name can be the certificate of another program.
 	usual := usualDirs(o.windows)
-	for _, p := range []*config.PathConfig{&at, usual} {
-		o.files = append(o.files, joinDir(p.ConfigDir, "norca.hcl"))
-		for _, name := range engine.TLSFiles() {
-			o.files = append(o.files, joinDir(p.TLSDir, name))
-		}
+	o.files = append(o.files, joinDir(usual.ConfigDir, "norca.hcl"))
+	for _, name := range engine.TLSFiles() {
+		o.files = append(o.files, joinDir(usual.TLSDir, name))
 	}
 
 	for _, name := range []string{"server", "client", "alloc", "plugins"} {
