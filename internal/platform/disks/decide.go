@@ -1,0 +1,327 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package disks
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// Action is what an apply does with an entry on a node.
+type Action string
+
+// The actions. The zero value does nothing and is no decision.
+const (
+	Keep       Action = "keep"   // it is mounted
+	Mount      Action = "mount"  // the deployer made the file system earlier
+	Adopt      Action = "adopt"  // somebody else made it, and the plan says adopt
+	Format     Action = "format" // the disk is empty
+	NeedsTools Action = "tools"  // nobody can say it before the packages are there
+)
+
+// Decision is what happens with an entry. Err is why the run stops, and then
+// there is no Action.
+type Decision struct {
+	Action Action
+	Err    error
+	// Entry is what the record has after the action. A new file system has no
+	// UUID yet.
+	Entry Entry
+	// Missing are the commands to install, for NeedsTools.
+	Missing []string
+	// Leaves is the directory of the entry that a change of mount leaves, "" for
+	// none.
+	Leaves string
+}
+
+// Known is what the records say about the entries of a node, see Merge.
+type Known struct {
+	Entries   []Entry
+	Conflicts map[string][2]Entry
+}
+
+// Decide says what happens with one entry of a node. It gives Format only if
+// every check of an empty disk said ok and no record speaks against it. Each
+// fault, each answer that is missing and each contradiction is an error.
+func Decide(c *config.StorageConfig, known Known, f *Facts) Decision {
+	e := f.Entries[c.Name]
+	if e == nil {
+		return stop("the node said nothing about the disk")
+	}
+	rec := Find(known.Entries, c.Name)
+	if rec != nil {
+		r := *rec
+		rec = &r
+	}
+	if two, ok := known.Conflicts[c.Name]; ok {
+		// Two deployers chose a UUID each. The disk says which one was used.
+		switch uuid := e.Tags["UUID"]; {
+		case uuid != "" && uuid == two[0].UUID:
+			rec = &two[0]
+		case uuid != "" && uuid == two[1].UUID:
+			rec = &two[1]
+		case two[0].Formatted || two[1].Formatted:
+			return stop("the record on the node (%s) and the one beside the plan name different file systems (%s and %s), and the disk %s has neither: "+
+				"nothing was changed. Find out which of them is right", RecordPath, two[0].UUID, two[1].UUID, c.Device)
+		}
+	}
+	d := decide(c, rec, known, f, e)
+	if d.Err != nil {
+		return Decision{Err: d.Err}
+	}
+	return d
+}
+
+func stop(format string, args ...any) Decision { return Decision{Err: fmt.Errorf(format, args...)} }
+
+func decide(c *config.StorageConfig, rec *Entry, known Known, f *Facts, e *EntryFacts) Decision {
+	switch {
+	case rec != nil && rec.Filesystem != c.Filesystem:
+		return stop("the plan has filesystem %s, and the deployer made or adopted %s on %s: a file system is never made again. Write filesystem: %s",
+			c.Filesystem, rec.Filesystem, rec.Device, rec.Filesystem)
+	case e.NoDevice != "" && rec != nil && rec.Formatted:
+		return stop("the disk %s with the file system %s is not there (%s): it was taken out, or it is broken. Nothing was changed. %s",
+			c.Device, rec.UUID, e.NoDevice, replaced)
+	case e.NoDevice != "":
+		return stop("the disk %s is not there: %s (ls -l %s shows the disks of the node)", c.Device, e.NoDevice, config.ByIDDir)
+	case e.Device == "" || e.Number == "":
+		return stop("the disk %s could not be read", c.Device)
+	case e.MountsUnknown:
+		return stop("the mounts of the node could not be read")
+	}
+
+	uuid, kind := e.Tags["UUID"], e.Tags["TYPE"]
+	ours := rec != nil && uuid != "" && uuid == rec.UUID
+	if e.At != nil {
+		if tools := missing(f, "timeout", "blkid"); uuid == "" && len(tools) > 0 {
+			return Decision{Action: NeedsTools, Missing: tools, Entry: entryOf(c, rec, "")}
+		}
+		return mounted(c, rec, e, ours)
+	}
+	if len(e.MountedAt) > 0 {
+		if ours && rec.Mount != c.Mount && slices.Contains(e.MountedAt, rec.Mount) {
+			return stop("the file system is mounted at %s, and the plan has the mount %s: stop the programs that use it, unmount it (umount %s), and apply again",
+				rec.Mount, c.Mount, rec.Mount)
+		}
+		return stop("the disk %s (%s) is mounted at %s", c.Device, e.Device, strings.Join(e.MountedAt, ", "))
+	}
+	if err := freeDir(c.Mount, e); err != nil {
+		return Decision{Err: err}
+	}
+	hasData, notEmpty := empty(c, rec, e)
+	if tools := missing(f, "timeout", "awk", "readlink", "ls", "lsblk", "blkid", "mount", "umount"); len(tools) > 0 {
+		// With a record or adopt the data can be the right file system, and only
+		// the tools can tell.
+		if hasData && rec == nil && !c.Adopt {
+			return Decision{Err: notEmpty}
+		}
+		return Decision{Action: NeedsTools, Missing: tools, Entry: entryOf(c, rec, "")}
+	}
+	if e.BlkidError != "" {
+		return stop("the disk %s (%s) cannot be read, so it counts as a disk with data: blkid: %s", c.Device, e.Device, e.BlkidError)
+	}
+
+	if ours {
+		if kind != c.Filesystem {
+			return stop("the disk %s has the UUID %s of the record, but a file system of the type %q: nothing was changed", c.Device, uuid, kind)
+		}
+		d := Decision{Action: Mount, Entry: entryOf(c, rec, uuid)}
+		d.Entry.Formatted = true
+		if rec.Mount != c.Mount {
+			d.Leaves = rec.Mount
+		}
+		return d
+	}
+	if rec != nil && rec.Formatted {
+		return stop("the record names the file system %s, and the disk %s (%s) has %s: the disk was changed, or it is broken. Nothing was changed. %s",
+			rec.UUID, c.Device, e.Device, content(e), replaced)
+	}
+	if uuid != "" && kind != "" && !c.Adopt {
+		if o := byUUID(known.Entries, uuid); o != nil {
+			return stop("the disk %s has the file system of storage[%s]: give the entry this name again, or set adopt: true", c.Device, o.Name)
+		}
+	}
+	if c.Adopt {
+		return adopted(c, e)
+	}
+	if hasData {
+		return Decision{Err: notEmpty}
+	}
+	if tools := missing(f, "od", "dd", "flock", "wipefs", "blockdev", MkfsTool(c.Filesystem)); len(tools) > 0 {
+		return Decision{Action: NeedsTools, Missing: tools, Entry: entryOf(c, rec, "")}
+	}
+	if notEmpty != nil {
+		return Decision{Err: notEmpty}
+	}
+	res := Decision{Action: Format, Entry: entryOf(c, rec, "")}
+	if rec != nil {
+		res.Entry.UUID = rec.UUID // the run before stopped before the format
+	}
+	return res
+}
+
+const replaced = "If the disk was replaced and its data is not needed, give the entry another name: the deployer then takes it for a new one"
+
+// entryOf is the record of the entry.
+func entryOf(c *config.StorageConfig, rec *Entry, uuid string) Entry {
+	res := Entry{Name: c.Name, Device: c.Device, UUID: uuid, Filesystem: c.Filesystem, Mount: c.Mount}
+	if rec != nil {
+		res.Adopted = rec.Adopted
+	}
+	return res
+}
+
+func byUUID(entries []Entry, uuid string) *Entry {
+	for i := range entries {
+		if entries[i].UUID == uuid {
+			return &entries[i]
+		}
+	}
+	return nil
+}
+
+func missing(f *Facts, tools ...string) []string {
+	var res []string
+	for _, t := range tools {
+		if slices.Contains(f.Missing, t) {
+			res = append(res, t)
+		}
+	}
+	return res
+}
+
+// mounted decides about an entry whose directory is a mount already.
+func mounted(c *config.StorageConfig, rec *Entry, e *EntryFacts, ours bool) Decision {
+	if e.At.Number != e.Number || e.At.Root != "/" {
+		return stop("something else is mounted at %s: %s (%s)", c.Mount, e.At.Source, e.At.Type)
+	}
+	uuid := e.Tags["UUID"]
+	if uuid == "" {
+		return stop("the disk %s is mounted at %s, but its UUID cannot be read: %s", c.Device, c.Mount, content(e))
+	}
+	d := Decision{Action: Keep, Entry: entryOf(c, rec, uuid)}
+	d.Entry.Formatted = true
+	switch {
+	case ours:
+		return d
+	case rec != nil && rec.Formatted:
+		return stop("the record names the file system %s, and at %s is %s: the disk was changed. Nothing was changed. %s", rec.UUID, c.Mount, uuid, replaced)
+	case !c.Adopt:
+		return stop("the disk %s is mounted at %s already, and the deployer did not make its file system: if it is the one that you want, set adopt: true",
+			c.Device, c.Mount)
+	case e.Tags["TYPE"] != c.Filesystem:
+		return wrongType(c, e)
+	}
+	d.Action, d.Entry.Adopted = Adopt, true
+	return d
+}
+
+// adopted decides about an entry with adopt: true that no record has.
+func adopted(c *config.StorageConfig, e *EntryFacts) Decision {
+	uuid, kind := e.Tags["UUID"], e.Tags["TYPE"]
+	if uuid == "" || kind == "" {
+		return stop("adopt is true, but the disk %s (%s) has no file system to take over (%s). Nothing was changed. "+
+			"Remove adopt if the deployer has to make one on an empty disk", c.Device, e.Device, content(e))
+	}
+	if kind != c.Filesystem {
+		return wrongType(c, e)
+	}
+	d := Decision{Action: Adopt, Entry: entryOf(c, nil, uuid)}
+	d.Entry.Formatted, d.Entry.Adopted = true, true
+	return d
+}
+
+func wrongType(c *config.StorageConfig, e *EntryFacts) Decision {
+	return stop("adopt: the disk %s has %s, and the plan has filesystem %s", c.Device, content(e), c.Filesystem)
+}
+
+// FullDirError refuses a directory that has something in it.
+type FullDirError struct{ Dir, Has string }
+
+func (e *FullDirError) Error() string {
+	return fmt.Sprintf("the directory %s is not empty (it has %s), and a mount would hide what is in it. "+
+		"If this is the data of a program, stop the program, move the directory away, apply, and copy the data back", e.Dir, e.Has)
+}
+
+// freeDir refuses a directory on which nothing can be mounted without hiding
+// something.
+func freeDir(dir string, e *EntryFacts) error {
+	switch e.Dir {
+	case "absent", "empty":
+		return nil
+	case "full":
+		return &FullDirError{Dir: dir, Has: e.DirDetail}
+	case "file":
+		return fmt.Errorf("%s is, or is below, a file and no directory", dir)
+	case "link":
+		return fmt.Errorf("%s has a link in its path (to %s): write the path without links", dir, e.DirDetail)
+	}
+	return fmt.Errorf("the directory %s could not be read", dir)
+}
+
+// empty gives no error only if each check of an empty disk said ok, and blkid
+// found nothing either. hasData says that something is on the disk for sure,
+// which no other tool of the node can change.
+func empty(c *config.StorageConfig, rec *Entry, e *EntryFacts) (hasData bool, err error) {
+	var found, failed []string
+	for _, name := range Checks {
+		r, ok := e.Checks[name]
+		switch {
+		case !ok:
+			failed = append(failed, "the check "+name+" gave no answer")
+		case r.State == checkOK && r.Detail == "":
+		case r.State == checkFound:
+			found = append(found, r.Detail)
+		default:
+			failed = append(failed, r.Detail)
+		}
+	}
+	if len(e.Checks) > len(Checks) {
+		failed = append(failed, "there are more answers than checks")
+	}
+	if len(e.Tags) > 0 && len(found) == 0 {
+		found = append(found, content(e))
+	}
+	switch {
+	case len(found) > 0:
+		return true, dataError(c, rec, e, strings.Join(found, "; "))
+	case len(failed) > 0:
+		return false, fmt.Errorf("nobody can say whether the disk %s (%s) is empty, so it counts as a disk with data: %s", c.Device, e.Device, strings.Join(failed, "; "))
+	}
+	return false, nil
+}
+
+func dataError(c *config.StorageConfig, rec *Entry, e *EntryFacts, found string) error {
+	text := fmt.Sprintf("the disk %s (%s) is not empty: %s. The deployer formats empty disks only, and no option changes that. ", c.Device, e.Device, found)
+	switch {
+	case rec != nil:
+		text += "An earlier apply chose this disk and stopped, perhaps in the middle of the format. If nobody else wrote to it since then, clean it by hand and apply again"
+	case e.Tags["UUID"] != "" && e.Tags["TYPE"] != "":
+		text += "If this file system is the one that you want, set adopt: true. If nobody needs what is on the disk, clean it by hand"
+	default:
+		text += "If nobody needs what is on it, clean it by hand"
+	}
+	return errors.New(text)
+}
+
+// content names what blkid knows of a disk.
+func content(e *EntryFacts) string {
+	var parts []string
+	if t := e.Tags["TYPE"]; t != "" {
+		parts = append(parts, t)
+	}
+	for _, k := range []string{"UUID", "LABEL", "PTTYPE"} {
+		if v := e.Tags[k]; v != "" {
+			parts = append(parts, k+" "+v)
+		}
+	}
+	if len(parts) == 0 {
+		return "no file system that blkid knows"
+	}
+	return strings.Join(parts, ", ")
+}

@@ -1,0 +1,391 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package disks makes file systems on empty disks of a Linux node and mounts
+// them (the storage block of a plan).
+//
+// A format cannot be undone, so the package has one rule above all: what is
+// not known counts as data. Decide says what happens with a disk, from what the
+// probe read, and needs a proof for each part of "empty". The script that
+// formats does the same checks again under a lock, and the tools run without
+// their option to force.
+package disks
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// FstabPath is the table of the file systems of a node.
+const FstabPath = "/etc/fstab"
+
+// Disk is a disk that a node sees.
+type Disk struct {
+	Name string `json:"name"` // of the kernel: sdb
+	// WWNs and Serials are its identities, in the spelling of compareID. The
+	// kernel and lsblk can each know another one.
+	WWNs    []string `json:"wwns,omitempty"`
+	Serials []string `json:"serials,omitempty"`
+	Model   string   `json:"model,omitempty"`
+	// Serial is the serial number as the disk has it, for a person.
+	Serial string `json:"serial,omitempty"`
+	Size   int64  `json:"size,omitempty"` // bytes
+}
+
+// CheckResult is what a check of an empty disk said.
+type CheckResult struct{ State, Detail string }
+
+// The states of a CheckResult.
+const (
+	checkOK     = "ok"
+	checkFound  = "found"
+	checkFailed = "failed"
+)
+
+// MountPoint is what is mounted at a directory.
+type MountPoint struct{ Number, Root, Type, Source string }
+
+// Facts are what the probe read on a node.
+type Facts struct {
+	// Missing are the commands that the node lacks.
+	Missing []string
+	Systemd bool
+	// FstabMode is the mode of FstabPath, 0 if it is not there.
+	FstabMode uint32
+	Disks     []Disk
+	Entries   map[string]*EntryFacts
+	complete  bool
+}
+
+// EntryFacts are what the probe read for one entry.
+type EntryFacts struct {
+	// Device is the path of the disk without links, "" if the link leads to
+	// none, and NoDevice says why.
+	Device, NoDevice string
+	Number           string // MAJOR:MINOR
+	// Below are the disks in Facts.Disks that the device is on: itself, or
+	// those of a logical volume.
+	Below  []string
+	Model  string
+	Serial string
+	Size   int64
+	Checks map[string]CheckResult
+	// Tags are what blkid knows: TYPE, UUID, LABEL, PTTYPE. BlkidError says
+	// that it could not tell.
+	Tags       map[string]string
+	BlkidError string
+	// MountedAt are the directories where the device is mounted. MountsUnknown:
+	// the mounts of the node could not be read.
+	MountedAt     []string
+	MountsUnknown bool
+	// At is what is mounted at the directory of the entry, nil for nothing.
+	At *MountPoint
+	// Dir is the state of the directory (dir_state): absent, empty, full,
+	// file, link or failed. DirDetail says more.
+	Dir, DirDetail string
+	done           bool
+}
+
+// Request is an entry to ask a node for. Empty asks for the checks of an
+// empty disk too, which read from the disk.
+type Request struct {
+	Name, Device, Mount string
+	Empty               bool
+}
+
+// probeText is the part of the probe for the node: its tools and its disks.
+const probeText = `
+for p_tool in timeout awk od dd readlink ls flock mount umount; do
+  command -v "$p_tool" >/dev/null 2>&1 || echo "missing $p_tool"
+done
+for p_tool in lsblk blkid wipefs blockdev; do util_linux "$p_tool" || echo "missing $p_tool"; done
+for p_tool in mkfs.xfs mkfs.ext4 chattr; do command -v "$p_tool" >/dev/null 2>&1 || echo "missing $p_tool"; done
+if [ -d /run/systemd/system ]; then echo systemd; fi
+if [ -e "$norca_fstab" ]; then echo "fstab $(stat -L -c %a "$norca_fstab")"; fi
+
+for p_dir in "$norca_sys"/block/*; do
+  p_name=${p_dir##*/}
+  case "$p_name" in loop* | ram* | zram* | sr* | fd* | dm-* | md* | '*') continue ;; esac
+  # The kernel hides the single paths of a disk that it reaches over several.
+  if [ "$(cat "$p_dir/hidden" 2>/dev/null)" = 1 ]; then continue; fi
+  echo "disk $p_name"
+  for p_file in wwid device/wwid; do
+    if [ -r "$p_dir/$p_file" ]; then echo "wwn $p_name $(text <"$p_dir/$p_file")"; fi
+  done
+  for p_file in serial device/serial; do
+    if [ -r "$p_dir/$p_file" ]; then echo "serial $p_name $(text <"$p_dir/$p_file")"; fi
+  done
+done
+limited lsblk -d -n -b -P -o NAME,SIZE,MODEL,SERIAL,WWN 2>/dev/null | sed 's/^/lsblk /'
+`
+
+// entriesText is the part of the probe for the entries.
+const entriesText = `
+# below NAME prints the disks that a volume is on.
+below() {
+  for b_slave in "$norca_sys/class/block/$1/slaves"/*; do
+    [ -e "$b_slave" ] || continue
+    b_name=${b_slave##*/}
+    if [ -e "$norca_sys/class/block/$b_name/partition" ]; then
+      b_name=$(readlink -f "$norca_sys/class/block/$b_name/..")
+      b_name=${b_name##*/}
+    fi
+    echo "$b_name"
+  done
+}
+
+# probe NAME LINK DIR EMPTY reads what an entry needs.
+probe() {
+  echo "entry $1"
+  p_point=$(mount_point "$3") || echo "mounts unknown"
+  if [ -n "$p_point" ]; then echo "at $p_point"; else echo "dir $(dir_state "$3")"; fi
+  p_dev=$(readlink -f "$2" 2>/dev/null)
+  if [ ! -L "$2" ]; then
+    echo "nodevice the node has no such link"
+  elif [ -z "$p_dev" ] || ! is_block "$p_dev"; then
+    echo "nodevice the link leads to no disk"
+  else
+    p_name=${p_dev##*/}
+    p_num=$(cat "$norca_sys/class/block/$p_name/dev" 2>/dev/null)
+    echo "device $p_dev"
+    echo "number $p_num"
+    p_below=$(below "$p_name")
+    p_more=$p_below
+    while [ -n "$p_more" ]; do # a volume on a volume
+      p_next=
+      for p_one in $p_more; do p_next=$p_next$(below "$p_one" | sed 's/^/ /'); done
+      p_more=$p_next
+      p_below="$p_below $p_more"
+    done
+    for p_one in ${p_below:-$p_name}; do echo "below $p_one"; done
+    limited lsblk -d -n -b -P -o SIZE,MODEL,SERIAL "$p_dev" 2>/dev/null | sed 's/^/shown /'
+    if p_mounts=$(mounted_at "$p_num"); then
+      printf '%s\n' "$p_mounts" | sed -n 's/^\(..*\)$/mountedat \1/p'
+    else
+      echo "mounts unknown"
+    fi
+    p_tags=$(limited blkid -p -o export "$p_dev" 2>&1)
+    p_rc=$?
+    case "$p_rc" in
+    0) printf '%s\n' "$p_tags" | sed -n 's/^\([A-Z][A-Z_]*=\)/tag \1/p' ;;
+    2) ;;
+    *) echo "blkid it ended with $p_rc $(printf '%s' "$p_tags" | text)" ;;
+    esac
+    if [ "$4" = yes ] && [ -z "$p_mounts" ]; then disk_checks "$p_dev"; fi
+  fi
+  echo "done $1"
+}
+`
+
+// ProbeCommand is the command that reads the facts of a node for the entries. It
+// changes nothing.
+func ProbeCommand(reqs []Request) string { return probeCommand(nodeRoots, FstabPath, reqs) }
+
+func probeCommand(at roots, fstab string, reqs []Request) string {
+	q := connector.ShellQuote
+	var b strings.Builder
+	b.WriteString(probeText)
+	if len(reqs) > 0 {
+		b.WriteString(entriesText)
+	}
+	for _, r := range reqs {
+		empty := "no"
+		if r.Empty {
+			empty = "yes"
+		}
+		b.WriteString("probe " + q(r.Name) + " " + q(r.Device) + " " + q(r.Mount) + " " + empty + "\n")
+	}
+	b.WriteString("echo 'end of the disks'")
+	body := b.String()
+	return "# storage: read the disks\n" + at.vars() + "norca_fstab=" + q(fstab) + "\n" + step.UsedFunctions(functions, body) + body
+}
+
+// Probe reads the facts of a node.
+func Probe(conn connector.Connector, reqs []Request) (*Facts, error) {
+	out, err := connector.QueryStdout(conn, ProbeCommand(reqs))
+	if err != nil {
+		return nil, fmt.Errorf("the disks of the node cannot be read: %w", err)
+	}
+	return Parse(out, reqs)
+}
+
+// Parse reads the output of ProbeCommand. One that is cut is an error: a line
+// that is missing must not look like a disk without something.
+func Parse(out string, reqs []Request) (*Facts, error) {
+	f := &Facts{Entries: map[string]*EntryFacts{}}
+	var e *EntryFacts
+	for line := range strings.SplitSeq(out, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if line == "end of the disks" {
+			f.complete = true
+			continue
+		}
+		key, rest, _ := strings.Cut(line, " ")
+		switch key {
+		case "entry":
+			e = &EntryFacts{Checks: map[string]CheckResult{}, Tags: map[string]string{}}
+			f.Entries[rest] = e
+			continue
+		case "done":
+			if e != nil {
+				e.done = true
+			}
+			e = nil
+			continue
+		}
+		if e == nil {
+			f.line(key, rest)
+		} else {
+			e.line(key, rest)
+		}
+	}
+	if !f.complete {
+		return nil, fmt.Errorf("the disks of the node cannot be read: the answer has no end")
+	}
+	for _, r := range reqs {
+		if e := f.Entries[r.Name]; e == nil || !e.done {
+			return nil, fmt.Errorf("the disks of the node cannot be read: the answer has nothing about storage[%s]", r.Name)
+		}
+	}
+	return f, nil
+}
+
+func (f *Facts) line(key, rest string) {
+	switch key {
+	case "missing":
+		f.Missing = append(f.Missing, rest)
+	case "systemd":
+		f.Systemd = true
+	case "fstab":
+		if mode, err := strconv.ParseUint(rest, 8, 32); err == nil {
+			f.FstabMode = uint32(mode)
+		}
+	case "disk":
+		f.Disks = append(f.Disks, Disk{Name: rest})
+	case "wwn", "serial":
+		name, id, _ := strings.Cut(rest, " ")
+		if d := f.disk(name); d != nil {
+			d.add(key, id)
+		}
+	case "lsblk":
+		pairs := parsePairs(rest)
+		if d := f.disk(pairs["NAME"]); d != nil {
+			d.add("wwn", pairs["WWN"])
+			d.add("serial", pairs["SERIAL"])
+			d.Model = pairs["MODEL"]
+			d.Size, _ = strconv.ParseInt(pairs["SIZE"], 10, 64)
+		}
+	}
+}
+
+func (f *Facts) disk(name string) *Disk {
+	for i := range f.Disks {
+		if f.Disks[i].Name == name {
+			return &f.Disks[i]
+		}
+	}
+	return nil
+}
+
+func (e *EntryFacts) line(key, rest string) {
+	switch key {
+	case "device":
+		e.Device = rest
+	case "nodevice":
+		e.NoDevice = rest
+	case "number":
+		e.Number = rest
+	case "below":
+		e.Below = append(e.Below, rest)
+	case "shown":
+		pairs := parsePairs(rest)
+		e.Model, e.Serial = pairs["MODEL"], pairs["SERIAL"]
+		e.Size, _ = strconv.ParseInt(pairs["SIZE"], 10, 64)
+	case "check":
+		name, res, _ := strings.Cut(rest, " ")
+		state, detail, _ := strings.Cut(res, " ")
+		if _, twice := e.Checks[name]; twice {
+			state, detail = checkFailed, "it gave two answers"
+		}
+		e.Checks[name] = CheckResult{State: state, Detail: detail}
+	case "tag":
+		name, value, _ := strings.Cut(rest, "=")
+		e.Tags[name] = value
+	case "blkid":
+		e.BlkidError = rest
+	case "mountedat":
+		e.MountedAt = append(e.MountedAt, rest)
+	case "mounts":
+		e.MountsUnknown = true
+	case "at":
+		w := strings.SplitN(rest, " ", 4)
+		for len(w) < 4 {
+			w = append(w, "")
+		}
+		e.At = &MountPoint{Number: w[0], Root: w[1], Type: w[2], Source: w[3]}
+	case "dir":
+		e.Dir, e.DirDetail, _ = strings.Cut(rest, " ")
+	}
+}
+
+var (
+	pairRe   = regexp.MustCompile(`([A-Z][A-Z:_-]*)="((?:[^"\\]|\\.)*)"`)
+	escapeRe = regexp.MustCompile(`\\x([0-9a-fA-F]{2})`)
+)
+
+// parsePairs reads a line of lsblk -P: NAME="sdb" SIZE="1000".
+func parsePairs(line string) map[string]string {
+	res := map[string]string{}
+	for _, m := range pairRe.FindAllStringSubmatch(line, -1) {
+		value := escapeRe.ReplaceAllStringFunc(m[2], func(s string) string {
+			n, _ := strconv.ParseUint(s[2:], 16, 8)
+			return string(rune(n))
+		})
+		res[m[1]] = strings.TrimSpace(value)
+	}
+	return res
+}
+
+// add keeps an identity of the disk that says something: some disks have only
+// zeros there.
+func (d *Disk) add(kind, id string) {
+	if kind == "serial" && d.Serial == "" {
+		d.Serial = strings.TrimSpace(id)
+	}
+	id = compareID(id)
+	if strings.Trim(id, "0 .-") == "" {
+		return
+	}
+	list := &d.WWNs
+	if kind == "serial" {
+		list = &d.Serials
+	}
+	if !slices.Contains(*list, id) {
+		*list = append(*list, id)
+	}
+}
+
+// compareID is the spelling of an identity for a comparison: the kernel writes
+// naa.5000c5 where lsblk writes 0x5000c5.
+func compareID(id string) string {
+	id = strings.ToLower(strings.Join(strings.Fields(id), " "))
+	for _, prefix := range []string{"naa.", "eui.", "uuid.", "t10.", "0x"} {
+		id = strings.TrimPrefix(id, prefix)
+	}
+	return id
+}
+
+// MkfsTool is the command that makes a file system.
+func MkfsTool(filesystem string) string {
+	if filesystem == config.FilesystemExt4 {
+		return "mkfs.ext4"
+	}
+	return "mkfs.xfs"
+}

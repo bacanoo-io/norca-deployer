@@ -1,0 +1,209 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package disks
+
+import "strings"
+
+// Checks are the checks of an empty disk, in the order in which disk_checks
+// prints them. A disk is empty only if each of them says ok: one that is
+// missing, that failed or that did not end counts as a disk with data.
+var Checks = []string{"kind", "size", "partitions", "holders", "mounts", "swap", "blkid", "wipefs", "first", "last"}
+
+// allOK is what disk_checks prints for an empty disk, and nothing else.
+func allOK() string {
+	lines := make([]string, 0, len(Checks))
+	for _, c := range Checks {
+		lines = append(lines, "check "+c+" ok")
+	}
+	return strings.Join(lines, "\n")
+}
+
+// roots are the directories that the functions read. Tests have their own.
+type roots struct{ sys, proc string }
+
+var nodeRoots = roots{sys: "/sys", proc: "/proc"}
+
+// vars are the variables of the functions. A login without the directories of
+// the system programs on its PATH must not look like a node without tools.
+func (r roots) vars() string {
+	return "PATH=$PATH:/usr/sbin:/sbin\n" +
+		"norca_sys='" + r.sys + "'\nnorca_proc='" + r.proc + "'\nLC_ALL=C\nexport LC_ALL\n"
+}
+
+// functions are the POSIX sh functions of the probe and of the scripts that
+// change a disk: the check right before a format is the text of the first one.
+const functions = `# limited runs a command that only reads, for at most a minute.
+limited() { timeout 60 "$@"; }
+
+is_block() { [ -b "$1" ]; }
+
+# text prints its input as one short line.
+text() { tr -s '\n\t ' '   ' | cut -c 1-200 | sed 's/^ *//; s/ *$//'; }
+
+# result CHECK ok|found|failed [DETAIL] prints one line, whatever the detail is.
+result() {
+  if [ "$2" = ok ]; then printf 'check %s ok\n' "$1"; return; fi
+  printf 'check %s %s %s\n' "$1" "$2" "$(printf '%s' "$3" | text)"
+}
+
+# mounted_at NUMBER prints where a device (MAJOR:MINOR) is mounted, also for
+# the programs with mounts of their own, as those in containers. It fails if the
+# mounts cannot be read: every node has one at /.
+mounted_at() {
+  cat "$norca_proc"/self/mountinfo "$norca_proc"/[0-9]*/mountinfo 2>/dev/null |
+    awk -v n="$1" '$5 == "/" { root = 1 } $3 == n && !($5 in seen) { seen[$5] = 1; print $5 } END { exit !root }'
+}
+
+# mebibyte DEVICE SECTOR says whether the MiB from this sector on is zero.
+mebibyte() {
+  m_out=$(limited dd if="$1" bs=512 skip="$2" count=2048 2>/dev/null | od -An -v -tx1 |
+    awk '{ bytes += NF } /[1-9a-f]/ { data = 1 } END { print bytes + 0, data + 0 }')
+  case "$m_out" in
+  "1048576 0") echo ok ;;
+  "1048576 1") echo "found it is not zero" ;;
+  *) echo "failed it could not be read" ;;
+  esac
+}
+
+# disk_checks DEVICE prints the result of each check, always all of them in the
+# same order. DEVICE is the path without links.
+disk_checks() {
+  c_dev=$1
+  c_name=${1##*/}
+  c_dir=$norca_sys/class/block/$c_name
+
+  c_num=$(cat "$c_dir/dev" 2>/dev/null)
+  c_ro=$(cat "$c_dir/ro" 2>/dev/null)
+  c_dm=
+  if [ -e "$c_dir/dm" ]; then c_dm=$(cat "$c_dir/dm/uuid" 2>/dev/null) || c_dm=unknown; fi
+  if [ -z "$c_num" ] || [ -z "$c_ro" ]; then
+    result kind failed "$c_dir cannot be read"
+  elif [ -e "$c_dir/partition" ]; then
+    result kind found "it is a partition"
+  elif [ -e "$c_dir/md" ]; then
+    result kind found "it is a RAID"
+  elif [ "$c_ro" != 0 ]; then
+    result kind found "it can only be read"
+  elif [ -e "$c_dir/dm" ]; then
+    case "$c_dm" in
+    LVM-*-*) result kind found "it is a part of a logical volume" ;;
+    LVM-?*) result kind ok ;;
+    *) result kind found "it is a volume of the device mapper, and no logical volume" ;;
+    esac
+  else
+    result kind ok
+  fi
+
+  c_size=$(cat "$c_dir/size" 2>/dev/null)
+  case "$c_size" in
+  '' | *[!0-9]*) c_size=0; result size failed "the size cannot be read" ;;
+  *) if [ "$c_size" -ge 4096 ]; then result size ok; else result size found "it is smaller than 2 MiB"; fi ;;
+  esac
+
+  c_found=
+  for c_part in "$c_dir/$c_name"*; do
+    if [ -e "$c_part/partition" ]; then c_found="$c_found ${c_part##*/}"; fi
+  done
+  if [ ! -d "$c_dir" ]; then
+    result partitions failed "$c_dir cannot be read"
+  elif [ -n "$c_found" ]; then
+    result partitions found "it has the partitions$c_found"
+  else
+    result partitions ok
+  fi
+
+  if ! c_found=$(ls -A "$c_dir/holders" 2>/dev/null); then
+    result holders failed "$c_dir/holders cannot be read"
+  elif [ -n "$c_found" ]; then
+    result holders found "it is used by $c_found"
+  else
+    result holders ok
+  fi
+
+  if ! c_found=$(mounted_at "$c_num"); then
+    result mounts failed "the mounts of the node cannot be read"
+  elif [ -n "$c_found" ]; then
+    result mounts found "it is mounted at $c_found"
+  else
+    result mounts ok
+  fi
+
+  c_found=failed
+  if [ -r "$norca_proc/swaps" ]; then
+    while read -r c_file _; do
+      if [ "$c_file" = Filename ]; then
+        c_found=ok
+      elif [ "$(readlink -f "$c_file")" = "$c_dev" ]; then
+        c_found=swap
+        break
+      fi
+    done <"$norca_proc/swaps"
+  fi
+  case "$c_found" in
+  ok) result swap ok ;;
+  swap) result swap found "it is swap space" ;;
+  *) result swap failed "the swap space of the node cannot be read" ;;
+  esac
+
+  c_found=$(limited blkid -p -o export "$c_dev" 2>&1)
+  c_rc=$?
+  if [ "$c_rc" = 2 ] && [ -z "$c_found" ]; then
+    result blkid ok
+  elif [ "$c_rc" = 0 ] && [ -n "$c_found" ]; then
+    result blkid found "$c_found"
+  elif [ "$c_rc" = 8 ]; then
+    result blkid found "it has several signatures"
+  else
+    result blkid failed "blkid ended with $c_rc $c_found"
+  fi
+
+  c_found=$(limited wipefs -n "$c_dev" 2>&1)
+  c_rc=$?
+  if [ "$c_rc" != 0 ]; then
+    result wipefs failed "wipefs ended with $c_rc $c_found"
+  elif [ -n "$c_found" ]; then
+    result wipefs found "$c_found"
+  else
+    result wipefs ok
+  fi
+
+  # Another node can have written to the disk after this one read it.
+  if [ "$c_size" -ge 4096 ] && limited blockdev --flushbufs "$c_dev" >/dev/null 2>&1; then
+    c_found=$(mebibyte "$c_dev" 0)
+    result first "${c_found%% *}" "the first MiB: ${c_found#* }"
+    c_found=$(mebibyte "$c_dev" $((c_size - 2048)))
+    result last "${c_found%% *}" "the last MiB: ${c_found#* }"
+  else
+    result first failed "the first MiB could not be read"
+    result last failed "the last MiB could not be read"
+  fi
+}
+
+# mount_point DIR prints what is mounted at a directory: MAJOR:MINOR, the root
+# in the file system, its type and the source. Of several it is the last one.
+mount_point() {
+  awk -v d="$1" '$5 == d { for (i = 7; i < NF && $i != "-"; i++); found = $3 " " $4 " " $(i + 1) " " $(i + 2) } END { if (found != "") print found }' \
+    "$norca_proc/self/mountinfo"
+}
+
+# dir_state DIR says what a directory is: absent, empty, full NAME, file, link
+# (the directory or one above it) or failed.
+dir_state() {
+  s_dir=$1
+  while [ ! -e "$s_dir" ] && [ ! -L "$s_dir" ]; do
+    s_dir=${s_dir%/*}
+    if [ -z "$s_dir" ]; then s_dir=/; fi
+  done
+  if [ -e "$s_dir" ] && [ ! -d "$s_dir" ] && [ ! -L "$s_dir" ]; then echo file; return; fi
+  s_real=$(cd -P "$s_dir" 2>/dev/null && pwd -P) || { echo failed; return; }
+  if [ "$s_real" != "$s_dir" ]; then echo "link $s_real"; return; fi
+  if [ "$s_dir" != "$1" ]; then echo absent; return; fi
+  if ! s_list=$(ls -A "$s_dir" 2>/dev/null); then echo failed; return; fi
+  if [ -z "$s_list" ]; then echo empty; else echo "full $(printf '%s' "$s_list" | text)"; fi
+}
+
+# util_linux COMMAND says whether a command is the one of util-linux: that of
+# busybox has the same name and does not know all options.
+util_linux() { command -v "$1" >/dev/null 2>&1 && "$1" --version 2>&1 | grep -q util-linux; }
+`

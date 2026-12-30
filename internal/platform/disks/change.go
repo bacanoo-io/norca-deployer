@@ -1,0 +1,290 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package disks
+
+import (
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+// The scripts that change something. Each prints result lines as the steps do
+// (log, warn, error), and log only for what it did.
+
+const changeHead = `set -u
+log() { printf 'log %s\n' "$*"; }
+warn() { printf 'warn %s\n' "$*"; }
+refuse() { printf 'error %s\n' "$*"; exit 1; }
+`
+
+// disk finds the disk behind the link again.
+const disk = `
+disk=$(readlink -f "$link") || disk=
+if [ ! -L "$link" ] || [ -z "$disk" ] || ! is_block "$disk"; then refuse "the disk $link is not there any more"; fi
+`
+
+// FormatCommand makes the file system of an entry on an empty disk. It takes the
+// lock of the disk, does all checks of an empty disk again, and only then calls
+// the tool, without its option to force. The record on the node must have the
+// UUID already: without it a run that stops here would leave a file system that
+// nobody knows.
+func FormatCommand(e *Entry) string { return formatCommand(nodeRoots, RecordPath, e) }
+
+func formatCommand(at roots, record string, e *Entry) string {
+	q := connector.ShellQuote
+	mkfs := `mkfs.xfs -q -m uuid="$uuid" "$disk"`
+	if e.Filesystem == config.FilesystemExt4 {
+		mkfs = `mkfs.ext4 -q -U "$uuid" "$disk"`
+	}
+	body := "link=" + q(e.Device) + "\nuuid=" + q(e.UUID) + "\nrecord=" + q(record) + "\nempty=" + q(allOK()) + "\n" + disk + `
+exec 9<"$disk"
+tries=0
+until flock -n -x 9; do
+  tries=$((tries + 1))
+  if [ "$tries" -ge 30 ]; then refuse "another program holds the lock of $disk"; fi
+  sleep 1
+done
+if [ "$(readlink -f "$link")" != "$disk" ]; then refuse "$link leads to another disk now"; fi
+grep -qF "\"$uuid\"" "$record" || refuse "the record $record does not have the UUID $uuid, so nothing is formatted"
+found=$(disk_checks "$disk")
+if [ "$found" != "$empty" ]; then
+  refuse "$link ($disk) is not empty now: $(printf '%s\n' "$found" | grep -v ' ok$' | text)"
+fi
+if ! out=$(` + mkfs + ` </dev/null 2>&1); then
+  refuse "the format of $link ($disk) failed: $(printf '%s' "$out" | text)"
+fi
+now=$(limited blkid -p -o value -s UUID "$disk")
+if [ "$now" != "$uuid" ]; then refuse "$link ($disk) has the UUID $now after the format, not $uuid"; fi
+log "$link formatted as ` + e.Filesystem + ` (UUID $uuid)"
+`
+	return "# storage: format an empty disk\n" + changeHead + at.vars() + step.UsedFunctions(functions, body) + body
+}
+
+// lockDir makes a directory in which nobody can write while nothing is mounted
+// there: also root cannot, if the file system knows the immutable flag.
+const lockDir = `
+# unlock_dir DIR takes the lock from a directory.
+unlock_dir() { chattr -i "$1" 2>/dev/null; chmod 0755 "$1"; }
+
+# leave_dir DIR takes the lock from a directory where nothing is mounted any
+# more, and removes it if it is empty.
+leave_dir() {
+  if [ -d "$1" ] && [ ! -L "$1" ] && [ -z "$(mount_point "$1")" ]; then
+    unlock_dir "$1"
+    rmdir "$1" 2>/dev/null
+  fi
+  return 0
+}
+`
+
+// MountCommand mounts an entry whose line is in /etc/fstab. leaves is the
+// directory where it was mounted before, "" for none. With selinux the root of
+// the file system gets the label of the policy.
+func MountCommand(e *Entry, leaves string, selinux bool) string {
+	return mountCommand(nodeRoots, e, leaves, selinux)
+}
+
+func mountCommand(at roots, e *Entry, leaves string, selinux bool) string {
+	q := connector.ShellQuote
+	label := ""
+	if selinux {
+		label = `if command -v restorecon >/dev/null 2>&1; then
+  restorecon "$dir" ` + FstabPath + ` || warn "the SELinux label of $dir is not restored"
+else
+  warn "SELinux is on, but restorecon (policycoreutils) is missing: the label of $dir is not restored"
+fi
+`
+	}
+	old := ""
+	if leaves != "" {
+		old = "leave_dir " + q(leaves) + "\n"
+	}
+	body := "link=" + q(e.Device) + "\nuuid=" + q(e.UUID) + "\ndir=" + q(e.Mount) + "\n" + disk + `
+now=$(limited blkid -p -o value -s UUID "$disk")
+if [ "$now" != "$uuid" ]; then refuse "$link ($disk) has the UUID $now, not $uuid"; fi
+umask 022
+mkdir -p "$dir" || refuse "$dir cannot be made"
+state=$(dir_state "$dir")
+if [ "$state" != empty ]; then refuse "$dir is not an empty directory: $state"; fi
+unlock_dir "$dir"
+chmod 0000 "$dir" || refuse "the mode of $dir cannot be changed"
+chattr +i "$dir" 2>/dev/null ||
+  warn "$dir cannot get the immutable flag (chattr): if the disk is missing one day, root can write into the directory on the system disk"
+if [ -d /run/systemd/system ]; then systemctl daemon-reload || refuse "systemctl daemon-reload failed"; fi
+# The name of the disk by its UUID, for which systemd waits.
+if command -v udevadm >/dev/null 2>&1; then
+  udevadm trigger --action=change "$norca_sys/class/block/${disk##*/}" 2>/dev/null
+  udevadm settle --timeout=30 2>/dev/null
+fi
+out=$(mount "$dir" 2>&1)
+rc=$?
+number=$(cat "$norca_sys/class/block/${disk##*/}/dev")
+at=$(mount_point "$dir")
+# systemd can have mounted it in the meantime. Then mount fails, and all is well.
+if [ "$rc" != 0 ] && [ "${at%% *}" != "$number" ]; then
+  refuse "$dir cannot be mounted: $(printf '%s' "$out" | text)"
+fi
+if [ "${at%% *}" != "$number" ]; then
+  umount "$dir"
+  refuse "at $dir something else than $disk was mounted: $at"
+fi
+` + label + old + `log "$link mounted at $dir"
+`
+	return "# storage: mount\n" + changeHead + at.vars() + step.UsedFunctions(functions+lockDir, body) + body
+}
+
+// ReloadCommand has systemd read /etc/fstab again.
+const ReloadCommand = "if [ -d /run/systemd/system ]; then systemctl daemon-reload; fi"
+
+// Run runs one of the scripts that change something. what is the change in
+// words, for a preview. The logs and warnings are for the user.
+func Run(conn connector.Connector, what, script string) (logs, warnings []string, err error) {
+	out, err := connector.Change(conn, what, script)
+	var refused []string
+	for line := range strings.Lines(out) {
+		switch key, rest, _ := strings.Cut(strings.TrimSpace(line), " "); key {
+		case "log":
+			logs = append(logs, rest)
+		case "warn":
+			warnings = append(warnings, rest)
+		case "error":
+			refused = append(refused, rest)
+		}
+	}
+	switch {
+	case len(refused) > 0:
+		err = errors.New(strings.Join(refused, "; "))
+	case err != nil:
+		err = fmt.Errorf("%w (output: %s)", err, strings.TrimSpace(out))
+	}
+	return logs, warnings, err
+}
+
+// NewUUID is a random UUID (version 4) for a new file system.
+func NewUUID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:]) // it never fails
+	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+// storagePackage is the package of a command, "" for one that no package of
+// the deployer brings.
+func storagePackage(tool string) string {
+	switch tool {
+	case "lsblk", "blkid", "wipefs", "flock", "blockdev", "mount", "umount":
+		return "util-linux"
+	case "mkfs.xfs":
+		return "xfsprogs"
+	case "mkfs.ext4":
+		return "e2fsprogs"
+	}
+	return ""
+}
+
+// Packages are the packages that bring the missing commands. The error names a
+// command that none of them brings.
+func Packages(tools []string) ([]string, error) {
+	var res []string
+	for _, name := range []string{"util-linux", "xfsprogs", "e2fsprogs"} {
+		for _, t := range tools {
+			if storagePackage(t) == name {
+				res = append(res, name)
+				break
+			}
+		}
+	}
+	for _, t := range tools {
+		if storagePackage(t) == "" {
+			return nil, fmt.Errorf("the node has no command %s", t)
+		}
+	}
+	return res, nil
+}
+
+// InstallCommand installs packages from the repositories that the node has.
+func InstallCommand(manager string, packages []string) (string, error) {
+	names := strings.Join(packages, " ")
+	switch manager {
+	case config.PackageManagerApt:
+		return "export DEBIAN_FRONTEND=noninteractive\n" +
+			"apt-get -q -o DPkg::Lock::Timeout=300 update &&\n" +
+			"apt-get -q -y -o DPkg::Lock::Timeout=300 install --no-install-recommends " + names, nil
+	case config.PackageManagerDnf:
+		return "dnf -q -y --setopt=install_weak_deps=False install " + names, nil
+	case config.PackageManagerApk:
+		return "apk add -q --wait 300 --update-cache " + names, nil
+	}
+	return "", fmt.Errorf("the node has no package manager that the deployer knows: install the packages %s by hand", names)
+}
+
+// RemoveFragment unmounts the file systems of a node that leaves and removes
+// their lines from /etc/fstab, as a part of the script that uninstalls Norca:
+// after the end of its tasks, and before anything is deleted. It never deletes
+// what is on a file system, and it ends the script when one is in use. dataDir is
+// the directory of the agent, in which mounts of its tasks can be left.
+func RemoveFragment(entries []Entry, dataDir string) string {
+	return removeFragment(nodeRoots, FstabPath, entries, dataDir)
+}
+
+func removeFragment(at roots, fstab string, entries []Entry, dataDir string) string {
+	if len(entries) == 0 {
+		return ""
+	}
+	q := connector.ShellQuote
+	var b strings.Builder
+	for i := range entries {
+		if e := &entries[i]; dataDir == e.Mount || strings.HasPrefix(dataDir, e.Mount+"/") {
+			b.WriteString("awk -v d=" + q(dataDir+"/") + ` 'index($2, d) == 1 {print $2}' "$norca_proc/mounts" | sort -r | while read -r m; do umount -l "$m"; done 2>/dev/null` + "\n")
+			break
+		}
+	}
+	for i := range entries {
+		b.WriteString("storage_leaves " + q(entries[i].Mount) + " " + q(entries[i].UUID) + "\n")
+	}
+	b.WriteString("storage_fstab " + q(fstab) + "\n")
+	body := b.String()
+	return at.vars() + step.UsedFunctions(functions+lockDir+leaveFunctions, body) + body
+}
+
+const leaveFunctions = `
+# storage_leaves DIR UUID unmounts the file system, if it is this one.
+storage_leaves() {
+  l_point=$(mount_point "$1")
+  if [ -n "$l_point" ]; then
+    l_dev=$(readlink -f "/dev/disk/by-uuid/$2") || l_dev=
+    l_num=$(cat "$norca_sys/class/block/${l_dev##*/}/dev" 2>/dev/null)
+    if [ -z "$l_num" ] || [ "${l_point%% *}" != "$l_num" ]; then
+      echo "error at $1 is another file system than $2 ($l_point): nothing was deleted. Unmount it by hand, and apply again"
+      exit 1
+    fi
+    if ! l_out=$(umount "$1" 2>&1); then
+      echo "error $1 cannot be unmounted, so nothing was deleted: $(printf '%s' "$l_out" | text). Stop the programs that use it, and apply again"
+      exit 1
+    fi
+    echo "log $1 is unmounted: the file system $2 stays on its disk with all its data"
+  fi
+  leave_dir "$1"
+}
+
+# storage_fstab FILE removes the lines of the deployer. They stay if their end
+# is not there, because nobody can say then which lines are its own.
+storage_fstab() {
+  if ! grep -qxF '` + fstabBegin + `' "$1" 2>/dev/null; then return; fi
+  if cp -p "$1" "$1.norca" &&
+    awk '$0 == "` + fstabBegin + `" { inside = 1; next } $0 == "` + fstabEnd + `" && inside { inside = 0; next } !inside { print } END { exit inside }' "$1" >"$1.norca" &&
+    mv -f "$1.norca" "$1"; then
+    if [ -d /run/systemd/system ]; then systemctl daemon-reload; fi
+    return
+  fi
+  rm -f "$1.norca"
+  echo "error the lines of the deployer cannot be removed from $1, so nothing was deleted. Remove them by hand, and apply again"
+  exit 1
+}
+`
