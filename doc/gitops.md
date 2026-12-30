@@ -297,7 +297,7 @@ norca-deployer gitops pause --workbook --reason "database migration"
 norca-deployer gitops resume --workbook
 ```
 
-The pause is in the Variable `gitops/_workbook/status` of the namespace `default`, and all plans of the region with a `workbook` block share it. It does not stop a `workbook apply` that a person runs.
+The pause is in the Variable `gitops/_workbook/status` of the namespace `default`, and all plans of the region with a `workbook` block share it. It does not stop a `workbook apply` that a person runs. A [restore of the region](restore.md#why-the-workbook-waits-an-example) writes this pause too, also for a region without a workbook.
 
 ### Approval
 

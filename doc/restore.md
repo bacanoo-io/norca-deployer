@@ -152,6 +152,44 @@ If a Rigger stack owns a Binding object, the next run of the stack writes the ob
 
 An operation that ran during the backup does not go on, and its releases can be half applied. The report names its stack. Apply this stack again.
 
+### Why the workbook waits: an example
+
+A shop runs in the region `eu`. A CI job runs `norca-deployer apply` each night at 03:00, and the plan has a `workbook` block with `prune` and `prune_jobs`. This is what happens:
+
+| Time | Event |
+| --- | --- |
+| Monday 02:00 | The backup is taken. The job `shop` uses the database `shop-db` |
+| Monday 14:00 | A commit moves the shop to a new database. In the workbook, the job `shop` now uses `shop-db-2`, and the job `shop-db` is gone. An `apply` runs it |
+| Monday 16:00 | The region is lost |
+| Monday 18:00 | An operator restores the backup of 02:00. The shop runs again, with `shop-db` |
+| Tuesday 03:00 | The CI job runs `apply` from its own checkout, which has the commit of 14:00 |
+
+Without the pause, the last run moves the shop to `shop-db-2` and stops `shop-db`. Nobody looked yet if the data of `shop-db-2` is still there. With the pause, the run leaves the workbook out and says why:
+
+```text
+    The workbook cluster-config is left out: it is paused (restored from backup <id>); gitops resume --workbook ends the pause
+```
+
+This is no error, so the CI job ends as a normal run. If changes of the workbook do not arrive after a restore, look for this line first.
+
+In the morning, the operator compares the workbook with the cluster and decides: bring the data of `shop-db-2` back, or take the commit back in Git. After that, the workbook runs again:
+
+```sh
+norca-deployer workbook plan -d cluster-config
+norca-deployer gitops resume --workbook
+norca-deployer apply
+```
+
+### A region that gets its first workbook later
+
+The restore writes the pause of the workbook also when the plan has no `workbook` block, because another plan of the region can have one. The pause has no end of its own. For example, a region is restored in March without a workbook, and in June you add a `workbook` block to its plan. The first `apply` then leaves the new workbook out, with the line above and the ID of the backup of March. Run this once, and apply again:
+
+```sh
+norca-deployer gitops resume --workbook
+```
+
+You can run the command only after you added the block, because it needs the block in the plan.
+
 ## When a run fails
 
 Run the same command again. It goes on with the same backup from the step that did not end, and it asks again. You can press Ctrl-C at any time. The command ends the change in progress and stops. Only the restore of the backup itself (step 7) runs to its end, unless you press Ctrl-C a second time.
