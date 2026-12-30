@@ -12,6 +12,7 @@ package takeover
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -106,6 +107,10 @@ type Node struct {
 	// CA is the file with the CA of the cluster, "" without TLS.
 	CA      string
 	Version string
+	// GossipKey is the key that a server uses for the gossip, "" without one or when it is
+	// not known. It is a secret. The agent keeps it in a file, and that of the
+	// configuration can be older.
+	GossipKey string
 	// CNI is the version of the CNI plugins, "" for none.
 	CNI string
 	// Scaled: node scaling made the machine, and nobody connects to it.
@@ -116,6 +121,8 @@ type Node struct {
 	// ownClientID is the ID of the client on the machine, also when the cluster has the
 	// client as another node.
 	ownClientID string
+	// notes are what the operator has to know of the machine.
+	notes []string
 }
 
 // RefusedError is a cluster that cannot be taken over as it is.
@@ -244,6 +251,7 @@ func (n *Node) take(m *machine, region string) {
 		n.Error = fmt.Sprintf("the agent %s at %s has another ID than %s has in the cluster. It is one of another cluster, or a new one", m.Name, m.Address, n.Name)
 	default:
 		n.Address, n.Platform, n.Facts, n.Service, n.Config, n.CA, n.CNI = m.Address, m.Platform, m.Facts, m.Service, m.Config, m.CA, m.CNI
+		n.GossipKey, n.notes = m.GossipKey, m.notes
 		n.ownClientID = m.ClientID
 	}
 }
@@ -330,6 +338,7 @@ func (c *Cluster) look() {
 	cas := map[string][]string{} // the nodes by their CA
 	var several []string
 	for _, n := range c.Nodes {
+		c.Notes = append(c.Notes, n.notes...)
 		if n.CA == "" {
 			continue
 		}
@@ -470,6 +479,7 @@ func (r *run) fill(m *machine, address, platform string) error {
 		m.Name = n.Value
 	}
 	m.ServerID, m.ClientID = m.ids()
+	m.gossipKey()
 	if n := child(child(m.tree, "tls"), "ca_file"); n != nil && n.Value != "" {
 		data, err := m.conn.ReadFile(m.inDir(n.Value))
 		if err != nil {
@@ -481,6 +491,34 @@ func (r *run) fill(m *machine, address, platform string) error {
 		m.CNI, err = m.cniVersion()
 	}
 	return err
+}
+
+// gossipKey finds the key that a server uses for the gossip. The agent makes its key ring
+// of server.encrypt at the first start, and never looks at that again.
+func (m *machine) gossipKey() {
+	s, data := child(m.tree, "server"), child(m.tree, "data_dir")
+	if !isTrue(child(s, "enabled")) || data == nil {
+		return
+	}
+	configured := ""
+	if key := child(s, "encrypt"); key != nil {
+		configured = key.Value
+	}
+	path := joinDir(joinDir(m.inDir(data.Value), "server"), "serf.keyring")
+	text, err := m.conn.ReadFile(path)
+	missing := errors.Is(err, os.ErrNotExist) || err == nil && len(text) == 0
+	if missing && configured == "" {
+		return
+	}
+	var keys []string
+	if err != nil || json.Unmarshal(text, &keys) != nil || len(keys) == 0 || keys[0] == "" {
+		m.notes = append(m.notes, fmt.Sprintf("the key ring of %s (%s) was not read. The plan has the gossip key of its configuration, which can be an old one", m.Name, path))
+		return
+	}
+	m.GossipKey = keys[0]
+	if keys[0] != configured {
+		m.notes = append(m.notes, fmt.Sprintf("%s has another gossip key than its configuration. The one that it uses is in the plan", m.Name))
+	}
 }
 
 // idPaths are the files in which the agent keeps the IDs of its server and its client, ""

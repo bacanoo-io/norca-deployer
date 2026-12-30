@@ -671,6 +671,49 @@ func TestRead_AbortRemovesTheToken(t *testing.T) {
 	}
 }
 
+// The agent takes the gossip key of its configuration only at its first start. The key ring
+// counts after that, and its first key is the one in use.
+func TestRead_GossipKey(t *testing.T) {
+	const ring = "/opt/norca/server/serf.keyring"
+	for name, tt := range map[string]struct{ encrypt, ring, want, note string }{
+		"none":              {"", "", "", ""},
+		"the same":          {"b2xk", `["b2xk"]`, "b2xk", ""},
+		"another one":       {"b2xk", `["bmV3", "b2xk"]`, "bmV3", "server-1 has another gossip key than its configuration"},
+		"only in the ring":  {"", `["bmV3"]`, "bmV3", "server-1 has another gossip key than its configuration"},
+		"no ring":           {"b2xk", "", "b2xk", "the key ring of server-1 (" + ring + ") was not read"},
+		"a ring that broke": {"b2xk", `["b2xk"`, "b2xk", "the key ring of server-1 (" + ring + ") was not read"},
+		"an empty key":      {"b2xk", `[""]`, "b2xk", "the key ring of server-1 (" + ring + ") was not read"},
+		"an empty ring":     {"b2xk", `[]`, "b2xk", "the key ring of server-1 (" + ring + ") was not read"},
+	} {
+		c := startCluster(t, 1, 1)
+		h := c.nodes[0]
+		if tt.encrypt != "" {
+			h.files["/etc/norca.d/norca.hcl"] = strings.Replace(h.files["/etc/norca.d/norca.hcl"], "server {\n", "server {\n encrypt = \""+tt.encrypt+"\"\n", 1)
+		}
+		c.nodes[1].files[ring] = "of a server that it was before"
+		if tt.ring != "" {
+			h.files[ring] = tt.ring
+		}
+		got := readCluster(t, c, c.options())
+		p, rest, err := Map(got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Security.GossipEncryptionKey != tt.want {
+			t.Errorf("%s: the key %q, want %q", name, p.Security.GossipEncryptionKey, tt.want)
+		}
+		for _, r := range rest {
+			if r.Key == "server.encrypt" {
+				t.Errorf("%s: a line for a key that stays: %v", name, r)
+			}
+		}
+		notes := strings.Join(got.Notes, "\n")
+		if tt.note == "" && notes != "" || !strings.Contains(notes, tt.note) || strings.Contains(notes, "b2xk") || strings.Contains(notes, "bmV3") {
+			t.Errorf("%s: notes %q", name, notes)
+		}
+	}
+}
+
 func TestAPIAddress(t *testing.T) {
 	for _, tt := range []struct{ text, want string }{
 		{``, "http://127.0.0.1:4646"},

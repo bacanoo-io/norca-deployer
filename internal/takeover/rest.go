@@ -230,6 +230,8 @@ func (n *nodePlan) hasAnyway(l leaf) bool {
 	case "advertise.http", "advertise.rpc", "advertise.serf":
 		_, name, _ := strings.Cut(l.agent, ".")
 		return l.node.Value == net.JoinHostPort(n.ClusterAddress, cmp.Or(n.value("ports", name), agentKeyAt("ports."+name).value.Value))
+	case "server.encrypt":
+		return l.node.Value == n.GossipKey
 	case "client.options.driver.allowlist":
 		return n.driversKnown && sameDrivers(n.drivers, strings.Split(l.node.Value, ","))
 	case "server.server_join.retry_join", "client.server_join.retry_join":
@@ -286,6 +288,8 @@ func (n *nodePlan) sameEffect(l leaf, v *yaml.Node, now func(path string) *yaml.
 		return v == nil && old.Value == n.ClusterAddress // which is in addresses then
 	case "data_dir", "log_file", "tls.ca_file", "tls.cert_file", "tls.key_file":
 		return v != nil && v.Value == n.full(old.Value)
+	case "server.encrypt":
+		return v != nil && v.Value == n.GossipKey // the agent does not look at the other one
 	case "log_level":
 		return v != nil && strings.EqualFold(v.Value, old.Value)
 	case "advertise.http", "advertise.rpc", "advertise.serf":

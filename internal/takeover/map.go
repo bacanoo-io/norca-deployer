@@ -409,6 +409,7 @@ func (n *nodePlan) security() {
 	if s.TLSEnabled && s.VerifyServerHostname == nil {
 		s.VerifyServerHostname = new(bool)
 	}
+	s.GossipEncryptionKey = cmp.Or(n.GossipKey, s.GossipEncryptionKey)
 	if s.ACL != nil && !s.ACL.Enabled {
 		s.ACL = nil
 	}

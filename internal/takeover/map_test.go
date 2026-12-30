@@ -736,6 +736,21 @@ func TestMap_NodesThatGetMore(t *testing.T) {
 	}
 }
 
+// Two servers with two gossip keys are in the middle of a change. The plan has one of them.
+func TestMap_TwoGossipKeys(t *testing.T) {
+	var nodes []Node
+	for i, key := range []string{"a", "a", "b"} {
+		n := aNode(fmt.Sprintf("s%d", i+1), RoleServer, fmt.Sprintf("10.0.0.1%d", i+1), "server {\n enabled = true\n bootstrap_expect = 3\n encrypt = \"b\"\n}\n")
+		n.GossipKey = key
+		nodes = append(nodes, n)
+	}
+	p, rest := mapNodes(t, nodes...)
+	sameLines(t, restOf(rest), []string{"s3 server.encrypt = b"})
+	if p.Security.GossipEncryptionKey != "a" {
+		t.Errorf("the key %q", p.Security.GossipEncryptionKey)
+	}
+}
+
 // Paths that are relative are of the directory in which the service runs.
 func TestMap_RelativePaths(t *testing.T) {
 	n := aNode("s1", RoleServer, "10.0.0.11", aServer)
