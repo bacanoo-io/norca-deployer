@@ -77,9 +77,9 @@ func (r *Runner) sayLost(to caStep) {
 			"Node scaling deletes those that do not join, and makes new ones\n", to, m.joinsUntil.Format(minuteLayout))
 	}
 	if names := m.lost(); len(names) > 0 {
-		r.printf("    [WARN] The step %q takes the cluster from %s outside the plan: %s. Node scaling makes new machines in place of its own. "+
+		r.printf("    [WARN] The step %q takes the cluster from %s outside the plan: %s. %s. "+
 			"Any other one needs the CA file and a certificate of the next CA, and a restart of its agent\n",
-			to, machineCount(len(names)), someNames(names, machinesNamed))
+			to, machineCount(len(names)), someNames(names, machinesNamed), m.replaced())
 	}
 }
 
@@ -92,6 +92,23 @@ func (m *caMachines) lost() []string {
 		}
 	}
 	return names
+}
+
+// replaced says which of the lost machines get a new one in their place. The operator of node scaling
+// leaves some of its own alone, also when they are down.
+func (m *caMachines) replaced() string {
+	var staying []string
+	for _, f := range m.list {
+		if !f.Follows && f.stays() {
+			staying = append(staying, f.Name)
+		}
+	}
+	text := "Node scaling makes new machines in place of its own"
+	if len(staying) > 0 {
+		text += fmt.Sprintf(", but not of %s: %s. They are protected (norca.scale.protect), or their node group has enforce = false. "+
+			"Drain and remove them yourself", machineCount(len(staying)), someNames(staying, machinesNamed))
+	}
+	return text
 }
 
 func machineCount(n int) string {
@@ -163,8 +180,7 @@ func (r *Runner) agreeToHurry(ctx context.Context, files caRotationFiles, rot *c
 	case len(names) == 0:
 		add("No machine outside the plan loses the cluster")
 	default:
-		add("%s outside the plan lose the cluster: %s. Node scaling makes new machines in place of its own",
-			machineCount(len(names)), someNames(names, machinesNamed))
+		add("%s outside the plan lose the cluster: %s. %s", machineCount(len(names)), someNames(names, machinesNamed), m.replaced())
 	}
 	if n := slices.DeleteFunc(slices.Clone(m.list), func(f follower) bool { return !f.Unread }); len(n) > 0 {
 		add("Of these, %s can have a certificate of the next CA already, and keep the cluster then", machineCount(len(n)))

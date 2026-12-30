@@ -626,6 +626,10 @@ func TestCAMachines_Lines(t *testing.T) {
 	if strings.Contains(text, "can begin around") {
 		t.Errorf("a time that nobody knows:\n%s", text)
 	}
+	contains(t, stay.replaced(), "but not of 2 machines: p1, p2. They are protected")
+	joined := &caMachines{list: []follower{{Name: "p3", Kind: kindJoin, Earliest: at, Unenforced: true}, {Name: "p4", Kind: kindOther, Follows: true, Protected: true}}}
+	contains(t, strings.Join(joined.lines(caTrust), "\n"), "the next step can begin around 2027-01-04 10:00 UTC")
+	contains(t, joined.replaced(), "but not of 1 machine: p3. They are protected")
 	m.list = append(m.list, follower{Name: "u1", Kind: kindJoin, Unread: true})
 	text = strings.Join(m.lines(caTrust), "\n")
 	contains(t, text, "2 (j1, j2)", "1 (u1)", "The next apply reads")

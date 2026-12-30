@@ -484,7 +484,36 @@ func TestImmediately_PlanSaysAllSteps(t *testing.T) {
 	}
 }
 
-// The plan can name the next CA of a user only when that signs, so it takes a second apply.
+// The operator never replaces a protected machine, and none of a group that enforces nothing. The
+// question and the apply say so.
+func TestImmediately_MachinesThatNobodyReplaces(t *testing.T) {
+	c := newCACluster(t)
+	if _, err := IssueNodeCA(c.plan, NodeCAOptions{Vault: c.vault}); err != nil {
+		t.Fatal(err)
+	}
+	c.plan.NodeScaling = &config.NodeScalingConfig{Enabled: true}
+	c.applied()
+	f := c.machines
+	f.groups = map[string]nodeGroup{"web": groupOf(t, `{"count": 1}`), "db": groupOf(t, `{"enforce": false}`)}
+	for name, g := range f.groups {
+		g["Name"] = name
+	}
+	old := f.now.Add(-day)
+	keep, joined, still, other := scaledAt("keep", old), joinedAt("joined", old, time.Time{}, old), joinedAt("still", old, time.Time{}, old), scaledAt("other", old)
+	keep.meta["norca.scale.protect"], joined.meta["norca.scale.protect"], still.meta["norca.node_group"] = "true", "true", "db"
+	f.list = []*fakeMachine{keep, joined, still, other}
+	const want = "Node scaling makes new machines in place of its own, but not of 3 machines: joined, keep, still. " +
+		"They are protected (norca.scale.protect), or their node group has enforce = false. Drain and remove them yourself"
+	asked, _, err := c.hurry(RotateCAOptions{}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, asked, "4 machines outside the plan lose the cluster: joined, keep, other, still. "+want)
+	out := c.applied()
+	contains(t, out, `The step "issue" takes the cluster from 4 machines outside the plan: joined, keep, other, still. `+want)
+}
+
+// / The plan can name the next CA of a user only when that signs, so it takes a second apply.
 func TestImmediately_CAOfTheUser(t *testing.T) {
 	c := caClusterOf(t, loadPlan(t, caPlanEU))
 	o, _ := c.ownCA()

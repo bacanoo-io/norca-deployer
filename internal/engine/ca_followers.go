@@ -64,11 +64,15 @@ type follower struct {
 	// Unread: its certificate can be a new one, and no apply has read that yet.
 	Unread bool
 	// Protected and Unenforced: the operator never replaces it, also not at the end of its
-	// certificate. The machine has the mark for that, or its node group has enforce = false.
+	// certificate. The machine has the mark for that, or its node group has enforce = false. One with
+	// norca-join renews its certificate all the same.
 	Protected, Unenforced bool
 	// Earliest is when it follows if nobody does anything, zero when nobody knows.
 	Earliest time.Time
 }
+
+// stays says that no operator replaces the machine.
+func (f follower) stays() bool { return f.Protected || f.Unenforced }
 
 // caMachines are the machines outside the plan, or why nobody knows them.
 type caMachines struct {
@@ -168,9 +172,9 @@ func (r *Runner) sayLeftBehind(ctx context.Context, all []*target) error {
 		return f.Unread
 	})
 	if names := m.lost(); len(names) > 0 {
-		r.printf("    [WARN] The step %q began in another run, and it takes the cluster from %s outside the plan: %s. Node scaling makes new "+
-			"machines in place of its own. Any other one needs the CA file and a certificate of the next CA, and a restart of its agent\n",
-			step, machineCount(len(names)), someNames(names, machinesNamed))
+		r.printf("    [WARN] The step %q began in another run, and it takes the cluster from %s outside the plan: %s. %s. "+
+			"Any other one needs the CA file and a certificate of the next CA, and a restart of its agent\n",
+			step, machineCount(len(names)), someNames(names, machinesNamed), m.replaced())
 	}
 	if unread > 0 {
 		r.printf("    [WARN] The step %q began in another run, and no apply has read yet whether %s outside the plan can go on with it\n",
@@ -393,11 +397,12 @@ func (r *Runner) followers(ctx context.Context, all []*target, token string, sin
 	return res, nil
 }
 
-// readStaying finds out which machines from before the step the operator never replaces.
+// readStaying finds out which machines from before the step the operator never replaces. The kind of
+// a machine does not count: without the time of the Variable nobody asked for it.
 func (q *machineQuery) readStaying(list []follower) error {
 	old := map[string]*follower{}
 	for i := range list {
-		if f := &list[i]; f.Kind == kindScaled && !f.Follows {
+		if f := &list[i]; !f.Follows {
 			old[f.ID] = f
 		}
 	}
@@ -413,7 +418,7 @@ func (q *machineQuery) readStaying(list []follower) error {
 		}
 		return err
 	}
-	if err := mark(createdFilter+` and Meta["norca.scale.protect"] == "true"`, func(f *follower) { f.Protected = true }); err != nil {
+	if err := mark(scaledFilter+` and Meta["norca.scale.protect"] == "true"`, func(f *follower) { f.Protected = true }); err != nil {
 		return err
 	}
 	groups, err := q.groups()
@@ -422,7 +427,7 @@ func (q *machineQuery) readStaying(list []follower) error {
 	}
 	for _, g := range groups {
 		if !g.enforces() {
-			if err := mark(inGroup(g.name()), func(f *follower) { f.Unenforced = true }); err != nil {
+			if err := mark(scaledFilter+ofGroup(g.name()), func(f *follower) { f.Unenforced = true }); err != nil {
 				return err
 			}
 		}
@@ -432,8 +437,10 @@ func (q *machineQuery) readStaying(list []follower) error {
 
 // inGroup is the filter of the machines that a node group made.
 func inGroup(name string) string {
-	return createdFilter + ` and Meta["norca.node_group"] == ` + strconv.Quote(name)
+	return createdFilter + ofGroup(name)
 }
+
+func ofGroup(name string) string { return ` and Meta["norca.node_group"] == ` + strconv.Quote(name) }
 
 // atLeast is a regular expression for the whole numbers from n on, n > 0: they have more digits, or
 // up to some place they are equal and there they have a larger digit.
@@ -643,9 +650,8 @@ func (m *caMachines) lines(step caStep) []string {
 	add := func(format string, args ...any) { res = append(res, fmt.Sprintf(format, args...)) }
 
 	scaled, joins, other := m.open(kindScaled), m.open(kindJoin), m.open(kindOther)
-	stays := func(f follower) bool { return f.Protected || f.Unenforced }
-	staying := slices.DeleteFunc(slices.Clone(scaled), func(f follower) bool { return !stays(f) })
-	scaled = slices.DeleteFunc(scaled, stays)
+	staying := slices.DeleteFunc(slices.Clone(scaled), func(f follower) bool { return !f.stays() })
+	scaled = slices.DeleteFunc(scaled, follower.stays)
 	if len(staying) > 0 {
 		add("Machines of node scaling from before the step %q that nobody replaces by itself: %s. They are protected (norca.scale.protect), "+
 			"or their node group has enforce = false. Change that, or drain and remove these machines", step, names(staying))
@@ -693,7 +699,7 @@ func (m *caMachines) readyAt() time.Time {
 	for _, f := range m.list {
 		switch {
 		case f.Follows:
-		case f.Kind == kindOther || f.Unread || f.Protected || f.Unenforced:
+		case f.Kind == kindOther || f.Unread || f.Kind == kindScaled && f.stays(): // one with norca-join renews
 			return time.Time{}
 		case f.Earliest.After(can):
 			can = f.Earliest

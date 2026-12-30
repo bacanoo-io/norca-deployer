@@ -59,7 +59,7 @@ func TestApplyRotation_StepOfAnotherRegion(t *testing.T) {
 	}
 }
 
-// Machines that followed are not named, and one that nobody could read is no lost one.
+// // Machines that followed are not named, and one that nobody could read is no lost one.
 func TestStepOfAnotherRegion_Followed(t *testing.T) {
 	since := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
 	r, ts, f, _ := lookRun(t, caIssue, since, scaledAt("new", since.Add(time.Hour)), scaledAt("old", since.Add(-day)))
@@ -72,7 +72,13 @@ func TestStepOfAnotherRegion_Followed(t *testing.T) {
 	if err := r.sayLeftBehind(t.Context(), ts); err != nil {
 		t.Fatal(err)
 	}
-	contains(t, out.String(), "1 machine outside the plan: old")
+	contains(t, out.String(), "1 machine outside the plan: old. Node scaling makes new machines in place of its own. Any other one")
+	out.Reset()
+	f.list[1].meta["norca.scale.protect"] = "true"
+	if err := r.sayLeftBehind(t.Context(), ts); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out.String(), "in place of its own, but not of 1 machine: old. They are protected")
 	if r.rotation != rot || r.caProgress != progress || r.rotation.Step != caIssue || r.caProgress.Followed != "" {
 		t.Error("the look changed the state of the run")
 	}
