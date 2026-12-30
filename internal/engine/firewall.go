@@ -71,6 +71,29 @@ func (r *Runner) configureFirewall(t *target) error {
 	return nil
 }
 
+// openPort takes away the rule with which a restore closed the RPC port of a server, when the
+// restore did not come to its end or the machine was off then. It is no part of the firewall
+// rules of the plan: a server needs the port in any case.
+func (r *Runner) openPort(t *target) error {
+	removed, err := firewall.OpenPort(t.conn, t.isWindows())
+	if err != nil {
+		return fmt.Errorf("firewall: %w", err)
+	}
+	if removed {
+		r.printf("    [%s] a restore left the RPC port closed: it is open again\n", t.node.Host)
+	}
+	return nil
+}
+
+// openPorts is openPort for the servers that are prepared.
+func (r *Runner) openPorts(servers []*target) {
+	r.eachNode(servers, func(t *target) {
+		if t.err == nil {
+			t.err = r.openPort(t)
+		}
+	})
+}
+
 // firewallSpec is what the node t needs from the firewall: the ports of its
 // roles from the sources of tuning.firewall.
 func (r *Runner) firewallSpec(t *target) firewall.Spec {

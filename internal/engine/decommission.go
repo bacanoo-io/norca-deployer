@@ -806,6 +806,10 @@ func (r *Runner) removeNorca(n *decomNode, d *config.DecommissionNode) error {
 			return cmp.Or(err, errors.New("the service norca is still there"))
 		}
 	}
+	// The next step removes the file that tells of the rule.
+	if _, err := firewall.OpenPort(conn, strings.EqualFold(d.Platform, "windows")); err != nil {
+		return err
+	}
 	var steps []step.Step
 	if strings.EqualFold(d.Platform, "windows") {
 		steps = append(steps, step.Step{Name: "norca files removed", PowerShell: true,

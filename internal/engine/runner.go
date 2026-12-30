@@ -430,6 +430,7 @@ func (r *Runner) applyOnce(ctx context.Context) error {
 	if servers := takingPart(masters); len(servers) > 0 {
 		r.printf("==> [2/5] Provisioning Master (Server) nodes (%d nodes)...\n", len(servers))
 		r.prepareAll(ctx, servers)
+		r.openPorts(servers)
 		if err := collect(masters); err != nil {
 			return fmt.Errorf("master node provisioning failed (no agent was restarted): %w", err)
 		}
