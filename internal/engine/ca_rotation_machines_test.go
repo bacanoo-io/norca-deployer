@@ -223,9 +223,9 @@ func TestPublishNodeScaling_RecordsTheStep(t *testing.T) {
 	if err := os.RemoveAll(marker); err != nil {
 		t.Fatal(err)
 	}
-	r.caProgress.Followed, r.caProgress.Renewed = caTrust, []string{"id-1"}
+	r.caProgress.Followed, r.caProgress.Renewed, r.caProgress.JoinsUntil = caTrust, []string{"id-1"}, at.Add(day)
 	write("a cluster without the Variable", at.Add(3*time.Hour), caTrust, at.Add(3*time.Hour), 1)
-	if r.caProgress.Followed != "" || r.caProgress.Renewed != nil {
+	if r.caProgress.Followed != "" || r.caProgress.Renewed != nil || !r.caProgress.JoinsUntil.IsZero() {
 		t.Errorf("machines from before the Variable count: %+v", r.caProgress)
 	}
 
