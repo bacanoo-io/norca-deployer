@@ -508,17 +508,9 @@ The agent of a VM host allows a `kill_timeout` of up to 5 minutes, because the d
 
 ### Network programs of the host
 
-The driver makes network cards for the VMs on the host. Their names begin with `nt` and `nv`. A program of the host that sets up every card it finds, such as a DHCP client, can give these cards addresses and routes, and then the network of the VMs or of the host breaks.
+The driver makes network cards for the VMs on the host. Their names begin with `nt` and `nv`. The network programs of the host must leave these cards alone. If such a program gives one of them an address or a route, the network of the VM or of the host can stop working.
 
-The deployer does not change these programs. If one of them runs on a VM host and takes care of all cards, tell it to leave these cards alone:
-
-| Program | File | Lines |
-| --- | --- | --- |
-| `dhcpcd` | `/etc/dhcpcd.conf`, above the first `interface` line | `denyinterfaces nt* nv*` |
-| NetworkManager | `/etc/NetworkManager/conf.d/norca-vm.conf` | `[device-norca-vm]`, `match-device=interface-name:nt*;interface-name:nv*`, `managed=0` |
-| systemd-networkd | `/etc/systemd/network/00-norca-vm.network` | `[Match]`, `Name=nt* nv*`, `[Link]`, `Unmanaged=yes` |
-
-Each part of the last column is a line of its own. After the change, restart `dhcpcd`, run `nmcli general reload`, or run `networkctl reload`. systemd-networkd needs this file only if another `.network` file matches every card, for example with `Name=*`.
+The deployer does not change these programs. If a VM host runs a DHCP client such as `dhcpcd`, NetworkManager or systemd-networkd, look whether it takes care of every card that it finds. If it does, exclude the names `nt*` and `nv*` in its configuration.
 
 ## What `validate` checks
 
