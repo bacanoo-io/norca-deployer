@@ -5,6 +5,7 @@ package engine
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -92,14 +93,13 @@ norca_left "$norca_at"
 
 // lookWindows is lookPosix for Windows. A link there can have the owner of what it leads to, so
 // those count who can make or remove a name in its directory.
-var lookWindows = `$sid = [Security.Principal.SecurityIdentifier]
-function Owner($p) { (Get-Item -Force -LiteralPath $p).GetAccessControl('Owner').GetOwner($sid).Value }
+var lookWindows = unindent(leftWindows + `$sid = [Security.Principal.SecurityIdentifier]
 $path = [IO.Path]::GetFullPath($file)
 for ($n = 0; $n -lt 40; $n++) {
   $names = @(); for ($p = $path; $p; $p = [IO.Path]::GetDirectoryName($p)) { $names = @($p) + $names }
   $to = $null; $by = @()
   foreach ($p in $names) {
-    $item = Get-Item -Force -LiteralPath $p -ErrorAction SilentlyContinue
+    $item = Get-Item -Force -LiteralPath $p -ea 0
     if (-not $item) { break }
     $dir = [IO.Path]::GetDirectoryName($p)
     if ($dir) { $by += Owner $dir }
@@ -117,7 +117,7 @@ for ($n = 0; $n -lt 40; $n++) {
   $path = $to
 }
 'norca-at ' + $path
-$item = Get-Item -Force -LiteralPath $path -ErrorAction SilentlyContinue
+$item = Get-Item -Force -LiteralPath $path -ea 0
 $dir = [IO.Path]::GetDirectoryName($path)
 if ($to) { 'norca-is nowhere' }
 elseif ($item -and $item.PSIsContainer) { 'norca-is directory' }
@@ -126,11 +126,14 @@ elseif ($dir -and (Test-Path -PathType Container -LiteralPath $dir)) { 'norca-is
 else { 'norca-is nowhere' }
 if ($item -and -not $to) { foreach ($rule in $item.GetAccessControl('Access').GetAccessRules($true, $true, $sid)) {
   if ("$($rule.AccessControlType)" -eq 'Allow' -and [int]$rule.FileSystemRights -band 0x90000001) { 'norca-reader ' + $rule.IdentityReference.Value } } }
-` + leftWindowsLook + `
+$left = @(Uploads $temp)
+if ($dir) { $left += @(Left $dir ([IO.Path]::GetFileName($path))) }
+$left | ForEach-Object { 'norca-left ' + $_.FullName }
 if (Test-Path -LiteralPath ($path + '` + openSuffix + `')) { 'norca-is open' }
-'norca-me ' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value`
+'norca-me ' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value`)
 
-var leftWindowsLook = "if ($dir) { " + leftWindows("$dir", "[IO.Path]::GetFileName($path)") + " | ForEach-Object { 'norca-left ' + $_.FullName } }"
+// unindent makes a script shorter, as a command line has little room. None of its texts has a line end.
+func unindent(script string) string { return regexp.MustCompile(`\n +`).ReplaceAllString(script, "\n") }
 
 // trustedOwners are those who can do everything on a machine anyway.
 var trustedOwners = []string{"0", "S-1-5-32-544", "S-1-5-18", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"}
@@ -149,7 +152,7 @@ func (m remoteFiles) look(path string) (remoteFile, error) {
 	var out string
 	var err error
 	if m.windows {
-		out, err = connector.Query(m.conn, windowsStops+"$file = "+m.quote(path)+"\n"+lookWindows)
+		out, err = connector.Query(m.conn, windowsStops+"$file = "+m.quote(path)+"; $temp = "+m.windowsTemp()+"\n"+lookWindows)
 	} else {
 		out, err = connector.QueryStdout(m.conn, "norca_file="+m.quote(path)+"\nnorca_temp="+m.quote(m.tempDir())+"\n"+leftPosix+lookPosix)
 	}

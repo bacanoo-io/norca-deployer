@@ -9,6 +9,8 @@ package engine
 
 import (
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +18,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/host"
@@ -28,7 +32,7 @@ func TestLocalRemoteFiles(t *testing.T) {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	m := remoteFiles{conn: localWindows{connector.NewLocalConnector(t.Context())}, windows: true}
+	m := newLocalFiles(t)
 	path := filepath.Join(dir, "$ca (1).pem")
 	want := func(path, text string) {
 		t.Helper()
@@ -62,8 +66,22 @@ func TestLocalRemoteFiles(t *testing.T) {
 	if f, err = m.look(path); err != nil || !f.there || f.open {
 		t.Fatalf("got %+v, %v", f, err)
 	}
-	if err := errors.Join(m.keep(path), m.replace(f, []byte("new"), f.mark())); err != nil {
-		t.Fatal(err)
+	f.data = []byte("\ald") // in base64 it differs from "old" only in the case of a letter
+	if err := m.replace(f, []byte("new"), f.mark()); err == nil || !strings.Contains(err.Error(), "changed the file since it was read") {
+		t.Errorf("another file than the one that was read: %v", err)
+	}
+	want(path, "old")
+	f.data = []byte("old")
+	free := holdOpen(t, path)
+	if err := m.replace(f, []byte("new"), ""); err == nil {
+		t.Error("a file that a program has open was replaced")
+	}
+	free()
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 2 {
+		t.Errorf("the directory has %v, %v", entries, err)
+	}
+	if err := errors.Join(m.keep(path), m.replace(f, []byte("new"), f.mark()), m.replace(f, []byte("new"), f.mark())); err == nil {
+		t.Error("the same change a second time is no error")
 	}
 	want(path, "new")
 	want(path+keptSuffix, "old")
@@ -119,13 +137,29 @@ func TestLocalRemoteFiles_Clean(t *testing.T) {
 			}
 		}
 	}
-	m := remoteFiles{conn: localWindows{connector.NewLocalConnector(t.Context())}, windows: true}
-	if f, err := m.look(path); err != nil || !slices.Equal(f.left, []string{path + keptSuffix + "-" + id, path + ".norca-" + id, path + young}) {
+	m := newLocalFiles(t)
+	// The directories of uploads of a run that was cut off, one that works now, and others.
+	up := filepath.Join(m.temp, uploadPlace+id)
+	for _, d := range []string{up, up + "0", filepath.Join(m.temp, uploadPlace+"aaaaaaaaaaaaaaaa")} {
+		if err := errors.Join(os.Mkdir(d, 0o700), os.WriteFile(filepath.Join(d, "key"), nil, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasSuffix(d, "a") {
+			if err := os.Chtimes(d, old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	youngUp := filepath.Join(m.temp, uploadPlace+"aaaaaaaaaaaaaaaa")
+	if f, err := m.look(path); err != nil || !slices.Equal(f.left, []string{up, youngUp, path + keptSuffix + "-" + id, path + ".norca-" + id, path + young}) {
 		t.Errorf("the look found %q, %v", f.left, err)
 	}
 	left, err := m.clean(filepath.Join(dir, "none"), path)
-	if err != nil || !slices.Equal(left, []string{path + young}) {
+	if err != nil || !slices.Equal(left, []string{youngUp, path + young}) {
 		t.Errorf("there is still %q, %v", left, err)
+	}
+	if err := errors.Join(os.RemoveAll(youngUp), os.RemoveAll(up+"0")); err != nil {
+		t.Fatal(err)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 4 {
@@ -153,7 +187,7 @@ func TestLocalRemoteFiles_Junction(t *testing.T) {
 	if out, err := exec.Command("icacls", dir, "/inheritance:r", "/grant:r", os.Getenv("USERNAME")+":(OI)(CI)F").CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	m := remoteFiles{conn: localWindows{connector.NewLocalConnector(t.Context())}, windows: true}
+	m := newLocalFiles(t)
 	for name, there := range map[string]bool{"ca.pem": true, "new.pem": false} {
 		f, err := m.look(filepath.Join(junction, name))
 		if err != nil || f.there != there || !f.linked || f.link || f.path != filepath.Join(real, name) {
@@ -213,15 +247,44 @@ func TestLocalAgentConfigFiles(t *testing.T) {
 	}
 }
 
+// closedFor says that a file or a directory has rights of its own, for this many accounts.
+func closedFor(t *testing.T, path string, accounts int) {
+	t.Helper()
+	out, err := exec.Command("icacls", path).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if text := string(out); strings.Contains(text, "(I)") || strings.Count(text, ":(") != accounts || strings.Count(text, "(F)") != accounts {
+		t.Errorf("%s has other rights than those of %d accounts: %s", path, accounts, out)
+	}
+}
+
+// holdOpen opens a file so that nobody can move it, as a program can do it.
+func holdOpen(t *testing.T, path string) (free func()) {
+	t.Helper()
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		if err := windows.CloseHandle(h); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // The key has only the rights of the owner of the CA file, the administrators and the system, also
 // when everybody could read the old one.
-func TestLocalSwapPair(t *testing.T) {
+func TestLocalWritePair(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "it's a [dir]")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	conn := localWindows{connector.NewLocalConnector(t.Context())}
-	files := remoteFiles{conn: conn, windows: true}
+	m := newLocalFiles(t)
 	ca, cert, key := filepath.Join(dir, "ca.pem"), filepath.Join(dir, "cli.pem"), filepath.Join(dir, "cli-key.pem")
 	write := func(path, text string) {
 		t.Helper()
@@ -242,55 +305,154 @@ func TestLocalSwapPair(t *testing.T) {
 		}
 	}
 	write(ca, "ca")
-	send := func(whole bool, upCert string) error {
-		t.Helper()
-		if err := files.pairPlaces(ca, cert+".up", key+".up"); err != nil {
-			t.Fatal(err)
-		}
-		if err := errors.Join(conn.CopyFile(strings.NewReader("new key"), key+".up", 0o600), conn.CopyFile(strings.NewReader("new cert"), cert+".up", 0o600)); err != nil {
-			t.Fatal(err)
-		}
+	send := func(whole bool) error {
 		p := &pairCopy{cert: remoteFile{path: cert}, key: remoteFile{path: key}, whole: whole}
-		return files.swapPair(p, upCert, key+".up", "")
+		return m.writePair(p, ca, []byte("new cert"), []byte("new key"), "")
 	}
 	done := map[string]string{ca: "ca", cert: "new cert", key: "new key"}
-	if err := send(false, cert+".up"); err != nil {
+	if err := send(false); err != nil {
 		t.Fatal(err)
 	}
 	want(done)
-	out, err := exec.Command("icacls", key).CombinedOutput()
-	if err != nil {
-		t.Fatalf("%v: %s", err, out)
-	}
-	if text := string(out); strings.Contains(text, "(I)") || strings.Count(text, ":(") != 3 || strings.Count(text, ":(F)") != 3 {
-		t.Errorf("the key has other rights than those of three accounts: %s", out)
-	}
+	closedFor(t, key, 3)
 
+	write(cert, "old cert")
+	write(key+keptSuffix, "older")
+	if err := os.Remove(key); err != nil {
+		t.Fatal(err)
+	}
+	write(key, "old key")
+	if err := send(true); err != nil {
+		t.Fatal(err)
+	}
+	want(done)
+	closedFor(t, key, 3)
+
+	// A certificate that cannot be moved, as a program has it open, brings the old pair back.
 	write(cert, "old cert")
 	write(key, "old key")
 	write(key+keptSuffix, "older")
-	if err := send(true, cert+".up"); err != nil {
-		t.Fatal(err)
+	free := holdOpen(t, cert)
+	if err := send(true); err == nil {
+		t.Error("a certificate that stays is no error")
 	}
-	want(done)
+	free()
+	want(map[string]string{ca: "ca", cert: "old cert", key: "old key"})
 
-	// A certificate that cannot be moved brings the old pair back.
-	write(cert, "old cert")
-	write(key, "old key")
-	if err := send(true, cert+".lost"); err == nil {
-		t.Error("an upload that is not there is no error")
+	// A run before this one stopped after it had taken the names away, and one after it had put the
+	// key in its place.
+	for _, first := range []string{"", "newer key"} {
+		if err := errors.Join(os.Rename(cert, cert+keptSuffix), os.Rename(key, key+keptSuffix)); err != nil {
+			t.Fatal(err)
+		}
+		if first != "" {
+			write(key, first)
+		}
+		if err := send(false); err != nil {
+			t.Fatal(err)
+		}
+		want(done)
 	}
-	want(map[string]string{ca: "ca", cert: "old cert", key: "old key", cert + ".up": "new cert"})
-	if err := os.Remove(cert + ".up"); err != nil {
-		t.Fatal(err)
-	}
+}
 
-	// A run before this one stopped after it had taken the names away.
-	if err := errors.Join(os.Rename(cert, cert+keptSuffix), os.Rename(key, key+keptSuffix)); err != nil {
+// localFiles is this machine, with something to do before each copy.
+type localFiles struct {
+	localWindows
+	before func(dest string)
+}
+
+func (c localFiles) CopyFile(src io.Reader, dest string, mode os.FileMode) error {
+	c.before(dest)
+	return c.localWindows.CopyFile(src, dest, mode)
+}
+
+// newLocalFiles is this machine with a directory for uploads, which is empty at the end.
+func newLocalFiles(t *testing.T) remoteFiles {
+	t.Helper()
+	m := remoteFiles{conn: localWindows{connector.NewLocalConnector(t.Context())}, windows: true, temp: t.TempDir()}
+	t.Cleanup(func() {
+		if entries, err := os.ReadDir(m.temp); err != nil || len(entries) > 0 {
+			t.Errorf("the directory for uploads has %v, %v", entries, err)
+		}
+	})
+	return m
+}
+
+// Everybody can read the directory of the files, and somebody exchanges the files there while the
+// command works. The upload is not there, and a file with the text of the command is always closed.
+func TestLocalRemoteFiles_Exchanged(t *testing.T) {
+	dir := t.TempDir()
+	if out, err := exec.Command("icacls", dir, "/grant", "*S-1-1-0:(OI)(CI)R").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	ca, client := filepath.Join(dir, "ca.pem"), filepath.Join(dir, "client-key.pem")
+	for path, text := range map[string]string{ca: "ca", client: "old"} {
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := exec.Command("icacls", client, "/inheritance:r", "/grant:r", os.Getenv("USERNAME")+":F").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	m := newLocalFiles(t)
+	copies := 0
+	m.conn = localFiles{localWindows{m.conn}, func(dest string) {
+		copies++
+		if up := filepath.Dir(dest); filepath.Dir(up) != m.temp {
+			t.Errorf("an upload goes to %s", dest)
+		} else {
+			// The accounts are this one, the administrators and the system.
+			closedFor(t, up, 3)
+		}
+	}}
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			found, _ := filepath.Glob(filepath.Join(dir, "*.norca-*"))
+			for _, path := range found {
+				if os.Rename(path, fmt.Sprintf("%s.taken%d", filepath.Join(dir, "x"), i)) == nil {
+					_ = os.WriteFile(path, []byte("mine"), 0o600)
+				}
+			}
+		}
+	}()
+	p := &pairCopy{cert: remoteFile{path: filepath.Join(dir, "cli.pem")}, key: remoteFile{path: filepath.Join(dir, "cli-key.pem")}}
+	for range 2 {
+		_ = m.writePair(p, ca, []byte("cert"), []byte("a secret"), "")
+		_ = m.replace(remoteFile{path: client, there: true}, []byte("a secret"), "")
+	}
+	close(stop)
+	<-stopped
+	if copies != 10 {
+		t.Errorf("%d files were copied", copies)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := send(false, cert+".up"); err != nil {
-		t.Fatal(err)
+	secrets := 0
+	for _, e := range entries {
+		path := filepath.Join(dir, e.Name())
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(data) != "a secret" {
+			continue
+		}
+		secrets++
+		out, err := exec.Command("icacls", path, "/findsid", "*S-1-1-0").CombinedOutput()
+		if err != nil || strings.Contains(string(out), e.Name()) {
+			t.Errorf("everybody can read %s: %v: %s", e.Name(), err, out)
+		}
 	}
-	want(done)
+	if secrets == 0 {
+		t.Error("no file has the text")
+	}
 }

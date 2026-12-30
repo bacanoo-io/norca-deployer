@@ -693,6 +693,9 @@ type commandLengths struct {
 
 func (c *commandLengths) ExecuteCommand(cmd string) (string, error) {
 	c.longest = max(c.longest, len(connector.PowerShellCommand(cmd)))
+	if strings.Contains(cmd, "'norca-up '") {
+		return `norca-up C:\Windows\Temp\` + uploadPlace + "0123456789abcdef", nil
+	}
 	return "", nil
 }
 
