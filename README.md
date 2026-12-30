@@ -76,38 +76,22 @@ norca-deployer status -c cluster-deploy.yaml
 
 ## Commands
 
+Every command with all its flags, the global flags and the exit codes are in the [command reference](doc/commands.md). `norca-deployer <command> --help` prints the same texts.
+
 | Command | Description |
 | --- | --- |
-| `init [--force]` | Write a sample plan. `--force` overwrites an existing file |
-| `validate [-o json]` | Check the syntax and the logical constraints of the plan |
-| `plan [--offline] [--limit <nodes>] [-o json]` | Compare the nodes and the cluster with the plan and show what `apply` will change, without changing anything ([See the changes first](doc/how-apply-works.md#see-the-changes-first-with-plan)). With `--offline` it connects to nothing and shows the content of the plan and the list of installed nodes |
-| `status [--limit <nodes>] [-o json]` | Show the state of the nodes, the cluster, the certificates and the last backup ([Status of a cluster](doc/status.md)) |
-| `apply [--limit <nodes>] [--force-restart]` | Set up the nodes and roll the changes out. `--limit` changes only some nodes and nothing in the cluster ([Change only some nodes](doc/how-apply-works.md#change-only-some-nodes)). `--force-restart` restarts every agent (rolling), even if nothing changed. `--start-stopped-cluster` starts a cluster [whose servers all stopped](doc/how-apply-works.md#a-cluster-whose-servers-all-stopped). `--ca-rotation-confirm` and `--replace-machines` are for a [rotation of the cluster CA](doc/ca-rotation.md#the-flags) |
-| `secret create-key` | Create a 256-bit master key (`.norca-deployer.key`). The command never overwrites an existing key |
-| `secret encrypt {<text> \| --file <path>}` | Encrypt a value for the plan (`!enc:v1:aes-gcm:...`), or the whole content of a file. The output for a file goes into a file that the plan names |
-| `secret show-token` | Print the ACL management token of the cluster. If the file of the token is encrypted, the command needs the master key |
-| `pki issue-intermediate --name <name>` | Issue an intermediate CA that the cluster CA signs, for a system with a PKI of its own |
-| `pki issue-node-ca [--region <region>]` | Issue the name-constrained intermediate CA of a region, with which an operator signs the certificates of nodes that join by themselves |
-| `pki rotate-ca [--show] [--cancel]` | Prepare a rotation of the cluster CA, show it or give it up. Each `apply` then does one step ([Rotation of the cluster CA](doc/ca-rotation.md)) |
-| `pki rotate-link-root [--immediately]` | Prepare the next link root of region links now. With `--immediately`, replace a compromised one at once |
-| `node-scaling install-script [--arch <arch>]` | Print the POSIX sh script that installs the norca binary, the CNI plugins, `norca-join` and the agent unit on a machine of the node scaling operator. Use it for the image of the machine, or run it at the first boot |
-| `gitops run\|daemon\|status\|...` | Apply Rigger stacks from Git repositories ([GitOps](doc/gitops.md)) |
-| `workbook init\|validate\|plan\|apply\|import\|watch\|...` | Apply the objects of a running platform from a workbook (a directory of files) as Rigger stacks ([Platform workbook](doc/workbook.md)) |
-| `version` | Print the version |
-
-With `-o json`, a command prints a JSON document on stdout for scripts. Errors go to stderr as `[ERROR] ...`. With `-o json`, the document on stdout has the error too. The exit codes are:
-
-- `0`: success.
-- `1`: a failure while the command ran.
-- `2`: a wrong command line (an unknown command or flag, a missing argument), changes that a command with `--detailed-exitcode` found, files that `workbook fmt --check` wants to format, or a warning or an error that `status` found.
-- `3`: nothing was applied, or an `apply` will stop:
-  - `plan --detailed-exitcode` found that an `apply` will stop.
-  - A check blocked a run of a workbook.
-  - `gitops run` did not run a binding, for example because it is paused, outside its change window or at a rejected version ([gitops run](doc/gitops.md#gitops-run)).
-- `4`: a run of a workbook failed, and the rollback after it failed too. Look at the cluster before you go on.
-- `130`: the command was interrupted (Ctrl-C) and stopped between two steps.
-
-The global flags are `-c, --config`, `--secret-key` and `--secret-key-file`. `-c, --config` names the file of the plan (`.yaml`/`.yml` or `.hcl`), and its default is `cluster-deploy.yaml`. You can also give the master key in `NORCA_DEPLOYER_SECRET_KEY`.
+| [`init`](doc/commands.md#init) | Write a sample plan |
+| [`validate`](doc/commands.md#validate) | Check the syntax and the logical constraints of the plan |
+| [`plan`](doc/commands.md#plan) | Show what `apply` will change, without changing anything ([See the changes first](doc/how-apply-works.md#see-the-changes-first-with-plan)) |
+| [`apply`](doc/commands.md#apply) | Set up the nodes and roll the changes out ([How apply works](doc/how-apply-works.md)) |
+| [`status`](doc/commands.md#status) | Show the state of the nodes, the cluster, the certificates and the last backup ([Status of a cluster](doc/status.md)) |
+| [`secret`](doc/commands.md#secret) | Create the master key, encrypt values and files for the plan, and print the ACL management token |
+| [`pki`](doc/commands.md#pki) | Issue intermediate CAs, and rotate the cluster CA ([Rotation of the cluster CA](doc/ca-rotation.md)) and the link root of the regions |
+| [`node-scaling`](doc/commands.md#node-scaling) | Print the install script for the machines of the node scaling operator ([Machines of the node scaling operator](doc/node-scaling-machines.md)) |
+| [`gitops`](doc/commands.md#gitops) | Apply Rigger stacks from Git repositories, once or with a daemon, and look after the bindings ([GitOps](doc/gitops.md)) |
+| [`workbook`](doc/commands.md#workbook) | Apply the objects of a running platform from a workbook, a directory of files, as Rigger stacks ([Platform workbook](doc/workbook.md)) |
+| [`completion`](doc/commands.md#completion) | Print the completion script for your shell |
+| [`version`](doc/commands.md#version) | Print the version |
 
 ## Examples
 
@@ -175,6 +159,7 @@ The changes of each release are in [CHANGELOG.md](CHANGELOG.md). The user docume
 - [How apply works](doc/how-apply-works.md)
 - [Status of a cluster](doc/status.md)
 - [Configuration reference](doc/configuration.md)
+- [Command reference](doc/commands.md)
 - [Security](doc/security.md)
 - [Rotation of the cluster CA](doc/ca-rotation.md)
 - [Host packages and scripts](doc/host-packages-and-scripts.md)

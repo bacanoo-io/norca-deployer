@@ -10,6 +10,7 @@ The Norca deployer installs and maintains [Norca](https://github.com/bacanoo-io/
 | [How apply works](how-apply-works.md) | The stages, how changes are found, rolling restarts, why a second run changes nothing, the local state, and what `plan` shows before an `apply` |
 | [Status of a cluster](status.md) | `norca-deployer status` shows nodes, servers, clients, certificates and backups at a glance. A monitoring system can use it as a check |
 | [Configuration reference](configuration.md) | Every key of the plan with its default, in YAML and HCL |
+| [Command reference](commands.md) | Every command with its parameters and flags, the global flags and the exit codes |
 | [Security](security.md) | CA and certificates, gossip encryption, ACLs, secrets, SSH host keys |
 | [Rotation of the cluster CA](ca-rotation.md) | How to replace the CA of a running cluster, also after its key was stolen or lost: the steps, the machines outside the plan, and the way back |
 | [Supported systems](supported-platforms.md) | The operating systems, init systems, architectures and package managers that the deployer supports, in one place |
@@ -58,6 +59,7 @@ How the Markdown is written:
 - Link other pages and the examples with relative paths, and pages of the Norca documentation with their full `https://bacanoo-io.github.io/norca-doc/...` address. The sync turns both into links of the site.
 - `<!-- description: text -->` right after the H1 sets the description of the page on the site. Without it, the first sentence is used.
 - `<!-- steps -->` and `<!-- /steps -->` around an ordered list whose items start with a bold title (`1. **Write a plan.** text`) make a steps block on the site. GitHub shows the plain list.
+- `commands.md` comes from the help texts of the program. Change the text in `cmd/norca-deployer`, then run `make commands`. A test fails when the page and the program differ.
 - A new page, a renamed page or a new example file also needs an entry in the sync script of norca-doc.
 
 ## Architecture in one picture

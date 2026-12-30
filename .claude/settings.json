@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "extraKnownMarketplaces": {
+    "superpowers-marketplace": {
+      "source": { "source": "github", "repo": "obra/superpowers-marketplace" }
+    },
+    "samber": {
+      "source": { "source": "github", "repo": "samber/cc" }
+    },
+    "simple-english": {
+      "source": { "source": "github", "repo": "AminBlg/SimpleEnglish" }
+    }
+  },
+  "enabledPlugins": {
+    "superpowers@superpowers-marketplace": true,
+    "cc-skills-golang@samber": true,
+    "simple-english@simple-english": true,
+    "gopls-lsp@claude-plugins-official": true
+  },
+  "permissions": {
+    "allow": [
+      "Bash(gofmt -l *)",
+      "Bash(go build *)",
+      "Bash(go vet *)",
+      "Bash(go test *)",
+      "Bash(golangci-lint run *)"
+    ],
+    "ask": [
+      "Bash(git push *)",
+      "Bash(git tag *)"
+    ],
+    "deny": [
+      "Read(**/.norca-deployer.key)",
+      "Read(**/.norca-deployer/**)",
+      "Read(**/certs/*key.pem)"
+    ]
+  }
+}

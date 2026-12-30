@@ -32,7 +32,7 @@ func newRootCmd() *cobra.Command {
 	}
 	rootCmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 
-	rootCmd.PersistentFlags().StringVarP(&configFile, "config", "c", "cluster-deploy.yaml", "Path to deployment configuration file")
+	rootCmd.PersistentFlags().StringVarP(&configFile, "config", "c", "cluster-deploy.yaml", "File of the plan (.yaml, .yml or .hcl)")
 	rootCmd.PersistentFlags().StringVar(&secretKey, "secret-key", "", "Master encryption key string")
 	rootCmd.PersistentFlags().StringVar(&secretKeyFile, "secret-key-file", "", "Path to master encryption key file")
 

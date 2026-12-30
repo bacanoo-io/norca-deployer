@@ -4,7 +4,7 @@ BINARY  := norca-deployer
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -ldflags "-X main.version=$(VERSION)"
 
-.PHONY: all build build-all test test-race lint vuln fmt tidy-check notices clean help
+.PHONY: all build build-all test test-race lint vuln fmt tidy-check notices commands clean help
 
 all: fmt lint test build
 
@@ -23,6 +23,10 @@ build-all:
 notices:
 	$(GO) run ./tools/notices > THIRD_PARTY_NOTICES.md
 	$(GO) run ./tools/notices -pkg ./cmd/norca-gitops -platforms linux/amd64,linux/arm64 > THIRD_PARTY_NOTICES-norca-gitops.md
+
+## commands: Write doc/commands.md from the help texts of the program
+commands:
+	$(GO) test ./cmd/norca-deployer -run TestCommandReference -update
 
 ## test: Run the tests
 test:
