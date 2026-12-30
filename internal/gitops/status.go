@@ -604,8 +604,11 @@ func (st *BindingStatus) countsFor(b *config.GitOpsBinding) *BindingStatus {
 func deployPrint(b *config.GitOpsBinding) string {
 	repo := b.EffectiveRepo()
 	written := b.WrittenValues
-	if written == nil && len(b.Values) > 0 {
+	if written == nil {
 		written = b.Values
+	}
+	if values, ok := written.(map[string]any); ok && len(values) == 0 {
+		written = nil // a run has an empty map also when the plan has none
 	}
 	host, _ := repoHostPath(repo.URL)
 	out, err := json.Marshal([]any{

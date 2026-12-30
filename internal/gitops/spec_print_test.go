@@ -46,6 +46,21 @@ var changesOfBinding = map[string]struct {
 	}, false},
 }
 
+// Only the binding of a run has WrittenValues, also when the plan has an empty map of
+// values: both deploy the same.
+func TestDeployPrint_NoValues(t *testing.T) {
+	want := deployPrint(&config.GitOpsBinding{Name: "b"})
+	for name, b := range map[string]*config.GitOpsBinding{
+		"an empty map":         {Values: map[string]any{}},
+		"an empty map, in run": {Values: map[string]any{}, WrittenValues: map[string]any{}},
+		"no map, in a run":     {WrittenValues: map[string]any{}},
+	} {
+		if got := deployPrint(b); got != want {
+			t.Errorf("%s: print %s, want %s", name, got, want)
+		}
+	}
+}
+
 func TestDeployPrint(t *testing.T) {
 	binding := func() *config.GitOpsBinding {
 		return &config.GitOpsBinding{Name: "b", Values: map[string]any{"count": 2}, Policy: &config.GitOpsPolicy{},
