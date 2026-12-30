@@ -1614,6 +1614,7 @@ func (r *Runner) postClusterSteps() []clusterStep {
 		{"the node pools", r.applyNodePools},
 		{"the namespaces", r.applyNamespaces},
 		{"the secrets", r.bootstrapSecrets},
+		{"the node CA", r.renewNodeCA}, // before the Variable that has it
 		{"the node scaling Variables", r.publishNodeScaling},
 		{"the Rigger stack", r.deployRigger},
 		{"the GitOps bindings", r.deployGitOps},

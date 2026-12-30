@@ -771,18 +771,12 @@ func IssueNodeCA(plan *config.DeploymentPlan, o NodeCAOptions) ([]string, error)
 	if err != nil {
 		return nil, err
 	}
-	td, err := plan.SPIFFETrustDomain()
-	if err != nil {
-		return nil, err
-	}
-	bundle, err := ca.IssueNodeCA(fmt.Sprintf("%s %s Node CA", plan.Metadata.Name, o.Region), o.Region, validity, td)
+	bundle, err := signNodeCA(plan, ca, o.Region, validity)
 	if err != nil {
 		return nil, err
 	}
 
-	dir := filepath.Join(plan.BaseDir(), "certs")
-	prefix := filepath.Join(dir, "node-ca-"+o.Region)
-	files := []string{prefix + ".pem", prefix + "-key.pem", prefix + "-chain.pem"}
+	files := nodeCAFiles(plan, o.Region)
 	if !o.Force {
 		for _, f := range files {
 			if _, err := os.Stat(f); err == nil {
@@ -790,11 +784,10 @@ func IssueNodeCA(plan *config.DeploymentPlan, o NodeCAOptions) ([]string, error)
 			}
 		}
 	}
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(files[0]), 0700); err != nil {
 		return nil, err
 	}
-	chain := append(append([]byte{}, bundle.CertPEM...), ca.CertPEM...)
-	for i, data := range [][]byte{bundle.CertPEM, bundle.KeyPEM, chain} {
+	for i, data := range [][]byte{bundle.CertPEM, bundle.KeyPEM, slices.Concat(bundle.CertPEM, ca.CertPEM)} {
 		mode := os.FileMode(0644)
 		if i == 1 {
 			mode = 0600
@@ -804,6 +797,20 @@ func IssueNodeCA(plan *config.DeploymentPlan, o NodeCAOptions) ([]string, error)
 		}
 	}
 	return files, nil
+}
+
+// nodeCAFiles are the files of the node CA of a region: the certificate, the key and the chain.
+func nodeCAFiles(plan *config.DeploymentPlan, region string) []string {
+	prefix := filepath.Join(plan.BaseDir(), "certs", "node-ca-"+region)
+	return []string{prefix + ".pem", prefix + "-key.pem", prefix + "-chain.pem"}
+}
+
+func signNodeCA(plan *config.DeploymentPlan, ca *pki.CertificateAuthority, region string, validity time.Duration) (*pki.CertificateBundle, error) {
+	td, err := plan.SPIFFETrustDomain()
+	if err != nil {
+		return nil, err
+	}
+	return ca.IssueNodeCA(fmt.Sprintf("%s %s Node CA", plan.Metadata.Name, region), region, validity, td)
 }
 
 var intermediateNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)

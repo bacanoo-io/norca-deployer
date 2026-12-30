@@ -237,6 +237,7 @@ func (r *Runner) clusterParts() []clusterPart {
 		{"node pools", len(p.NodePools) > 0, (*clusterRead).nodePools},
 		{"namespaces", len(p.EnsuredNamespaces()) > 0, (*clusterRead).namespaces},
 		{"secrets", p.Secrets != nil && len(p.Secrets.Bootstrap) > 0, (*clusterRead).secrets},
+		{"node CA", r.caSet != nil && r.caSet.Step.nextSigns(), (*clusterRead).nodeCA},
 		{"node scaling Variables", p.NodeScaling != nil && p.NodeScaling.Enabled, (*clusterRead).nodeScaling},
 		{"Rigger stack", p.Rigger != nil && p.Rigger.HasStack(), (*clusterRead).stack},
 	}
@@ -683,6 +684,17 @@ func (c *clusterRead) secret(b *config.BootstrapSecret) error {
 			return errors.New("the given token sees none, which can be a right that it lacks")
 		}
 		c.add(connector.ChangeCreate, name, "the cluster has none")
+	}
+	return nil
+}
+
+func (c *clusterRead) nodeCA() error {
+	name := "local certificate " + filepath.Base(nodeCAFiles(c.plan, c.plan.Metadata.Region)[0])
+	switch cert, err := c.nodeCAOfTheOldCA(); {
+	case err != nil:
+		c.refused(name, err)
+	case cert != nil:
+		c.add(connector.ChangeUpdate, name, "the nodes are to trust only the next CA, and the old one signed this: an apply issues it again")
 	}
 	return nil
 }
