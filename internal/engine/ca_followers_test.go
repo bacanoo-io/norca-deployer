@@ -350,6 +350,23 @@ func TestFollowers_NodesOfThePlan(t *testing.T) {
 	}
 }
 
+// Two machines that run count, also when somebody gave them one name.
+func TestFollowers_OneName(t *testing.T) {
+	a, b, gone := byHand("localhost"), byHand("localhost"), isDown(byHand("localhost"))
+	a.ID, b.ID, gone.ID, b.ModifyIndex, gone.ModifyIndex = "id-a", "id-b", "id-c", 5, 9
+	r, ts, _, _ := lookRun(t, caTrust, time.Time{}, a, b, gone)
+	got, err := r.followers(t.Context(), ts, "", time.Time{})
+	if err != nil || len(got) != 2 || got[0].ID != "id-a" || got[1].ID != "id-b" {
+		t.Errorf("got %+v, %v", got, err)
+	}
+	// Somebody confirmed the first one before the second one was there.
+	r.caProgress.Confirmed = &caConfirmed{Step: caTrust, Machines: map[string]string{"id-a": "localhost"}}
+	got, err = r.followers(t.Context(), ts, "", time.Time{})
+	if err != nil || len(got) != 2 || !got[0].Follows || got[1].Follows {
+		t.Errorf("got %+v, %v", got, err)
+	}
+}
+
 // A region of 10,000 machines takes a few lists. The join records that changed are read once, some
 // in each apply.
 func TestFollowers_ManyMachines(t *testing.T) {

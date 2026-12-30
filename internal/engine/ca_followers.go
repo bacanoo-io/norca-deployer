@@ -499,11 +499,15 @@ func (r *Runner) othersOf(nodes []clientStub, all []*target) []*clientStub {
 		}
 	}
 	var res []*clientStub
-	for _, name := range slices.Sorted(maps.Keys(newest)) {
-		if n := newest[name]; !names[name] && !addresses[ipOf(n.Address)] {
+	for i := range nodes {
+		// Two machines can have one name, so an entry is an older one of the same machine only when
+		// the servers have no contact with it.
+		n := &nodes[i]
+		if (n.Status != "down" || n == newest[n.Name]) && !names[n.Name] && !addresses[ipOf(n.Address)] {
 			res = append(res, n)
 		}
 	}
+	slices.SortStableFunc(res, func(a, b *clientStub) int { return cmp.Compare(a.Name, b.Name) })
 	return res
 }
 
