@@ -1476,10 +1476,15 @@ func TestApplyRotation_CAOfTheUser(t *testing.T) {
 	c.rotate(RotateCAOptions{CACert: filepath.Join(c.plan.BaseDir(), "pki", "next.pem"), CAKey: filepath.Join(c.plan.BaseDir(), "pki", "next-key.pem")})
 	oldPEM, nextPEM := c.caPEMs()
 
-	contains(t, c.applied(), "give both CAs", "ca-next.pem")
+	contains(t, c.applied(), "give both CAs", "ca-next.pem", "The next apply of the whole plan does the next one")
 	c.want(caTrust)
 	c.allHave("trust", oldPEM, nextPEM)
-	c.applied()
+	const promise = "The next apply of the whole plan does the next one"
+	if out := c.applied(); strings.Contains(out, promise) {
+		t.Errorf("the plan does not name the next CA, and the next step is promised:\n%s", out)
+	} else {
+		contains(t, out, `[WARN] Every node finished the step "issue"`, `The step "drop" waits: `, "before the plan names the next one")
+	}
 	c.want(caIssue)
 	contains(t, c.applied(), "[WARN]", `stays at the step "issue"`, "before the plan names the next one")
 	c.want(caIssue)

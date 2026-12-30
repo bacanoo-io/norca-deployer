@@ -23,6 +23,11 @@ import (
 // caEnded is the end of a rotation, after its last step.
 const caEnded caStep = "ended"
 
+// followingCAStep is where an apply goes from each step.
+var followingCAStep = map[caStep]caStep{
+	caPrepared: caTrust, caTrust: caIssue, caIssue: caDrop, caDrop: caEnded, caCancel: caEnded,
+}
+
 // planRotation goes to the next step of the rotation if that is possible, before the first change
 // of a node. The nodes were looked at (checkRotatingCA). Without TLS, or in a region with another
 // CA, there is nothing to do.
@@ -159,9 +164,7 @@ func (r *Runner) nextCAStep(all []*target) (caStep, error) {
 	if err != nil || len(waits) > 0 {
 		return "", err
 	}
-	to := map[caStep]caStep{
-		caPrepared: caTrust, caTrust: caIssue, caIssue: caDrop, caDrop: caEnded, caCancel: caEnded,
-	}[r.rotation.Step]
+	to := followingCAStep[r.rotation.Step]
 	if err := r.readyFor(to); err != nil {
 		r.printf("    [WARN] The rotation of the cluster CA stays at the step %q, and the step %q waits: %v\n", r.rotation.Step, to, err)
 		return "", nil
@@ -355,7 +358,11 @@ func (r *Runner) endRotation(ctx context.Context, all []*target) error {
 		}
 		r.printf("    Every node finished the last step of the rotation of the cluster CA (%q). The next apply of the whole plan ends the rotation\n", step)
 	default:
-		r.printf("    Every node finished the step %q of the rotation of the cluster CA. The next apply of the whole plan does the next one\n", step)
+		if err := r.readyFor(followingCAStep[step]); err != nil {
+			r.printf("    [WARN] Every node finished the step %q of the rotation of the cluster CA. The step %q waits: %v\n", step, followingCAStep[step], err)
+		} else {
+			r.printf("    Every node finished the step %q of the rotation of the cluster CA. The next apply of the whole plan does the next one\n", step)
+		}
 		if step == caTrust {
 			r.printf("    Before that, give %s to what connects to the cluster and is not in the plan\n", r.caFileOfTheStep())
 		}
