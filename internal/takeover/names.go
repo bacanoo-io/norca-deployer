@@ -103,10 +103,9 @@ func (m *mapper) certificates(p *config.DeploymentPlan) []Rest {
 // trustDomain is that of the SPIFFE IDs in the certificates, "" without one. The rest has the IDs
 // that the deployer does not make.
 func (m *mapper) trustDomain() (domain string, rest []Rest) {
-	kinds := map[string]string{RoleServer: "server", RoleClient: "client"}
 	possible := func(td *url.URL) bool {
 		return !slices.ContainsFunc(m.nodes, func(n *nodePlan) bool {
-			_, err := pki.SPIFFEID(td, "norca", m.cluster.Region, kinds[n.Role], n.Name)
+			_, err := n.spiffeID(td, m.cluster.Region)
 			return err != nil
 		})
 	}
@@ -117,7 +116,7 @@ func (m *mapper) trustDomain() (domain string, rest []Rest) {
 		}
 		for _, uri := range cert.URIs {
 			if td, err := pki.TrustDomain(uri.Host); err == nil && uri.Scheme == "spiffe" && cmp.Or(domain, uri.Host) == uri.Host && possible(td) {
-				if id, err := pki.SPIFFEID(td, "norca", m.cluster.Region, kinds[n.Role], n.Name); err == nil && id.String() == uri.String() {
+				if id, err := n.spiffeID(td, m.cluster.Region); err == nil && id.String() == uri.String() {
 					domain = uri.Host
 					continue
 				}
@@ -128,8 +127,14 @@ func (m *mapper) trustDomain() (domain string, rest []Rest) {
 	return domain, rest
 }
 
-// keepCertificates takes the names out of the plan that only some servers have. Without the key
-// of the CA the others cannot get them, and no apply could change these servers.
+// spiffeID is the ID that the deployer gives the node.
+func (n *Node) spiffeID(domain *url.URL, region string) (*url.URL, error) {
+	return pki.SPIFFEID(domain, "norca", region, map[string]string{RoleServer: "server", RoleClient: "client"}[n.Role], n.Name)
+}
+
+// keepCertificates takes the names out of the plan that only some servers have, and SPIFFE when a
+// node has no ID. Without the key of the CA the others cannot get them, and every apply would stop
+// at the first certificate that it has to issue.
 func (w *writer) keepCertificates() {
 	names := w.plan.Security.PKI
 	if names == nil {
@@ -163,8 +168,37 @@ func (w *writer) keepCertificates() {
 		})
 	}
 	names.ServerAdditionalDNSSANs, names.ServerAdditionalIPSANs = of(names.ServerAdditionalDNSSANs), of(names.ServerAdditionalIPSANs)
+	if names.SPIFFE != nil {
+		if ids, all := w.spiffeIDs(names.SPIFFE.TrustDomain); !all {
+			names.SPIFFE, lost = nil, append(lost, ids...)
+		}
+	}
 	w.rest = append(w.rest, lost...)
 	if len(names.ServerAdditionalDNSSANs)+len(names.ServerAdditionalIPSANs) == 0 && names.SPIFFE == nil {
 		w.plan.Security.PKI = nil
 	}
+}
+
+// spiffeIDs are the lines of the IDs in a trust domain that the nodes have. all says that each node
+// of the plan has its own: a client gets a new certificate for it as a server does.
+func (w *writer) spiffeIDs(domain string) (ids []Rest, all bool) {
+	td, err := pki.TrustDomain(domain)
+	if err != nil {
+		return nil, false
+	}
+	all = true
+	for i := range w.cluster.Nodes {
+		n := &w.cluster.Nodes[i]
+		if n.Error != "" || n.Scaled {
+			continue
+		}
+		id, err := n.spiffeID(td, w.cluster.Region)
+		cert := n.certificate()
+		if err == nil && cert != nil && slices.ContainsFunc(cert.URIs, func(u *url.URL) bool { return u.String() == id.String() }) {
+			ids = append(ids, inCertificate(n, id.String()))
+		} else {
+			all = false
+		}
+	}
+	return ids, all
 }

@@ -141,7 +141,7 @@ The data cannot go to another directory in this way, because the agent would sta
 
 `import` reads the certificate of each agent. The names and addresses of the servers that the deployer does not add by itself go into [`security.pki`](security.md#node-certificates) as `server_additional_dns_sans` and `server_additional_ip_sans`. SPIFFE IDs turn on `spiffe` with their trust domain. The report names what the plan cannot have, for example another name in the certificate of a client. Such a name goes when the deployer issues the next certificate.
 
-Without the key of the CA, the plan has only the names that all servers have. The report names the others.
+Without the key of the CA, the plan has only the names that all servers have, and `spiffe` only when each node has its ID. The report names the others.
 
 ### Settings without a place in the plan
 

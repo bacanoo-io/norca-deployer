@@ -38,6 +38,51 @@ func withCert(t *testing.T, ca *pki.CertificateAuthority, n Node, spiffe string,
 	return n
 }
 
+// Without the key of the CA, no node can get an ID that it does not have.
+func TestWrite_SpiffeWithoutTheKey(t *testing.T) {
+	ca := testCA(t)
+	server := func(name, address, id string) Node {
+		return withCert(t, ca, aNode(name, RoleServer, address, aServer+serverTLS), id, nil, nil)
+	}
+	client := func(id string) Node {
+		return withCert(t, ca, aNode("c1", RoleClient, "10.0.0.21", clientTLS), id, nil, nil)
+	}
+	const s1, c1 = "prod.norca/norca/eu/server/s1", "prod.norca/norca/eu/client/c1"
+	silent := Node{Name: "c2", Role: RoleClient, Error: "no answer"}
+	for name, test := range map[string]struct {
+		nodes []Node
+		key   bool
+		want  []string // the IDs that go, nil when spiffe stays
+	}{
+		"all have it":              {[]Node{server("s1", "10.0.0.11", s1), client(c1), silent}, false, nil},
+		"a client without":         {[]Node{server("s1", "10.0.0.11", s1), client("")}, false, []string{s1}},
+		"a server without":         {[]Node{server("s1", "10.0.0.11", s1), server("s2", "10.0.0.12", ""), client(c1)}, false, []string{s1, c1}},
+		"a client without, a key":  {[]Node{server("s1", "10.0.0.11", s1), client("")}, true, nil},
+		"a client that is another": {[]Node{server("s1", "10.0.0.11", s1), client("prod.norca/norca/eu/client/c9")}, false, []string{s1, "prod.norca/norca/eu/client/c9"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, o := importable(t)
+			o.CACert, o.CAKey = nil, nil
+			if test.key {
+				o.CAKey = ca.KeyPEM
+			}
+			c := asked(t, &Cluster{Region: "eu", Connection: config.ConnectionConfig{Mode: "ssh", SSHUser: "root", SSHAgent: true}, Nodes: test.nodes})
+			if _, err := Write(c, o); err != nil {
+				t.Fatal(err)
+			}
+			files := filesOf(t, o.Dir)
+			if strings.Contains(files[PlanFile], "spiffe") != (test.want == nil) {
+				t.Errorf("%s", files[PlanFile])
+			}
+			for _, id := range []string{s1, c1, "prod.norca/norca/eu/client/c9"} {
+				if strings.Contains(files[ReportFile], "- name spiffe://"+id+" of the certificate on ") != slices.Contains(test.want, id) {
+					t.Errorf("%s: %s", id, files[ReportFile])
+				}
+			}
+		})
+	}
+}
+
 const (
 	serverTLS = "tls {\n http = true\n rpc = true\n verify_server_hostname = true\n ca_file = \"/etc/norca.d/tls/ca.pem\"\n cert_file = \"/etc/norca.d/tls/server.pem\"\n key_file = \"/etc/norca.d/tls/server-key.pem\"\n}\n"
 	clientTLS = "client {\n enabled = true\n}\ntls {\n http = true\n rpc = true\n verify_server_hostname = true\n ca_file = \"/etc/norca.d/tls/ca.pem\"\n cert_file = \"/etc/norca.d/tls/client.pem\"\n key_file = \"/etc/norca.d/tls/client-key.pem\"\n}\n"
