@@ -410,6 +410,7 @@ func (r *Runner) recordInstalling(t *target) error {
 		return nil
 	}
 	r.keepAddresses(t)
+	r.keepDisks(t)
 	return r.saveInstalled()
 }
 

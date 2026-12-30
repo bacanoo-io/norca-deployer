@@ -19,6 +19,7 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/host"
 	"github.com/bacanoo-io/norca-deployer/internal/platform"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/disks"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/programs"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
@@ -817,8 +818,12 @@ func (r *Runner) removeNorca(n *decomNode, d *config.DecommissionNode) error {
 		if err != nil {
 			return err
 		}
-		steps = append(steps, step.Step{Name: "norca files removed", Apply: linuxUninstallScript(paths, d.PurgeData, frag),
-			Preview: linuxUninstallPreview(paths, d.PurgeData, frag != "")})
+		mounted, err := r.leavingStorage(conn, d)
+		if err != nil {
+			return err
+		}
+		steps = append(steps, step.Step{Name: "norca files removed", Apply: linuxUninstallScript(paths, d.PurgeData, frag, mounted),
+			Preview: linuxUninstallPreview(paths, d.PurgeData, frag != "", mounted)})
 	}
 	_, _, err := ex.RunAll(r.abortCtx(), steps)
 	return err
@@ -859,8 +864,11 @@ func dataDirs(p *storage.ResolvedPaths) []string { return []string{p.DataDir, p.
 // of the node (libvirtUninstallFragment, "" for none): it runs before the
 // record under /var/lib/norca-deployer goes. The CA and the configuration go
 // last: they tell the next apply that there is still something to remove, and
-// that the machine is the one of the node (checkMachine).
-func linuxUninstallScript(p *storage.ResolvedPaths, purge bool, libvirt string) string {
+// that the machine is the one of the node (checkMachine). The file systems of the
+// storage block are unmounted once no task uses them, and before anything is
+// deleted: so purge does not reach the data on them. One that is in use ends the
+// script.
+func linuxUninstallScript(p *storage.ResolvedPaths, purge bool, libvirt string, mounted []disks.Entry) string {
 	q := connector.ShellQuote
 	var sb strings.Builder
 	sb.WriteString("set +e\n")
@@ -871,6 +879,7 @@ func linuxUninstallScript(p *storage.ResolvedPaths, purge bool, libvirt string) 
 	// So would the tasks and executors in the cgroups the agent made for
 	// its tasks: they are killed, and the empty cgroups go.
 	sb.WriteString(taskCgroupsCleanup)
+	sb.WriteString(disks.RemoveFragment(mounted, p.DataDir))
 	sb.WriteString("rm -f " + linuxAgentFiles(p) + "\n")
 	sb.WriteString(libvirt)
 	sb.WriteString(deployerDirCleanup)
@@ -925,16 +934,21 @@ func linuxAgentFiles(p *storage.ResolvedPaths) string {
 
 // linuxUninstallPreview tells what linuxUninstallScript removes: the files and
 // the directories that the node has, and the containers and tasks of the agent.
-func linuxUninstallPreview(p *storage.ResolvedPaths, purge, libvirt bool) string {
+func linuxUninstallPreview(p *storage.ResolvedPaths, purge, libvirt bool, mounted []disks.Entry) string {
 	q := connector.ShellQuote
-	paths := linuxAgentFiles(p) + " $own"
+	words := []string{linuxAgentFiles(p), "$own"}
 	if purge {
-		paths += " " + q(p.DataDir) + " " + q(p.LogDir) + " " + q(p.AppsDir)
+		for _, dir := range dataDirs(p) {
+			if !onStorage(dir, mounted) {
+				words = append(words, q(dir))
+			}
+		}
 	}
-	paths += " " + q(p.TLSDir+"/"+caFileName) + " " + q(p.ConfigDir+"/norca.hcl")
+	paths := strings.Join(append(words, q(p.TLSDir+"/"+caFileName), q(p.ConfigDir+"/norca.hcl")), " ")
 	res := "set +e\n" +
 		"if command -v docker >/dev/null 2>&1; then " + agentContainers + `; if [ -n "$ids" ]; then log "the containers that the agent started are removed"; fi; fi` + "\n" +
 		"if grep -qs '^populated 1' " + taskCgroups + `/cgroup.events; then log "the tasks of the agent that still run are killed"; fi` + "\n" +
+		leavingStorageLines(mounted) +
 		// The directory stays with the record in it (deployerDirCleanup).
 		"own=/var/lib/norca-deployer\n" +
 		"if [ -e " + firewall.FirewalldRecord + " ]; then own='/var/lib/norca-deployer/* /var/lib/norca-deployer/.[!.]*'; fi\n" +

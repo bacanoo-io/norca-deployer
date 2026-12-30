@@ -61,7 +61,7 @@ func TestLinuxUninstallPreview(t *testing.T) {
 		}
 		want := func(purge bool, lines ...string) {
 			t.Helper()
-			if got, want := run(linuxUninstallPreview(p, purge, false)), strings.ReplaceAll(strings.Join(lines, ""), "ROOT", posix); got != want {
+			if got, want := run(linuxUninstallPreview(p, purge, false, nil)), strings.ReplaceAll(strings.Join(lines, ""), "ROOT", posix); got != want {
 				t.Errorf("purge %t:\n%s\nwant:\n%s", purge, got, want)
 			}
 		}
@@ -72,20 +72,20 @@ func TestLinuxUninstallPreview(t *testing.T) {
 			"removed ROOT/etc/norca/tls/admission-x.pem\n", "removed ROOT/deployer\n", config}
 		want(false, agent...)
 		want(true, append(slices.Clone(agent[:4]), "removed ROOT/data\n", "removed ROOT/log\n", config)...)
-		if script := linuxUninstallScript(p, true, ""); min(strings.Index(script, "/ca.pem"), strings.Index(script, "norca.hcl")) < strings.LastIndex(script, "rm -rf") {
+		if script := linuxUninstallScript(p, true, "", nil); min(strings.Index(script, "/ca.pem"), strings.Index(script, "norca.hcl")) < strings.LastIndex(script, "rm -rf") {
 			t.Errorf("the CA and the configuration do not go last:\n%s", script)
 		}
 		tasks("1")
 		want(false, slices.Insert(slices.Clone(agent), 1, "log the tasks of the agent that still run are killed\n")...)
 		tasks("0") // as after the kill
 		want(false, agent...)
-		run(linuxUninstallScript(p, true, ""))
+		run(linuxUninstallScript(p, true, "", nil))
 		want(true)
 		if _, err := os.Stat(filepath.Join(root, "bin/mine")); err != nil {
 			t.Error(err)
 		}
 	})
-	if got := linuxUninstallPreview(&storage.ResolvedPaths{}, false, true); !strings.Contains(got, "log 'what the deployer added for libvirt is removed'") {
+	if got := linuxUninstallPreview(&storage.ResolvedPaths{}, false, true, nil); !strings.Contains(got, "log 'what the deployer added for libvirt is removed'") {
 		t.Errorf("no word on libvirt:\n%s", got)
 	}
 }
@@ -124,10 +124,10 @@ func TestLinuxUninstall_FirewalldRecord(t *testing.T) {
 					}
 					return out
 				}
-				if got := run(linuxUninstallPreview(p, purge, false)); got != strings.ReplaceAll(want[0], "DIR", posix+"/deployer") {
+				if got := run(linuxUninstallPreview(p, purge, false, nil)); got != strings.ReplaceAll(want[0], "DIR", posix+"/deployer") {
 					t.Errorf("purge %t, record %t: the preview has\n%s", purge, record, got)
 				}
-				if out := run(linuxUninstallScript(p, purge, "")); out != "" {
+				if out := run(linuxUninstallScript(p, purge, "", nil)); out != "" {
 					t.Errorf("the script prints %q", out)
 				}
 				if got := run("cd " + posix + "/deployer 2>/dev/null && find . | sort; true"); got != want[1] {
@@ -182,7 +182,7 @@ func TestLinuxUninstall_WhatStays(t *testing.T) {
 				}
 				bin := shelltest.Commands(t, map[string]string{"docker": "exit 0", "awk": "exit 0",
 					"rm": `for f in "$@"; do case $f in -*) ;; ` + tt.keeps + `) echo "rm: cannot remove $f" >&2 ;; *) /bin/rm -rf "$f" ;; esac; done`})
-				out, err := shelltest.Run(t, shell, bin, strings.NewReplacer("/var/lib/norca-deployer", posix+"/deployer", "/sys/fs/cgroup", posix+"/cgroup").Replace(linuxUninstallScript(p, tt.purge, "")))
+				out, err := shelltest.Run(t, shell, bin, strings.NewReplacer("/var/lib/norca-deployer", posix+"/deployer", "/sys/fs/cgroup", posix+"/cgroup").Replace(linuxUninstallScript(p, tt.purge, "", nil)))
 				_, after, there := strings.Cut(out, "still there: ")
 				if want := strings.ReplaceAll(tt.want, "ROOT", posix); (err != nil) != (want != "") || there != (want != "") || strings.TrimSpace(after) != want {
 					t.Errorf("%v, %q, want %q", err, out, want)

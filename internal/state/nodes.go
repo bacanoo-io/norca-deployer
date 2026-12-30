@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/host"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/disks"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -48,6 +49,12 @@ type InstalledNode struct {
 	// new address in ClusterAddress already. It is empty for a node whose plan names no card, and
 	// in the list of an older deployer.
 	AgentAddress string `json:"agent_address,omitempty"`
+	// Storage are the file systems that the deployer made or adopted on the node. The node has the
+	// same record, and each of the two is enough to know that a disk was formatted.
+	Storage []disks.Entry `json:"storage,omitempty"`
+	// Disks are the disks that the node had at the last run that looked for them. A run that does not
+	// reach the node takes them from here, to find a disk that two nodes see.
+	Disks []disks.Disk `json:"disks,omitempty"`
 }
 
 // The states of an installed node.

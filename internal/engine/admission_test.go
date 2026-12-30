@@ -180,7 +180,7 @@ func TestAdmissionCleanupCommand(t *testing.T) {
 		t.Errorf("windows, nothing kept: %s", got)
 	}
 	// The uninstall removes them too.
-	if !strings.Contains(linuxUninstallScript(linux, true, ""), "'/etc/norca.d/tls'/admission-*.pem") {
+	if !strings.Contains(linuxUninstallScript(linux, true, "", nil), "'/etc/norca.d/tls'/admission-*.pem") {
 		t.Error("the Linux uninstall leaves the admission files")
 	}
 }

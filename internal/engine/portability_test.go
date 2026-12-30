@@ -14,6 +14,7 @@ import (
 
 	"github.com/bacanoo-io/norca-deployer/internal/artifacts"
 	"github.com/bacanoo-io/norca-deployer/internal/host"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/disks"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/dns"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/packages"
@@ -63,8 +64,9 @@ func portableScripts(t *testing.T) map[string]string {
 	res["nftables-remove"] = firewall.RemoveNFTablesCommand
 	res["consul-dns"] = dns.Script()
 	paths := storage.ResolveNodePaths(&config.NodeConfig{Platform: "linux"}, loadPlan(t, machinePlan(officialRelease, "")))
-	res["uninstall"] = linuxUninstallScript(paths, true, "")
-	res["uninstall-preview"] = linuxUninstallPreview(paths, true, true)
+	leaves := []disks.Entry{{Name: "vms", UUID: "1", Mount: "/srv/vms", Filesystem: "xfs", Formatted: true}}
+	res["uninstall"] = linuxUninstallScript(paths, true, "", leaves)
+	res["uninstall-preview"] = linuxUninstallPreview(paths, true, true, leaves)
 	steps, err := dns.Steps(loadPlan(t, consulDNSMachinePlan()).Consul.DNSForwarding, config.InitSystemd)
 	if err != nil {
 		t.Fatal(err)

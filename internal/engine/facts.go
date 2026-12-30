@@ -98,6 +98,9 @@ func (r *Runner) probeAll(ctx context.Context, ts []*target) {
 		if t.err = r.openTarget(t); t.err == nil {
 			t.err = probeLibvirtRecord(t)
 		}
+		if t.err == nil {
+			t.err = r.readStorage(t)
+		}
 	})
 }
 

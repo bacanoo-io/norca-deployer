@@ -148,7 +148,7 @@ func TestDockerAuthKinds(t *testing.T) {
 }
 
 func TestUninstallRemovesDockerAuth(t *testing.T) {
-	linux := linuxUninstallScript(&storage.ResolvedPaths{Platform: "linux", TLSDir: "/etc/norca.d/tls"}, false, "")
+	linux := linuxUninstallScript(&storage.ResolvedPaths{Platform: "linux", TLSDir: "/etc/norca.d/tls"}, false, "", nil)
 	windows := windowsUninstallScript(&storage.ResolvedPaths{Platform: "windows", TLSDir: `C:\norca\tls`}, false)
 	if !strings.Contains(linux, "'/etc/norca.d/tls/docker-auth.json'") {
 		t.Errorf("Linux: %s", linux)

@@ -321,6 +321,9 @@ type target struct {
 	// (libvirt.RecordPath); nil when it has none. A node with a record
 	// that the block no longer sets up for migration gets the removal.
 	libvirtRecord *libvirt.Record
+	// storage are the file systems of a Linux node that the probe found, and what
+	// checkStorage decided about them.
+	storage *nodeStorage
 }
 
 // restartFor notes a change that needs the agent restarted, and what it is.
@@ -405,6 +408,11 @@ func (r *Runner) applyOnce(ctx context.Context) error {
 			return err
 		}
 	}
+	// Some disks can be judged only with packages that the node lacks. After this
+	// every disk of every node is decided about.
+	if err := r.storageTools(ctx, all); err != nil {
+		return err
+	}
 	if err := r.planRotation(ctx, all); err != nil {
 		return err
 	}
@@ -422,6 +430,9 @@ func (r *Runner) applyOnce(ctx context.Context) error {
 	// decide about the cluster. It gives no other node the addresses that it found, so they
 	// come into the list with the nodes that are done.
 	var news othersNews
+	if err := r.noteDisks(all); err != nil {
+		return err
+	}
 	if r.Selection != nil {
 		news = r.newToOthers(takingPart(all))
 	} else if err := r.recordAddresses(all); err != nil {
@@ -616,6 +627,7 @@ func (r *Runner) checksBeforeChange(ctx context.Context, masters, all []*target)
 		func() error { return r.checkLibvirtCA(all) },
 		func() error { return r.checkFullStart(all) },
 		func() error { return r.checkMovedServers(ctx, all) },
+		func() error { return r.checkStorage(all) },
 		func() error {
 			if err := r.resolveArtifacts(all); err != nil {
 				return fmt.Errorf("artifacts (nothing was changed): %w", err)
@@ -807,6 +819,12 @@ func (r *Runner) prepareNode(t *target) error {
 	if p := t.preview(); p != nil {
 		// The state directory and the notes of the deployer for itself.
 		p.Unlist(cliStateDir, libvirt.RecordPath)
+	}
+
+	// The file systems of the plan come before all that can write into their
+	// directories.
+	if err := r.prepareStorage(t); err != nil {
+		return err
 	}
 
 	// A client that could not be reached before has none yet, and the scripts

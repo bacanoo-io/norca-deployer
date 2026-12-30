@@ -351,12 +351,26 @@ func recordPlanWith(t *testing.T, plan *config.DeploymentPlan, probe string) (st
 		debs, versions := equivPackages(plan, tg.node.Arch)
 		h := &equivHost{files: map[string][]byte{}, modes: map[string]os.FileMode{}, debs: debs, versions: versions,
 			probe: probe}
-		r.connect = func(*config.NodeConfig) (connector.Connector, error) { return h, nil }
+		var links []string
+		for _, c := range plan.StorageOf(tg.node, tg.isMaster) {
+			links = append(links, strings.TrimPrefix(c.Device, byID))
+		}
+		conn := diskConn{h, newFakeDisks(h, links...)}
+		r.connect = func(*config.NodeConfig) (connector.Connector, error) { return conn, nil }
 		for run := 1; run <= 2; run++ {
 			h.fresh = run == 1
 			h.events = nil
 			t2 := &target{node: tg.node, isMaster: tg.isMaster, paths: tg.paths}
-			err := r.prepareNode(t2)
+			err := r.openTarget(t2)
+			if err == nil && len(links) > 0 {
+				err = r.readStorage(t2)
+			}
+			if err == nil {
+				err = r.checkStorage([]*target{t2})
+			}
+			if err == nil {
+				err = r.prepareNode(t2)
+			}
 			fmt.Fprintf(&b, "== node %s (%s) run %d: changed %t, error %v\n", tg.node.Host, roleOf(tg.isMaster), run, t2.changed, err)
 			for _, e := range h.events {
 				b.WriteString(e + "\n")
