@@ -26,6 +26,9 @@ const (
 	openSuffix = ".send-ca-restart"
 )
 
+// SendCASuffixes are the ends of the names of what pki send-ca leaves beside a file.
+func SendCASuffixes() []string { return []string{keptSuffix, openSuffix} }
+
 // remoteFile is a file as a machine has it.
 type remoteFile struct {
 	// path is where the file really is: a link stays, and what it leads to changes.

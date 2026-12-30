@@ -94,14 +94,14 @@ func dirsOf(n *Node, tree *yaml.Node) *ownDirs {
 		}
 	}
 	for _, key := range []string{"ca_file", "cert_file", "key_file", "distrusted_ca_file"} {
-		o.files = append(o.files, full(valueOf(tree, "tls", key)))
+		o.files = append(o.files, withCopies(full(valueOf(tree, "tls", key)))...)
 	}
 	// What the deployer writes can be in its default directories from an earlier plan. In any other
 	// directory a file with such a name can be the certificate of another program.
 	usual := usualDirs(o.windows)
 	o.files = append(o.files, joinDir(usual.ConfigDir, "norca.hcl"))
 	for _, name := range engine.TLSFiles() {
-		o.files = append(o.files, joinDir(usual.TLSDir, name))
+		o.files = append(o.files, withCopies(joinDir(usual.TLSDir, name))...)
 	}
 
 	for _, name := range []string{"server", "client", "alloc", "plugins"} {
@@ -154,6 +154,19 @@ func dirsOf(n *Node, tree *yaml.Node) *ownDirs {
 	o.files = slices.DeleteFunc(o.files, func(p string) bool { return p == "" })
 	o.trees = slices.DeleteFunc(o.trees, func(p string) bool { return p == "" })
 	return o
+}
+
+// withCopies is a TLS file with what pki send-ca leaves beside it on a client that was no node of a
+// plan.
+func withCopies(file string) []string {
+	if file == "" {
+		return nil
+	}
+	res := []string{file}
+	for _, suffix := range engine.SendCASuffixes() {
+		res = append(res, file+suffix)
+	}
+	return res
 }
 
 // usualDirs are the directories that the deployer uses by default.

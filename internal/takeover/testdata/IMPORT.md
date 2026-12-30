@@ -80,6 +80,7 @@ Node scaling made 7 machines: web-a, web-b, web-c, web-d, web-e and 2 more. They
 - programs that are no part of Norca: `programs`
 - the rights on the directories of Windows nodes, which an apply sets
 - certificates that are on no agent, for example those of the operators and of monitoring: `security.pki`
+- machines that have a copy of the CA and are no node, such as monitoring and the computers of the operators. The cluster does not know them. Write them into `security.pki.ca_copies`, and `norca-deployer pki send-ca` gives them a new CA of the cluster
 - packages, scripts, kernel settings, firewall rules and `/etc/hosts`: `host_packages`, `scripts`, `tuning`, `hosts`
 
 ## Notes

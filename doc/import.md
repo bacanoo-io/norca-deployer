@@ -155,6 +155,7 @@ An `apply` sets the rights of the directories in the plan, so the plan has only 
 - The files that the agent and the deployer write, such as `server`, `client`, `alloc` and `plugins` in `data_dir`, and the log files.
 - The configuration files and the files that the configuration names, such as the certificates. If the configuration does not name a certificate, `import` knows it only in the default directory of the deployer.
 - The directories that the configuration gives to the agent alone, such as `plugin_dir` and `alloc_dir`. `import` does not look into them.
+- What [`pki send-ca`](ca-rotation.md#what-happens-to-the-file) left beside a certificate.
 - The [file systems of the deployer](#file-systems-of-the-deployer) that are mounted there. `import` does not look into them either. The directory `lost+found` of any file system is known too.
 
 `import` does not take a directory of the system, the home of a user or a directory that it cannot read. It also does not take a directory with a host volume, with the backups of the cluster, or with a file that the `consul` or `vault` block names. Consul or Vault can need such a file too. If a path leads over a link, the directory at its end decides. In place of the others, the plan has the default of the deployer. The report has a line for each with the old directory, the new one and the reason. The directories of programs that all users can read, such as `/usr/local/bin` or `/opt/cni/bin`, stay as they are.
@@ -197,6 +198,7 @@ Some secrets are on no node, or only as copies that the deployer cannot use. An 
 
 - The link root of [region links](multi-region.md#region-links). Without it, nobody can renew the link CA of the region.
 - The [libvirt CA](security.md#the-libvirt-ca-per-region) of VM hosts that migrate machines over TLS.
+- The certificates of earlier CAs of the cluster in `certs/retired/` and `certs/norca-ca-sent.pem`. Without them, [`pki send-ca`](ca-rotation.md#machines-outside-the-plan) leaves an earlier CA in the file of a machine and names it.
 - The private key that signs the backups. Bring it to the new directory and name it in `backup.signing.key_file` before the first `apply`. An `apply` of a plan without this key deletes it from the servers.
 - The values that `!generate:` and `!nkey-seed:` made.
 
@@ -205,6 +207,8 @@ Some secrets are on no node, or only as copies that the deployer cannot use. An 
 `import` does not look at libvirt on the hosts, at programs that are no part of Norca, or at the rights on the directories of Windows nodes. It also reads no packages, scripts, kernel settings, firewall rules or `/etc/hosts`. If the deployer has to manage them, add them to the plan.
 
 It reads only the names of the drop-ins of systemd and of their variables, and no certificates that are not on an agent, such as those of the operators and of monitoring. Before you replace the CA, make a list of them.
+
+The cluster also does not know which machines have a copy of the CA and are no node. Write them into [`security.pki.ca_copies`](ca-rotation.md#machines-outside-the-plan), and `pki send-ca` gives them a new CA. A client that somebody joined by hand does not belong there after the import, because the inventory has it.
 
 ## An import without the key of the CA
 

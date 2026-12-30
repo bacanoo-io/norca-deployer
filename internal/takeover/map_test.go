@@ -79,6 +79,7 @@ var notRead = map[string]string{
 
 	"security.auto_generate_certificates":  "whether the CA is given is known where the plan is written",
 	"security.pki":                         "the CA is from the operator. The names are those of the certificates, see TestMap_CertificateNames",
+	"security.pki.ca_copies[]":             "machines outside the plan, which no node knows. IMPORT.md names the key",
 	"security.region_links":                "the link root is on no node",
 	"security.acl.auto_bootstrap":          "the cluster has its first token",
 	"security.acl.management_token_output": "a path on the machine of the deployer",
@@ -224,17 +225,17 @@ var indexRe = regexp.MustCompile(`\[\d+\]`)
 
 func anyIndex(p string) string { return indexRe.ReplaceAllString(p, "[]") }
 
-// reasonOf is the key of notRead that a path is below, "" for none.
-func reasonOf(p string) string {
+// reasonOf is the key of notRead that a path is below, the longest of several and "" for none.
+func reasonOf(p string) (reason string) {
 	p = anyIndex(p)
 	for _, q := range []string{p, strings.Replace(strings.Replace(p, "inventory.masters[]", "inventory.*[]", 1), "inventory.clients[]", "inventory.*[]", 1)} {
 		for key := range notRead {
-			if rest, ok := strings.CutPrefix(q, key); ok && (rest == "" || strings.ContainsAny(rest[:1], ".[{")) {
-				return key
+			if rest, ok := strings.CutPrefix(q, key); ok && (rest == "" || strings.ContainsAny(rest[:1], ".[{")) && len(key) > len(reason) {
+				reason = key
 			}
 		}
 	}
-	return ""
+	return reason
 }
 
 // fullPlan is a plan with a value in every key, most of them made up. A value that has
@@ -1809,7 +1810,10 @@ func TestNotOwn(t *testing.T) {
 			files: []string{"/etc/norca.d/tls/backup-credentials.old", "/etc/norca.d/tls/backup-ca.pem", "/etc/norca.d/tls/backup-far-ca.pem.1", "/etc/norca.d/tls/x-backup-far-ca.pem"}},
 		"the backup stores in another place": {text: "tls { ca_file = \"/srv/pki/ca.pem\" }\nserver {\n backup {\n  destination \"far\" { credentials_file = \"/srv/pki/backup-credentials\" }\n }\n}\n", dir: "/srv/pki",
 			want: "/srv/pki also has backup-far-ca.pem, which is", files: []string{"/srv/pki/ca.pem", "/srv/pki/backup-credentials", "/srv/pki/backup-far-ca.pem"}},
-		"another place for the jobs": {text: "client { alloc_dir = \"/var/lib/norca/jobs\" }\n", dir: "/var/lib/norca", files: []string{"/var/lib/norca/jobs/1/x"}},
+		"what pki send-ca left": {text: "tls { ca_file = \"/srv/pki/our.pem\" }\n", dir: "/srv/pki", want: "/srv/pki also has other.pem.before-send-ca, which is",
+			files: []string{"/srv/pki/our.pem", "/srv/pki/our.pem.before-send-ca", "/srv/pki/our.pem.send-ca-restart", "/srv/pki/other.pem.before-send-ca"}},
+		"what pki send-ca left in the default": {dir: "/etc/norca.d/tls", files: []string{"/etc/norca.d/tls/client-key.pem.before-send-ca"}},
+		"another place for the jobs":           {text: "client { alloc_dir = \"/var/lib/norca/jobs\" }\n", dir: "/var/lib/norca", files: []string{"/var/lib/norca/jobs/1/x"}},
 		"the log of the secrets": {text: "server {\n secrets { audit_file = \"/srv/a/audit.log\" }\n}\nlog_file = \"/srv/a/norca\"\n", dir: "/srv/a",
 			files: []string{"/srv/a/audit.log", "/srv/a/audit.log.20261230T101112.000000001Z", "/srv/a/audit.log-20261230.xz", "/srv/a/norca", "/srv/a/norca-17.log"}},
 		"beside the log of the secrets": {text: "server {\n secrets { audit_file = \"/srv/a/audit.log\" }\n}\nlog_file = \"/srv/a/norca.log\"\n", dir: "/srv/a", want: "/srv/a also has audit-17.log, audit.log.20261230T101112.000000001Z.x, audit.log.20261230T1011Z, which are",

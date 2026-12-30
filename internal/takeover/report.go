@@ -220,6 +220,10 @@ func (w *writer) report() string {
 	r.item("programs that are no part of Norca: `programs`")
 	r.item("the rights on the directories of Windows nodes, which an apply sets")
 	r.item("certificates that are on no agent, for example those of the operators and of monitoring: `security.pki`")
+	if w.plan.Security.TLSEnabled {
+		r.item("machines that have a copy of the CA and are no node, such as monitoring and the computers of the operators. The cluster does not know them. " +
+			"Write them into `security.pki.ca_copies`, and `norca-deployer pki send-ca` gives them a new CA of the cluster")
+	}
 	r.item("packages, scripts, kernel settings, firewall rules and `/etc/hosts`: `host_packages`, `scripts`, `tuning`, `hosts`")
 
 	if len(c.Notes) > 0 {
