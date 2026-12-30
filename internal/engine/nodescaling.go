@@ -28,7 +28,7 @@ import (
 // machine of the region. It has the key of the node CA.
 func NodeScalingBootstrapPath(region string) string { return "nodescaler/bootstrap/" + region }
 
-func nodeScalingNetworkPath(region string) string   { return "nodescaler/network/" + region }
+func nodeScalingNetworkPath(region string) string { return "nodescaler/network/" + region }
 
 // joinRecordsPath is where the operator keeps a record of each machine whose certificate
 // norca-join renews, under the name of the machine.
