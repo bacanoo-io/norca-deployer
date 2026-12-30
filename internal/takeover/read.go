@@ -775,7 +775,11 @@ func (r *run) lists(m *machine) (*lists, error) {
 		slices.Sort(regions)
 		return nil, &RefusedError{[]string{fmt.Sprintf("the servers know more than one region (%s), and a plan is one region", strings.Join(regions, ", "))}}
 	}
-	if err := r.nodeLists(a, l); err != nil {
+	err = r.kindOfToken(a, isTrue(child(child(m.tree, "acl"), "enabled")))
+	if err == nil {
+		err = r.nodeLists(a, l)
+	}
+	if err != nil {
 		if e, ok := errors.AsType[*statusError](err); ok && e.status == 403 {
 			if r.options.Token == "" {
 				return nil, errors.New("the cluster wants a token")
@@ -786,6 +790,26 @@ func (r *run) lists(m *machine) (*lists, error) {
 	}
 	l.others(a)
 	return l, nil
+}
+
+// kindOfToken refuses a token that an apply cannot use. Such a token can read all lists, and
+// the apply would fail only after the restarts of the agents. acl says that the server has ACLs:
+// one without them has no answer.
+func (r *run) kindOfToken(a *api, acl bool) error {
+	if r.options.Token == "" {
+		return nil
+	}
+	var token struct{ Type string }
+	if err := a.get("/v1/acl/token/self", &token); err != nil {
+		if acl {
+			return err
+		}
+		return nil
+	}
+	if token.Type == "management" {
+		return nil
+	}
+	return &RefusedError{[]string{fmt.Sprintf("the token is no management token (its type is %s), and each apply needs one. Make one with `norca acl token create -type management`", cmp.Or(token.Type, "not known"))}}
 }
 
 func (r *run) nodeLists(a *api, l *lists) error {

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -573,6 +574,39 @@ func TestRead_BadFile(t *testing.T) {
 	} {
 		if n := nodeNamed(t, got, name); !strings.Contains(n.Error, want) || strings.Contains(n.Error, "hunter2") {
 			t.Errorf("%s: %q, want %q", name, n.Error, want)
+		}
+	}
+}
+
+// Each apply needs a management token. Another one can read all lists, and would fail only after
+// the restarts of the agents.
+func TestRead_KindOfToken(t *testing.T) {
+	for _, tt := range []struct{ acl, status, answer, want string }{
+		{"true", "200", `{"Type": "client"}`, "the token is no management token (its type is client)"},
+		{"true", "200", `{}`, "the token is no management token"},
+		{"true", "200", `{"Type": "management"}`, ""},
+		{"true", "500", "x", "/v1/acl/token/self: HTTP 500"},
+		{"true", "403", "x", "the cluster does not accept the token"},
+		{"false", "400", "ACL support disabled", ""},
+		{"false", "200", `{"Type": "client"}`, "the token is no management token (its type is client)"}, // another server has ACLs
+	} {
+		c := startCluster(t, 1, 1)
+		c.token = "the-token"
+		h := c.nodes[0]
+		h.files["/etc/norca.d/norca.hcl"] += "acl {\n enabled = " + tt.acl + "\n}\n"
+		h.api = func(p, token string) (int, string) {
+			if p == "/v1/acl/token/self" && token == c.token {
+				status, _ := strconv.Atoi(tt.status)
+				return status, tt.answer
+			}
+			return c.answer(p, token)
+		}
+		_, err := Read(t.Context(), c.options(), c.connect)
+		if (tt.want == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%+v: %v", tt, err)
+		}
+		if _, refused := errors.AsType[*RefusedError](err); refused != strings.Contains(tt.want, "management") {
+			t.Errorf("%+v: %v", tt, err)
 		}
 	}
 }
