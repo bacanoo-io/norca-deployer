@@ -96,6 +96,9 @@ type restoreRun struct {
 	first *target
 	// otherCA are the clients that trust another CA than the one of this directory.
 	otherCA []string
+	// leftOut are the clients that gave no answer in step 1, open the ones that did not come back in
+	// step 11, and byHand those that wait for somebody.
+	leftOut, open, byHand []string
 }
 
 type restoreStep struct {

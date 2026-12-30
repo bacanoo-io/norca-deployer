@@ -69,6 +69,7 @@ func (s *restoreRun) check(ctx context.Context) error {
 	}
 	for _, t := range s.clients {
 		if t.err != nil {
+			s.leftOut = append(s.leftOut, config.NodeKey(t.node))
 			r.printf("    [WARN] The client %s is left out: %v\n", config.NodeKey(t.node), t.err)
 		}
 	}

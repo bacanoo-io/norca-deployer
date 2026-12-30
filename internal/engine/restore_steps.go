@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -405,10 +406,10 @@ func (s *restoreRun) prepareClients(ctx context.Context) error {
 	}
 	r.prepareAll(ctx, s.clients)
 	err := r.restartClients(ctx, s.clients)
-	if recordErr := r.recordClients(s.clients, err); recordErr != nil {
-		return recordErr
+	if err = cmp.Or(r.recordClients(s.clients, err), err); err != nil {
+		return err
 	}
-	return err
+	return s.followClients(ctx)
 }
 
 // end is the last step: the restore is over, and an apply may run again.

@@ -50,6 +50,7 @@ inventory:
     - {host: 10.0.0.4, hostname: c1}
 `
 	restoreToken  = "11111111-2222-3333-4444-555555555555"
+	survivorID    = "0b0b0b0b-1111-2222-3333-444444444444"
 	secretValue   = "hunter2-value"
 	restoredID    = "20261224T140000Z-1834567"
 	otherBackupID = "20261223T140000Z-1834000"
@@ -88,6 +89,8 @@ type lostCluster struct {
 	secrets     string
 	readSecret  func(cmd string) (string, error, bool)
 	secretReads int
+	// node is what the servers have of the client, nil for nothing.
+	node func() string
 	// more answers a request before the cluster does.
 	more func(host, cmd string) (string, error, bool)
 
@@ -117,6 +120,10 @@ func newLostCluster(t *testing.T, plan string) *lostCluster {
 		"RaftIndex": 1834567, "Size": 5000, "HasKeyring": true, "MissingKeys": [],
 		"EphemeralDiskJobs": [{"Namespace": "default", "JobID": "cache", "TaskGroup": "redis", "Sticky": true}]}`
 	c.seal = func() string { return `{"Servers":[{"Initialized":true}]}` }
+	c.node = func() string { return `{"Status":"ready","ModifyIndex":1834600}` }
+	for i := range c.plan.Inventory.Clients {
+		c.hosts[c.plan.Inventory.Clients[i].Host].files["/var/lib/norca/client/client-id"] = []byte(survivorID + "\n")
+	}
 	c.secrets = `[{"Namespace":"shop","Path":"db/main pass","CurrentVersion":3}]`
 	c.readSecret = func(cmd string) (string, error, bool) {
 		if !strings.Contains(cmd, "/v1/secret/db/main%20pass?namespace=shop") {
@@ -265,6 +272,11 @@ func (c *lostCluster) answer(host string, h *previewHost, cmd string) (string, e
 			return refused("< HTTP/1.1 403 Forbidden\nACL token not found")
 		}
 		return done(answer200 + `{"AccessorID": "` + c.accessor + `", "Type": "` + cmp.Or(c.tokenType, "management") + `"}`)
+	case strings.Contains(cmd, "/v1/node/"+survivorID):
+		if !c.restored || c.node == nil {
+			return refused("< HTTP/1.1 404 Not Found\nnode not found")
+		}
+		return done(answer200 + c.node())
 	case strings.Contains(cmd, "/v1/secrets?namespace="):
 		if !c.restored {
 			return done(answer200 + "[]")
@@ -948,6 +960,76 @@ func TestRestore_Secrets(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The clients come back by themselves. The restore waits for each, and says which one needs
+// somebody.
+func TestRestore_FollowClients(t *testing.T) {
+	const back = `{"Status":"ready","ModifyIndex":1834600}`
+	later := func(first string) func(*lostCluster) {
+		return func(c *lostCluster) {
+			asked := 0
+			c.node = func() string {
+				if asked++; asked < 4 {
+					return first
+				}
+				return back
+			}
+		}
+	}
+	never := func(answer string) func(*lostCluster) {
+		return func(c *lostCluster) {
+			noPatience(t, c.readCluster)
+			c.node = func() string { return answer }
+		}
+	}
+	const warn = "[WARN] The client c1 is not back: "
+	for name, tt := range map[string]struct {
+		set  func(*lostCluster)
+		says string
+	}{
+		"back at once":        {later(back), "[10.0.0.4] has the state of the restored cluster"},
+		"of the backup":       {later(`{"Status":"ready","ModifyIndex":1834567}`), "[10.0.0.4] has the state of the restored cluster"},
+		"resyncs":             {later(`{"Status":"initializing","ModifyIndex":1834599,"Resync":{"Reason":"lineage"}}`), "[10.0.0.4] has the state of the restored cluster"},
+		"never comes":         {never(`{"Status":"ready","ModifyIndex":1834567}`), warn + "it has not reached the servers since the restore"},
+		"is down":             {never(`{"Status":"down","ModifyIndex":1834600}`), warn + "its status is down"},
+		"does not end":        {never(`{"Status":"ready","ModifyIndex":1834600,"Resync":{}}`), warn + "it still stops the tasks"},
+		"waits for somebody":  {later(`{"Status":"ready","ModifyIndex":1834600,"Resync":{"Manual":true}}`), "[WARN] These clients are not back: c1. Norca does not resync these clients by itself"},
+		"is not in the state": {func(c *lostCluster) { noPatience(t, c.readCluster); c.node = nil }, warn + "the servers do not know it"},
+		"has no ID": {func(c *lostCluster) {
+			noPatience(t, c.readCluster)
+			delete(c.hosts["10.0.0.4"].files, "/var/lib/norca/client/client-id")
+		}, warn + "its agent has no ID yet"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newLostCluster(t, restorePlan)
+			tt.set(c)
+			res := c.restore(nil)
+			if res.err != nil || strings.Count(res.out, tt.says) != 1 || strings.Contains(res.out, warn) != strings.Contains(tt.says, warn) {
+				t.Errorf("%v, want %q\n%s", res.err, tt.says, res.out)
+			}
+			c.complete()
+		})
+	}
+}
+
+// An interrupt while the restore waits for a client ends the run, and the next one waits again.
+func TestRestore_FollowInterrupted(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	ctx, stop := context.WithCancel(t.Context())
+	c.node = func() string { stop(); return `{"Status":"down","ModifyIndex":1834600}` }
+	var err error
+	captureStdout(t, func() { err = c.restoreRunner().Restore(ctx, c.options(), func([]string, string) bool { return true }) })
+	if st := c.unfinished(); err == nil || st == nil || st.Begun != stepClients {
+		t.Fatalf("%v, %+v", err, st)
+	}
+	c.node = func() string { return `{"Status":"ready","ModifyIndex":1834600}` }
+	c.events = nil
+	c.noLongerNew()
+	if res := c.restore(nil); res.err != nil || len(c.events) != 0 || !strings.Contains(res.out, "has the state of the restored cluster") {
+		t.Fatalf("%v, %q\n%s", res.err, c.events, res.out)
+	}
+	c.complete()
 }
 
 // The norca program only sees that its connection ended. The way through SSH says why.
