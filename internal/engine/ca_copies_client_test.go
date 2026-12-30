@@ -339,6 +339,26 @@ func TestSendCA_ClientDoesNotComeBack(t *testing.T) {
 	c.mustSend("has has has")
 }
 
+// The new key gets the rights of the old one. So the file has to be the one that the command read, and
+// not one that somebody puts there meanwhile.
+func TestSendCA_ClientKeyIsExchanged(t *testing.T) {
+	c := newCACluster(t)
+	h := c.joins("edge-7", "10.0.0.77", edge7)
+	h.before = func(cmd string) {
+		if strings.Contains(cmd, "\nnorca_kept ") {
+			h.files[joinedKey] = []byte("a file that everybody can read")
+		}
+	}
+	c.restarted("10.0.0.77")
+	res, _, err := c.send()
+	if err == nil || !strings.Contains(res.Machines[0].Detail, "somebody changed the file since it was read") || len(res.Machines[0].Back) == 0 {
+		t.Errorf("got %+v, %v", res, err)
+	}
+	if string(h.files[joinedKey]) != "a file that everybody can read" || c.restarted("10.0.0.77") != 0 {
+		t.Error("the client was changed")
+	}
+}
+
 // The first restart after a change of the CA file alone fails too. A later change does not take the
 // place of the files that the agent ran with last.
 func TestSendCA_ClientKeepsTheLastGoodFiles(t *testing.T) {

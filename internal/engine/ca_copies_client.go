@@ -94,6 +94,12 @@ func (r *Runner) lookAtClient(cs *caCopies, c *caCopy) error {
 	}
 	if cl.newCert = why != ""; cl.newCert {
 		c.lacks = append(c.lacks, "it needs a new certificate, as "+why)
+		// The new files get the rights of the old ones, so nobody may put others there meanwhile.
+		for _, f := range []*remoteFile{&cl.cert, &cl.key} {
+			if f.data, err = c.conn.ReadFile(f.path); err != nil {
+				return err
+			}
+		}
 	}
 	switch {
 	case c.file.open:
