@@ -151,14 +151,23 @@ const probeEnd = "norca-end"
 func ProbeCommand(paths []string) string { return probeCommand(nodeRoots, paths) }
 
 func probeCommand(at roots, paths []string) string {
+	// A file system whose disk or server is gone can keep a command for ever.
+	return "# vm: look at the pools\n# shellcheck disable=SC2016 # the other shell expands them\n" +
+		"timeout 60 sh -c " + connector.ShellQuote(probeScript(at, paths))
+}
+
+// ProbeScript is what the other shell of ProbeCommand runs. A test that reads scripts sees
+// only a text in quotes there.
+func ProbeScript(paths []string) string { return probeScript(nodeRoots, paths) }
+
+func probeScript(at roots, paths []string) string {
 	var sb strings.Builder
 	sb.WriteString("set -u\n" + at.vars() + functions + look)
 	for _, p := range paths {
 		sb.WriteString("look " + connector.ShellQuote(p) + " || exit 1\n")
 	}
 	sb.WriteString("echo " + probeEnd)
-	// A file system whose disk or server is gone can keep a command for ever.
-	return "# vm: look at the pools\ntimeout 60 sh -c " + connector.ShellQuote(sb.String())
+	return sb.String()
 }
 
 // Probe looks at directories of a node, by their path.

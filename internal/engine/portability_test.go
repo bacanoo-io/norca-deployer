@@ -78,6 +78,7 @@ func portableScripts(t *testing.T) map[string]string {
 	res["storage-mount"] = disks.MountCommand(&leaves[0], "/srv/old", true)
 	res["storage-reload"] = disks.ReloadCommand
 	res["vm-probe"] = vmpool.ProbeCommand([]string{"/srv/vms", "/srv/fast"})
+	res["vm-probe-inner"] = vmpool.ProbeScript([]string{"/srv/vms", "/srv/fast"})
 	res["vm-make"] = vmpool.MakeCommand("/srv/vms", "/srv")
 	steps, err := dns.Steps(loadPlan(t, consulDNSMachinePlan()).Consul.DNSForwarding, config.InitSystemd)
 	if err != nil {
