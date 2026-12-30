@@ -299,9 +299,11 @@ type machine struct {
 	tree    *yaml.Node
 }
 
+// close ends the connection. The preview leaves the one below it open. That one waits for
+// the removal of the token, which goes on in the background after an abort.
 func (m *machine) close() {
 	if m.conn != nil {
-		_ = m.conn.Close()
+		_ = connector.BelowPreview(m.conn).Close()
 	}
 }
 

@@ -254,6 +254,22 @@ type fakeCluster struct {
 	mu      sync.Mutex
 	// asked are the requests.
 	asked []string
+	// opened, closed and most are the connections: how many there were, how many were
+	// closed, and how many were there at one time.
+	opened, closed, most int
+}
+
+// countedConn is a connection that says when it is closed.
+type countedConn struct {
+	*connector.SSHConnector
+	c *fakeCluster
+}
+
+func (c countedConn) Close() error {
+	c.c.mu.Lock()
+	c.c.closed++
+	c.c.mu.Unlock()
+	return c.SSHConnector.Close()
 }
 
 const serverConfig = `region = "eu"
@@ -367,9 +383,17 @@ func (c *fakeCluster) connect(ctx context.Context, node *config.NodeConfig) (con
 	if err != nil {
 		return nil, err
 	}
-	return connector.NewSSHConnector(connector.SSHOptions{Context: ctx, Host: node.Host, Port: c.nodes[i].Port,
+	conn, err := connector.NewSSHConnector(connector.SSHOptions{Context: ctx, Host: node.Host, Port: c.nodes[i].Port,
 		User: node.Connection.SSHUser, Password: "x", HostKeyCallback: callback, Windows: node.Platform == "windows",
 		Become: node.Connection.Become, BecomePassword: node.Connection.BecomePassword})
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.opened++
+	c.most = max(c.most, c.opened-c.closed)
+	return countedConn{conn, c}, nil
 }
 
 func writeFile(t *testing.T, p, text string) {

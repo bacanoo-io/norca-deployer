@@ -30,6 +30,11 @@ func readCluster(t *testing.T, c *fakeCluster, o Options) *Cluster {
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.opened != c.closed {
+		t.Errorf("%d connections were opened and %d closed", c.opened, c.closed)
+	}
 	for _, h := range c.nodes {
 		if left := h.left(); len(left) > 0 {
 			t.Errorf("%s has files that a run left behind: %v", h.Host, left)
@@ -505,6 +510,37 @@ func TestRead_Abort(t *testing.T) {
 	cancel()
 	if _, err := Read(ctx, c.options(), c.connect); !errors.Is(err, context.Canceled) {
 		t.Errorf("got %v", err)
+	}
+}
+
+// More machines than are read at a time. No connection stays open behind its machine.
+func TestRead_MoreMachinesThanAtOnce(t *testing.T) {
+	c := startCluster(t, 1, nodesAtOnce+5)
+	got := readCluster(t, c, c.options())
+	for _, n := range got.Nodes {
+		if n.Error != "" || len(n.Config) != 1 {
+			t.Errorf("%s: %+v", n.Name, n)
+		}
+	}
+	if c.opened != nodesAtOnce+6 || c.most > nodesAtOnce+1 { // and the server
+		t.Errorf("%d connections, %d at one time", c.opened, c.most)
+	}
+}
+
+// After an abort the file with the token is gone when Read returns: the program can end
+// then.
+func TestRead_AbortRemovesTheToken(t *testing.T) {
+	c := startCluster(t, 1, 0)
+	c.token = "the-token"
+	h := c.nodes[0]
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	h.api = func(string, string) (int, string) { cancel(); return 200, "[]" }
+	if _, err := Read(ctx, c.options(), c.connect); !errors.Is(err, context.Canceled) {
+		t.Errorf("got %v", err)
+	}
+	if left := h.left(); len(h.writes) != 1 || len(left) > 0 {
+		t.Errorf("written %v, left %v", h.writes, left)
 	}
 }
 
