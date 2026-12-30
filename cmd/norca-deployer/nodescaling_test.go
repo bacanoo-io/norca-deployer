@@ -107,6 +107,17 @@ func TestNodeScalingInstallScript_ServerOnCard(t *testing.T) {
 		t.Errorf("with a key of network: code=%d stderr=%q", code, stderr)
 	}
 
+	// A range for all nodes tells where the address is, as cluster_interface does.
+	byNetwork := filepath.Join(t.TempDir(), "plan.yaml")
+	if err := os.WriteFile(byNetwork, []byte(strings.Replace(strings.Replace(text, "      cluster_interface: wg0\n", "", 1),
+		"node_scaling:\n", "network: {cluster_network: 10.8.0.0/16}\nnode_scaling:\n", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, stdout, stderr := execute(t, "node-scaling", "install-script", "-c", byNetwork, "--arch", "arm64"); code != exitError || stdout != "" ||
+		!strings.Contains(stderr, "the address of the server s1 is in the network 10.8.0.0/16, and no apply has read it on this machine: run apply first") {
+		t.Errorf("with a range for all nodes: code=%d stderr=%q", code, stderr)
+	}
+
 	inst.Record(&plan.Inventory.Masters[0], config.RoleMaster, "v0.3.0", nil)
 	inst.Nodes["s1"].ClusterAddress = "10.8.0.1"
 	if err := store.SaveInstalled(inst); err != nil {

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/bacanoo-io/norca-deployer/internal/discovery"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -51,8 +52,9 @@ func scaledNode(plan *config.DeploymentPlan) *config.NodeConfig {
 // Linux node. It is the configuration of a client of the plan without what
 // belongs to one node: the name, datacenter, pool, class and meta are fields
 // of the template, the TLS files are where the operator writes them, and the
-// addresses are left to the agent (its private address), since the address
-// of a machine that does not exist yet is not known.
+// addresses are left to the agent, since the address of a machine that does
+// not exist yet is not known. The agent takes the one in the range of the
+// plan (network.cluster_network), or its private address.
 func GenerateNodeTemplate(plan *config.DeploymentPlan) string {
 	node := &config.NodeConfig{Platform: "linux"}
 	paths := storage.ResolveNodePaths(node, plan)
@@ -85,6 +87,16 @@ func GenerateNodeTemplate(plan *config.DeploymentPlan) string {
 	sb.WriteString(fmt.Sprintf("  bus  = %d\n", busPort))
 	sb.WriteString(fmt.Sprintf("  bus_cluster = %d\n", busClusterPort))
 	sb.WriteString("}\n\n")
+
+	// Only for a range: nobody knows whether the machine gets a card with the name of the other keys of
+	// network, and without it the agent would start with no address. hcl writes the template of the
+	// agent as a text, so the operator does not run it.
+	if card, ok := plan.AddressCard(scaledNode(plan)); ok && card.Network.IsValid() {
+		sb.WriteString("advertise {\n")
+		sb.WriteString(fmt.Sprintf("  http = {{hcl %q}}\n", discovery.ResolveAdvertiseAddress(plan, scaledNode(plan), plan.Network.Ports.HTTP)))
+		sb.WriteString(fmt.Sprintf("  rpc  = {{hcl %q}}\n", discovery.ResolveAdvertiseAddress(plan, scaledNode(plan), plan.Network.Ports.RPC)))
+		sb.WriteString("}\n\n")
+	}
 
 	sb.WriteString("tls {\n")
 	sb.WriteString("  http = true\n")

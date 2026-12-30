@@ -20,7 +20,8 @@ import (
 //  1. cluster_address of the node
 //  2. cluster_interface of the node: the address on that network card, or
 //     cluster_network: the one of the machine that is in that range
-//  3. the keys of network for the cards of all nodes: interface_prefix, interface_suffix, vpn
+//  3. the keys of network for all nodes: cluster_network, or one of interface_prefix,
+//     interface_suffix and vpn
 //  4. host of the node
 //
 // AddressCard has this order, and nothing else decides it.
@@ -39,9 +40,9 @@ type Card struct {
 	// Network is the range of the address. The card can have any name then, but only one card may
 	// have an address there.
 	Network netip.Prefix
-	// Required: the plan tells the card of this node (cluster_interface or cluster_network), so a run
-	// stops if the machine does not have it. A card of the keys of network can come during the first
-	// apply.
+	// Required: a run stops if the machine does not have it. It is so for the card of this node
+	// (cluster_interface) and for a range, as no script of a plan makes that network. A card of the
+	// other keys of network can come during the first apply.
 	Required bool
 }
 
@@ -93,8 +94,9 @@ func (p *DeploymentPlan) AddressCard(n *NodeConfig) (card Card, ok bool) {
 	case n.ClusterInterface != "":
 		return Card{Name: n.ClusterInterface, Required: true}, true
 	case n.ClusterNetwork != "":
-		network, _ := netip.ParsePrefix(n.ClusterNetwork) // Validate refuses what is none
-		return Card{Network: network, Required: true}, true
+		return networkCard(n.ClusterNetwork), true
+	case net.ClusterNetwork != "":
+		return networkCard(net.ClusterNetwork), true
 	case net.InterfacePrefix != "":
 		return Card{Prefix: net.InterfacePrefix}, true
 	case net.InterfaceSuffix != "":
@@ -108,6 +110,11 @@ func (p *DeploymentPlan) AddressCard(n *NodeConfig) (card Card, ok bool) {
 	default:
 		return Card{Name: v.InterfaceName}, v.InterfaceName != ""
 	}
+}
+
+func networkCard(network string) Card {
+	prefix, _ := netip.ParsePrefix(network) // Validate refuses what is none
+	return Card{Network: prefix, Required: true}
 }
 
 // Address is the address on which the other nodes reach n: cluster_address, the one that this run
@@ -129,19 +136,45 @@ func validateClusterInterface(n *NodeConfig) error {
 	return nil
 }
 
-// validateClusterNetwork checks the range of the cluster network. The deployer and the agent look for an
-// IPv4 address in it that other machines can use.
+// validateClusterNetwork checks the way to the address of a node by a range.
 func validateClusterNetwork(n *NodeConfig) error {
-	if n.ClusterNetwork == "" {
-		return nil
-	}
-	if n.ClusterInterface != "" {
+	if n.ClusterNetwork != "" && n.ClusterInterface != "" {
 		return fmt.Errorf("has %s and %s. Both tell the address of the node: leave one of them out", clusterInterfaceKey, clusterNetworkKey)
 	}
-	bad := func(format string, args ...any) error {
-		return fmt.Errorf("%s %s "+format, slices.Concat([]any{clusterNetworkKey, shownName(n.ClusterNetwork)}, args)...)
+	return checkRange(n.ClusterNetwork)
+}
+
+// validateClusterNetwork checks the way to the addresses of all nodes by a range.
+func (c *NetworkConfig) validateClusterNetwork() error {
+	if c.ClusterNetwork == "" {
+		return nil
 	}
-	network, err := netip.ParsePrefix(n.ClusterNetwork)
+	others := []struct{ key, value string }{{"interface_prefix", c.InterfacePrefix}, {"interface_suffix", c.InterfaceSuffix}}
+	if v := c.VPN; v != nil && v.Enabled {
+		others = append(others, []struct{ key, value string }{
+			{"vpn.interface_prefix", v.InterfacePrefix}, {"vpn.interface_suffix", v.InterfaceSuffix}, {"vpn.interface_name", v.InterfaceName}}...)
+	}
+	for _, other := range others {
+		if other.value != "" {
+			return fmt.Errorf("network.%s and network.%s both tell the address of all nodes: leave one of them out", clusterNetworkKey, other.key)
+		}
+	}
+	if err := checkRange(c.ClusterNetwork); err != nil {
+		return fmt.Errorf("network.%w", err)
+	}
+	return nil
+}
+
+// checkRange checks the range of the cluster network. The deployer and the agent look for an IPv4 address
+// in it that other machines can use.
+func checkRange(value string) error {
+	if value == "" {
+		return nil
+	}
+	bad := func(format string, args ...any) error {
+		return fmt.Errorf("%s %s "+format, slices.Concat([]any{clusterNetworkKey, shownName(value)}, args)...)
+	}
+	network, err := netip.ParsePrefix(value)
 	switch {
 	case err != nil:
 		return bad("must be the IPv4 range of the cluster network, such as 10.8.0.0/16")

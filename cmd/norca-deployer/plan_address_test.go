@@ -199,3 +199,17 @@ func TestInit_Card(t *testing.T) {
 		t.Errorf("exit code %d, %s", code, stderr)
 	}
 }
+
+// plan names the range for all nodes in place of the names of the cards.
+func TestPlanOffline_ClusterNetwork(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "plan.yaml")
+	const plan = "metadata: {name: prod, region: eu}\nrelease: {version: v0.2.0}\nnetwork: {cluster_network: 10.8.0.0/16}\ninventory:\n  masters:\n    - {host: 10.0.0.1, hostname: s1}\n"
+	if err := os.WriteFile(path, []byte(plan), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := execute(t, "plan", "--offline", "-c", path)
+	if code != exitOK || !strings.Contains(stdout, "\nCluster Network: 10.8.0.0/16\n") || strings.Contains(stdout, "Interface Match") ||
+		!strings.Contains(stdout, "address: 10.8.0.0/16, read at apply") {
+		t.Errorf("exit code %d, stderr %q\n%s", code, stderr, stdout)
+	}
+}

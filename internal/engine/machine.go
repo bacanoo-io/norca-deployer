@@ -6,6 +6,7 @@ package engine
 import (
 	"context"
 	_ "embed"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"strconv"
@@ -96,9 +97,29 @@ type machineScriptData struct {
 	// (NCD_INIT), with the families of each as a case pattern.
 	DNSInits []machineInit
 	Join     machineJoin
+	// Network is where the agent looks for its address, nil when the script does not look for it.
+	Network *machineNetwork
 	// Minimums are the first versions of the distributions, those of the
 	// check of a node over SSH (host.Minimums).
 	Minimums []host.Minimum
+}
+
+// machineNetwork is the range of the cluster network. An address is in it if its number without the last
+// Shift bits is First.
+type machineNetwork struct {
+	Range string
+	Shift int
+	First uint32
+}
+
+// newMachineNetwork is nil for an image: another machine runs the script then.
+func newMachineNetwork(plan *config.DeploymentPlan, boot bool) *machineNetwork {
+	card, _ := plan.AddressCard(scaledNode(plan))
+	if !boot || !card.Network.IsValid() {
+		return nil
+	}
+	shift := 32 - card.Network.Bits()
+	return &machineNetwork{Range: card.String(), Shift: shift, First: binary.BigEndian.Uint32(card.Network.Addr().AsSlice()) >> shift}
 }
 
 // machineFamily is the part of the install script of one family: its host
@@ -199,6 +220,7 @@ func GenerateInstallScript(ctx context.Context, plan *config.DeploymentPlan, res
 		Cluster: plan.Metadata.Name, Region: plan.Metadata.Region, Mode: mode, Arch: arch,
 		Version:  plan.Release.Version,
 		Join:     machineJoin{Path: machine.JoinBinaryPath()},
+		Network:  newMachineNetwork(plan, boot),
 		Minimums: host.Minimums(),
 	}
 	var all []step.Step

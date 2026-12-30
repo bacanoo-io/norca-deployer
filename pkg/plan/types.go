@@ -498,6 +498,9 @@ type NetworkConfig struct {
 	VPN             *VPNConfig `yaml:"vpn,omitempty" json:"vpn,omitempty"`
 	InterfacePrefix string     `yaml:"interface_prefix,omitempty" json:"interface_prefix,omitempty"` // e.g. "wg", "tun", "tailscale", "eth"
 	InterfaceSuffix string     `yaml:"interface_suffix,omitempty" json:"interface_suffix,omitempty"` // e.g. "vpn", "cluster", "0"
+	// ClusterNetwork is NodeConfig.ClusterNetwork for all nodes, and for the machines of the node scaling
+	// operator too. It cannot stand beside InterfacePrefix, InterfaceSuffix, or a card of VPN.
+	ClusterNetwork string `yaml:"cluster_network,omitempty" json:"cluster_network,omitempty"`
 	// BindAddress is the listen address of HTTP, RPC and Serf. Empty (the
 	// default): each node listens on its cluster address only, and HTTP also
 	// on 127.0.0.1 for the local CLI. With a wildcard Serf still listens only at

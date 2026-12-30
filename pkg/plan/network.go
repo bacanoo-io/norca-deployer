@@ -202,6 +202,9 @@ func (p *DeploymentPlan) validateNetwork() error {
 	if b := p.Network.BindAddress; b != "" && net.ParseIP(b) == nil && !strings.HasPrefix(strings.TrimSpace(b), "{{") {
 		return fmt.Errorf("network.bind_address %q must be an IP address or a go-sockaddr template ({{ GetPrivateIP }})", b)
 	}
+	if err := p.Network.validateClusterNetwork(); err != nil {
+		return err
+	}
 	// Without bind_address each node listens on its cluster address, which
 	// must then be an IP address (the agent cannot bind to a DNS name).
 	if p.Network.BindAddress == "" {

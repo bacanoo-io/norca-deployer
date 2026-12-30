@@ -13,6 +13,7 @@ import (
 	"testing"
 	"text/template"
 
+	"github.com/bacanoo-io/norca-deployer/internal/discovery"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 	"github.com/hashicorp/hcl"
 )
@@ -115,6 +116,34 @@ func TestGenerateNodeTemplate(t *testing.T) {
 	// Without a class there is no node_class line.
 	if cfg := renderTemplate(t, tmpl, nodeData("")); strings.Contains(cfg, "node_class") {
 		t.Errorf("an empty class is written:\n%s", cfg)
+	}
+}
+
+// A scaled machine cannot be asked for its address before it exists. With a range for all nodes its agent
+// looks for the address itself. The operator renders the file as a template of its own, and the template of
+// the agent comes through that as it is.
+func TestGenerateNodeTemplate_ClusterNetwork(t *testing.T) {
+	plan := loadPlan(t, "network: {cluster_network: 10.8.0.0/16}\n"+nodeScalingPlan)
+	cfg := renderTemplate(t, GenerateNodeTemplate(plan), nodeData(""))
+	var parsed struct {
+		Advertise []map[string]string `hcl:"advertise"`
+	}
+	if err := hcl.Decode(&parsed, cfg); err != nil {
+		t.Fatalf("the rendered configuration is not HCL: %v\n%s", err, cfg)
+	}
+	node := &config.NodeConfig{ClusterNetwork: "10.8.0.0/16"}
+	want := map[string]string{"http": discovery.ResolveAdvertiseAddress(plan, node, 4646), "rpc": discovery.ResolveAdvertiseAddress(plan, node, 4647)}
+	got := map[string]string{}
+	for _, m := range parsed.Advertise {
+		maps.Copy(got, m)
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("the agent tells the addresses\n%v\nwant\n%v", got, want)
+	}
+	// A card by its name can come later, for example a tunnel. Then the agent finds its address as before.
+	plan = loadPlan(t, "network: {interface_prefix: wg}\n"+nodeScalingPlan)
+	if cfg := GenerateNodeTemplate(plan); strings.Contains(cfg, "advertise {") {
+		t.Errorf("the file has an address:\n%s", cfg)
 	}
 }
 

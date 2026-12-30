@@ -22,6 +22,7 @@ func TestAddressCard_Order(t *testing.T) {
 		clusterAddress = iota
 		clusterInterface
 		clusterNetwork
+		networkOfAll
 		networkKeys
 		none
 	)
@@ -35,12 +36,13 @@ func TestAddressCard_Order(t *testing.T) {
 		clusterAddress:   {name: "cluster_address", node: ", cluster_address: 10.9.0.1", address: "10.9.0.1"},
 		clusterInterface: {name: "cluster_interface", node: ", cluster_interface: wg0", address: "10.0.0.1", card: "wg0"},
 		clusterNetwork:   {name: "cluster_network", node: ", cluster_network: 10.8.0.0/16", address: "10.0.0.1", card: "10.8.0.0/16"},
+		networkOfAll:     {name: "network.cluster_network", network: "network: {cluster_network: 10.7.0.0/16}\n", address: "10.0.0.1", card: "10.7.0.0/16"},
 		networkKeys:      {name: "network", network: "network: {interface_prefix: tun}\n", address: "10.0.0.1", card: "tun*"},
 		none:             {name: "host", address: "10.0.0.1"},
 	}
 	for i, first := range sources {
 		for _, second := range sources[i:] {
-			if first.name == "cluster_interface" && second.name == "cluster_network" {
+			if first.name == "cluster_interface" && second.name == "cluster_network" || first.name == "network.cluster_network" && second.name == "network" {
 				continue // refused
 			}
 			t.Run(first.name+" and "+second.name, func(t *testing.T) {
@@ -54,7 +56,7 @@ func TestAddressCard_Order(t *testing.T) {
 				if got := card.String(); ok != (first.card != "") || ok && got != first.card {
 					t.Errorf("the card is %q, %t, want %q", got, ok, first.card)
 				}
-				if card.Required != (first.name == "cluster_interface" || first.name == "cluster_network") {
+				if card.Required != (first.name == "cluster_interface" || strings.HasSuffix(first.name, "cluster_network")) {
 					t.Errorf("Required is %t", card.Required)
 				}
 				if got := n.Address(); got != first.address {
@@ -562,6 +564,62 @@ func TestClusterInterface_ErrorShowsNoOtherText(t *testing.T) {
 			_, err := Parse([]byte("inventory:\n  masters:\n    - host: 10.0.0.1\n      "+key+": "+tt.value+"\n"), FormatYAML, "")
 			if err == nil || strings.Contains(err.Error(), "Zq7") || !strings.Contains(err.Error(), "cluster_interface "+tt.shown+" must be") {
 				t.Errorf("%q: error %v", tt.value, err)
+			}
+		}
+	}
+}
+
+// The range for all nodes has the same checks as that of one node.
+func TestNetworkClusterNetwork_Values(t *testing.T) {
+	const master = "inventory:\n  masters:\n    - {host: s1.example, hostname: s1}\n"
+	for value, want := range map[string]string{
+		"10.8.0.0/16":  "",
+		"null":         "the agent listens on its cluster address, which must be an IP address", // as without the key
+		"wg0":          `network.cluster_network "wg0" must be the IPv4 range of the cluster network, such as 10.8.0.0/16`,
+		"10.8.0.11/16": `network.cluster_network "10.8.0.11/16" has bits set behind the prefix. The range is 10.8.0.0/16`,
+		"0.0.0.0/0":    `network.cluster_network "0.0.0.0/0" has every address`,
+		"''":           "network.cluster_network: is empty: write the range of the cluster network, or leave the key out",
+	} {
+		_, err := Parse([]byte("network: {cluster_network: "+value+"}\n"+master), FormatYAML, "")
+		if (want == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: error %v, want %q", value, err, want)
+		}
+	}
+	p := mustParse(t, FormatHCL, "variables {\n  net = \"10.8.0.0/16\"\n}\nnetwork {\n  cluster_network = \"${var.net}\"\n}\n"+
+		"inventory {\n  masters {\n    host = \"10.0.0.1\"\n    hostname = \"s1\"\n  }\n}\n")
+	if card, ok := p.AddressCard(&p.Inventory.Masters[0]); !ok || card.String() != "10.8.0.0/16" || !card.Required {
+		t.Errorf("HCL with a variable: the card is %+v, %t", card, ok)
+	}
+}
+
+// Two ways for all nodes are refused with both places. A node can have its own way, and a VPN that is off
+// or has no card tells no address.
+func TestNetworkClusterNetwork_BesideOthers(t *testing.T) {
+	for others, want := range map[string]string{
+		"interface_prefix: wg":                        "network.interface_prefix",
+		"interface_suffix: vpn":                       "network.interface_suffix",
+		"vpn: {enabled: true, interface_name: wg0}":   "network.vpn.interface_name",
+		"vpn: {enabled: true, interface_prefix: wg}":  "network.vpn.interface_prefix",
+		"vpn: {enabled: true, interface_suffix: vpn}": "network.vpn.interface_suffix",
+		"vpn: {enabled: false, interface_prefix: wg}": "",
+		"vpn: {enabled: true}":                        "",
+	} {
+		plan, err := Parse([]byte("network: {cluster_network: 10.8.0.0/16, "+others+"}\n"+
+			"inventory:\n  masters:\n    - {host: 10.0.0.1, hostname: s1}\n    - {host: 10.0.0.2, hostname: s2, cluster_interface: wg0}\n"), FormatYAML, "")
+		if want != "" {
+			want = "network.cluster_network and " + want + " both tell the address of all nodes: leave one of them out"
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: error %v, want %q", others, err, want)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v", others, err)
+			continue
+		}
+		for i, card := range []string{"10.8.0.0/16", "wg0"} {
+			if got, ok := plan.AddressCard(&plan.Inventory.Masters[i]); !ok || got.String() != card {
+				t.Errorf("%s: the card of node %d is %q, want %s", others, i, got, card)
 			}
 		}
 	}

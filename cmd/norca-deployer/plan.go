@@ -306,7 +306,11 @@ func printPlan(out io.Writer, plan *config.DeploymentPlan, offline bool, hide fu
 	fmt.Fprintf(out, "Rolling Restart: servers one by one, clients %d at a time (health timeout %ds)\n",
 		plan.Upgrade.MaxParallelClients, plan.Upgrade.HealthTimeout)
 	fmt.Fprintf(out, "Gossip Encrypt:  %t\n", plan.Security.GossipEncryptionKey != "")
-	fmt.Fprintf(out, "Interface Match: Prefix: %q, Suffix: %q\n", hide(plan.Network.InterfacePrefix), hide(plan.Network.InterfaceSuffix))
+	if plan.Network.ClusterNetwork != "" {
+		fmt.Fprintf(out, "Cluster Network: %s\n", hide(plan.Network.ClusterNetwork))
+	} else {
+		fmt.Fprintf(out, "Interface Match: Prefix: %q, Suffix: %q\n", hide(plan.Network.InterfacePrefix), hide(plan.Network.InterfaceSuffix))
+	}
 	if plan.Network.BindAddress != "" {
 		fmt.Fprintf(out, "Listen Address:  %s\n", hide(plan.Network.BindAddress))
 	} else {
