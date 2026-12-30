@@ -133,10 +133,34 @@ var roundTrips = map[string]func(p *config.DeploymentPlan){
 	"standby":         func(p *config.DeploymentPlan) { p.Inventory.Masters[0].ServerSettings.Role = config.ServerRoleStandby },
 }
 
+// onlyHere are the keys that do not come back in one of these plans, and do in others.
+var onlyHere = func() map[string]map[string]string {
+	const (
+		docker  = "].client_settings.driver_options.docker."
+		role    = "inventory.masters[].server_settings.role"
+		voter   = "a voter is what a server is without a role"
+		windows = "the deployer writes it for Windows alone"
+		linux   = "the deployer writes it for Linux alone"
+	)
+	onLinux := map[string]string{"inventory.masters[" + docker + "allow_credential_specs[]": windows, "inventory.clients[" + docker + "allow_credential_specs[]": windows}
+	voters := maps.Clone(onLinux)
+	voters[role] = voter
+	standby := maps.Clone(onLinux)
+	standby["inventory.masters[].server_settings.bootstrap_expect"] = "a standby does not count, and there is no other server"
+	return map[string]map[string]string{
+		"linux": voters, "no bind address": voters, "standby": standby,
+		"windows": {
+			role: voter,
+			"inventory.masters[" + docker + "allow_seccomp_profiles[]": linux, "inventory.clients[" + docker + "allow_seccomp_profiles[]": linux,
+			"inventory.masters[" + docker + "allow_devices[]": linux, "inventory.clients[" + docker + "allow_devices[]": linux,
+		},
+	}
+}()
+
 // TestMap_RoundTrip makes a plan with every key, writes the configuration of its nodes
 // and makes a plan of that again.
 func TestMap_RoundTrip(t *testing.T) {
-	missing, back := map[string]bool{}, map[string]bool{}
+	used := map[string]bool{}
 	for name, change := range roundTrips {
 		plan := fullPlan(t)
 		change(plan)
@@ -154,22 +178,24 @@ func TestMap_RoundTrip(t *testing.T) {
 		got.SetDefaults() // the nodes get client_defaults
 		want, have := planValues(plan), planValues(got)
 		for p, w := range want {
-			switch h, ok := have[p]; {
-			case h == w:
-				back[anyIndex(p)] = true
-			case ok && reasonOf(p) == "":
-				t.Errorf("%s: %s is %s, and was %s", name, p, h, w)
-			default:
-				missing[anyIndex(p)] = true
+			if have[p] == w {
+				continue
+			}
+			key := anyIndex(p)
+			if reason := reasonOf(p); reason != "" {
+				used[reason] = true
+			} else if _, ok := onlyHere[name][key]; ok {
+				used[name+" "+key] = true
+			} else {
+				t.Errorf("%s: %s is %q, and was %s. Map it, or give the reason in notRead or onlyHere", name, p, have[p], w)
 			}
 		}
 	}
-	used := map[string]bool{}
-	for _, p := range slices.Sorted(maps.Keys(missing)) {
-		reason := reasonOf(p)
-		used[reason] = true
-		if reason == "" && !back[p] {
-			t.Errorf("%s does not come back. Map it, or give the reason in notRead", p)
+	for name, keys := range onlyHere {
+		for key := range keys {
+			if !used[name+" "+key] {
+				t.Errorf("onlyHere has %s for %s, which comes back or does not exist", key, name)
+			}
 		}
 	}
 	for key := range notRead {
@@ -934,7 +960,9 @@ func TestSecretKeys(t *testing.T) {
 			if !slices.Contains([]string{"string", "list"}, c.kind) || !secretNameRe.MatchString(p) {
 				continue
 			}
-			i := slices.IndexFunc(harmless, func(h string) bool { return p == h || strings.HasSuffix(h, ".") && strings.HasPrefix(p, h) || strings.HasSuffix(h, "_") && strings.HasPrefix(p, h) })
+			i := slices.IndexFunc(harmless, func(h string) bool {
+				return p == h || strings.HasSuffix(h, ".") && strings.HasPrefix(p, h) || strings.HasSuffix(h, "_") && strings.HasPrefix(p, h)
+			})
 			if i >= 0 {
 				used[harmless[i]] = true
 			}
