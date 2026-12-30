@@ -273,7 +273,7 @@ The service goes before the files of the agent, and the CA (`ca.pem`) and `norca
 
 If a file or a directory is still there at the end, the uninstall fails, and the error names it. The next `apply` tries again. On Windows, a task or a program that still runs can hold a file.
 
-With `purge_data`, the uninstall also deletes the data directory, the log directory and the application directory. On Linux, it unmounts the allocation mounts before it deletes the data directory.
+With `purge_data`, the uninstall also deletes the data directory, the log directory and the application directory. On Linux, it unmounts the allocation mounts before it deletes the data directory. If something is mounted in the log directory or in the application directory, or if a mount in the data directory cannot be removed, the uninstall stops and names the place, on every node. Unmount it by hand, and apply again.
 
 The file systems of the [`storage` block](storage.md#a-node-that-leaves) are unmounted, and their lines in `/etc/fstab` go. What is on them stays, also with `purge_data` and also when `data_dir` is there.
 

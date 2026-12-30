@@ -67,7 +67,7 @@ The plan names a disk by its identity, because a name such as `/dev/sdb` can bel
 ls -l /dev/disk/by-id/
 ```
 
-The deployer takes a whole disk or a logical volume of LVM. For a logical volume, use the link that begins with `dm-uuid-LVM-`. The deployer refuses a partition, a RAID and a path in `/dev/disk/by-path/`, which names a slot.
+The deployer takes a whole disk or a logical volume of LVM. For a logical volume, use the link that begins with `dm-uuid-LVM-`. Only udev makes this link: on Alpine, a node with `mdev` has none, so use a whole disk there or change the node to `eudev`. The deployer refuses a partition, a RAID and a path in `/dev/disk/by-path/`, which names a slot.
 
 If each node has a disk of its own, which is usual, write it in `storage_devices` of the node. This also works in the files of an [inventory directory](inventory.md), but not in its `defaults`.
 
