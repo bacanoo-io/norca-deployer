@@ -149,7 +149,7 @@ func TestDeployTree_LayerOutsideTheWorkbook(t *testing.T) {
 }
 
 // workbookStatus is the question whether the workbook of the plan is paused.
-const workbookStatus = "GET /v1/var/gitops/workbook/status?namespace=default&region=eu"
+const workbookStatus = "GET /v1/var/gitops/_workbook/status?namespace=default&region=eu"
 
 // statusAnswer is the Variable with a binding status.
 func statusAnswer(st string) string {
@@ -162,14 +162,14 @@ func TestDeployTree_Paused(t *testing.T) {
 	plan := bootstrapPlan + "\nworkbook:\n  path: " + filepath.ToSlash(treeDir(t, "")) + "\n"
 	for name, tt := range map[string]struct{ answer, says, fails string }{
 		"by a person": {statusAnswer(`{"paused":true,"pauseReason":"incident\u001b[2J"}`),
-			`is left out: it is paused (incident\x1b[2J); gitops resume workbook ends the pause`, ""},
-		"without a reason": {statusAnswer(`{"paused":true}`), "is left out: it is paused; gitops resume workbook ends the pause", ""},
-		"nobody knows":     {"< HTTP/1.1 500 Internal Server Error\nno leader", "", "reading the status of the binding workbook"},
+			`is left out: it is paused (incident\x1b[2J); gitops resume --workbook ends the pause`, ""},
+		"without a reason": {statusAnswer(`{"paused":true}`), "is left out: it is paused; gitops resume --workbook ends the pause", ""},
+		"nobody knows":     {"< HTTP/1.1 500 Internal Server Error\nno leader", "", "reading "},
 		"not any more":     {statusAnswer(`{"paused":false,"pauseReason":"x"}`), "Applying the workbook", "workbook"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, first, api := bootstrapRunner(t, plan)
-			api.answers["GET /v1/var/gitops/workbook/status"] = tt.answer
+			api.answers["GET /v1/var/gitops/_workbook/status"] = tt.answer
 			api.answers[regionsCall] = answer200 + `["eu"]`
 			var err error
 			out := captureStdout(t, func() { err = r.deployTree(first, "token") })

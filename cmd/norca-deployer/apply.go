@@ -66,7 +66,7 @@ comparison, such as a script with always, runs again. A workbook binding of the 
 left to gitops daemon and gitops run, and apply says so. It also leaves out a GitOps
 binding that is paused or outside its change window, or whose version an operator
 rejected, and says what ends that. It leaves out the workbook of the plan while that is
-paused (gitops pause workbook).
+paused (gitops pause --workbook).
 
 After a restore, every apply for the region leaves out the Rigger stack of its plan until
 one runs with --after-restore, in any directory. The releases of the backup are older than

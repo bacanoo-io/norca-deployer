@@ -406,6 +406,9 @@ func (c *lostCluster) stored(method, target, body string) (int, string) {
 		}
 		return http.StatusOK, `{"ModifyIndex":9,"Items":{"status":` + strconv.Quote(st) + `}}`
 	case isVar:
+		if strings.Contains(path, "_workbook") && u.Query().Get("region") != "eu" {
+			return http.StatusBadRequest, target
+		}
 		var v struct{ Items map[string]string }
 		if err := json.Unmarshal([]byte(body), &v); err != nil {
 			return http.StatusBadRequest, err.Error()
@@ -416,6 +419,9 @@ func (c *lostCluster) stored(method, target, body string) (int, string) {
 		}
 		if !c.change("pause " + namespace + "/" + path) {
 			return 0, ""
+		}
+		if c.statuses == nil {
+			c.statuses = map[string]string{}
 		}
 		c.statuses[namespace+"/"+path] = v.Items["status"]
 		return http.StatusOK, "{}"
@@ -600,6 +606,10 @@ func (c *lostCluster) complete() {
 	if !c.restored {
 		c.t.Error("no backup was restored")
 	}
+	// Another directory can have a plan with a workbook.
+	if got := c.statuses["default/gitops/_workbook/status"]; got == "" {
+		c.t.Error("no apply of another directory knows that its workbook waits")
+	}
 	if !strings.Contains(c.mark, stackMarkPath) || !strings.Contains(c.mark, restoredID) {
 		c.t.Errorf("no apply of another directory knows of the restore: %q", c.mark)
 	}
@@ -622,6 +632,8 @@ func (c *lostCluster) complete() {
 	}
 }
 
+const pauseWorkbook = "pause default/gitops/_workbook/status"
+
 func TestRestore(t *testing.T) {
 	c := newLostCluster(t, restorePlan)
 	before := []string{"acl-policies", "secrets"}
@@ -635,7 +647,7 @@ func TestRestore(t *testing.T) {
 		t.Fatalf("%v\n%s", res.err, res.out)
 	}
 	c.complete()
-	want := []string{"close 10.0.0.1", "close 10.0.0.1", "start 10.0.0.1 alone", "bootstrap", "restore", "pause ops/gitops/web/status", "hold the stack", "open 10.0.0.1",
+	want := []string{"close 10.0.0.1", "close 10.0.0.1", "start 10.0.0.1 alone", "bootstrap", "restore", "pause ops/gitops/web/status", pauseWorkbook, "hold the stack", "open 10.0.0.1",
 		"start 10.0.0.2", "start 10.0.0.3", "start 10.0.0.1", "start 10.0.0.4"}
 	if !slices.Equal(c.events, want) {
 		t.Errorf("events %q\nwant   %q", c.events, want)
@@ -674,7 +686,7 @@ func TestRestore(t *testing.T) {
 	if len(c.asked) != 1 {
 		t.Errorf("asked %q", c.asked)
 	}
-	for _, line := range []string{"gitops resume <binding>", "--after-restore", "Nobody can tell"} {
+	for _, line := range []string{"gitops resume <binding>", "gitops resume --workbook", "--after-restore", "Nobody can tell"} {
 		if strings.Contains(res.out, line) != (line == "gitops resume <binding>") {
 			t.Errorf("%q in the output:\n%s", line, res.out)
 		}
@@ -1283,12 +1295,15 @@ workbook: {path: book}
 gitops:
   enabled: true
   bindings:
+    - {name: workbook, forgejo: {url: "https://git.example/a.git"}, policy: {mode: plan-only}}
     - {name: young, namespace: ops, forgejo: {url: "https://git.example/a.git"}, policy: {mode: plan-only}}
     - {name: web, namespace: ops, forgejo: {url: "https://git.example/a.git"}, policy: {mode: plan-only}}
     - {name: far, region: us, forgejo: {url: "https://git.example/a.git"}, policy: {mode: plan-only}}
 `)
 	c.objects = bindingObjects()
 	c.statuses["shop/gitops/young/status"] = `{}`
+	c.statuses["default/gitops/_workbook/status"] = `{}` // of another directory, and no binding
+	c.statuses["ops/gitops/workbook/status"] = `{"lastGoodCommit":"c3"}`
 	c.statuses["ops/gitops/stopped/status"] = `{"paused":true,"pauseReason":"incident"}`
 	c.statuses["ops/gitops/rolled/status"] = `{"paused":true,"pauseReason":"rolled back","pausedHead":"b2"}`
 	res := c.restore(nil)
@@ -1297,12 +1312,13 @@ gitops:
 	}
 	c.complete()
 	for name, want := range map[string]string{"ops/gitops/web/status": reason, "ops/gitops/rolled/status": reason, "ops/gitops/stopped/status": "incident",
-		"ops/gitops/young/status": reason, "shop/gitops/young/status": reason, "default/gitops/workbook/status": reason} {
+		"ops/gitops/young/status": reason, "shop/gitops/young/status": reason, "ops/gitops/workbook/status": reason,
+		"default/gitops/workbook/status": reason, "default/gitops/_workbook/status": reason} {
 		if got := c.statuses[name]; got == "" || paused(t, got) != want || strings.Contains(got, "b2") {
 			t.Errorf("%s: %s, want the reason %q", name, got, want)
 		}
 	}
-	if len(c.statuses) != 6 {
+	if len(c.statuses) != 8 {
 		t.Errorf("statuses %q", c.statuses)
 	}
 	if !strings.Contains(c.statuses["ops/gitops/web/status"], `"lastGoodCommit":"a1"`) {
@@ -1317,7 +1333,7 @@ gitops:
 	if last, open := slices.Index(c.events, "pause ops/shop"), slices.Index(c.events, "open 10.0.0.1"); last < 0 || open < last {
 		t.Errorf("events %q", c.events)
 	}
-	for _, line := range []string{"8 bindings are paused", "\n      web of the namespace ops\n", "\n      workbook of the namespace default\n", "\n      the object ops/old\n",
+	for _, line := range []string{"9 bindings are paused", "\n      web of the namespace ops\n", "\n      workbook of the namespace default\n", "\n      workbook of the namespace ops\n", "gitops resume --workbook", "\n      the object ops/old\n",
 		"the object ops/shop, which belongs to the release ops/gitops of the stack ops/platform: its next run ends the pause", "gitops resume --object <namespace>/<name>"} {
 		if !strings.Contains(res.out, line) {
 			t.Errorf("the output has no %q:\n%s", line, res.out)
@@ -1596,7 +1612,7 @@ func TestRestore_ClosesAgain(t *testing.T) {
 		t.Fatal(res.err)
 	}
 	c.complete()
-	if want := []string{"stop 10.0.0.1", "close 10.0.0.1", "close 10.0.0.1", "start 10.0.0.1 alone", "restore", "pause ops/gitops/web/status", "hold the stack", "open 10.0.0.1"}; !slices.Equal(c.events[:8], want) {
+	if want := []string{"stop 10.0.0.1", "close 10.0.0.1", "close 10.0.0.1", "start 10.0.0.1 alone", "restore", "pause ops/gitops/web/status", pauseWorkbook, "hold the stack", "open 10.0.0.1"}; !slices.Equal(c.events[:9], want) {
 		t.Errorf("events %q, want %q first", c.events, want)
 	}
 }

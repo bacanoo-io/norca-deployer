@@ -17,7 +17,8 @@ import (
 )
 
 // List are the bindings whose status is in the cluster, in all namespaces: also those of other
-// plans. A binding of it has its name and its namespace only.
+// plans. A binding of it has its name and its namespace only. A name that begins with _ belongs to
+// the deployer: the workbook of a plan (config.WorkbookStatus) is no binding.
 func (v *VariableStore) List(ctx context.Context) ([]config.GitOpsBinding, error) {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
@@ -38,7 +39,7 @@ func (v *VariableStore) List(ctx context.Context) ([]config.GitOpsBinding, error
 	var res []config.GitOpsBinding
 	for _, f := range found {
 		parts := strings.Split(f.Path, "/")
-		if len(parts) == 3 && parts[1] != "" && f.Path == statusPath(parts[1]) {
+		if len(parts) == 3 && parts[1] != "" && !strings.HasPrefix(parts[1], "_") && f.Path == statusPath(parts[1]) {
 			res = append(res, config.GitOpsBinding{Name: parts[1], Namespace: f.Namespace})
 		}
 	}

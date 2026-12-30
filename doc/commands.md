@@ -98,7 +98,7 @@ Errors go to stderr as `[ERROR] ...`. A command with `-o json` prints a JSON doc
 
 apply brings the nodes and the cluster to the state of the plan. It changes only what differs. An agent restarts when one of these changes: its program, its certificate, its configuration, its service, the files of the admission webhooks or the key that signs the backups. It restarts too for a restart that an earlier apply left open and with `--force-restart`, and an agent that does not run starts.
 
-The command plan shows before what an apply would change. What each apply does without a comparison, such as a script with always, runs again. A workbook binding of the plan is left to `gitops daemon` and `gitops run`, and apply says so. It also leaves out a GitOps binding that is paused or outside its change window, or whose version an operator rejected, and says what ends that. It leaves out the workbook of the plan while that is paused (`gitops pause` workbook).
+The command plan shows before what an apply would change. What each apply does without a comparison, such as a script with always, runs again. A workbook binding of the plan is left to `gitops daemon` and `gitops run`, and apply says so. It also leaves out a GitOps binding that is paused or outside its change window, or whose version an operator rejected, and says what ends that. It leaves out the workbook of the plan while that is paused (`gitops pause` `--workbook`).
 
 After a restore, every apply for the region leaves out the Rigger stack of its plan until one runs with `--after-restore`, in any directory. The releases of the backup are older than the stack of the plan, so look at the output of plan first. With no stack in the plan, the flag does nothing.
 
@@ -259,15 +259,16 @@ norca-deployer gitops logs [binding-name] [flags]
 
 Stop the runs of a binding; it is still watched. An apply leaves a paused binding out too.
 
-The name workbook is the workbook of the plan (its workbook block). It is no binding, but an apply leaves it out while it is paused.
+With `--workbook`, the command is for the workbook of the plan (its workbook block) and takes no name. The workbook is no binding, but an apply leaves it out while it is paused.
 
 ```sh
-norca-deployer gitops pause <binding> [flags]
+norca-deployer gitops pause [<binding>] [flags]
 ```
 
 | Flag | Description |
 | --- | --- |
 | `--reason <string>` | Why the binding is paused, for the status |
+| `--workbook` | The workbook of the plan, instead of a binding |
 
 The command also takes `--norca-ca-cert`, `--norca-client-cert`, `--norca-client-key`, `--norca-insecure-skip-tls-verify`, `--norca-token-env`, `--object`, `--server` ([Flags of the GitOps commands](#flags-of-the-gitops-commands)).
 
@@ -275,13 +276,17 @@ The command also takes `--norca-ca-cert`, `--norca-client-cert`, `--norca-client
 
 Let a paused or Degraded binding run again.
 
-The name workbook is the workbook of the plan (its workbook block). It is no binding, but an apply leaves it out while it is paused.
+With `--workbook`, the command is for the workbook of the plan (its workbook block) and takes no name. The workbook is no binding, but an apply leaves it out while it is paused.
 
 ```sh
-norca-deployer gitops resume <binding> [flags]
+norca-deployer gitops resume [<binding>] [flags]
 ```
 
-The command takes `--norca-ca-cert`, `--norca-client-cert`, `--norca-client-key`, `--norca-insecure-skip-tls-verify`, `--norca-token-env`, `--object`, `--server` ([Flags of the GitOps commands](#flags-of-the-gitops-commands)).
+| Flag | Description |
+| --- | --- |
+| `--workbook` | The workbook of the plan, instead of a binding |
+
+The command also takes `--norca-ca-cert`, `--norca-client-cert`, `--norca-client-key`, `--norca-insecure-skip-tls-verify`, `--norca-token-env`, `--object`, `--server` ([Flags of the GitOps commands](#flags-of-the-gitops-commands)).
 
 ### gitops rollback
 

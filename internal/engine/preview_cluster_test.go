@@ -430,11 +430,15 @@ func TestPreviewCluster(t *testing.T) {
 		{"the workbook", replace("inventory:", "workbook: {path: book}\ninventory:"), []string{"run workbook book: not compared: it runs at every apply"}},
 		{"a paused workbook", func(t *testing.T, c *readCluster, f *clusterAPI) {
 			replace("inventory:", "workbook: {path: book}\ninventory:")(t, c, f)
+			f.answers["GET /v1/var/gitops/_workbook/status"] = statusAnswer(`{"paused":true,"pauseReason":"incident"}`)
+		}, []string{"run workbook book: not compared: an apply leaves it out now: it is paused (incident); gitops resume --workbook ends the pause"}},
+		{"a paused binding with the name workbook", func(t *testing.T, c *readCluster, f *clusterAPI) {
+			replace("inventory:", "workbook: {path: book}\ninventory:")(t, c, f)
 			f.answers["GET /v1/var/gitops/workbook/status"] = statusAnswer(`{"paused":true,"pauseReason":"incident"}`)
-		}, []string{"run workbook book: not compared: an apply leaves it out now: it is paused (incident); gitops resume workbook ends the pause"}},
+		}, []string{"run workbook book: not compared: it runs at every apply"}},
 		{"a workbook that nobody may ask about", func(t *testing.T, c *readCluster, f *clusterAPI) {
 			replace("inventory:", "workbook: {path: book}\ninventory:")(t, c, f)
-			f.answers["GET /v1/var/gitops/workbook/status"] = forbidden
+			f.answers["GET /v1/var/gitops/_workbook/status"] = forbidden
 		}, []string{"unknown workbook book: not compared: "}},
 		{"a stack after a restore", func(t *testing.T, c *readCluster, f *clusterAPI) {
 			f.answers["GET /v1/var/"+stackMarkPath] = answer200 + `{"ModifyIndex":3,"Items":{"restore":"{\"backup\":\"b1\",\"started_at\":\"2026-12-30T09:15:00Z\"}"}}`

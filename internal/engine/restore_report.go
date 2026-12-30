@@ -163,6 +163,9 @@ func (s *restoreRun) goesOn() string {
 	if p.Rigger != nil && p.Rigger.HasStack() {
 		text += "An apply leaves the Rigger stack of the plan out until you say that it may put its state over the restored one:\n  norca-deployer apply --after-restore\n"
 	}
+	if b := p.WorkbookBinding(); b != nil && b.Region == s.st.Region {
+		text += "The workbook of the plan is paused. An apply runs it again after:\n  norca-deployer gitops resume --workbook\n"
+	}
 	if len(s.st.Paused) > 0 {
 		text += "A paused binding runs again after:\n  norca-deployer gitops resume <binding>\n  norca-deployer gitops resume --object <namespace>/<name>\n"
 	}

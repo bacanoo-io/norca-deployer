@@ -1711,9 +1711,9 @@ type TreeStage struct {
 	PruneData bool `yaml:"prune_data,omitempty" json:"prune_data,omitempty"`
 }
 
-// WorkbookBinding is the name with which the workbook of a plan keeps a pause in the cluster. The
-// gitops commands know the workbook by it.
-const WorkbookBinding = "workbook"
+// WorkbookStatus is the name with which the workbook of a plan keeps a pause in the cluster, beside
+// the status of the bindings. No binding can have it, as their names begin with a letter or a digit.
+const WorkbookStatus = "_workbook"
 
 // WorkbookBinding is the workbook of the plan as a GitOps binding, nil without one. No commit
 // belongs to it, and only an apply runs it.
@@ -1722,6 +1722,6 @@ func (p *DeploymentPlan) WorkbookBinding() *GitOpsBinding {
 	if ts == nil {
 		return nil
 	}
-	return &GitOpsBinding{Name: WorkbookBinding, Region: cmp.Or(ts.Region, p.Metadata.Region), Tree: &GitOpsTree{},
+	return &GitOpsBinding{Name: WorkbookStatus, Region: cmp.Or(ts.Region, p.Metadata.Region), Tree: &GitOpsTree{},
 		Policy: &GitOpsPolicy{Mode: cmp.Or(ts.Mode, GitOpsModeApply), Prune: ts.Prune, PruneData: ts.PruneData}}
 }

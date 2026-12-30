@@ -10,7 +10,6 @@ import (
 
 	"github.com/bacanoo-io/norca-deployer/internal/gitops"
 	"github.com/bacanoo-io/norca-deployer/internal/tree"
-	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 // deployTree applies the tree the plan's tree line names, as the last
@@ -97,5 +96,5 @@ func workbookPaused(st *gitops.BindingStatus) string {
 	if st.PauseReason != "" {
 		why += " (" + printable(st.PauseReason, "") + ")"
 	}
-	return why + "; gitops resume " + config.WorkbookBinding + " ends the pause"
+	return why + "; gitops resume --workbook ends the pause"
 }

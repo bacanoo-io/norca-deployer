@@ -73,7 +73,7 @@ SSH must allow a forwarded port on the servers, because the backup goes into the
 | 6 | Waits until the keyring is open, with `keyring.seal = "shares"` |
 | 7 | Restores the backup into the first server |
 | 8 | Makes sure that the server knows the token, that its secret store is open, and that a secret can be read |
-| 9 | Makes a new root key if the backup lacks the active one, and pauses the GitOps bindings and the Rigger stack |
+| 9 | Makes a new root key if the backup lacks the active one, and pauses the GitOps bindings, the workbook and the Rigger stack |
 | 10 | Opens the RPC port, starts the other servers, and restarts the first one with its normal configuration |
 | 11 | Prepares the clients, and waits until they are back |
 | 12 | Shows the report |
@@ -108,7 +108,7 @@ The report shows how many clients are ready, the jobs, the paused bindings, the 
 Git and the plan are newer than the backup. So nothing puts their state over the restored one until you say so:
 
 - The GitOps bindings are paused with the reason `restored from backup <id>`. These are the bindings of the plan, all others with a status in the cluster, and the Binding objects of the [GitOps operator](gitops-operator.md). A binding that was paused before keeps its reason.
-- The [workbook](workbook.md) of the plan is paused in the same way, under the name `workbook`.
+- The [workbook](workbook.md) of the plan is [paused](gitops.md#pause-the-workbook-of-the-plan) in the same way. The pause is in the cluster, and the restore always writes it. So it also holds an `apply` from another directory.
 - Every `apply` for this region leaves out the [Rigger stack](rigger.md) of its plan until one runs with `--after-restore`. The mark for this is in the cluster, in the Variable `gitops/_rigger/after-restore` of the namespace `default`. So it also holds an `apply` from another directory, for example in CI. `plan` and `status` show it. It does not hold back `norca rigger stack apply` when a person runs it.
 
 Do these steps when the cluster runs as you expect:
@@ -138,7 +138,7 @@ Do these steps when the cluster runs as you expect:
 
    ```sh
    norca-deployer gitops resume platform
-   norca-deployer gitops resume workbook                 # the workbook of the plan
+   norca-deployer gitops resume --workbook               # the workbook of the plan
    norca-deployer gitops resume --object apps/shop       # a Binding object
    ```
 

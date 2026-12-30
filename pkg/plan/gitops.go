@@ -200,9 +200,6 @@ func (p *DeploymentPlan) validateGitOps() error {
 			}
 		}
 	}
-	if p.Tree != nil && seen[WorkbookBinding] {
-		return fmt.Errorf("gitops: the name %q belongs to the workbook of the plan: give the binding another one", WorkbookBinding)
-	}
 	// The daemon runs the bindings of both blocks with one set of
 	// notifications: a notification may name a binding of either.
 	for _, g := range configs {

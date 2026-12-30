@@ -290,14 +290,14 @@ The pause holds until `gitops resume`, also if a `gitops rollback` comes before 
 
 #### Pause the workbook of the plan
 
-The name `workbook` in `gitops pause` and `gitops resume` is the workbook that the `workbook` block of the plan names. It is not a binding, and only `apply` runs it. While it is paused, `apply` leaves it out and gives the reason. A plan with this block cannot have a binding with the name `workbook`.
+With `--workbook` in place of a name, `gitops pause` and `gitops resume` are for the workbook that the `workbook` block of the plan names. It is not a binding, and only `apply` runs it. While it is paused, `apply` leaves it out and gives the reason. A binding with the name `workbook` is another thing, with a pause of its own.
 
 ```sh
-norca-deployer gitops pause workbook --reason "database migration"
-norca-deployer gitops resume workbook
+norca-deployer gitops pause --workbook --reason "database migration"
+norca-deployer gitops resume --workbook
 ```
 
-The pause is in the Variable `gitops/workbook/status` of the namespace `default`. It does not stop a `workbook apply` that a person runs.
+The pause is in the Variable `gitops/_workbook/status` of the namespace `default`, and all plans of the region with a `workbook` block share it. It does not stop a `workbook apply` that a person runs.
 
 ### Approval
 

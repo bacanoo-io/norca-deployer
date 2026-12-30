@@ -408,9 +408,8 @@ GitHub release.
 ### Changed
 
 - `apply` reads the status of the workbook of the plan before it applies it, and leaves the workbook out while it is
-  paused. `gitops pause workbook` and `gitops resume workbook` pause it and end the pause. `plan` says it before. A plan
-  with a `workbook` block can no longer have a GitOps binding with the name `workbook`, as both would share one pause:
-  give the binding another name.
+  paused. `gitops pause --workbook` and `gitops resume --workbook` pause it and end the pause. `plan` says it before. A
+  GitOps binding with the name `workbook` is another thing and has a pause of its own.
 - After a `restore`, every `apply` for the region leaves out the Rigger stack of its plan until one runs with the new
   flag `--after-restore`, also in another directory. The stack of the plan can be newer than the releases of the backup.
   `plan` and `status` say it, and `plan` shows what the stack changes. A token of your own for `plan` or `status` needs

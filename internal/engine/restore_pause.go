@@ -36,11 +36,7 @@ func (s *restoreRun) pause(context.Context) error {
 		return err
 	}
 	// Those of the plan can be younger than the backup, so that it has no status of them.
-	ofPlan := r.plan.AllGitOpsBindings()
-	if b := r.plan.WorkbookBinding(); b != nil {
-		ofPlan = append(ofPlan, *b)
-	}
-	for _, b := range ofPlan {
+	for _, b := range r.plan.AllGitOpsBindings() {
 		same := func(o config.GitOpsBinding) bool {
 			return o.Name == b.Name && cmp.Or(o.Namespace, "default") == cmp.Or(b.Namespace, "default")
 		}
@@ -48,7 +44,10 @@ func (s *restoreRun) pause(context.Context) error {
 			bindings = append(bindings, b)
 		}
 	}
-	if err := gitops.PauseAll(ctx, store, bindings, reason, s.backup.lacksKeys()); err != nil {
+	// Another directory can have a plan with a workbook, so the pause of it is always written, as the
+	// mark for the Rigger stack.
+	workbook := config.GitOpsBinding{Name: config.WorkbookStatus, Region: s.st.Region}
+	if err := gitops.PauseAll(ctx, store, append(slices.Clone(bindings), workbook), reason, s.backup.lacksKeys()); err != nil {
 		return err
 	}
 	var paused []string
@@ -63,7 +62,7 @@ func (s *restoreRun) pause(context.Context) error {
 		return err
 	}
 	s.st.Paused = append(paused, objects...)
-	r.printf("    [OK] %d bindings are paused, and no apply puts a Rigger stack over the restored releases\n", len(s.st.Paused))
+	r.printf("    [OK] %d bindings are paused, and no apply puts a workbook or a Rigger stack over the restored releases\n", len(s.st.Paused))
 	return nil
 }
 
