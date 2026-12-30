@@ -30,8 +30,9 @@ type Service struct {
 	// FileLimit is the number of files that the agent may open, 0 when it is not
 	// known or has no limit.
 	FileLimit int
-	// Env are the names of the variables NORCA_* that the agent has. Their values
-	// stay on the node.
+	// Env are the names of the variables that the agent has from its service, without
+	// those that each service has. The agent and its libraries read many of them. Their
+	// values stay on the node.
 	Env []string
 	// dir is the directory that the agent runs in.
 	dir string
@@ -63,7 +64,7 @@ for norca_proc in /proc/[0-9]*; do
   sed -n 's/^Max open files  *\([0-9]*\) .*/files \1/p' "$norca_proc/limits" 2>/dev/null
   sed 's/^/cgroup /' "$norca_proc/cgroup" 2>/dev/null
   tr '\000' '\n' <"$norca_proc/cmdline" | sed 's/^/arg /'
-  tr '\000' '\n' <"$norca_proc/environ" 2>/dev/null | sed -n 's/^\(NORCA_[A-Za-z0-9_]*\)=.*/env \1/p'
+  tr '\n\000' ' \n' <"$norca_proc/environ" 2>/dev/null | sed -n 's/^\([^= ]*\)=.*/env \1/p'
 done
 norca_unit=$(systemctl show -p FragmentPath norca 2>/dev/null | sed -n 's/^FragmentPath=//p')
 if [ -z "$norca_unit" ] && [ -f /etc/init.d/norca ]; then norca_unit=/etc/init.d/norca; fi
@@ -71,15 +72,35 @@ echo "unit $norca_unit"
 echo norca-end`
 
 // windowsAgents asks a Windows machine the same. Nobody can read the variables of
-// a process there, so they are those of the service and of the machine.
+// a process there, so they are those of the service. Those of the machine stay there.
 const windowsAgents = `$s = @(Get-CimInstance Win32_Service)
 $a = @(Get-CimInstance Win32_Process -Filter "Name = 'norca.exe'" | ForEach-Object {
   $p = $_; $v = $s | Where-Object { $_.ProcessId -eq $p.ProcessId } | Select-Object -First 1
   @{ Line = "$($p.CommandLine)"; Program = "$($p.ExecutablePath)"; Service = "$($v.Name)"; User = "$($v.StartName)" } })
-$e = @([Environment]::GetEnvironmentVariables('Machine').Keys)
-$e += @((Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\norca' -Name Environment -ErrorAction SilentlyContinue).Environment | ForEach-Object { "$_".Split('=')[0] })
-ConvertTo-Json -Compress -Depth 4 @{ Host = [Environment]::MachineName; Agents = $a; Env = @($e | Where-Object { $_ -like 'NORCA_*' }) }
+$e = @((Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\norca' -Name Environment -ErrorAction SilentlyContinue).Environment | ForEach-Object { "$_".Split('=')[0] })
+ConvertTo-Json -Compress -Depth 4 @{ Host = [Environment]::MachineName; Agents = $a; Env = $e }
 'norca-end'`
+
+// ordinary are the variables of a process that say nothing about the agent: systemd,
+// OpenRC, Windows and a shell set them. A name with a * at its end is the start of one. An
+// unknown variable is not ordinary, so that it is not lost.
+var ordinary = []string{
+	"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "LC_*", "TERM", "PWD", "OLDPWD", "SHLVL", "_",
+	"INVOCATION_ID", "JOURNAL_STREAM", "SYSTEMD_EXEC_PID", "NOTIFY_SOCKET", "MEMORY_PRESSURE_*", "WATCHDOG_*",
+	"RC_*", "EINFO_*", "SVCNAME", "TEMP", "TMP",
+}
+
+// ownVariables are the names that are not ordinary, each one once.
+func ownVariables(names []string) []string {
+	res := slices.DeleteFunc(slices.Clone(names), func(name string) bool {
+		return name == "" || slices.ContainsFunc(ordinary, func(o string) bool {
+			start, isStart := strings.CutSuffix(o, "*")
+			return strings.EqualFold(name, o) || isStart && strings.HasPrefix(name, start)
+		})
+	})
+	slices.Sort(res)
+	return slices.Compact(res)
+}
 
 func readAgents(conn connector.Connector, windows bool) (*machineAgents, error) {
 	question, query, parse := linuxAgents, connector.QueryStdout, parseAgents
@@ -124,7 +145,7 @@ func parseAgents(out string) (*machineAgents, error) {
 		if s.Args != nil {
 			s.Name = serviceOf(groups)
 			s.Args = s.Args[min(2, len(s.Args)):] // the program and "agent"
-			slices.Sort(s.Env)
+			s.Env = ownVariables(s.Env)
 			res.agents = append(res.agents, s)
 		}
 		s, groups = Service{}, nil
@@ -200,7 +221,6 @@ func parseWindowsAgents(out string) (*machineAgents, error) {
 	if err := json.Unmarshal([]byte(out), &answer); err != nil {
 		return nil, errors.New("the agents of the machine: the answer cannot be read")
 	}
-	slices.Sort(answer.Env)
 	res := &machineAgents{host: answer.Host}
 	for _, a := range answer.Agents {
 		words := windowsWords(a.Line)
@@ -208,7 +228,7 @@ func parseWindowsAgents(out string) (*machineAgents, error) {
 			continue
 		}
 		res.agents = append(res.agents, Service{Name: a.Service, User: a.User, Program: a.Program, Args: words[2:],
-			Env: slices.Compact(answer.Env), dir: `C:\Windows\System32`})
+			Env: ownVariables(answer.Env), dir: `C:\Windows\System32`})
 	}
 	return res, nil
 }

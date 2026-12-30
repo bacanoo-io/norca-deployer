@@ -78,7 +78,7 @@ func TestRead_ServerAndClients(t *testing.T) {
 		t.Errorf("drivers: %v", d)
 	}
 	if s.Service.Name != "norca" || s.Service.User != "root" || s.Service.FileLimit != 65536 || s.Service.Program != "/usr/local/bin/norca" ||
-		s.Service.Unit != "/etc/systemd/system/norca.service" || !slices.Equal(s.Service.Env, []string{"NORCA_LICENSE"}) {
+		s.Service.Unit != "/etc/systemd/system/norca.service" || !slices.Equal(s.Service.Env, []string{"AWS_REGION", "NORCA_LICENSE"}) {
 		t.Errorf("service: %+v", s.Service)
 	}
 	if s.Facts == nil || s.Facts.OSID != "debian" {
@@ -696,7 +696,8 @@ func TestLinuxAgents_InAShell(t *testing.T) {
 	write := func(p, text string) { writeFile(t, filepath.Join(proc, p), text) }
 	write("77/comm", "norca\n")
 	write("77/cmdline", "/opt/norca/bin/norca\x00agent\x00-config=/etc/my conf\x00-encrypt=x\x00")
-	write("77/environ", "HOME=/\x00NORCA_TOKEN=hunter2\x00MY_NORCA_X=1\x00NORCA_ADDR=y\x00")
+	write("77/environ", "HOME=/\x00PATH=/bin\x00NORCA_TOKEN=hunter2\x00AWS_SECRET_ACCESS_KEY=hunter2\x00my.new-one=1\x00"+
+		"LC_ALL=C\x00INVOCATION_ID=5\x00KEY=-----BEGIN\nhunter2MIIB==\nhunter2=x\nEND\x00NORCA_ADDR=y\x00")
 	write("77/limits", "Limit                     Soft Limit           Hard Limit           Units     \nMax open files            4096                 524288               files     \n")
 	write("77/cgroup", "0::/system.slice/norca.service\n")
 	write("78/comm", "norca\n") // a process that runs a task
@@ -724,7 +725,7 @@ func TestLinuxAgents_InAShell(t *testing.T) {
 		}
 		s := got.agents[0]
 		if s.Name != "norca" || s.Unit != "/lib/systemd/system/norca.service" || s.User != "root" || s.FileLimit != 4096 ||
-			s.Program != "/opt/norca/bin/norca" || !slices.Equal(s.Env, []string{"NORCA_ADDR", "NORCA_TOKEN"}) ||
+			s.Program != "/opt/norca/bin/norca" || !slices.Equal(s.Env, []string{"AWS_SECRET_ACCESS_KEY", "KEY", "NORCA_ADDR", "NORCA_TOKEN", "my.new-one"}) ||
 			!slices.Equal(s.Args, []string{"-config=/etc/my conf", "-encrypt=x"}) {
 			t.Errorf("%+v", s)
 		}
@@ -783,7 +784,7 @@ func TestParseAgents_OpenRC(t *testing.T) {
 }
 
 func TestParseAgents_Windows(t *testing.T) {
-	got, err := parseWindowsAgents("\ufeff" + `{"Host":"WIN1","Env":["NORCA_ADDR"],"Agents":[{"Line":"\"C:\\Program Files\\Norca\\norca.exe\" agent -config \"C:\\ProgramData\\Norca\\config\\norca.hcl\"","Program":"C:\\Program Files\\Norca\\norca.exe","Service":"norca","User":"LocalSystem"},{"Line":"norca.exe logmon","Program":"x","Service":"","User":""}]}` + "\r\nnorca-end\r\n")
+	got, err := parseWindowsAgents("\ufeff" + `{"Host":"WIN1","Env":["NORCA_ADDR","HTTPS_PROXY","Path"],"Agents":[{"Line":"\"C:\\Program Files\\Norca\\norca.exe\" agent -config \"C:\\ProgramData\\Norca\\config\\norca.hcl\"","Program":"C:\\Program Files\\Norca\\norca.exe","Service":"norca","User":"LocalSystem"},{"Line":"norca.exe logmon","Program":"x","Service":"","User":""}]}` + "\r\nnorca-end\r\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -792,7 +793,7 @@ func TestParseAgents_Windows(t *testing.T) {
 	}
 	s := got.agents[0]
 	if s.Name != "norca" || s.User != "LocalSystem" || s.Program != `C:\Program Files\Norca\norca.exe` ||
-		!slices.Equal(s.Args, []string{"-config", `C:\ProgramData\Norca\config\norca.hcl`}) || !slices.Equal(s.Env, []string{"NORCA_ADDR"}) {
+		!slices.Equal(s.Args, []string{"-config", `C:\ProgramData\Norca\config\norca.hcl`}) || !slices.Equal(s.Env, []string{"HTTPS_PROXY", "NORCA_ADDR"}) {
 		t.Errorf("%+v", s)
 	}
 }

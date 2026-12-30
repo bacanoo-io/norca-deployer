@@ -113,7 +113,7 @@ func (h *fakeNode) run(cmd string) (out string, status uint32, ok bool) {
 			for _, a := range h.args {
 				b.WriteString("arg " + a + "\n")
 			}
-			b.WriteString("env NORCA_LICENSE\n")
+			b.WriteString("env PATH\nenv NORCA_LICENSE\nenv AWS_REGION\n")
 		}
 		return b.String() + "unit /etc/systemd/system/norca.service\nnorca-end\n", 0, true
 	case strings.HasPrefix(cmd, "norca_path='"):
