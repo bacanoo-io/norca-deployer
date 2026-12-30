@@ -83,7 +83,11 @@ var notRead = map[string]string{
 	"consul.token_file":     "a path on the machine of the deployer. The token is in the rest",
 	"consul.dns_forwarding": "nothing reads the resolver of a machine",
 
-	"backup.signing": "paths on the machine of the deployer. The keys are in the rest",
+	"backup.signing":                "paths on the machine of the deployer. The keys are in the rest",
+	"backup.destination.ca_file":    "a path on the machine of the deployer. The one on the node is in the rest",
+	"backup.destination.auth":       "the login is in the rest",
+	"backup.destinations[].ca_file": "a path on the machine of the deployer. The one on the node is in the rest",
+	"backup.destinations[].auth":    "the login is in the rest",
 
 	"admission.webhooks[].ca_file":   "a path on the machine of the deployer. The one on the node is in the rest",
 	"admission.webhooks[].cert_file": "a path on the machine of the deployer. The one on the node is in the rest",
@@ -131,7 +135,10 @@ var roundTrips = map[string]func(p *config.DeploymentPlan){
 		o.TLSDir, o.CNIBinDir, o.CNIConfigDir, o.AppsDir = `D:\own\norca\tls`, `D:\own\norca\cni`, `D:\own\norca\cniconf`, `D:\own\norca\apps`
 	},
 	"no bind address": func(p *config.DeploymentPlan) { p.Network.BindAddress = "" },
-	"standby":         func(p *config.DeploymentPlan) { p.Inventory.Masters[0].ServerSettings.Role = config.ServerRoleStandby },
+	"one destination": func(p *config.DeploymentPlan) {
+		p.Backup.Destination, p.Backup.Destinations = p.Backup.Destinations[0], nil
+	},
+	"standby": func(p *config.DeploymentPlan) { p.Inventory.Masters[0].ServerSettings.Role = config.ServerRoleStandby },
 }
 
 // onlyHere are the keys that do not come back in one of these plans, and do in others.
@@ -149,7 +156,7 @@ var onlyHere = func() map[string]map[string]string {
 	standby := maps.Clone(onLinux)
 	standby["inventory.masters[].server_settings.bootstrap_expect"] = "a standby does not count, and there is no other server"
 	return map[string]map[string]string{
-		"linux": voters, "no bind address": voters, "standby": standby,
+		"linux": voters, "no bind address": voters, "one destination": voters, "standby": standby,
 		"windows": {
 			role: voter,
 			"inventory.masters[" + docker + "allow_seccomp_profiles[]": linux, "inventory.clients[" + docker + "allow_seccomp_profiles[]": linux,
@@ -235,7 +242,10 @@ func fullPlan(t *testing.T) *config.DeploymentPlan {
 	p.Metadata.Datacenter, p.Inventory.Masters[0].Datacenter = "dc7", ""
 	p.Network.BindAddress = "0.0.0.0"
 	p.Network.DynamicPorts = &config.PortRange{Min: 21000, Max: 22000}
-	p.Backup.Destination.Type = "s3"
+	b := p.Backup
+	b.Destinations[0].Type = "s3"
+	b.Destinations = append(b.Destinations, config.BackupDestinationConfig{Name: "nas", Type: "directory", Path: "/mnt"})
+	b.Destination = config.BackupDestinationConfig{} // see "one destination"
 	p.Release.Version = "v1.2.3"
 	p.CNI.Version = "v1.6.2"
 	linux, windows := p.Paths.Linux, p.Paths.Windows
@@ -918,7 +928,7 @@ server {
   backup {
     enabled = true
     schedule = "@daily"
-    jitter = "1m"
+    require_approval = true
     destination "s3" { type = "s3", bucket = "b", access_key = "hunter2", secret_key = "hunter2", kms_key = "k" }
     encryption { recipients = ["age1"] }
     signing { trusted_keys = ["public"] }
@@ -940,7 +950,7 @@ server {
 		others = append(others, r.Key+" "+r.Kept)
 	}
 	sameLines(t, secrets, []string{"consul.token", "server.new_api_token", "server.backup.destination.s3.access_key", "server.backup.destination.s3.secret_key"})
-	sameLines(t, others, []string{"server.acl_token_gc_threshold extra", "server.rotate_token extra", "server.backup.jitter extra", "server.backup.destination.s3.kms_key extra"})
+	sameLines(t, others, []string{"server.acl_token_gc_threshold extra", "server.rotate_token extra", "server.backup.require_approval extra"})
 }
 
 // Each key of the agent that has the name of a secret is one, or stands here because it is
@@ -1616,7 +1626,7 @@ func TestMap_PlaceOfASecret(t *testing.T) {
 		want  []string
 	}{
 		"backup": {[]Node{node(RoleServer, fmt.Sprintf(s3, ""))}, []string{"server.backup.destination.far.access_key: ", "server.backup.destination.far.secret_key: ", "server.backup.destination.far.session_token: "}},
-		"backup in extra": {[]Node{node(RoleServer, fmt.Sprintf(s3, "  jitter = \"1m\"\n"))}, []string{"server.backup.destination.far.access_key: server_settings.extra",
+		"backup in extra": {[]Node{node(RoleServer, fmt.Sprintf(s3, "  require_approval = true\n"))}, []string{"server.backup.destination.far.access_key: server_settings.extra",
 			"server.backup.destination.far.secret_key: server_settings.extra", "server.backup.destination.far.session_token: server_settings.extra"}},
 		"others": {[]Node{node(RoleServer, `consul { address = "10.0.0.5:8500", token = "hunter2", auth = "a:b" }
 vault { token = "hunter2" }

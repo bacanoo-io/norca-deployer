@@ -249,7 +249,7 @@ func hasSecret(v *yaml.Node) bool {
 // Their section stays in the plan, and the operator has to bring the file.
 var ofOperator = []string{
 	"server.admission.webhook.ca_file", "server.admission.webhook.cert_file", "server.admission.webhook.key_file",
-	"server.backup.signing.key_file", "server.backup.signing.trusted_keys",
+	"server.backup.destination.ca_file", "server.backup.signing.key_file", "server.backup.signing.trusted_keys",
 }
 
 // notInExtra are blocks that the deployer refuses in an extra, or that the agent refuses

@@ -386,39 +386,34 @@ func writeAutopilot(sb *strings.Builder, a *config.AutopilotConfig) {
 func writeBackup(sb *strings.Builder, b *config.BackupConfig, paths *storage.ResolvedPaths, trustedKeys []string) {
 	sb.WriteString("\n  backup {\n")
 	sb.WriteString("    enabled  = true\n")
-	sb.WriteString(fmt.Sprintf("    schedule = %q\n", b.Schedule))
+	if b.Interval == "" || b.Schedule != "" {
+		sb.WriteString(fmt.Sprintf("    schedule = %q\n", b.Schedule))
+	}
 	if b.PreferObserver {
 		sb.WriteString("    prefer_observer = true\n")
 	}
-	sb.WriteString("\n")
-	sb.WriteString(fmt.Sprintf("    destination %q {\n", b.Destination.Name))
-	sb.WriteString(fmt.Sprintf("      type             = %q\n", b.Destination.Type))
-	if b.Destination.Path != "" {
-		sb.WriteString(fmt.Sprintf("      path             = %q\n", b.Destination.Path))
+	var a attrs
+	a.str("interval", b.Interval)
+	a.str("jitter", b.Jitter)
+	a.str("timeout", b.Timeout)
+	a.str("retry_interval", b.RetryInterval)
+	a.str("part_size", b.PartSize)
+	a.int("upload_concurrency", b.UploadConcurrency)
+	a.boolPtr("include_keyring", b.IncludeKeyring)
+	a.boolPtr("verify_checksum", b.VerifyChecksum)
+	a.str("browse_cache_ttl", b.BrowseCacheTTL)
+	a.str("approval_ttl", b.ApprovalTTL)
+	a.write(sb, "    ")
+	for _, d := range b.AllDestinations() {
+		sb.WriteString("\n" + backupDestination(&d))
 	}
-	if b.Destination.Endpoint != "" {
-		sb.WriteString(fmt.Sprintf("      endpoint         = %q\n", b.Destination.Endpoint))
-	}
-	if b.Destination.Bucket != "" {
-		sb.WriteString(fmt.Sprintf("      bucket           = %q\n", b.Destination.Bucket))
-	}
-	if b.Destination.Prefix != "" {
-		sb.WriteString(fmt.Sprintf("      prefix           = %q\n", b.Destination.Prefix))
-	}
-	if b.Destination.Type != "directory" {
-		sb.WriteString(fmt.Sprintf("      force_path_style = %t\n", b.Destination.ForcePathStyle))
-	}
-	sb.WriteString("    }\n")
 
 	// Norca encrypts every backup with age and refuses a backup block
 	// without recipients.
-	sb.WriteString("\n    encryption {\n")
-	sb.WriteString("      recipients = [\n")
-	for _, r := range b.Encryption.Recipients {
-		sb.WriteString(fmt.Sprintf("        %q,\n", r))
+	if len(b.Encryption.Recipients) > 0 {
+		sb.WriteString("\n")
+		writeRecipients(sb, "    ", b.Encryption.Recipients)
 	}
-	sb.WriteString("      ]\n")
-	sb.WriteString("    }\n")
 	writeBackupSigning(sb, b.Signing, paths, trustedKeys)
 
 	if rt := b.Retention; rt != nil {
@@ -436,9 +431,57 @@ func writeBackup(sb *strings.Builder, b *config.BackupConfig, paths *storage.Res
 				sb.WriteString(fmt.Sprintf("      %-12s = %d\n", kv.key, kv.val))
 			}
 		}
+		// 0 keeps none, and without the key the agent has a default of its own.
+		if rt.MinKeep != nil {
+			sb.WriteString(fmt.Sprintf("      %-12s = %d\n", "min_keep", *rt.MinKeep))
+		}
+		if rt.KeepFailed != nil {
+			sb.WriteString(fmt.Sprintf("      %-12s = %d\n", "keep_failed", *rt.KeepFailed))
+		}
 		sb.WriteString("    }\n")
 	}
 	sb.WriteString("  }\n")
+}
+
+// backupDestination is the block of a destination.
+func backupDestination(d *config.BackupDestinationConfig) string {
+	var sb strings.Builder
+	line := func(key, value string) {
+		if value != "" {
+			fmt.Fprintf(&sb, "      %-16s = %q\n", key, value)
+		}
+	}
+	fmt.Fprintf(&sb, "    destination %q {\n", d.Name)
+	fmt.Fprintf(&sb, "      type             = %q\n", d.Type)
+	line("path", d.Path)
+	line("endpoint", d.Endpoint)
+	line("bucket", d.Bucket)
+	line("prefix", d.Prefix)
+	line("region", d.Region)
+	if d.Type != config.BackupTypeDirectory {
+		fmt.Fprintf(&sb, "      force_path_style = %t\n", d.ForcePathStyle)
+	}
+	line("sse", d.SSE)
+	line("kms_key", d.KMSKey)
+	if d.Prune != nil {
+		fmt.Fprintf(&sb, "      %-16s = %t\n", "prune", *d.Prune)
+	}
+	if d.Encryption != nil {
+		writeRecipients(&sb, "      ", d.Encryption.Recipients)
+	}
+	sb.WriteString("    }\n")
+	return sb.String()
+}
+
+// writeRecipients writes the encryption block of the backups or of one destination.
+func writeRecipients(sb *strings.Builder, indent string, recipients []string) {
+	sb.WriteString(indent + "encryption {\n")
+	sb.WriteString(indent + "  recipients = [\n")
+	for _, r := range recipients {
+		fmt.Fprintf(sb, "%s    %q,\n", indent, r)
+	}
+	sb.WriteString(indent + "  ]\n")
+	sb.WriteString(indent + "}\n")
 }
 
 // writeClientLabels writes the meta, host_network, reserved and

@@ -348,6 +348,9 @@ func (s shaper) shape(v any, t reflect.Type, path string, inList bool) (any, err
 		if err != nil {
 			return nil, err
 		}
+		if t == backupType {
+			obj = repeatedDestinations(obj)
+		}
 		// The keys come before the values, as in YAML: a key that does not
 		// belong here is a better answer than what is wrong below it.
 		keys := slices.Sorted(maps.Keys(obj))

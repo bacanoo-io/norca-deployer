@@ -143,7 +143,7 @@ func TestRedactor(t *testing.T) {
 // Every text of the plan whose name sounds like a secret is one that is taken out
 // of the output, or is named here.
 func TestPlanSecrets_Fields(t *testing.T) {
-	notSecret := regexp.MustCompile(`(_file|_path|_paths|_output|_name|_ref)$|^(key|keys|keyring|key_url|public_keys|trusted_keys|host_key_checking|allow_credential_specs|secret|secrets|secret_store)$`)
+	notSecret := regexp.MustCompile(`(_file|_path|_paths|_output|_name|_ref)$|^(key|keys|keyring|key_url|kms_key|public_keys|trusted_keys|host_key_checking|allow_credential_specs|secret|secrets|secret_store)$`)
 	sounds := regexp.MustCompile(`(?i)pass|pwd|secret|token|cred|key|auth`)
 	seen := map[reflect.Type]bool{}
 	var found []string

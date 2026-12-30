@@ -272,7 +272,7 @@ func dockerSecrets(file []byte) []string {
 
 // secretFieldRe finds the fields of the plan that hold a secret itself, by their
 // key.
-var secretFieldRe = regexp.MustCompile(`(password|passphrase|private_key|secret_key|encryption_key|auth_secret|token)$`)
+var secretFieldRe = regexp.MustCompile(`(password|passphrase|private_key|access_key|secret_key|encryption_key|auth_secret|token)$`)
 
 // planSecrets are the secrets that the plan has in plain text. An encrypted one is
 // known when it is decrypted (keepSecret).

@@ -59,6 +59,7 @@ var mappings = []mapping{
 	{"server.worker_shutdown_timeout", "server_settings.worker_shutdown_timeout", ofNode},
 	{"server.encrypt", "security.gossip_encryption_key", ofCluster},
 	{"server.backup", "backup", ofCluster},
+	{"server.backup.destination", "backup.destinations", ofCluster},
 	{"server.metrics_store", "metrics_store", ofCluster},
 	{"server.bus", "bus", ofCluster},
 	{"server.bus.leafnodes.enabled", "bus.leafnodes", ofCluster},
@@ -293,6 +294,9 @@ func (n *nodePlan) fill(c *Cluster) {
 		n.entry.ServerSettings = &config.ServerSettings{LogLevel: "INFO"}
 	}
 	n.block("", n.tree, reflect.Value{})
+	if b := n.own.Backup; b != nil && len(b.Destinations) == 1 {
+		b.Destination, b.Destinations = b.Destinations[0], nil // as most plans have it
+	}
 
 	n.entry.Datacenter = cmp.Or(n.entry.Datacenter, "dc1") // the default of the agent
 	n.entry.Hostname = n.Name
