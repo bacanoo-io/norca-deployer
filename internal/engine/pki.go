@@ -167,11 +167,11 @@ func (r *Runner) savePKI() error {
 		// without its key, which looks like a CA whose key was lost. A key
 		// alone is no CA to loadPKI, so the next apply makes a new one.
 		// Such a key can also be the only one of an old CA whose certificate somebody moved away.
-		aside, err := setAside(caKey)
-		if err != nil {
-			return err
-		}
-		if aside != "" {
+		if info, err := os.Stat(caKey); err == nil && info.Mode().IsRegular() {
+			aside, err := setAside(caKey)
+			if err != nil {
+				return err
+			}
 			r.printf("    [WARN] %s had no certificate beside it, so it is not the key of the new CA. It is kept in %s\n", caKey, aside)
 		}
 		plain, err := r.secretStore().WriteSecret(caKey, string(r.ca.KeyPEM))
