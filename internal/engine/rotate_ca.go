@@ -330,7 +330,8 @@ func (f caRotationFiles) caOfToday(plan *config.DeploymentPlan, lostKey bool) (*
 	withKey, err := f.withKey(ca, keyPath)
 	switch {
 	case err == nil && lostKey:
-		return nil, fmt.Errorf("the key of the CA of the cluster is not lost, it is in %s: leave --lost-key out", keyPath)
+		return nil, fmt.Errorf("the key of the CA of the cluster is not lost, it is in %s: leave --lost-key out, and run "+
+			"`norca-deployer pki rotate-ca`", keyPath)
 	case errors.Is(err, state.ErrNoMasterKey): // it can be good
 		return nil, fmt.Errorf("the key of the CA of the cluster: %w", err)
 	case err != nil && lostKey:

@@ -494,7 +494,9 @@ func (c *caCluster) want(step caStep) {
 // to brings the region to a step by its applies.
 func (c *caCluster) to(step caStep) {
 	c.t.Helper()
-	c.rotate(RotateCAOptions{})
+	if c.step() == "" {
+		c.rotate(RotateCAOptions{})
+	}
 	for range 4 {
 		if c.step() == step {
 			return

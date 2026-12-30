@@ -1018,7 +1018,7 @@ func TestApply_WithoutCAKeyRefusesNewNode(t *testing.T) {
 			if !errors.Is(err, errNoCAKey) {
 				t.Fatalf("err = %v, want errNoCAKey\n%s", err, out)
 			}
-			for _, w := range append(tt.want, "nothing was changed", caKeyFile(c.plan)) {
+			for _, w := range append(tt.want, "nothing was changed", caKeyFile(c.plan), "pki rotate-ca --lost-key") {
 				if !strings.Contains(err.Error(), w) {
 					t.Errorf("the error does not say %q:\n%v", w, err)
 				}

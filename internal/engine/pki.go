@@ -84,7 +84,7 @@ func (r *Runner) loadPKI() error {
 		r.printf("    Existing CA reused (%s)\n", caCert)
 		switch {
 		case noKey:
-			r.printf("    [WARN] The key of the CA is missing (%s does not exist): this apply keeps the certificates and can issue none\n", caKey)
+			r.printf("    [WARN] The key of the CA is missing (%s does not exist): this apply keeps the certificates and can issue none%s\n", caKey, r.keyHint())
 		case !configured && r.reading == nil:
 			if err := r.protectCAKey(r.secretStore(), caKey, ca); err != nil {
 				return err
@@ -105,6 +105,15 @@ func (r *Runner) loadPKI() error {
 	}
 	r.ca = ca
 	return nil
+}
+
+// keyHint says what a user can do without the key of the CA of this run. A rotation of another CA
+// is in the way of --lost-key.
+func (r *Runner) keyHint() string {
+	if r.caSet == nil && r.rotation != nil {
+		return ""
+	}
+	return keyHint(r.caSet)
 }
 
 // readCA loads a CA of the plan. noKey says that its key file does not exist:
@@ -162,6 +171,9 @@ func (r *Runner) savePKI() error {
 		r.printf("    New internal mTLS CA generated (valid for 10 years)\n")
 	}
 
+	if r.withoutKey() {
+		return nil // checkCAKey named those that are due
+	}
 	for _, c := range r.localClientCerts() {
 		if err := r.issueLocalClientCert(c); err != nil {
 			return err
@@ -169,6 +181,9 @@ func (r *Runner) savePKI() error {
 	}
 	return nil
 }
+
+// withoutKey says that this step of a rotation cannot issue anything, as the key is lost.
+func (r *Runner) withoutKey() bool { return r.caSet != nil && r.caSet.Lost && r.caSet.NoKey }
 
 // checkCAKey refuses an apply that has to issue a certificate without the key
 // of the CA, and says why each one is needed. It runs after the probe of the
@@ -206,6 +221,14 @@ func (r *Runner) checkCAKey(ts []*target) error {
 		}
 		why, err := r.certDue(os.ReadFile, c.certPath, c.keyPath, id)
 		switch {
+		case r.withoutKey():
+			// No agent has it, and no run of the deployer uses it. So it is no reason to keep the old CA.
+			if err != nil {
+				why = err.Error()
+			}
+			if why != "" {
+				r.printf("    [WARN] A client certificate on this computer is due, and only the step %q of the rotation issues it: %s\n", caIssue, why)
+			}
 		case err != nil:
 			unknown = append(unknown, err.Error())
 		case why != "":
@@ -220,9 +243,17 @@ func (r *Runner) checkCAKey(ts []*target) error {
 		return nil
 	}
 	caCert, caKey := r.signerPaths()
+	if r.withoutKey() {
+		return fmt.Errorf("%w, and a new certificate must be issued (nothing was changed):\n - %s\n"+
+			"The CA is %s, and its key %s is lost. Only the next CA can issue these certificates, from the step %q of the rotation on. "+
+			"The step %q has to end before that, and it keeps the certificates of today. So take a new node out of the plan, give a server "+
+			"its old addresses and names back, and apply again. After the step %q, change the plan as you want it. "+
+			"For a node whose certificate ended or ends soon, only the key helps: put it there if somebody finds it",
+			errNoCAKey, strings.Join(due, "\n - "), caCert, caKey, caIssue, caTrust, caIssue)
+	}
 	return fmt.Errorf("%w, and a new certificate must be issued (nothing was changed):\n - %s\n"+
-		"The CA is %s, and its key %s does not exist. Put the key there, for example from a backup, and apply again",
-		errNoCAKey, strings.Join(due, "\n - "), caCert, caKey)
+		"The CA is %s, and its key %s does not exist. Put the key there, for example from a backup, and apply again%s",
+		errNoCAKey, strings.Join(due, "\n - "), caCert, caKey, r.keyHint())
 }
 
 // checkClusterCA refuses an apply whose CA is not the CA the nodes were set
@@ -573,7 +604,7 @@ func (r *Runner) renewLeaf(read func(string) ([]byte, error), certPath, keyPath 
 	}
 	bundle, err := r.issueLeaf(id, holder)
 	if errors.Is(err, errNoCAKey) {
-		return nil, fmt.Errorf("%w; it is needed because %s", err, why)
+		return nil, fmt.Errorf("%w; it is needed because %s%s", err, why, r.keyHint())
 	}
 	return bundle, err
 }
@@ -712,7 +743,7 @@ func clusterCA(plan *config.DeploymentPlan, vault *crypto.Vault) (*pki.Certifica
 	case err != nil:
 		return nil, err
 	case set != nil && set.NoKey:
-		return nil, fmt.Errorf("cluster CA (%s): %w: %s does not exist", set.CertPath, errNoCAKey, set.KeyPath)
+		return nil, fmt.Errorf("cluster CA (%s): %w: %s does not exist%s", set.CertPath, errNoCAKey, set.KeyPath, keyHint(set))
 	case set != nil:
 		return set.Signer, nil
 	}
@@ -720,7 +751,7 @@ func clusterCA(plan *config.DeploymentPlan, vault *crypto.Vault) (*pki.Certifica
 	ca, err := loadCA(store, caCert, caKey)
 	switch {
 	case errors.Is(err, errNoCAKey):
-		return nil, fmt.Errorf("cluster CA (%s): %w", caCert, err)
+		return nil, fmt.Errorf("cluster CA (%s): %w%s", caCert, err, keyHint(nil))
 	case err != nil:
 		return nil, fmt.Errorf("cluster CA (%s): %w (run apply first)", caCert, err)
 	}

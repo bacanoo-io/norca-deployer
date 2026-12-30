@@ -323,6 +323,9 @@ GitHub release.
   got a new certificate. Without `norca-join` that can take as long as a certificate is valid, and
   `apply --replace-machines` has the operator replace them at once. `apply` issues the node CA again when the next CA
   signs.
+- If nobody has the key of the cluster CA any more, `pki rotate-ca --lost-key` replaces the CA. In its first step no
+  certificate can be issued. An `apply` that needs one for a node stops before the first change and says what to do. The
+  client certificates next to the plan wait for the next step. The messages about the missing key name this command.
 - If the key of the cluster CA was stolen, `pki rotate-ca --immediately` has one `apply` do all steps of the rotation,
   with a rolling restart for each step. It waits for no machine outside the plan, and names those that lose the
   cluster. With several regions it says in which order to apply their plans. The command shows these machines and the

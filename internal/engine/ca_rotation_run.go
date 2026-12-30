@@ -52,7 +52,7 @@ func (r *Runner) loadRotatingCA() (bool, error) {
 	}
 	r.printf("    Existing CA reused (%s), its rotation is at the step %q\n", set.CertPath, set.Step)
 	if set.NoKey {
-		r.printf("    [WARN] The key of the CA is missing (%s): this apply keeps the certificates and can issue none\n", set.KeyPath)
+		r.printf("    [WARN] The key of the CA is missing (%s): this apply keeps the certificates and can issue none%s\n", set.KeyPath, keyHint(set))
 	}
 	if !reading {
 		if err := r.protectRotationKeys(files); err != nil {

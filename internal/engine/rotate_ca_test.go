@@ -355,7 +355,7 @@ func TestRotateCA_Refuses(t *testing.T) {
 			_, key := testCA(t, func(*x509.Certificate) {})
 			put(t, c, "certs/norca-ca-key.pem", key)
 		}, []string{"norca-ca-key.pem", "does not belong"}},
-		{"the key is not lost", false, func(_ *testing.T, c *rotateCase) { c.o.LostKey = true }, []string{"norca-ca-key.pem", "--lost-key", "not lost"}},
+		{"the key is not lost", false, func(_ *testing.T, c *rotateCase) { c.o.LostKey = true }, []string{"norca-ca-key.pem", "--lost-key", "not lost", "run `norca-deployer pki rotate-ca`"}},
 		{"the master key is missing", false, func(_ *testing.T, c *rotateCase) { c.vault = nil }, []string{"norca-ca-key.pem", "master key"}},
 		{"the master key is missing, and the key is said to be lost", false, func(_ *testing.T, c *rotateCase) { c.vault, c.o.LostKey = nil, true },
 			[]string{"norca-ca-key.pem", "master key"}},

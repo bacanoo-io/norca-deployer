@@ -350,7 +350,7 @@ func withoutDir(path string) *strings.Replacer {
 // localCerts compares the client certificates on this machine, as savePKI does it: an
 // apply issues them before all other parts.
 func (c *clusterRead) localCerts() {
-	if c.ca == nil && !c.newCA {
+	if c.ca == nil && !c.newCA || c.withoutKey() {
 		return
 	}
 	for _, cert := range c.localClientCerts() {

@@ -51,7 +51,8 @@ func (r *Runner) renewNodeCA(*target, string) error {
 	}
 	signer, region := r.caSet.Signer, r.plan.Metadata.Region
 	if signer.PrivateKey == nil {
-		return fmt.Errorf("the node CA of the region %s has to be issued again: %w: %s does not exist", region, errNoCAKey, r.caSet.KeyPath)
+		return fmt.Errorf("the node CA of the region %s has to be issued again: %w: %s does not exist. Put the key of the next CA there, "+
+			"for example from a backup, and apply again", region, errNoCAKey, r.caSet.KeyPath)
 	}
 	// A certificate begins an hour before it is made, and a node CA cannot live longer than its CA.
 	validity := min(old.NotAfter.Sub(old.NotBefore)-time.Hour, time.Until(signer.Certificate.NotAfter)-time.Minute)

@@ -105,7 +105,7 @@ func TestLoadPKI_RotationWithoutTheOldKey(t *testing.T) {
 	}
 	// A server that needs a certificate cannot get one. The message names the files of the signer.
 	err := r.checkCAKey(c.nodes())
-	for _, want := range []string{"10.0.0.1", c.path("certs/norca-ca.pem"), c.path("certs/norca-ca-key.pem")} {
+	for _, want := range []string{"10.0.0.1", c.path("certs/norca-ca.pem"), c.path("certs/norca-ca-key.pem"), "take a new node out of the plan", `the step "issue"`} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("got %v\nwants %q", err, want)
 		}

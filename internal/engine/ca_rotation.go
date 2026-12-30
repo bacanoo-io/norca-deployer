@@ -193,6 +193,24 @@ type caSet struct {
 	// CertPath and KeyPath are the files of the signer. NoKey: there is no key file.
 	CertPath, KeyPath string
 	NoKey             bool
+	// Lost: the rotation began with --lost-key, and the old CA still signs. So nothing can be
+	// issued before the step issue.
+	Lost bool
+}
+
+// keyHint is the end of an error about the missing key of the CA that signs. set is nil without a
+// rotation.
+func keyHint(set *caSet) string {
+	switch {
+	case set == nil:
+		return ". If nobody has the key any more, `norca-deployer pki rotate-ca --lost-key` replaces the CA without it"
+	case set.Lost:
+		return fmt.Sprintf(". The rotation of the cluster CA began with --lost-key, and nobody can issue a certificate before its step %q", caIssue)
+	case !set.Step.nextSigns():
+		return ". If nobody has the key any more, give this rotation up (`norca-deployer pki rotate-ca --cancel`), apply, and begin again " +
+			"with `norca-deployer pki rotate-ca --lost-key`"
+	}
+	return "" // it is the next CA, and only a backup has its key
 }
 
 // caRotationFiles are the files of a rotation in certs/ next to the plan, with those of the
@@ -427,7 +445,7 @@ func (rot *caRotation) describe() string {
 // set returns what the step gives the nodes, also when a change stopped before it moved the
 // files. Without withKey no key is opened.
 func (f caRotationFiles) set(rot *caRotation, withKey bool) (*caSet, error) {
-	s := &caSet{Step: rot.Step, Trusted: rot.trusted()}
+	s := &caSet{Step: rot.Step, Trusted: rot.trusted(), Lost: rot.LostKey && !rot.Step.nextSigns()}
 	signer := &pki.CertificateAuthority{Certificate: rot.old, CertPEM: rot.OldPEM}
 	cert, key := f.ofTheCA(rot)
 	keys := []string{key}
@@ -453,7 +471,7 @@ func (f caRotationFiles) set(rot *caRotation, withKey bool) (*caSet, error) {
 	switch {
 	case err == nil:
 		s.Signer = ca
-	case rot.LostKey && !rot.Step.nextSigns():
+	case s.Lost:
 		s.NoKey = true // a key that nobody can open is lost too
 	default:
 		return nil, fmt.Errorf("the key of the CA (%s): %w", s.KeyPath, err)
