@@ -9,10 +9,12 @@ GitHub release.
 
 - `norca-deployer restore`: leads from empty servers to the state of a backup, after the loss of all servers. It checks
   the whole backup on your machine before it changes a server, starts one server alone with a closed RPC port, puts the
-  state of the backup into it, and then lets the other servers and the clients in. A run that fails goes on when you
-  run the command again. While a restore is not over, an `apply` for the same region stops before its first change, also
-  one from another directory. `status` and `plan` say so too. The first `apply` after the end of a restore opens the RPC
-  port of a server that is still closed, and says it.
+  state of the backup into it, and then lets the other servers and the clients in. Before that it pauses the GitOps
+  bindings, the workbook of the plan and the Binding objects of the operator, so that nothing puts the newer state of
+  Git over the restored one. Its report names what waits for you. A run that fails goes on when you run the command
+  again. While a restore is not over, an `apply` for the same region stops before its first change, also one from
+  another directory. `status` and `plan` say so too. The first `apply` after the end of a restore opens the RPC port of
+  a server that is still closed, and says it. See [Restore a cluster from a backup](doc/restore.md).
 - `doc/commands.md`: every command of `norca-deployer` with its parameters and flags, the global flags and the exit
   codes. The page comes from the help texts of the program, and a test fails when they differ. The README names the
   commands and links to it.
@@ -405,6 +407,12 @@ GitHub release.
 
 ### Changed
 
+- `apply` reads the status of the workbook of the plan before it applies it, and leaves the workbook out while it is
+  paused. `gitops pause workbook` and `gitops resume workbook` pause it and end the pause. `plan` says it before. A plan
+  with a `workbook` block can no longer have a GitOps binding with the name `workbook`, as both would share one pause:
+  give the binding another name.
+- After a `restore`, `apply` leaves out the Rigger stack of the plan until one runs with the new flag `--after-restore`.
+  The stack of the plan can be newer than the releases of the backup. `plan` says it, and shows what the stack changes.
 - A GitOps version whose deployment was rejected is not submitted for approval again by an `apply` or by `gitops run`.
   Until now an `apply` that only added a node asked the operators again for what they had rejected. `apply` leaves the
   binding out, names the commit and what runs it, and goes on. `gitops run` ends with the exit code 3, also when

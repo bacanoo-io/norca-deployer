@@ -394,7 +394,7 @@ norca-deployer secret encrypt --file backup-signing.pem > keys/backup-signing.pe
 - The key is an ECDSA, Ed25519 or RSA key in PEM (PKCS#8 or SEC 1), or a key of `norca rigger key generate`. An RSA key must have at least 2048 bits. The deployer refuses a key with a password, because every server then needs the password next to the key, where it protects nothing. On your side, the master key protects the file.
 - Whoever has the private key can write backups that the servers trust. Keep it away from the credentials of the destination.
 - To replace a key, add the public key of the new one to `trusted_keys`. Keep the old one there as long as backups that it signed may be restored.
-- The deployer does not restore backups. `norca operator backup restore-bootstrap` builds a new cluster from a backup, and it takes a file with the public keys as `-trusted-keys`.
+- [`norca-deployer restore`](restore.md) builds a region again from a backup after the loss of all servers. It takes a backup only if one of the `trusted_keys` signed it. If the plan has none of these keys, the command needs `--allow-unsigned`.
 
 ## metrics_store
 

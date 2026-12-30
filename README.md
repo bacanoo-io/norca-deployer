@@ -84,6 +84,7 @@ Every command with all its flags, the global flags and the exit codes are in the
 | [`validate`](doc/commands.md#validate) | Check the syntax and the logical constraints of the plan |
 | [`plan`](doc/commands.md#plan) | Show what `apply` will change, without changing anything ([See the changes first](doc/how-apply-works.md#see-the-changes-first-with-plan)) |
 | [`apply`](doc/commands.md#apply) | Set up the nodes and roll the changes out ([How apply works](doc/how-apply-works.md)) |
+| [`restore`](doc/commands.md#restore) | Build a region again from a backup, after the loss of all its servers ([Restore a cluster from a backup](doc/restore.md)) |
 | [`status`](doc/commands.md#status) | Show the state of the nodes, the cluster, the certificates and the last backup ([Status of a cluster](doc/status.md)) |
 | [`secret`](doc/commands.md#secret) | Create the master key, encrypt values and files for the plan, and print the ACL management token |
 | [`pki`](doc/commands.md#pki) | Issue intermediate CAs, and rotate the cluster CA ([Rotation of the cluster CA](doc/ca-rotation.md)) and the link root of the regions |
@@ -120,6 +121,7 @@ You can write a plan in YAML or HCL. Both formats use the same keys, and the YAM
 | `.norca-deployer/nodes-<region>.json` | The installed nodes (role, node definition, release, state), and the removed nodes |
 | `.norca-deployer/generated/`, `nkeys/` | Generated passwords and NATS NKeys |
 | `.norca-deployer/known_hosts` | Trusted SSH host keys |
+| `.norca-deployer/restore-<region>.json` | How far a restore is that is not over |
 | `.norca-deployer/cache/` | Downloaded Norca and CNI artifacts |
 | `.norca-deployer.key` | The master encryption key, which `secret create-key` creates in the current directory |
 
@@ -161,6 +163,7 @@ The changes of each release are in [CHANGELOG.md](CHANGELOG.md). The user docume
 - [Configuration reference](doc/configuration.md)
 - [Command reference](doc/commands.md)
 - [Security](doc/security.md)
+- [Restore a cluster from a backup](doc/restore.md)
 - [Rotation of the cluster CA](doc/ca-rotation.md)
 - [Host packages and scripts](doc/host-packages-and-scripts.md)
 - [libvirt on the hosts](doc/libvirt.md)

@@ -1,0 +1,225 @@
+# Restore a Cluster from a Backup
+
+<!-- description: How to build a region again from a backup after the loss of all its servers: what you need, the steps of norca-deployer restore, bindings and stacks after it, a run that failed, and a drill. -->
+
+`norca-deployer restore` builds a region again from a backup of its servers. Use it when all servers are lost. The command starts one server alone, puts the state of the backup into it, and then lets the other servers and the clients in.
+
+Do not use it for a cluster that still runs. The command refuses a server that runs an agent or has the state of a cluster. To go back in time in a running cluster, use `norca operator backup restore -full`. If only some servers are lost, set their machines up again and run [`apply`](how-apply-works.md).
+
+## What you lose
+
+- What changed in the cluster after the backup is lost.
+- Every task on a client that survived stops, and the scheduler starts it again. The data in `ephemeral_disk` is lost, also with `sticky` or `migrate`. The command names the jobs that keep data there. Data in a host volume or a CSI volume stays.
+- Deployments that waited for an approval at the time of the backup wait again.
+
+## What you need
+
+- The plan, and a machine for each server of the plan. The machines must have no Norca agent and no state of a cluster. They can have the same addresses as before.
+- The directory of the plan with `certs/` and `.norca-deployer/`, and the [master key](security.md#the-master-key) if you use one. A restore works without these two directories too, but it costs more: see [Without the local state](#without-the-local-state).
+- The backup. If the [`backup`](configuration.md#backup) section of the plan has the destination `s3`, the command finds it. In all other cases, copy the backups to your machine and give `--from file:///DIRECTORY`.
+- The login to the S3 store, in `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, in `MINIO_ACCESS_KEY` and `MINIO_SECRET_KEY`, or in a file for `--credentials-file`.
+- The age identity that opens the backup, in a file.
+- The management token from the time of the backup. It is in the state directory if the deployer bootstrapped the ACLs. Otherwise, give it in a file with `--token-file`.
+- With `keyring.seal = "shares"`, a person who can make new unseal shares. If the backup has no keyring, you also need the holders of the old shares.
+
+The identity, the token and the login never go to a node, and the command shows none of them.
+
+The command runs a `norca` program on your machine. It takes the one of `--norca-binary`, then the one on the `PATH` if it has the version of the plan, and then the release of the plan. With `release.source` `local-path` or `host-package`, the plan does not say the version, so you must give `--norca-binary`.
+
+SSH must allow a forwarded port on the servers, because the backup goes into the first server from your machine. In `sshd_config`, `AllowTcpForwarding local` is enough. If SSH forbids it, the first step says so.
+
+## Restore the region
+
+<!-- steps -->
+
+1. **Leave the clients alone.** Do not restart or empty a client that survived. It keeps its tasks until the restored servers are there.
+
+2. **Stop every GitOps daemon of the region.** The deployer cannot see them, and Git is newer than the backup.
+
+3. **Prepare the machines of the servers.** Install the operating system and the SSH login that the plan names. Do not run `apply`.
+
+4. **Run the restore.**
+
+   ```sh
+   norca-deployer restore -c cluster.hcl --backup latest --age-identity ~/backup-identity.txt
+   ```
+
+   For an older backup, give its ID in place of `latest`. The first step copies the backup to your machine and checks all of it. Nothing is changed on a machine before that.
+
+5. **Compare the host keys.** A machine that was built again has another SSH host key, so the command stops and lists the fingerprint of each one. Compare it with the one on the console of the machine (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`). If it is the same, run the command again with `--accept-new-host-key` and the name of the node, once for each node.
+
+6. **Read what the command shows, and answer.** It shows the ID and the time of the backup, who signed it, the servers, and what follows. Make sure that this is the backup that you want. The name `latest` comes from a file that nobody signs.
+
+7. **Wait for the end.** With `keyring.seal = "shares"`, the command stops at the seal of the first server. It shows the command that makes new shares, and it waits. The holders must keep the new shares, because the old ones do not open the new servers. In step 10, they open each server that starts.
+
+8. **Look at the report and at the cluster.** Continue with [After the restore](#after-the-restore).
+
+<!-- /steps -->
+
+## What the command does
+
+| Step | What happens |
+| --- | --- |
+| 1 | Connects to all nodes, looks for a cluster that lives, and copies and checks the backup. A client that gives no answer is left out |
+| 2 | Shows the backup and what follows, and asks |
+| 3 | Prepares the servers as `apply` does, and starts none |
+| 4 | Closes the RPC port of the first server, and starts this server alone. It is the first server of the plan with the role `voter` |
+| 5 | Bootstraps the ACLs with the management token of the old cluster |
+| 6 | Waits until the keyring is open, with `keyring.seal = "shares"` |
+| 7 | Restores the backup into the first server |
+| 8 | Makes sure that the server knows the token, that its secret store is open, and that a secret can be read |
+| 9 | Pauses the GitOps bindings |
+| 10 | Opens the RPC port, starts the other servers, and restarts the first one with its normal configuration |
+| 11 | Prepares the clients, and waits until they are back |
+| 12 | Shows the report |
+
+The first server gets no `backup` section before step 10. Otherwise, it makes a backup of its empty state and replaces `latest.json`.
+
+No agent of a server starts with its machine before step 10. If a machine restarts during the restore, its server stays down until you run the command again.
+
+### The closed RPC port
+
+Clients that survived try the addresses of the servers all the time. If a client reached the empty server, it would drop its tasks, also when the restore fails after that. So no other machine can reach the RPC port of the first server in the steps 4 to 9.
+
+On Linux, the rule is a table of its own for `nft` (`inet norca_restore`), or the first rule of `INPUT` for `iptables` and `ip6tables` (the chain `NORCA-RESTORE`). On Windows, it is a rule of the Windows firewall. The deployer sets it whether or not the plan has a `firewall` section, and step 10 removes it.
+
+> [!WARNING]
+> With `iptables`, the first rule that fits decides. If a person or a program puts a rule for this port above that of the deployer during the restore, the port is open again. Change nothing in the firewall of this server until the restore is over. With `nft`, a later rule opens nothing.
+
+If the server has none of these programs, the command stops before it starts a server. Close the port for every other machine in another way, for example in the firewall of the network, and run the command again with `--rpc-port-closed`. Give this flag in each run until the restore is over. In step 10 the command tells you to open the port. Do it at once, because the other servers wait for it.
+
+### The clients
+
+A client that reaches the restored servers notices that their state is another one. It stops its tasks, drops its old state, and takes work again. The servers mark a client as down that does not come back within `failover_heartbeat_ttl` (5 minutes by default), and give its tasks to other clients.
+
+Step 11 waits up to `upgrade.health_timeout` seconds after the last client that came back. A client that is not back then is no error. The command names it and goes on.
+
+With `auto_resync = false`, which is also the default without `security.tls_enabled`, a client does not drop its state by itself. The command names these clients and what you must do on each of them.
+
+## After the restore
+
+The report shows how many clients are ready, the jobs, the paused bindings, the deployments that wait for an approval, and the operations that the backup interrupted. It also names the secrets with `overwrite`, because the next `apply` writes the values of the plan over them.
+
+Git and the plan are newer than the backup. So nothing puts their state over the restored one until you say so:
+
+- The GitOps bindings are paused with the reason `restored from backup <id>`. These are the bindings of the plan, all others with a status in the cluster, and the Binding objects of the [GitOps operator](gitops-operator.md). A binding that was paused before keeps its reason.
+- The [workbook](workbook.md) of the plan is paused in the same way, under the name `workbook`.
+- `apply` leaves out the [Rigger stack](rigger.md) of the plan until you run it once with `--after-restore`.
+
+Do these steps when the cluster runs as you expect:
+
+<!-- steps -->
+
+1. **Look at the difference.** `plan` shows what an `apply` changes, also in the Rigger stack that it leaves out.
+
+   ```sh
+   norca-deployer status
+   norca-deployer plan
+   ```
+
+2. **Apply the plan.** This writes the ACL policies, the namespaces and the secrets of the plan again. A secret without `overwrite` that the backup brought back stays as it is.
+
+   ```sh
+   norca-deployer apply
+   ```
+
+3. **Apply the Rigger stack of the plan.**
+
+   ```sh
+   norca-deployer apply --after-restore
+   ```
+
+4. **End the pauses.** Do it for one binding after the other.
+
+   ```sh
+   norca-deployer gitops resume platform
+   norca-deployer gitops resume workbook                 # the workbook of the plan
+   norca-deployer gitops resume --object apps/shop       # a Binding object
+   ```
+
+5. **Start the GitOps daemons again.**
+
+6. **Make sure that backups run.** `norca operator backup list` shows them.
+
+<!-- /steps -->
+
+If a Rigger stack owns a Binding object, the next run of the stack writes the object again and ends its pause. The report names the owner.
+
+An operation that ran during the backup does not go on, and its releases can be half applied. The report names its stack. Apply this stack again.
+
+## When a run fails
+
+Run the same command again. It goes on with the same backup from the step that did not end, and it asks again. You can press Ctrl-C at any time. The command ends the change in progress and stops. Only the restore of the backup itself (step 7) runs to its end, unless you press Ctrl-C a second time.
+
+Until the restore is over, no `apply` changes a server of the region:
+
+- An `apply` in the directory of the restore stops and names the step.
+- An `apply` from another directory finds the note of the restore on the first server. It stops before its first change, and shows since when the restore runs and how to end it by hand.
+
+If a webhook refuses the pause of a Binding object, the command stops in step 9 and names the object. This happens when the webhook is a job, because no client runs a job yet. Take the webhook out of the kind `gitops.norca.io/Binding` with `norca object-kind apply`, and run the restore again. Put the webhook back after the restore.
+
+If the backup has no keyring, the secret store stays closed after step 7. The command stops and shows the command with which the holders of the old shares open it. Run the restore again after that. The Variables of such a backup cannot be read, so the bindings get a new status.
+
+### Give a restore up
+
+To begin with another backup, end the restore that is not over:
+
+1. Stop the agents of the servers that the restore started, and remove their data directories.
+2. Open the port of the first server. The file `/var/lib/norca-deployer/closed-port` (on Windows `C:\ProgramData\norca-deployer\closed-port`) names the program that closed it:
+
+   ```sh
+   # nft
+   nft delete table inet norca_restore
+   # iptables, and the same with ip6tables
+   iptables -D INPUT -j NORCA-RESTORE
+   iptables -F NORCA-RESTORE
+   iptables -X NORCA-RESTORE
+   ```
+
+   On Windows, this is `Remove-NetFirewallRule -Name norca-restore`. Then remove the file.
+
+3. Remove `.norca-deployer/restore-<region>.json`.
+
+If you give the ID of another backup while a restore is not over, the error shows these steps with the names of your servers.
+
+## Without the local state
+
+A backup has no CA key. If `certs/` is lost, the restore makes a new CA:
+
+- The clients do not trust the new servers. Step 11 gives the new CA to the clients of the inventory. Until then, they cannot come back.
+- Machines of [node scaling](node-scaling-machines.md) and machines that you joined by hand are not in the inventory. Replace them, or give them the new files.
+- Everything else that connects with a CA file needs the new one.
+
+If `.norca-deployer/` is lost, also give the management token with `--token-file`. The restore stores it for later applies when the restored servers know it. The gossip key can be a new one.
+
+If your CA is your own (`security.pki.ca_cert_path`), nothing of this applies.
+
+A restore does not go on during a [rotation of the cluster CA](ca-rotation.md). Before the step `issue`, cancel the rotation with `norca-deployer pki rotate-ca --cancel`. After this step a rotation cannot be cancelled, so this directory cannot restore the region. Keep a backup of the directory from before the rotation until it is over.
+
+## A drill
+
+Do this procedure once before you need it, and again after larger changes. Use machines of their own.
+
+> [!WARNING]
+> A drill with a backup of production starts the jobs of production once more, with its secrets. Put the machines of the drill into a network that cannot reach production or its data.
+
+<!-- steps -->
+
+1. **Copy the plan into an empty directory.** Do not copy `certs/` and `.norca-deployer/`. The drill then has a CA of its own, so no node of production can join it.
+
+2. **Change the copy.** Put the machines of the drill into the inventory. Keep `metadata.region`, because the backup belongs to this region. Give `backup.destination` another bucket or prefix. Otherwise, the servers of the drill write their backups among those of production.
+
+3. **Restore.** `--from` names the backups of production, and `--token-file` the management token.
+
+   ```sh
+   norca-deployer restore -c drill.hcl --backup latest --from s3://norca-backups/norca/eu \
+     --age-identity ~/backup-identity.txt --token-file ~/management-token
+   ```
+
+4. **Break it off once.** Press Ctrl-C in one of the later steps, and run the command again.
+
+5. **Look at the result.** Make sure that `norca-deployer status` shows all nodes, that the jobs run, that a secret can be read, and that the bindings are paused. Write down how long the restore took.
+
+6. **Remove the machines of the drill** and its directory, which has the management token.
+
+<!-- /steps -->
