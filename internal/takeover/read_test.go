@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -815,6 +816,23 @@ func TestRead_PlatformOfAClient(t *testing.T) {
 	}
 }
 
+// The agent has the name of the machine as DNS knows it. The letters are no other name on
+// Windows, neither of a machine nor of a service.
+func TestRead_WindowsNames(t *testing.T) {
+	c := startCluster(t, 1, 1)
+	h := c.nodes[1]
+	h.makeWindows(t, "Client-1")
+	h.files["/C:/ProgramData/Norca/config/norca.hcl"] = clientConfig
+	h.service = "Norca"
+	if n := nodeNamed(t, readCluster(t, c, c.options()), "client-1"); n.Error != "" || n.Platform != "windows" || n.Service.Name != "norca" {
+		t.Errorf("%+v", n)
+	}
+	h.makeWindows(t, "client-2")
+	if n := nodeNamed(t, readCluster(t, c, c.options()), "client-1"); !strings.Contains(n.Error, "runs the agent client-2") {
+		t.Errorf("%+v", n)
+	}
+}
+
 func TestWindowsWords(t *testing.T) {
 	for line, want := range map[string][]string{
 		`a b  c`:                 {"a", "b", "c"},
@@ -840,8 +858,12 @@ func TestWindowsAgents_InPowerShell(t *testing.T) {
 			t.Fatalf("%s: %v: %s", name, err, out)
 		}
 		if name == "agents" {
-			if _, err := parseWindowsAgents(string(out)); err != nil {
-				t.Error(err)
+			got, err := parseWindowsAgents(string(out))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if own, err := os.Hostname(); err != nil || got.host != own { // as the agent asks for it
+				t.Error("the machine has another name for the agent")
 			}
 		}
 		if len(connector.PowerShellCommand(script)) > 8000 {

@@ -78,7 +78,7 @@ $a = @(Get-CimInstance Win32_Process -Filter "Name = 'norca.exe'" | ForEach-Obje
   $p = $_; $v = $s | Where-Object { $_.ProcessId -eq $p.ProcessId } | Select-Object -First 1
   @{ Line = "$($p.CommandLine)"; Program = "$($p.ExecutablePath)"; Service = "$($v.Name)"; User = "$($v.StartName)" } })
 $e = @((Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\norca' -Name Environment -ErrorAction SilentlyContinue).Environment | ForEach-Object { "$_".Split('=')[0] })
-ConvertTo-Json -Compress -Depth 4 @{ Host = [Environment]::MachineName; Agents = $a; Env = $e }
+ConvertTo-Json -Compress -Depth 4 @{ Host = [System.Net.Dns]::GetHostName(); Agents = $a; Env = $e }
 'norca-end'`
 
 // ordinary are the variables of a process that say nothing about the agent: systemd,
@@ -227,7 +227,11 @@ func parseWindowsAgents(out string) (*machineAgents, error) {
 		if len(words) < 2 || words[1] != "agent" {
 			continue
 		}
-		res.agents = append(res.agents, Service{Name: a.Service, User: a.User, Program: a.Program, Args: words[2:],
+		name := a.Service
+		if strings.EqualFold(name, "norca") {
+			name = "norca" // Windows takes both for one service
+		}
+		res.agents = append(res.agents, Service{Name: name, User: a.User, Program: a.Program, Args: words[2:],
 			Env: ownVariables(answer.Env), dir: `C:\Windows\System32`})
 	}
 	return res, nil

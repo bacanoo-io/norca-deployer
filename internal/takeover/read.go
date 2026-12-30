@@ -234,7 +234,7 @@ func (n *Node) take(m *machine, region string) {
 	switch own := regionOf(m.tree); {
 	case m.Error != "":
 		n.Error = m.Error
-	case m.Name != n.Name:
+	case m.Name != n.Name && !(m.windows && strings.EqualFold(m.Name, n.Name)): // the letters are no other name there
 		n.Error = fmt.Sprintf("the machine at %s runs the agent %s, and not this one", m.Address, m.Name)
 	case own != region:
 		n.Error = fmt.Sprintf("the agent %s at %s is one of the region %s, and not of %s", m.Name, m.Address, own, region)
