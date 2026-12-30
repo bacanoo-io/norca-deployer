@@ -71,6 +71,8 @@ type fakeNode struct {
 	noDisks bool
 	// mounts is its mountinfo.
 	mounts string
+	// login are the lines of the variables of its service with the login of the backups.
+	login string
 	// writes are all files that were written, and commands all that ran.
 	writes, commands []string
 	// asRoot are the programs that made a command one of root.
@@ -205,8 +207,14 @@ func (h *fakeNode) run(cmd string) (out string, status uint32, ok bool) {
 				b.WriteString("arg " + a + "\n")
 			}
 			b.WriteString("env PATH\nenv NORCA_LICENSE\nenv AWS_REGION\n")
+			for line := range strings.Lines(h.login) {
+				name, _, _ := strings.Cut(line, "=")
+				b.WriteString("env " + name + "\n")
+			}
 		}
 		return b.String() + "unit /etc/systemd/system/norca.service\n" + h.dropIns + "norca-end\n", 0, true
+	case h.login != "" && cmd == fmt.Sprintf(envLoginLinux, "77"):
+		return h.login + "norca-end\n", 0, true
 	case strings.HasPrefix(cmd, "norca_path='"):
 		p := strings.TrimSuffix(strings.Split(cmd, "\n")[0][len("norca_path='"):], "'")
 		if _, ok := h.files[p]; ok {

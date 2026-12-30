@@ -30,9 +30,9 @@ what follows, and asks. No machine is changed before the answer.
 
 The first server starts alone, and the command closes its RPC port for every other machine. A
 client that survived would drop its tasks if it reached a server without a state. The backup goes
-into this server from this machine, through SSH. The identity and the login to the store never
-leave this machine. When the state is there and proved, the port opens, the other servers join,
-and the clients get their files.
+into this server from this machine, through SSH. The identity never leaves this machine, and of
+the logins to a store only that of the plan goes to the servers, as in an apply. When the state is
+there and proved, the port opens, the other servers join, and the clients get their files.
 
 Every task on a client that survived stops and starts again. The data in ephemeral_disk is lost.
 Data in a host volume or a CSI volume stays.
@@ -40,8 +40,9 @@ Data in a host volume or a CSI volume stays.
 If a run fails or is interrupted, run the same command again. It goes on with the same backup.
 No apply runs in this directory until the restore is over.
 
-The login to an S3 store comes from the environment (AWS_ACCESS_KEY_ID and
-AWS_SECRET_ACCESS_KEY, or MINIO_ACCESS_KEY and MINIO_SECRET_KEY), or from --credentials-file.
+The login to an S3 store is that of the backup destination in the plan (auth). If the plan has
+none, or if --credentials-file or --profile is given, it comes from these, or from the environment
+(AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, or MINIO_ACCESS_KEY and MINIO_SECRET_KEY).
 The management token of the old cluster comes from the state directory, or from --token-file.`,
 		Example: `  norca-deployer restore -c cluster.hcl --backup latest --age-identity ~/backup-identity.txt
   norca-deployer restore -c cluster.hcl --backup 20261224T140000Z-1834567 \
@@ -82,14 +83,14 @@ The management token of the old cluster comes from the state directory, or from 
 	}
 	fl := cmd.Flags()
 	fl.StringVar(&o.Backup, "backup", "", "The ID of the backup, or latest. A restore that is not over goes on with its backup")
-	fl.StringVar(&o.From, "from", "", "The backups of the region, or the folder of one: s3://BUCKET/PREFIX or file:///DIRECTORY (default: the destination in the plan)")
+	fl.StringVar(&o.From, "from", "", "The backups of the region, or the folder of one: s3://BUCKET/PREFIX or file:///DIRECTORY (default: the first destination in the plan)")
 	fl.StringVar(&o.AgeIdentity, "age-identity", "", "The file with the age identity that opens the backup")
 	fl.StringVar(&o.TokenFile, "token-file", "", "A file with the management token of the cluster from the time of the backup (default: the one in the state directory)")
 	fl.StringVar(&o.NorcaBinary, "norca-binary", "", "The norca program of this machine, of the version of the plan (default: the one on the PATH, or the release of the plan)")
-	fl.StringVar(&o.S3.Region, "s3-region", "", "The region of the bucket")
-	fl.StringVar(&o.S3.CredentialsFile, "credentials-file", "", "An AWS shared credentials file")
+	fl.StringVar(&o.S3.Region, "s3-region", "", "The region of the bucket (default: the one in the plan)")
+	fl.StringVar(&o.S3.CredentialsFile, "credentials-file", "", "An AWS shared credentials file, in place of the login of the plan")
 	fl.StringVar(&o.S3.Profile, "profile", "", "The profile in the credentials file")
-	fl.StringVar(&o.S3.CAFile, "ca-file", "", "A file with the CAs to trust for the S3 endpoint")
+	fl.StringVar(&o.S3.CAFile, "ca-file", "", "A file with the CAs to trust for the S3 endpoint (default: the ca_file in the plan)")
 	fl.BoolVar(&o.AllowUnsigned, "allow-unsigned", false, "Go on when the plan has no backup.signing.trusted_keys, so that nobody checks who wrote the backup")
 	fl.BoolVar(&o.RPCPortClosed, "rpc-port-closed", false, "You closed the RPC port of the first server for every other machine, as nothing on the server can do it")
 	fl.StringArrayVar(&o.AcceptNewHostKey, "accept-new-host-key", nil, "A node that was built again and has a new SSH host key (repeatable)")

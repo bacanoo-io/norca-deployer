@@ -53,7 +53,7 @@ var localWriters = map[string]string{
 	// The commands pki issue-node-ca and pki issue-intermediate.
 	"IssueNodeCA": "apply", "IssueIntermediate": "apply",
 	// The command restore, which keeps its copy of the backup.
-	"restoreRun.fetch": "apply", "restoreRun.forgetCopy": "apply",
+	"restoreRun.fetch": "apply", "restoreRun.forgetCopy": "apply", "restoreRun.storeAccess": "apply",
 }
 
 // Whoever adds a local write has to say why a plan does not do it.

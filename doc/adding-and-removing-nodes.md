@@ -275,13 +275,13 @@ If a file or a directory is still there at the end, the uninstall fails, and the
 
 With `purge_data`, the uninstall also deletes the data directory, the log directory and the application directory. On Linux, it unmounts the allocation mounts before it deletes the data directory. If something is mounted in the log directory or in the application directory, or if a mount in the data directory cannot be removed, the uninstall stops and names the place, on every node. Unmount it by hand, and apply again.
 
-If one of these directories is one of the system or the home of a user, or if a host volume of the node is in it, the deployer refuses the entry before it changes something. Then take `purge_data` out of the entry and delete the files of Norca by hand.
+If one of these directories is one of the system or the home of a user, or if a host volume of the node or a `directory` destination of the backups is in it, the deployer refuses the entry before it changes something. Then take `purge_data` out of the entry and delete the files of Norca by hand.
 
 The uninstall does not delete btrfs subvolumes. If one is in a directory that has to go, the uninstall fails and says so. Look for the subvolumes with `btrfs subvolume list -o` and the name of the directory, delete them by hand, and apply again.
 
 A file with the attribute `i` (immutable) cannot be deleted either. The uninstall deletes the rest, fails and says so. `lsattr -R` and the name of the directory show such files. Remove the attribute with `chattr -i`, and apply again.
 
-The file systems of the [`storage` block](storage.md#a-node-that-leaves) are unmounted, and their lines in `/etc/fstab` go. What is on them stays, also with `purge_data` and also when `data_dir` is there.
+The file systems of the [`storage` block](storage.md#a-node-that-leaves) are unmounted, and their lines in `/etc/fstab` go. What is on them stays, also with `purge_data` and also when `data_dir` is there. This is also true for backups on such a file system.
 
 On Linux, the uninstall also kills what the agent leaves running when it stops, because the service keeps the task executors and log plugins over a restart of the agent. With cgroup v2, it also kills what still runs in the cgroups of the tasks of the agent.
 

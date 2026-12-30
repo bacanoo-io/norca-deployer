@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 // planWriter writes the structs of a plan as a file in HCL. It leaves out what is empty.
@@ -51,6 +53,9 @@ func (w *planWriter) key(name string, v reflect.Value, content bool, indent stri
 		w.body(v, indent+"  ")
 		w.write(indent + "}\n")
 	case v.Kind() == reflect.Slice && v.Type().Elem().Kind() == reflect.Struct:
+		if v.Type().Elem() == reflect.TypeFor[config.BackupDestinationConfig]() {
+			name = "destination" // the block that HCL repeats for the list of YAML
+		}
 		for i := range v.Len() {
 			w.key(name, v.Index(i), false, indent)
 		}

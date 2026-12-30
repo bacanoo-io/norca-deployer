@@ -5,6 +5,7 @@ package takeover
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -142,6 +143,9 @@ func (r Rest) advice() string {
 	case r.Place == "consul.token_file":
 		return ". Its place is the file of `consul.token_file`, which can be encrypted"
 	}
+	if strings.HasPrefix(r.Place, authPlace) {
+		return ". Its place in the plan is " + inCode(r.Place) + ", which can be encrypted"
+	}
 	return ". Its place in the plan is " + inCode(r.Place) + ", in clear text"
 }
 
@@ -159,6 +163,10 @@ func (w *writer) report() string {
 	r.text("# Import of the region " + c.Region + "\n")
 	r.text("`norca-deployer import` read this cluster and changed nothing. The plan is `" + PlanFile + "`, with its nodes in `" + inventoryDir + "/" + c.Region + "/`. " +
 		"The secrets in `certs/` and `.norca-deployer/` are encrypted with your master key. Keep that key, and make a backup of this directory.")
+
+	if there, _ := w.backupLogins(); len(there) > 0 {
+		r.text("\nThe plan also has the login of the backups, encrypted with the same key: " + someNodes(there) + ".")
+	}
 
 	r.part("What to do now")
 	r.text("1. Read this file. Put what you want to keep into the plan.")
@@ -292,7 +300,17 @@ func (w *writer) variables() string {
 		return ""
 	}
 	return " An apply writes the service without its variables. If an agent needs one, set it before the first apply in a drop-in of systemd " +
-		"(`norca.service.d/variables.conf`), which no apply changes."
+		"(`norca.service.d/variables.conf`), which no apply changes." + w.takenVariables()
+}
+
+// takenVariables says that the plan has the login that some of the variables are.
+func (w *writer) takenVariables() string {
+	there, _ := w.backupLogins()
+	stores := w.cluster.planStores()
+	if !slices.ContainsFunc(there, func(name string) bool { return stores[name].inEnv }) {
+		return ""
+	}
+	return " The backups do not need `" + envAccessKey + "` and `" + envSecretKey + "` any more, because the plan has their login."
 }
 
 func (w *writer) settings(r *reportWriter, title, text string, rest []Rest) {
@@ -318,7 +336,7 @@ func (w *writer) cannot(r *reportWriter) {
 		r.item("%s not read, and so not in the plan: %s. The reasons are in `%s/%s/clients.hcl`. Repair them and import the cluster again. If you take the `#` away there instead, an apply gives them only the settings that you write.",
 			counted(len(left), "node was", "nodes were"), someNodes(left), inventoryDir, w.cluster.Region)
 	}
-	w.backupLogin(r)
+	w.backupProblems(r)
 	w.leaving(r)
 	for _, s := range together(some(w.rest, func(r Rest) bool { return r.Key == "tls.distrusted_ca_file" && !r.Added })) {
 		r.item("After the first apply %s trust the CAs again that `tls.distrusted_ca_file` (%s) names. Before it, copy this file to this directory and name it in `security.pki.distrusted_ca_files`.",
@@ -330,37 +348,13 @@ func (w *writer) cannot(r *reportWriter) {
 	r.item("A new node gets no CNI plugins, because the plan has `cni.install = false`. With `true`, an apply installs the plugins of the plan on all nodes.")
 }
 
-// backupLogin names the destinations of backups whose login goes with the first apply. Nobody would
-// see that before a backup is needed.
-func (w *writer) backupLogin(r *reportWriter) {
-	var logins []Rest
-	role := map[string]string{}
-	for _, n := range w.cluster.Nodes {
-		role[n.Name] = n.Role
+// backupProblems names the destinations of backups whose login is not in the plan.
+func (w *writer) backupProblems(r *reportWriter) {
+	_, problems := w.backupLogins()
+	for _, name := range slices.Sorted(maps.Keys(problems)) {
+		r.item("The plan does not have the login of the backup destination %s: %s. After the first apply, the servers look for a login only in their environment and in the role of their machine, "+
+			"and the backups stop if there is none. Give the destination a block `auth` before. After the apply, look if a new backup is there.", inCode(name), problems[name])
 	}
-	for _, s := range w.rest {
-		if b := w.plan.Backup; b != nil && b.Destination.Type != "directory" && role[s.Node] == RoleServer && isLogin(s.Key) {
-			logins = append(logins, Rest{Node: s.Node, Key: b.Destination.Name})
-		}
-		name, ok := strings.CutPrefix(s.Key, "server.backup.destination.")
-		if at := strings.LastIndex(name, "."); ok && s.Secret && !s.Added && at > 0 {
-			logins = append(logins, Rest{Node: s.Node, Key: name[:at]})
-		}
-	}
-	for _, s := range together(logins) {
-		r.item("The login of the backup destination %[2]s goes on %[1]s with the first apply, because the plan cannot keep it encrypted. The backups stop then, "+
-			"unless the service finds a login elsewhere. Give it one before: the variables `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` with `EnvironmentFile=` in a drop-in of systemd, from a file that only root can read, "+
-			"or the role of the machine. After the apply, look if a new backup is there.", someNodes(s.nodes), inCode(s.Key))
-	}
-}
-
-// isLogin says that a line is about a variable with which the servers log in to a store of backups.
-// The others, such as AWS_REGION, are no login: a server can have the role of its machine.
-func isLogin(key string) bool {
-	name, ok := strings.CutPrefix(key, "the variable ")
-	name = strings.TrimSuffix(name, " of the service")
-	return ok && (slices.Contains([]string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE"}, name) ||
-		strings.HasPrefix(name, "AWS_") && strings.HasSuffix(name, "_FILE"))
 }
 
 // leaving names the agents that leave the cluster when the first apply restarts them, because of

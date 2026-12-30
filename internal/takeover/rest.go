@@ -250,7 +250,7 @@ func hasSecret(v *yaml.Node) bool {
 // Their section stays in the plan, and the operator has to bring the file.
 var ofOperator = []string{
 	"server.admission.webhook.ca_file", "server.admission.webhook.cert_file", "server.admission.webhook.key_file",
-	"server.backup.signing.key_file", "server.backup.signing.trusted_keys",
+	"server.backup.destination.ca_file", "server.backup.signing.key_file", "server.backup.signing.trusted_keys",
 }
 
 // notInExtra are blocks that the deployer refuses in an extra, or that the agent refuses
@@ -261,10 +261,17 @@ func (l leaf) canBeExtra() bool {
 	return l.unit != "" && !l.secret() && !slices.Contains(ofOperator, l.agent) && !slices.Contains(notInExtra, l.unit)
 }
 
+// saysLogin says that a key is one of loginKeys.
+func (l leaf) saysLogin() bool {
+	key, ok := strings.CutPrefix(l.agent, destinationKey+".")
+	return ok && slices.Contains(loginKeys, key)
+}
+
 // sameAs are values that the agent has also without them, but only decides where it uses
 // them. The others are in agentdefaults.txt.
 var sameAs = map[string]string{
-	"server.raft_multiplier": "1", "server.role": config.ServerRoleVoter,
+	"server.raft_multiplier": "1", "server.role": config.ServerRoleVoter, destinationKey + ".force_path_style": "false",
+	"server.backup.require_approval": "true", // the agent refuses false
 	"client.drain_on_shutdown.force": "false", "client.drain_on_shutdown.ignore_system_jobs": "false",
 	"client.alloc_migrate.port": strconv.Itoa(config.DefaultAllocMigratePort), "plugin.raw_exec.config.enabled": "false",
 }
@@ -326,6 +333,9 @@ func (n *nodePlan) added(made []leaf) []leaf {
 // hasAnyway says that a node has the effect of a new value by another key, or by what it
 // is.
 func (n *nodePlan) hasAnyway(l leaf) bool {
+	if l.saysLogin() {
+		return n.keepsStore(l, func(string) string { return l.node.Value })
+	}
 	switch l.agent {
 	case "name":
 		return true // the one of the machine
@@ -387,6 +397,9 @@ func sameValue(a, b *yaml.Node) bool {
 // they are not the same text. now gives the new values.
 func (n *nodePlan) sameEffect(l leaf, v *yaml.Node, now func(path string) *yaml.Node) bool {
 	old := l.node
+	if l.saysLogin() || l.agent == destinationKey+".ca_file" {
+		return n.keepsStore(l, func(path string) string { return now(path).Value })
+	}
 	switch l.agent {
 	case "bind_addr":
 		return v == nil && old.Value == n.ClusterAddress // which is in addresses then
@@ -546,6 +559,10 @@ func (n *nodePlan) placeOfSecret(l leaf, made []leaf) string {
 		return "consul.token_file"
 	case "server.encrypt":
 		return "" // the plan has that of the servers
+	}
+	if l.saysLogin() && !n.inExtra[l.unit] {
+		_, key := ofDestination(l.path)
+		return authPlace + key
 	}
 	key := mapping{}
 	for _, e := range mappings {

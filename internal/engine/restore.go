@@ -75,6 +75,8 @@ type restoreTools struct {
 	version func(ctx context.Context, path string) (string, error)
 	call    func(ctx context.Context, path string, access toolAccess, args ...string) (stdout string, warnings []string, err error)
 	forward func(ctx context.Context, conn connector.Connector, remote string) (local string, stop func(), err error)
+	// missingMount is as the function with this name.
+	missingMount func(ctx context.Context, dir string) (place string, err error)
 }
 
 type restoreRun struct {

@@ -14,7 +14,8 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// ErrNoForwarding says that the SSH server of a node opens no TCP connections for the login.
+// ErrNoForwarding says that the SSH server of a node opens no TCP connections for the login. So
+// nobody on this machine reaches a port of the node, or knows what the node itself can reach.
 var ErrNoForwarding = errors.New("the SSH server does not allow TCP forwarding")
 
 // Forwarder is a connection through which a program on this machine reaches a port of the node.
@@ -55,7 +56,7 @@ func (s *SSHConnector) Forward(ctx context.Context, remote string) (local string
 	// port would see only a connection that ends.
 	first, err := s.client.DialContext(ctx, "tcp", remote)
 	if err != nil {
-		return "", nil, s.notForwarded(remote, err)
+		return "", nil, fmt.Errorf("the node %s: %w", s.addr, s.notOpened(remote, err))
 	}
 	_ = first.Close()
 
@@ -91,18 +92,19 @@ func (s *SSHConnector) Forward(ctx context.Context, remote string) (local string
 	return ln.Addr().String(), end, nil
 }
 
-// notForwarded is the error of a connection that the node did not open.
-func (s *SSHConnector) notForwarded(remote string, err error) error {
+// notOpened is the error of a connection to remote that the node did not open. It does not name the
+// node: several can say the same.
+func (s *SSHConnector) notOpened(remote string, err error) error {
 	refused, ok := errors.AsType[*ssh.OpenChannelError](err)
 	switch {
-	case ok && refused.Reason == ssh.Prohibited:
-		return fmt.Errorf("the node %s: %w to %s: set \"AllowTcpForwarding local\" in its sshd_config, and look there at "+
-			"DisableForwarding and PermitOpen, and at the options of the key in authorized_keys (%w)", s.addr, ErrNoForwarding, remote, err)
+	case ok && (refused.Reason == ssh.Prohibited || refused.Reason == ssh.UnknownChannelType):
+		return fmt.Errorf("%w to %s: set \"AllowTcpForwarding local\" in its sshd_config, and look there at "+
+			"DisableForwarding and PermitOpen, and at the options of the key in authorized_keys (%q)", ErrNoForwarding, remote, refused.Message)
 	case ok:
-		return fmt.Errorf("the node %s has no connection to %s: %w", s.addr, remote, err)
+		return fmt.Errorf("the node has no connection to %s: %q", remote, refused.Message)
 	}
 	s.named(&err)
-	return fmt.Errorf("the port of %s on the node %s: %w", remote, s.addr, err)
+	return fmt.Errorf("no connection from the node to %s: %w", remote, err)
 }
 
 // forward connects a client of the local port with remote, until both sides are done, one side

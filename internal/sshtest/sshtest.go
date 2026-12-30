@@ -426,6 +426,11 @@ func (s *Server) forward(nc ssh.NewChannel) {
 	}
 
 	addr, err := s.opts.Forward(net.JoinHostPort(to.Addr, strconv.Itoa(int(to.Port))))
+	if refused, ok := errors.AsType[*ssh.OpenChannelError](err); ok {
+		_ = nc.Reject(refused.Reason, refused.Message)
+
+		return
+	}
 	if err != nil {
 		_ = nc.Reject(ssh.ConnectionFailed, err.Error())
 

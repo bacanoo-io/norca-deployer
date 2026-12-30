@@ -5,6 +5,7 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/artifacts"
+	"github.com/bacanoo-io/norca-deployer/internal/backupstore"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -133,17 +135,20 @@ type toolAccess struct {
 	// ServerName is the name that the certificate of the server must have. The address of a
 	// forwarded port is no name of it.
 	ServerName string
-	// noStore: the call gets no login to the store of the backups.
+	// noStore: the call gets no login to the store of the backups. store is that of the plan, nil
+	// for the one of this machine.
 	noStore bool
+	store   *backupstore.Login
 }
 
-// env is the environment of a call: that of the deployer, which has the login to the store of
+// env is the environment of a call: that of the deployer, which can have the login to the store of
 // the backups, without the variables of norca. Those are for another cluster, and one of them
-// switches the check of the certificate off.
+// switches the check of the certificate off. The login of the plan stands alone: a session token
+// beside it would be of another one.
 func (a *toolAccess) env() []string {
 	var res []string
 	leaveOut := []string{"NORCA_"}
-	if a.noStore {
+	if a.noStore || a.store != nil {
 		leaveOut = append(leaveOut, "AWS_", "MINIO_")
 	}
 	for _, e := range os.Environ() {
@@ -151,7 +156,9 @@ func (a *toolAccess) env() []string {
 			res = append(res, e)
 		}
 	}
+	login := cmp.Or(a.store, &backupstore.Login{})
 	for _, v := range [][2]string{
+		{"AWS_ACCESS_KEY_ID", login.AccessKey}, {"AWS_SECRET_ACCESS_KEY", login.SecretKey}, {"AWS_SESSION_TOKEN", login.SessionToken},
 		{"NORCA_ADDR", a.Addr}, {"NORCA_TOKEN", a.Token}, {"NORCA_REGION", a.Region}, {"NORCA_CACERT", a.CACert},
 		{"NORCA_CLIENT_CERT", a.ClientCert}, {"NORCA_CLIENT_KEY", a.ClientKey}, {"NORCA_TLS_SERVER_NAME", a.ServerName},
 	} {
@@ -172,6 +179,9 @@ func (a *toolAccess) secrets() []string {
 	res := []string{a.Token}
 	for _, name := range storeSecrets {
 		res = append(res, os.Getenv(name))
+	}
+	if a.store != nil {
+		res = append(res, a.store.SecretKey, a.store.SessionToken)
 	}
 	return res
 }
@@ -228,7 +238,7 @@ func (r *Runner) runTool(ctx context.Context, path string, access toolAccess, ar
 		}
 		err = fmt.Errorf("%s: %w", what, err)
 	}
-	red := newRedactor(secrets)
+	red := newRedactor(secrets, append(r.accessKeys(), cmp.Or(access.store, &backupstore.Login{}).AccessKey)...)
 	if err == nil {
 		// The text goes through as one, for a secret that goes over the end of a line.
 		for line := range strings.Lines(red.text(errOut.String())) {

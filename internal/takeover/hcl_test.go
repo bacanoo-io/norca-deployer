@@ -79,6 +79,7 @@ func TestPlanWriter_EveryKey(t *testing.T) {
 		n.ClientSettings.Drivers = []string{"docker"} // one in each list
 	}
 	p.Storage = p.Storage[1:]
+	p.Backup.Destinations = p.Backup.Destinations[:1]
 	w := &planWriter{}
 	w.body(reflect.ValueOf(p).Elem(), "")
 	var raw map[string]any
@@ -108,7 +109,7 @@ func TestPlanWriter_EveryKey(t *testing.T) {
 	walk(raw, "")
 	want := map[string]string{}
 	for k, v := range planValues(p) {
-		want[strings.NewReplacer("[0]", "", "{", ".", "}", "", "..", ".").Replace(k)] = strings.Trim(v, "[]")
+		want[strings.NewReplacer("[0]", "", "destinations", "destination", "{", ".", "}", "", "..", ".").Replace(k)] = strings.Trim(v, "[]")
 	}
 	for k, v := range want {
 		if got[k] != v {
@@ -117,5 +118,29 @@ func TestPlanWriter_EveryKey(t *testing.T) {
 	}
 	if len(got) != len(want) {
 		t.Errorf("%d values, want %d", len(got), len(want))
+	}
+}
+
+// Several destinations are repeated blocks, and come back in their order.
+func TestPlanWriter_Destinations(t *testing.T) {
+	want := &config.BackupConfig{
+		Enabled: true, Interval: "1h",
+		Destinations: []config.BackupDestinationConfig{
+			{Name: "far", Type: "s3", Bucket: "bkt", Region: "eu-1", Prune: new(false)},
+			{Name: "nas", Type: "directory", Path: "/mnt"},
+		},
+		Encryption: config.BackupEncryptionConfig{Recipients: []string{"age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"}},
+		Retention:  &config.BackupRetentionConfig{MinKeep: new(0)},
+	}
+	w := &planWriter{}
+	w.body(reflect.ValueOf(&config.DeploymentPlan{
+		Backup: want, Inventory: config.InventoryConfig{Masters: []config.NodeConfig{{Host: "10.0.0.1"}}},
+	}).Elem(), "")
+	p, err := config.Parse([]byte(w.String()), config.FormatHCL, t.TempDir())
+	if err != nil {
+		t.Fatalf("%v\n%s", err, w)
+	}
+	if !reflect.DeepEqual(p.Backup, want) || strings.Count(w.String(), "destination {") != 2 {
+		t.Errorf("got %+v of\n%s", p.Backup, w)
 	}
 }

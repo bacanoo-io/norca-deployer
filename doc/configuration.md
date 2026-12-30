@@ -355,16 +355,206 @@ This section sets the built-in snapshots of the state of the servers. The deploy
 | Key | Description |
 | --- | --- |
 | `enabled` | Turn the backups on |
-| `schedule` | The times of the backups, as a cron expression in UTC. The deployer checks it as Norca parses it. Without this key, Norca takes a backup every hour |
+| `schedule` | The times of the backups, as a cron expression in UTC. The deployer checks it as Norca parses it. Without this key and `interval`, Norca takes a backup every hour |
+| `interval` | The time between two backups, such as `30m`, in place of `schedule` |
+| `jitter` | The most by which the times of a region move. Regions with one store then do not write to it at the same time |
+| `timeout`, `retry_interval` | The longest time of one backup, and the wait after a backup that failed |
+| `part_size`, `upload_concurrency` | The size of a part of an upload, such as `16MiB`, and how many parts go at the same time |
+| `include_keyring` | `false` leaves the keys of the cluster out of the backups |
+| `verify_checksum` | `true` loads each object again after its upload and compares it |
+| `browse_cache_ttl`, `approval_ttl` | How long a server keeps a backup in memory that somebody looks into, and how long a full restore waits for its approval |
 | `prefer_observer` | The leader asks an observer server (`server_settings.role: observer`) to take the backups. If no observer can, the leader takes them. A `directory` destination must then be shared storage on every server |
-| `destination.name` | Name of the destination. It is required |
+| `destination` | Where the servers write the backups. See [Several destinations](#several-destinations) for more than one |
+| `destination.name` | Name of the destination. It is required. With a login or a `ca_file` it has only letters, digits, `_`, `.` and `-` |
 | `destination.type` | Kind of the destination: `s3` (default) or `directory` |
-| `destination.endpoint`, `bucket`, `prefix`, `force_path_style` | The S3 destination. `bucket` is required for `s3` |
-| `destination.path` | Absolute path of a directory on the servers, for `directory`. If the region has more than one server, the path must be the same shared storage on every server, because the leader takes the backups and the leader can change. The deployer refuses the key for `s3` |
-| `encryption.recipients` | The age recipients of the backups. At least one is required, because Norca encrypts every backup |
+| `destination.endpoint` | The address of the store: `<host>[:<port>]`, which has https, or a URL with `https://` or `http://`. Without it, the store is Amazon S3. It has no path, and not the bucket |
+| `destination.bucket`, `prefix`, `force_path_style` | `bucket` is required for `s3`, and nobody makes it: it must be there |
+| `destination.region` | The region of the bucket |
+| `destination.ca_file` | Local PEM file (relative to the plan) with the CAs of the `endpoint`. `apply` uploads it to the servers. The servers then trust only these CAs for this destination. Without it, they trust the CAs of their system |
+| `destination.auth` | The login of the store. See [The login of a destination](#the-login-of-a-destination) |
+| `destination.sse`, `kms_key` | The encryption that the store does itself: `AES256`, or `aws:kms` with the key `kms_key` |
+| `destination.prune` | `false` keeps the retention from deleting backups in this destination |
+| `destination.encryption.recipients` | The recipients for this destination, in place of `encryption.recipients` |
+| `destination.path` | Absolute path of a directory on the servers, for `directory`: `/mnt/backup` on Linux, and `D:\backup` or `\\server\share` on Windows. If the region has more than one server, the path must be the same shared storage on every server, because the leader takes the backups and the leader can change. The deployer refuses the key for `s3` |
+| `encryption.recipients` | The age recipients of the backups: public keys that begin with `age1`. At least one is required, because Norca encrypts every backup |
 | `signing.key_file` | Local PEM file (relative to the plan) of the private key that signs every backup. The file can be encrypted with the master key (`!enc:`). See [Signed backups](#signed-backups) |
 | `signing.trusted_keys` | Local PEM files (relative to the plan) with public keys. If the servers have no record of a backup, they restore it only when one of these keys signed it |
 | `retention.keep_hourly`, `keep_daily`, `keep_weekly`, `keep_monthly` | How many snapshots to keep: hourly, daily, weekly and monthly ones |
+| `retention.min_keep`, `keep_failed` | How many of the newest backups are never deleted, and how many records of failed backups stay |
+
+The deployer writes a key only if the plan has it. For the others, the servers use the [defaults of Norca](https://bacanoo-io.github.io/norca-doc/docs/configuration/backup/).
+
+`validate` refuses the values with which Norca does not start or cannot take a backup. One wrong destination is enough for that: the servers then take no backup to the other destinations either.
+
+### Several destinations
+
+The servers write every backup to each destination. In HCL, repeat the block `destination`. In YAML, write the list `destinations`:
+
+```hcl
+backup {
+  enabled  = true
+  schedule = "0 */2 * * *"
+
+  destination {
+    name   = "aws"
+    bucket = "norca-backups"
+    region = "eu-central-1"
+  }
+
+  destination {
+    name = "nas"
+    type = "directory"
+    path = "/mnt/backup"
+  }
+
+  encryption {
+    recipients = ["age1..."]
+  }
+}
+```
+
+```yaml
+backup:
+  enabled: true
+  schedule: "0 */2 * * *"
+  destinations:
+    - {name: aws, bucket: norca-backups, region: eu-central-1}
+    - {name: nas, type: directory, path: /mnt/backup}
+  encryption: {recipients: [age1...]}
+```
+
+### The login of a destination
+
+The block `auth` of an S3 destination says where the login of the store comes from:
+
+| `auth.type` | Keys | Where the login is |
+| --- | --- | --- |
+| `keys` | `access_key`, `secret_key`, optional `session_token` | In the plan. Encrypt the values with [`secret encrypt`](security.md#encrypted-values) |
+| `file` | `file`, optional `profile` (`default`) | In an AWS credentials file beside the plan, which can be [encrypted](security.md#encrypted-files) as a whole |
+| `node` | | On the servers: in the environment of the agent, or in the role of the machine. This is the default |
+
+With `keys`, the login is in the plan, or in a variable of the plan:
+
+```hcl
+variables {
+  backup_secret_key = "!enc:v1:aes-gcm:..."
+}
+
+backup {
+  enabled  = true
+  schedule = "0 */2 * * *"
+
+  destination {
+    name             = "minio"
+    endpoint         = "https://s3.example.com:9000"
+    bucket           = "norca-backups"
+    force_path_style = true
+    ca_file          = "certs/s3-ca.pem"
+
+    auth {
+      type       = "keys"
+      access_key = "norca-backup"
+      secret_key = "${var.backup_secret_key}"
+    }
+  }
+
+  encryption {
+    recipients = ["age1..."]
+  }
+}
+```
+
+With `file`, the login is a profile of a credentials file:
+
+```yaml
+backup:
+  enabled: true
+  schedule: "0 */2 * * *"
+  destination:
+    name: aws
+    bucket: norca-backups
+    region: eu-central-1
+    auth: {type: file, file: keys/aws-credentials.enc, profile: norca-backup}
+  encryption: {recipients: [age1...]}
+```
+
+```bash
+norca-deployer secret encrypt --file aws-credentials > keys/aws-credentials.enc
+```
+
+With `node`, the servers find the login by themselves, for example in the role of an EC2 machine:
+
+```yaml
+backup:
+  enabled: true
+  schedule: "0 */2 * * *"
+  destination:
+    name: aws
+    bucket: norca-backups
+    region: eu-central-1
+    auth: {type: node}
+  encryption: {recipients: [age1...]}
+```
+
+Nobody checks a login of the type `node` before the first backup, because only the servers can find it. To know at once that it works, take a backup after the `apply`:
+
+```bash
+norca operator backup save
+```
+
+If ACLs are on, the command needs a token with the capability `write` of the `backup` policy. Its output has the state of each destination.
+
+- `apply` reads and decrypts the login on the machine of the operator before it changes a node. If the login is missing or cannot be read, nothing is changed.
+- The servers get one file for all destinations, `backup-credentials` in the TLS directory. Only root can read it, and on Windows only the Administrators and SYSTEM. `norca.hcl` names the file and never has a key. A client gets nothing, and a server that becomes a client loses the file.
+- The agent reads the file when it first needs the login, and keeps what it read until it stops. So a new login restarts the servers one by one. If a destination gets another name or leaves the plan, its old login stays in the file until all servers are restarted. Then `apply` removes it. If an `apply` stops before that, the next one removes it.
+- `apply` deletes `backup-credentials` and the files `backup-<name>-ca.pem` only if their first line says that the deployer wrote them, and only if `norca.hcl` does not name them, also in an [`extra`](#server_settings). Each file that it deletes is a line in its output and in that of `plan`.
+- If one of these files is there and the deployer did not write it, `apply` first keeps it in the same directory as `<name>.before-deployer`, with a number behind it if this name is taken. `plan` says so before. The deployer never deletes such a copy, also not in an uninstall. If you do not need it anymore, delete it by hand, because it can have a login.
+- If a server has a login for a destination now and the plan has no `auth` for it, `apply` and `plan` warn: an `apply` takes that login away, and the backups can stop. That happens when you remove `auth`, and at the first `apply` after an [import](import.md#the-login-of-the-backups) that found no login. If the servers find a login by themselves, write `auth: {type: node}` to end the warning.
+- Of a profile, only `aws_access_key_id`, `aws_secret_access_key` and `aws_session_token` go to the servers. The deployer refuses a profile that gets its login in another way, such as `credential_process` or `role_arn`.
+- A `session_token` expires, and the backups stop then. `validate` warns about it, and about a `secret_key` that is not encrypted.
+
+### The rights in the bucket
+
+The login needs these rights. The names are those of a policy of AWS, which MinIO uses too:
+
+| Right | On | What the servers do with it |
+| --- | --- | --- |
+| `s3:ListBucket` | The bucket | They find what a backup that broke off left. The check of the deployer uses it too |
+| `s3:ListBucketMultipartUploads` | The bucket | They find uploads that broke off |
+| `s3:GetBucketLocation` | The bucket | They ask for the region of the bucket. With `region`, they do not ask |
+| `s3:PutObject` | The objects below the prefix | They write the backups |
+| `s3:GetObject` | The objects below the prefix | They read each backup after its upload to verify it, and they restore from it |
+| `s3:AbortMultipartUpload` | The objects below the prefix | They end uploads that broke off |
+| `s3:DeleteObject` | The objects below the prefix | The retention deletes old backups, and the servers delete what a failed backup left |
+
+If the login must not delete, leave `s3:DeleteObject` out and write `prune: false`. The retention then deletes nothing in this destination, so let a rule of the store delete the old backups. With `sse: aws:kms`, the login also needs `kms:GenerateDataKey` and `kms:Decrypt` for the key.
+
+### The check of a destination
+
+Before `apply` changes a server, each server asks each S3 destination for the name of at most one object below the prefix. The check only reads. It never writes or deletes something in the store, because a new object can start an alarm or a replication there. The request goes through the SSH connection of the server, so it uses the network of the server. The login stays on the machine of the operator for this.
+
+| What the check finds | What `apply` does |
+| --- | --- |
+| The store answers with the list, also with an empty one | It goes on |
+| The store is not reached, its certificate is not trusted, the bucket does not exist, or the login is wrong | It stops, and nothing is changed. If the server has the same destination with the same login already, it only warns: a store that is down does not stop an `apply` that is about something else |
+| The store refuses the request (`AccessDenied`) | It warns, because this has two causes. The login is not allowed to list the bucket and can still be good for writing, or the login is wrong: some stores do not say that. Take a backup after the `apply` with `norca operator backup save` to know it at once |
+| The SSH server of the node does not open connections (`AllowTcpForwarding no`) | It warns that the store was not checked |
+| The clock of the machine of the operator differs too much from that of the store | It warns that the login was not checked |
+| No connection, and the service of Norca uses a proxy (`HTTPS_PROXY`) | It warns, because the check does not use the proxy |
+
+- With `auth.type: node`, the deployer has no login. The check then only connects to the store and looks at its certificate.
+- `plan` makes the same check. With `--limit`, only the selected servers ask.
+- The deployer trusts the CAs of `ca_file` or else those of the server. It cannot read those of a Windows server and uses the ones of the machine of the operator there. If these do not know the CA, it warns.
+
+For a `directory`, the check looks at the path on each server. It writes nothing there. A path that is missing is no fault, because Norca makes it with the first backup: `apply` says nothing, and `plan` has one line that begins with `Note:`. In these cases, `apply` and `plan` warn and go on:
+
+- `/etc/fstab` has a mount for the path or for a directory above it, and it is not mounted now. The backups would go to the disk below it.
+- The agent cannot write in the path. If the path is missing, this is about the nearest directory above it that is there.
+- The path, or a part of it, is no directory.
+- The server does not answer the question about the path within 10 seconds, for example because a file server is down.
+- On a Windows server, the drive is not there, or the login of the deployer does not reach the share. The agent uses the account of the machine for a share, so the check cannot tell if the agent can write there.
+
+If the path is on a file system of the [`storage`](storage.md) block that this `apply` mounts, the check does not look at it, because the directory below the mount says nothing about the disk. `plan` has a line that begins with `Note:` for it. The disk is mounted before the agent starts.
 
 ### Signed backups
 

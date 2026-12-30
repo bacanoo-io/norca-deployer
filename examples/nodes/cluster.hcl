@@ -150,9 +150,27 @@ backup {
     bucket           = "norca-backups"
     prefix           = "clusters/eu-central"
     force_path_style = true
+    # region         = "us-east-1"
+    # ca_file        = "keys/s3-ca.pem"  # The CA of the endpoint, relative to the plan; uploaded to the servers.
+    # auth {                             # Without it, the servers find a login by themselves (type "node").
+    #   type       = "keys"
+    #   access_key = "norca-backup"
+    #   secret_key = "!enc:v1:aes-gcm:..." # Of norca-deployer secret encrypt.
+    # }
+    # auth {                             # Or a profile of an AWS credentials file beside the plan.
+    #   type    = "file"
+    #   file    = "keys/aws-credentials.enc" # Of norca-deployer secret encrypt --file.
+    #   profile = "norca-backup"
+    # }
   }
 
-  encryption {
+  # destination {                      # The servers write each backup to every destination.
+  #   name = "nas"
+  #   type = "directory"
+  #   path = "/mnt/backup"             # Shared storage of all servers.
+  # }
+
+  encryption {                         # validate refuses this one: write your own public key there.
     recipients = ["age1examplerecipientreplacewithyourownpublickeyxxxxxxxxxxxxxxxxxxxxxxxxxx"]
   }
 

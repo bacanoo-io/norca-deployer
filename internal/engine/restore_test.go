@@ -44,7 +44,7 @@ backup:
   enabled: true
   schedule: "0 * * * *"
   destination: {name: dr, type: s3, bucket: backups, endpoint: "https://s3.example.com"}
-  encryption: {recipients: [age1abc]}
+  encryption: {recipients: [age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p]}
 inventory:
   masters:
     - {host: 10.0.0.1, hostname: s1}
@@ -126,6 +126,8 @@ type lostCluster struct {
 	lost       bool
 	asked      []string
 	answerNo   bool
+	// missingMount answers for this machine, nil for a machine where all is mounted.
+	missingMount func(dir string) (string, error)
 	// noWait ends each wait at its first look.
 	noWait bool
 }
@@ -573,6 +575,12 @@ func (c *lostCluster) restoreRunner() *Runner {
 		call:    c.call,
 		forward: func(context.Context, connector.Connector, string) (string, func(), error) {
 			return "127.0.0.1:41234", func() {}, nil
+		},
+		missingMount: func(_ context.Context, dir string) (string, error) {
+			if c.missingMount == nil {
+				return "", nil
+			}
+			return c.missingMount(dir)
 		},
 	}
 	return r
@@ -2237,7 +2245,7 @@ func TestRestore_NoForwarding(t *testing.T) {
 	}
 	var err error
 	captureStdout(t, func() { err = r.Restore(t.Context(), c.options(), nil) })
-	if err == nil || !strings.Contains(err.Error(), "AllowTcpForwarding") || c.changes != 0 {
+	if !errors.Is(err, connector.ErrNoForwarding) || !strings.Contains(err.Error(), "s1 through its SSH server") || c.changes != 0 {
 		t.Errorf("%v, %q", err, c.events)
 	}
 }
@@ -2342,11 +2350,6 @@ func TestRestore_Calls(t *testing.T) {
 	}
 	if data, err := os.ReadFile(keys); string(data) != key+"\n" || err != nil {
 		t.Errorf("the trusted keys: %q, %v", data, err)
-	}
-	c.plan.Backup.Destination.Type = "directory"
-	s.o.S3.Region, s.o.S3.CredentialsFile, s.o.S3.Profile, s.o.S3.CAFile = "", "", "", ""
-	if args := s.storeArgs(); len(args) != 0 {
-		t.Errorf("a copy of a plan with a directory gets %q", args)
 	}
 
 	c.plan.Security.TLSEnabled = false

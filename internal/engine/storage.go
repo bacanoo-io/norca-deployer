@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path"
 	"reflect"
 	"slices"
 	"strings"
@@ -392,6 +393,29 @@ func (r *Runner) storageTools(ctx context.Context, all []*target) error {
 		}
 	}
 	return nil
+}
+
+// mountsNow is the entry of the plan with a path of the node, when this run mounts its file system.
+// It is nil when the file system is mounted already, and when the entry cannot be done.
+func (s *nodeStorage) mountsNow(name string) *config.StorageConfig {
+	if s == nil {
+		return nil
+	}
+	name = path.Clean(name)
+	var res *config.StorageConfig
+	for i := range s.want {
+		c := &s.want[i]
+		if isBelow(name, path.Clean(c.Mount)) && (res == nil || len(c.Mount) > len(res.Mount)) {
+			res = c
+		}
+	}
+	if res == nil {
+		return nil
+	}
+	if d, ok := s.decided[res.Name]; !ok || d.Err != nil || d.Action == disks.Keep {
+		return nil
+	}
+	return res
 }
 
 // missingTools are the commands that the decisions wait for.

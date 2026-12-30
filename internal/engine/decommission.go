@@ -896,6 +896,7 @@ func linuxUninstallScript(p *storage.ResolvedPaths, purge bool, libvirt string, 
 	}
 	sb.WriteString(disks.RemoveFragment(mounted, p.DataDir, deletes))
 	sb.WriteString("rm -f " + linuxAgentFiles(p) + "\n")
+	sb.WriteString(linuxBackupFiles(p) + `rm -f "$f"; done` + "\n")
 	sb.WriteString(libvirt)
 	sb.WriteString(deployerDirCleanup(mounted))
 	gone := []string{linuxAgentFiles(p), "/var/lib/norca-deployer/* /var/lib/norca-deployer/.[!.]*"}
@@ -906,6 +907,7 @@ func linuxUninstallScript(p *storage.ResolvedPaths, purge bool, libvirt string, 
 		}
 	}
 	sb.WriteString(failIfLeft(strings.Join(gone, " ")))
+	sb.WriteString(linuxBackupFiles(p) + `echo "still there: $f"; exit 1; done` + "\n")
 	last := q(p.TLSDir+"/"+caFileName) + " " + q(p.ConfigDir+"/norca.hcl")
 	sb.WriteString("rm -f " + last + "\n")
 	sb.WriteString(failIfLeft(last))
@@ -936,8 +938,12 @@ const caFileName = "ca.pem"
 
 var tlsFiles = []string{"server.pem", "server-key.pem", "client.pem", "client-key.pem", distrustedCAFile, backupSigningKeyFile, dockerAuthFile}
 
-// TLSFiles are the names of the files that the deployer writes into the TLS directory of a node.
-func TLSFiles() []string { return append(slices.Clone(tlsFiles), caFileName) }
+// TLSFiles are the names of the files that the deployer writes into the TLS directory of a node, but
+// for those with a name of the plan in them.
+func TLSFiles() []string { return append(slices.Clone(tlsFiles), caFileName, backupCredentialsFile) }
+
+// BackupCAFile is the name of the CA of a backup destination there.
+func BackupCAFile(destination string) string { return backupCAFileName(destination) }
 
 // linuxAgentFiles are the files of the agent that the uninstall removes, as
 // words of the shell, without its CA and its configuration.
@@ -947,8 +953,7 @@ func linuxAgentFiles(p *storage.ResolvedPaths) string {
 	for _, f := range tlsFiles {
 		words = append(words, q(p.TLSDir+"/"+f))
 	}
-	// The files of the admission webhooks (syncAdmissionFiles).
-	return strings.Join(append(words, q(p.TLSDir)+"/admission-*.pem"), " ")
+	return strings.Join(append(words, q(p.TLSDir)+"/"+admissionFiles), " ")
 }
 
 // linuxUninstallPreview tells what linuxUninstallScript removes: the files and
@@ -971,6 +976,7 @@ func linuxUninstallPreview(p *storage.ResolvedPaths, purge, libvirt bool, mounte
 		// The directory stays with the record in it (deployerDirCleanup).
 		"own=/var/lib/norca-deployer\n" +
 		"if [ -e " + firewall.FirewalldRecord + " ]; then own='/var/lib/norca-deployer/* /var/lib/norca-deployer/.[!.]*'; fi\n" +
+		linuxBackupFiles(p) + "printf 'removed %s\\n' \"$f\"; done\n" +
 		"for f in " + paths + "; do\n" +
 		"  if [ \"$f\" = " + firewall.FirewalldRecord + " ]; then continue; fi\n" +
 		"  if [ -e \"$f\" ] || [ -L \"$f\" ]; then printf 'removed %s\\n' \"$f\"; fi\n" +
@@ -991,6 +997,11 @@ func windowsAgentFiles(p *storage.ResolvedPaths) []string {
 	return files
 }
 
+// windowsNamedFiles gives the files of the TLS directory that have names of the plan, in PowerShell.
+func windowsNamedFiles(p *storage.ResolvedPaths) string {
+	return "@(Get-Item -Force -ErrorAction SilentlyContinue -Path " + connector.PSQuote(p.TLSDir+`\`+admissionFiles) + ") + @(" + windowsBackupFiles(p) + ")"
+}
+
 // windowsUninstallPreview tells what windowsUninstallScript removes.
 func windowsUninstallPreview(p *storage.ResolvedPaths, purge bool) string {
 	paths := append(windowsAgentFiles(p), scripts.WindowsDeployerDir)
@@ -1003,7 +1014,7 @@ func windowsUninstallPreview(p *storage.ResolvedPaths, purge bool) string {
 		quoted = append(quoted, connector.PSQuote(f))
 	}
 	return "foreach ($p in " + strings.Join(quoted, ", ") + ") { if (Test-Path -LiteralPath $p) { \"removed $p\" } }; " +
-		"if (Test-Path -LiteralPath " + connector.PSQuote(p.TLSDir) + ") { Get-Item -Force -Path " + connector.PSQuote(p.TLSDir+`\admission-*.pem`) +
+		"if (Test-Path -LiteralPath " + connector.PSQuote(p.TLSDir) + ") { " + windowsNamedFiles(p) +
 		" | ForEach-Object { \"removed $($_.FullName)\" } }"
 }
 
@@ -1029,6 +1040,6 @@ func windowsUninstallScript(p *storage.ResolvedPaths, purge bool) string {
 		"$left = @($paths | Where-Object { [IO.File]::Exists($_) -or [IO.Directory]::Exists($_) }); if (-not $left) { return } }; " +
 		"'still there: ' + ($left -join ', '); exit 1 }; " +
 		"Remove-All (@(" + strings.Join(paths, ", ") + ") + " +
-		"@(Get-Item -Force -ErrorAction SilentlyContinue -Path " + q(p.TLSDir+`\admission-*.pem`) + " | ForEach-Object { $_.FullName })); " +
+		"@(" + windowsNamedFiles(p) + " | ForEach-Object { $_.FullName })); " +
 		"Remove-All @(" + q(p.TLSDir+`\`+caFileName) + ", " + q(p.ConfigDir+`\norca.hcl`) + "); exit 0"
 }

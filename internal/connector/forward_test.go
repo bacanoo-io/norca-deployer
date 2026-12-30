@@ -218,6 +218,26 @@ func TestSSHConnector_Forward_Refused(t *testing.T) {
 			}
 		}
 	})
+	// An SSH server that has no forwarding at all does not know the kind of the connection, and
+	// one that is short of resources forbids nothing.
+	for _, tc := range []struct {
+		reason ssh.RejectionReason
+		forbid bool
+	}{{ssh.UnknownChannelType, true}, {ssh.ResourceShortage, false}} {
+		t.Run(tc.reason.String(), func(t *testing.T) {
+			node := sshtest.Start(t, sshtest.Options{Forward: func(string) (string, error) {
+				return "", &ssh.OpenChannelError{Reason: tc.reason, Message: "no way"}
+			}})
+			conn := connectTo(t, node)
+			_, _, err := conn.Forward(t.Context(), agentAddr)
+			_, dialErr := conn.DialFromNode(t.Context(), agentAddr)
+			for _, err := range []error{err, dialErr} {
+				if errors.Is(err, ErrNoForwarding) != tc.forbid || !strings.Contains(fmt.Sprint(err), "no way") {
+					t.Errorf("got %v", err)
+				}
+			}
+		})
+	}
 	t.Run("nobody listens", func(t *testing.T) {
 		node := forwardingNode(t, closedPort(t))
 		_, _, err := connectTo(t, node).Forward(t.Context(), agentAddr)

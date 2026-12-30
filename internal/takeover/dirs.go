@@ -30,7 +30,8 @@ type ownDirs struct {
 	// directories that nobody has to look into: those that the agent fills alone, and the mounts of
 	// the storage of a plan.
 	files, trees []string
-	// logs are the log files, also those that were rotated.
+	// logs are the log files, also those that were rotated, and other files with a name that
+	// only a pattern has.
 	logs []logFiles
 	// others are the paths that make no directory one of Norca, whatever else is in it.
 	others []otherPath
@@ -120,6 +121,8 @@ func dirsOf(n *Node, tree *yaml.Node) *ownDirs {
 	log := func(dir, pattern string) {
 		o.logs = append(o.logs, logFiles{dir, regexp.MustCompile("^" + pattern + `([.-]\d[\d.-]*)?(\.(gz|bz2|xz|zst))?$`)})
 	}
+	// The CA of a former backup destination stays on a server until the next apply.
+	o.logs = append(o.logs, logFiles{usual.TLSDir, regexp.MustCompile("^" + strings.Replace(regexp.QuoteMeta(engine.BackupCAFile("NAME")), "NAME", ".+", 1) + "$")})
 	for _, p := range []string{full(valueOf(tree, "log_file")), joinDir(usual.LogDir, "norca.log")} {
 		if p != "" {
 			name := cmp.Or(nameOf(p), "norca.log") // as the agent does it

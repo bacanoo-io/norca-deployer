@@ -106,7 +106,7 @@ func CheckProgramsOf(dir string) error {
 }
 
 // CheckPurge refuses directories of a node that leaves, when its purge_data would delete one of
-// the system, the home of a user or a host volume, whose files are those of the jobs.
+// the system, the home of a user, a host volume, whose files are those of the jobs, or the backups.
 func (p *DeploymentPlan) CheckPurge(d *DecommissionNode) error {
 	if !d.PurgeData || d.Unreachable {
 		return nil
@@ -120,6 +120,10 @@ func (p *DeploymentPlan) CheckPurge(d *DecommissionNode) error {
 	if len(volumes) == 0 && d.Role != RoleMaster && p.ClientDefaults != nil {
 		volumes = p.ClientDefaults.CustomHostVolumes // as for the nodes of the plan
 	}
+	var backups []BackupDestinationConfig
+	if d.Role != RoleClient { // the servers write them
+		backups = slices.DeleteFunc(p.Backup.AllDestinations(), func(b BackupDestinationConfig) bool { return b.IsS3() || b.Path == "" })
+	}
 	for _, dir := range [][2]string{{"data_dir", c.DataDir}, {"log_dir", c.LogDir}, {"apps_dir", c.AppsDir}} {
 		if err := CheckPurgeDir(dir[1], windows); err != nil {
 			return fmt.Errorf("purge_data deletes %s, but %w. %s", dir[0], err, help)
@@ -127,6 +131,11 @@ func (p *DeploymentPlan) CheckPurge(d *DecommissionNode) error {
 		for _, v := range volumes {
 			if isInDir(v.Path, dir[1], windows) {
 				return fmt.Errorf("purge_data deletes %s, but the host volume %s (%s) is in %s. %s", dir[0], v.Name, v.Path, dir[1], help)
+			}
+		}
+		for _, b := range backups {
+			if isInDir(b.Path, dir[1], windows) {
+				return fmt.Errorf("purge_data deletes %s, but the backups of the destination %q (%s) are in %s. %s", dir[0], b.Name, b.Path, dir[1], help)
 			}
 		}
 	}

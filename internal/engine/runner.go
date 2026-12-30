@@ -61,6 +61,8 @@ type Runner struct {
 	// dockerAuth are the credentials files of the docker drivers by their
 	// name in the plan, read once too.
 	dockerAuth map[string][]byte
+	// backupStores are the logins and the CAs of the backup destinations, read once too.
+	backupStores backupStores
 	// trustDomain is the SPIFFE trust domain (nil without SPIFFE).
 	trustDomain *url.URL
 	// newCA: the local state had no CA, so this apply made one (loadPKI). A run
@@ -251,7 +253,7 @@ func NewRunner(plan *config.DeploymentPlan, vault *crypto.Vault) *Runner {
 		vault: vault,
 	}
 	r.connect = r.createConnector
-	r.tools = restoreTools{r.norcaTool, r.toolVersion, r.runTool, connector.Forward}
+	r.tools = restoreTools{r.norcaTool, r.toolVersion, r.runTool, connector.Forward, missingMount}
 	return r
 }
 
@@ -270,6 +272,8 @@ type target struct {
 	facts   *host.Facts
 	drivers *platform.Drivers
 
+	// conf is the norca.hcl that this run writes.
+	conf    string
 	changed bool // binary, certificates, configuration or service changed
 	// reasons are what changed, in words, for a plan.
 	reasons []string
@@ -481,6 +485,7 @@ func (r *Runner) applyOnce(ctx context.Context) error {
 		if restartErr != nil {
 			return restartErr
 		}
+		r.endServerLogins(servers)
 	} else {
 		r.printf("==> [2/5] No server is selected (skipped).\n==> [3/5] No server is selected (skipped).\n")
 	}
@@ -570,6 +575,9 @@ func (r *Runner) loadLocal() error {
 	if r.backupSigning, err = resolveBackupSigning(r.plan, r.store); err != nil {
 		return err
 	}
+	if r.backupStores, err = resolveBackupStores(r.plan, r.store, r.vault); err != nil {
+		return err
+	}
 	r.dockerAuth, err = resolveDockerAuth(r.plan, r.store)
 	return err
 }
@@ -650,6 +658,7 @@ func (r *Runner) checksBeforeChange(ctx context.Context, masters, all []*target)
 		func() error { return r.checkFullStart(all) },
 		func() error { return r.checkMovedServers(ctx, all) },
 		func() error { return r.checkStorage(all) },
+		func() error { return r.checkBackupStores(ctx, masters) },
 		func() error {
 			if err := r.resolveArtifacts(all); err != nil {
 				return fmt.Errorf("artifacts (nothing was changed): %w", err)
@@ -1011,6 +1020,14 @@ func (r *Runner) prepareNode(t *target) error {
 			return fmt.Errorf("backup signing key: %w", err)
 		}
 		t.restartFor(changed, "the key that signs the backups changes")
+		if changed, err = syncBackupStores(conn, paths, r.backupStores, func(text string) {
+			if t.preview() == nil { // a plan has it as a change
+				r.printf("    -> [%s] %s\n", node.Host, text)
+			}
+		}); err != nil {
+			return fmt.Errorf("the login of the backup store: %w", err)
+		}
+		t.restartFor(changed, "the login of a backup store or its CA changes")
 	}
 	// The credentials of the docker driver, on the nodes with a client.
 	wrote, err := syncDockerAuth(conn, paths, node, r.dockerAuth)
@@ -1024,6 +1041,7 @@ func (r *Runner) prepareNode(t *target) error {
 		GossipKey: r.gossipKey, ConsulToken: r.consulToken, BackupTrustedKeys: r.backupSigning.trustedKeys, RestoreFirstServer: t.restoreFirst,
 	})
 	configPath := t.configFile()
+	t.conf = hclContent
 	changed, err := connector.SyncFile(conn, configPath, []byte(hclContent), 0640)
 	if err != nil {
 		return err
@@ -1061,7 +1079,7 @@ func (r *Runner) prepareNode(t *target) error {
 	t.wasRunning = svc.IsRunning(conn)
 	// A preview has no restart after which the file would go.
 	if !t.changed || t.preview() != nil {
-		if err := removeDockerAuth(conn, paths, node); err != nil {
+		if err := r.removeOldLogins(t); err != nil {
 			return err
 		}
 		if err := clearRestartMarker(t); err != nil {
@@ -1170,12 +1188,47 @@ func (r *Runner) beginNorcaChanges(t *target) error {
 func (r *Runner) restartDone(t *target) {
 	r.settle(t)
 	t.behind = false
-	if err := removeDockerAuth(t.conn, t.paths, t.node); err != nil {
+	if err := r.removeOldLogins(t); err != nil {
 		r.printf("    [WARN] [%s] %v: the next apply removes it\n", t.node.Host, err)
 	}
 	if err := clearRestartMarker(t); err != nil {
 		r.printf("    [WARN] [%s] %v: the next apply restarts the agent again\n", t.node.Host, err)
 	}
+}
+
+// removeOldLogins removes the files with a login that the plan no longer has for a node. It runs
+// once the agent with the new configuration runs: until then the old one can read them. Those of the
+// backup stores stay on a server until all servers are done (endServerLogins). A plan has no such
+// step, so they are gone here. A client has them from the time when it was a server.
+func (r *Runner) removeOldLogins(t *target) error {
+	if err := removeDockerAuth(t.conn, t.paths, t.node); err != nil || t.isMaster && t.preview() == nil {
+		return err
+	}
+	return r.endBackupLogins(t)
+}
+
+func (r *Runner) endBackupLogins(t *target) error {
+	stores := r.backupStores
+	if !t.isMaster {
+		stores = nil
+	}
+	gone, err := endBackupStores(t.conn, t.paths, stores, t.conf)
+	if t.preview() == nil {
+		for _, what := range gone {
+			r.printf("    -> [%s] removed: %s\n", t.node.Host, what)
+		}
+	}
+	return err
+}
+
+// endServerLogins is the last step of the servers: the agents of all of them run with the new logins
+// of the backup stores. An apply that stops before it leaves the former ones to the next apply.
+func (r *Runner) endServerLogins(servers []*target) {
+	r.eachNode(servers, func(t *target) {
+		if err := r.endBackupLogins(t); err != nil {
+			r.printf("    [WARN] [%s] %v: the next apply removes it\n", t.node.Host, err)
+		}
+	})
 }
 
 // needsRestart reports whether the agent has to be (re)started.
@@ -1895,14 +1948,14 @@ func (r *Runner) forgetEarlierCluster() error {
 // setAside renames path to <path>.before-<time> and returns the new name, or
 // "" when there is no such file or directory. It writes over nothing.
 func setAside(path string) (string, error) {
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+	if noLocalFile(path) {
 		return "", nil
 	}
 	aside := path + ".before-" + time.Now().UTC().Format("20060102T150405Z")
 	for base, i := aside, 2; !noLocalFile(aside); i++ {
 		aside = fmt.Sprintf("%s-%d", base, i)
 	}
-	if err := os.Rename(path, aside); err != nil {
+	if err := os.Rename(path, aside); err != nil { //nolint:gosec // G703: a file of the state directory, or one that the operator names
 		return "", fmt.Errorf("set aside %s: %w", path, err)
 	}
 	return aside, nil

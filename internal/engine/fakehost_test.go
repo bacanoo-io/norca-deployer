@@ -11,10 +11,12 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -22,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/bacanoo-io/norca-deployer/internal/artifacts"
+	"github.com/bacanoo-io/norca-deployer/internal/backupstore"
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/programs/programstest"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -212,6 +215,18 @@ func (h *equivHost) ExecuteCommand(cmd string) (string, error) {
 	case strings.HasPrefix(cmd, "rm -f ") && len(unquote(cmd)) == 3:
 		delete(h.files, unquote(cmd)[2])
 		return "", nil
+	case strings.HasPrefix(cmd, "{ [ -e ") && strings.Contains(cmd, "|| cp -p "): // putAside
+		w := unquote(cmd[strings.Index(cmd, "cp -p "):])
+		from, to := w[2], strings.TrimSuffix(w[3], ";")
+		if _, there := h.files[to]; !there {
+			h.files[to], h.modes[to] = h.files[from], h.modes[from]
+		}
+		if strings.Contains(cmd, "chmod 600 ") {
+			h.modes[to] = 0o600
+		}
+		return "", nil
+	case strings.HasPrefix(cmd, "for f in ") && strings.HasSuffix(cmd, "'; } || continue; printf '%s\\n' \"$f\"; done; true"):
+		return h.writtenFiles(), nil
 	case strings.HasPrefix(cmd, "dpkg-deb -f "):
 		w := unquote(cmd)
 		if f, ok := h.debs[path.Base(w[2])]; ok {
@@ -228,6 +243,19 @@ func (h *equivHost) ExecuteCommand(cmd string) (string, error) {
 		return b.String(), nil
 	}
 	return "", nil
+}
+
+// writtenFiles answers writtenBackupFiles for a Linux node.
+func (h *equivHost) writtenFiles() string {
+	var b strings.Builder
+	for _, p := range slices.Sorted(maps.Keys(h.files)) {
+		name := path.Base(p)
+		first, _, _ := strings.Cut(string(h.files[p]), "\n")
+		if ok, _ := path.Match(backupCAFiles, name); (ok || name == backupCredentialsFile) && strings.Contains(first, backupstore.WrittenMark) {
+			b.WriteString(p + "\n")
+		}
+	}
+	return b.String()
 }
 
 func (h *equivHost) CopyFile(src io.Reader, dest string, mode os.FileMode) error {

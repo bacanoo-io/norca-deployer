@@ -29,6 +29,7 @@ On the machine of the operator, the deployer does the following:
 - It reads the disks of the nodes for the [`storage` block](storage.md). If a disk is not empty, or if nobody can say so, the run stops before anything changes. If a command for this is missing on a node, the deployer first installs its package there.
 - It compares the CA of the nodes with its own (see "Lost state" under [Local state](#local-state)).
 - It looks whether the servers of an installed cluster all stopped. If so, the run stops here (see [A cluster whose servers all stopped](#a-cluster-whose-servers-all-stopped)).
+- It asks the stores of the backups from each server, with a request that only reads (see [The check of a destination](configuration.md#the-check-of-a-destination)). If a store of a new destination is not reached or refuses the login, the run stops before anything changes.
 - It gets the artifacts for the platforms of the nodes, that is, for their operating system, architecture and C library. It downloads the Norca binary and the CNI archive once, compares them with their SHA-256 and keeps them in `.norca-deployer/cache/`. It does the same with the files of [`programs`](host-packages-and-scripts.md#programs). If `release.version` is wrong, if a checksum does not match or if a file that is not in the cache cannot be downloaded, the run stops before anything changes on a node.
 - It loads the gossip key, or generates it.
 
@@ -50,7 +51,7 @@ The deployer prepares all servers in parallel. On every server, it does these st
 12. It copies the Norca binary, but only if its SHA-256 differs.
 13. It installs the CNI plugins on a Linux node that runs a client.
 14. It writes the TLS certificates. It keeps a certificate that is still valid for the node.
-15. On a server, it writes the files of the admission webhooks and the key that signs the backups. On a node that runs a client, it writes the credentials of the docker driver.
+15. On a server, it writes the files of the admission webhooks, the key that signs the backups, and the logins and the CAs of the backup stores. On a node that runs a client, it writes the credentials of the docker driver.
 16. It writes `norca.hcl`.
 17. On Linux, it sets the firewall rules (`tuning.apply_firewall_rules`).
 18. It installs the service unit for systemd or OpenRC, or the Windows service.
@@ -163,7 +164,7 @@ With `ca: AUTO_GENERATE`, `apply` also does the steps of a rotation of the link 
 | The address of a node on its network card, if the plan names the card or a range ([The address of a node](networking-and-tuning.md#the-address-of-a-node)) | Yes |
 | A step of a [rotation of the cluster CA](ca-rotation.md) | Every agent, rolling, once in each step |
 | systemd unit or Windows service definition | Yes |
-| The files of the admission webhooks, the key that signs the backups, or the files of `security.pki.distrusted_ca_files` | Yes (servers) |
+| The files of the admission webhooks, the key that signs the backups, the logins and the CAs of the backup stores, or the files of `security.pki.distrusted_ca_files` | Yes (servers) |
 | Host packages, scripts, CNI plugins, firewall, sysctl | No |
 | The Rigger stack, its values and `vars` | No (Rigger upgrades the releases that changed) |
 | `apply --force-restart` | Every agent, rolling. With `--limit` only those of the selected nodes |
@@ -240,11 +241,12 @@ What each `apply` does again on the nodes, such as loading the kernel modules, i
 
 `plan` never shows a secret. It says that the content of a file differs, or it names the setting, as in `differs too, but is not shown: client.meta.db_password`. For the same reason, the first part of the output has only the names of the `meta` keys and not their values.
 
-If there is something to say, three more parts follow the part `Cluster`:
+If there is something to say, four more parts follow the part `Cluster`:
 
 - `An apply stops:` lists the checks at which an `apply` stops, for example because a server does not answer, because a node was set up with [another CA](#local-state), or because an installed node is missing from the plan.
 - `New host keys, which an apply records:` lists the SSH host keys that this machine sees for the first time, with their fingerprints. `plan` does not record them.
 - `Made by the first apply:` names what does not exist yet, for example the CA of the cluster.
+- `Note:` says what is no fault and needs no action, for example that Norca makes the directory of the backups with the first backup.
 
 Warnings go to stderr as `[WARN] ...`. If several nodes have the same warning, it is one line, which ends with the number of the nodes and the first names.
 

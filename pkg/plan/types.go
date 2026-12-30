@@ -840,53 +840,6 @@ type BootstrapSecret struct {
 	Overwrite bool `yaml:"overwrite,omitempty" json:"overwrite,omitempty"`
 }
 
-type BackupConfig struct {
-	Enabled     bool                    `yaml:"enabled" json:"enabled"`
-	Schedule    string                  `yaml:"schedule" json:"schedule"`
-	Destination BackupDestinationConfig `yaml:"destination" json:"destination"`
-	Encryption  BackupEncryptionConfig  `yaml:"encryption" json:"encryption"`
-	Retention   *BackupRetentionConfig  `yaml:"retention,omitempty" json:"retention,omitempty"`
-
-	// PreferObserver makes the leader ask an observer server (server_settings
-	// role observer) to take the scheduled and manual backups.
-	PreferObserver bool `yaml:"prefer_observer,omitempty" json:"prefer_observer,omitempty"`
-
-	Signing *BackupSigningConfig `yaml:"signing,omitempty" json:"signing,omitempty"`
-}
-
-// BackupSigningConfig signs the backups, so that a server can tell one of its
-// region from one that somebody else wrote to the destination. The files are
-// on the machine of the deployer, relative to the plan.
-type BackupSigningConfig struct {
-	// KeyFile is the private key, encrypted with the master key or not. It is
-	// uploaded to every server.
-	KeyFile string `yaml:"key_file,omitempty" json:"key_file,omitempty"`
-	// TrustedKeys are files with the public keys of which one must have
-	// signed a backup that the servers have no record of.
-	TrustedKeys []string `yaml:"trusted_keys,omitempty" json:"trusted_keys,omitempty"`
-}
-
-type BackupDestinationConfig struct {
-	Name           string `yaml:"name" json:"name"`
-	Type           string `yaml:"type" json:"type"`                     // s3, directory
-	Path           string `yaml:"path,omitempty" json:"path,omitempty"` // absolute path for type "directory"
-	Endpoint       string `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
-	Bucket         string `yaml:"bucket,omitempty" json:"bucket,omitempty"`
-	Prefix         string `yaml:"prefix,omitempty" json:"prefix,omitempty"`
-	ForcePathStyle bool   `yaml:"force_path_style,omitempty" json:"force_path_style,omitempty"`
-}
-
-type BackupEncryptionConfig struct {
-	Recipients []string `yaml:"recipients,omitempty" json:"recipients,omitempty"`
-}
-
-type BackupRetentionConfig struct {
-	KeepHourly  int `yaml:"keep_hourly,omitempty" json:"keep_hourly,omitempty"`
-	KeepDaily   int `yaml:"keep_daily,omitempty" json:"keep_daily,omitempty"`
-	KeepWeekly  int `yaml:"keep_weekly,omitempty" json:"keep_weekly,omitempty"`
-	KeepMonthly int `yaml:"keep_monthly,omitempty" json:"keep_monthly,omitempty"`
-}
-
 // GitOpsConfig defines continuous GitOps reconcilers and bindings.
 type GitOpsConfig struct {
 	Enabled          bool            `yaml:"enabled" json:"enabled"`

@@ -145,7 +145,7 @@ To test your own Norca build, set `release.source` to `local-path` and point `lo
 
 To update a cluster, change the plan, look at the changes with `plan`, and run `apply` again. To upgrade Norca, change `release.version`.
 
-`apply` restarts only the nodes on which something changed that the agent reads at its start: the binary, a certificate, `norca.hcl` or the service unit, and on servers also the files of the admission webhooks and the key that signs the backups. It also does a restart that an earlier `apply` left open, and it starts an agent that does not run. Servers restart one at a time with health checks, and clients restart in batches.
+`apply` restarts only the nodes on which something changed that the agent reads at its start: the binary, a certificate, `norca.hcl` or the service unit, and on servers also the files of the admission webhooks, the key that signs the backups and the logins of the backup stores. It also does a restart that an earlier `apply` left open, and it starts an agent that does not run. Servers restart one at a time with health checks, and clients restart in batches.
 
 ```sh
 norca-deployer plan  -c cluster-deploy.yaml                   # show the changes

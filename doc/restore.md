@@ -22,17 +22,39 @@ Do not use it for a cluster that still runs. The command refuses a server that r
 - The plan, and a machine for each server of the plan. The machines must have no agent that runs and no state of a cluster. Step 1 also looks in the data directory that a configuration on the machine names. If the data of a server is on a disk of its own, make sure that the disk is mounted: a server with a configuration and without a state is only a warning. Step 1 reads only the file `norca.hcl` of a configuration directory. It does not see a `-data-dir` in the command line of the service. The deployer installs no agent like that. If somebody else installed an agent on the machine, look for its data yourself. They can have the same addresses as before.
 - For a server with a file system of the [`storage`](storage.md) block, the disk. See [Disks of the servers](#disks-of-the-servers).
 - The directory of the plan with `certs/` and `.norca-deployer/`, and the [master key](security.md#the-master-key) if you use one. A restore works without these two directories too, but it costs more: see [Without the local state](#without-the-local-state).
-- The backup. If the [`backup`](configuration.md#backup) section of the plan has the destination `s3`, the command finds it. In all other cases, copy the backups to your machine and give `--from file:///DIRECTORY`.
-- The login to the S3 store, in `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, in `MINIO_ACCESS_KEY` and `MINIO_SECRET_KEY`, or in a file for `--credentials-file`.
+- The backup. See [Where the backup comes from](#where-the-backup-comes-from).
+- The login to the S3 store, if the plan does not have it.
 - The age identity that opens the backup, in a file.
 - The management token from the time of the backup. It is in the state directory if the deployer bootstrapped the ACLs. Otherwise, give it in a file with `--token-file`.
 - With `keyring.seal = "shares"`, a person who can make new unseal shares. If the backup has no keyring, you also need the holders of the old shares.
 
-The age identity and the login to the S3 store never go to a node. The management token goes to the first server, because this server gets it at the bootstrap of the ACLs and in later requests. It goes over SSH in a temporary file that only the login user can read, and never as an argument of a program. The command shows none of the three.
+The age identity never goes to a node. A login to the S3 store that you give for the restore does not go to a node either. The login in the plan goes to the servers, as in an `apply`. The management token goes to the first server, because this server gets it at the bootstrap of the ACLs and in later requests. It goes over SSH in a temporary file that only the login user can read, and never as an argument of a program. The command shows none of these.
 
 The command runs a `norca` program on your machine. It takes the one of `--norca-binary`, then the one on the `PATH` if it has the version of the plan, and then the release of the plan. With `release.source` `local-path` or `host-package`, the plan does not say the version, so you must give `--norca-binary`.
 
 SSH must allow a forwarded port on the servers, because the backup goes into the first server from your machine. In `sshd_config`, `AllowTcpForwarding local` is enough. If SSH forbids it, the first step says so.
+
+### Where the backup comes from
+
+Without `--from`, the command reads the first destination of the [`backup`](configuration.md#backup) section. For another destination, or if the plan has no such section, name the place with `--from s3://BUCKET/PREFIX` or `--from file:///DIRECTORY`.
+
+For an S3 store, the `norca` program of your machine reads the backup:
+
+- If the bucket is one of the plan, the command uses the endpoint, the region, the CA (`ca_file`) and the [login](configuration.md#the-login-of-a-destination) of this destination. It reads the login before the first change, so a wrong file or a missing master key changes nothing.
+- `--credentials-file` or `--profile` takes the place of the login of the plan. Use it if the login of the plan has expired. `--s3-region` and `--ca-file` take the place of the region and the CA.
+- If the plan has no login for the bucket, the login comes from the environment: `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, or `MINIO_ACCESS_KEY` and `MINIO_SECRET_KEY`. This is also so with `auth: {type: node}`.
+- A bucket that is not in the plan never gets the login of the plan.
+
+For a destination of the type `directory`, the command reads this directory on your machine, for example on a share that your machine mounts too. If your machine does not have it, copy the backups to your machine and give `--from file:///DIRECTORY`.
+
+A directory whose file system is not mounted looks like a store without a backup. So the command stops before it reads the directory in these cases, and changes nothing:
+
+- `/etc/fstab` of your machine has a mount for the directory, and it is not mounted now.
+- Your machine is a server of the plan (`connection.mode: local`), the directory is on a disk of the [`storage`](storage.md) block, and this disk is not mounted.
+
+Mount the file system, and run the command again. If the directory is on the disk of another server, the command cannot see it. If it finds no backup then, the error names the servers with such a disk that is not mounted.
+
+Step 1 also asks the stores of the plan from each new server, as an `apply` does (see [The check of a destination](configuration.md#the-check-of-a-destination)). A fault is only a warning here, because the restore does not need the store after the copy. Repair it after the restore, or the new cluster has no backups.
 
 ## Restore the region
 

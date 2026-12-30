@@ -107,6 +107,7 @@ func (s *restoreRun) check(ctx context.Context) error {
 		func() error { return r.checkLibvirtCA(all) },
 		func() error { return r.resolveArtifacts(all) },
 		func() error { return s.canForward(ctx) },
+		func() error { return r.checkBackupStores(ctx, s.masters) },
 		s.readToken,
 		func() (err error) { s.tool, err = r.tools.find(ctx, s.o.NorcaBinary); return err },
 		func() error { return s.fetch(ctx) },
@@ -374,8 +375,7 @@ func (s *restoreRun) canForward(ctx context.Context) error {
 		stop()
 	}
 	if errors.Is(err, connector.ErrNoForwarding) {
-		return fmt.Errorf("the restore reaches the API of %s through its SSH server: %w. Set AllowTcpForwarding to local there, at least for this login",
-			config.NodeKey(s.first.node), err)
+		return fmt.Errorf("the restore reaches the API of %s through its SSH server: %w", config.NodeKey(s.first.node), err)
 	}
 	return nil
 }
@@ -452,26 +452,23 @@ func (s *restoreRun) destination() (*url.URL, error) {
 		case err != nil:
 			return nil, errors.New("--from is no address: use s3://BUCKET/PREFIX or file:///DIRECTORY")
 		case u.User != nil:
-			return nil, errors.New("--from has a login in it. The norca program takes the login from the environment or from --credentials-file")
+			return nil, errors.New("--from has a login in it. Give the login in --credentials-file or in the environment")
 		case u.Scheme == "s3" && u.Host != "", u.Scheme == "file" && u.Path != "":
 			u.Path, u.RawPath = strings.TrimSuffix(u.Path, "/"), ""
 			return u, nil
 		}
 		return nil, fmt.Errorf("--from %s: use s3://BUCKET/PREFIX or file:///DIRECTORY", s.o.From)
 	}
-	b := s.r.plan.Backup
-	if b == nil || b.Destination.Type == "" {
+	all := s.r.plan.Backup.AllDestinations()
+	if len(all) == 0 {
 		return nil, errors.New("the plan has no backup section, so --from must name the backups of the region")
 	}
-	prefix := b.Destination.Prefix
-	if prefix == "" {
-		prefix = "norca/${region}" // the default of Norca
+	// Each destination has all backups, and nobody here knows which one is the best.
+	d := &all[0]
+	if !d.IsS3() {
+		return fileURL(path.Join(filepath.ToSlash(d.Path), s.prefixIn(d))), nil
 	}
-	prefix = strings.Trim(strings.ReplaceAll(prefix, "${region}", s.r.plan.Metadata.Region), "/")
-	if b.Destination.Type == "directory" {
-		return fileURL(path.Join(filepath.ToSlash(b.Destination.Path), prefix)), nil
-	}
-	return &url.URL{Scheme: "s3", Host: b.Destination.Bucket, Path: strings.TrimSuffix("/"+prefix, "/")}, nil
+	return &url.URL{Scheme: "s3", Host: d.Bucket, Path: strings.TrimSuffix("/"+s.prefixIn(d), "/")}, nil
 }
 
 // fileURL is the address of a directory of this machine, as the norca program reads it.
@@ -492,6 +489,7 @@ const (
 	copyDir     = "copy"
 	factsFile   = "backup.json" // comes last, so the copy is complete when it is there
 	trustedFile = "trusted-keys.pem"
+	storeCAFile = "store-ca.pem"
 )
 
 func (s *restoreRun) copyFile(name string) string {
@@ -544,19 +542,26 @@ func (s *restoreRun) fetch(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	if err := s.sourceMounted(ctx, from); err != nil {
+		return err
+	}
 	r.printf("    Copying the backup from %s and checking it...\n", from)
-	args := append(s.backupArgs(from), "-copy-to", s.copyFile(copyDir), "-json")
+	args, access := append(s.backupArgs(from), "-copy-to", s.copyFile(copyDir), "-json"), toolAccess{Region: region}
 	if from.Scheme == "s3" {
-		args = append(args, s.storeArgs()...)
+		more, login, err := s.storeAccess(from)
+		if err != nil {
+			return err
+		}
+		args, access.store = append(args, more...), login
 	}
 	ctx, cancel := context.WithTimeout(ctx, copyLimit)
 	defer cancel()
-	out, warnings, err := r.tools.call(ctx, s.tool, toolAccess{Region: region}, args...)
+	out, warnings, err := r.tools.call(ctx, s.tool, access, args...)
 	s.warn(warnings)
 	if err != nil {
 		err = fmt.Errorf("the backup cannot be copied from %s: %w", from, err)
 		if s.o.From == "" && ctx.Err() == nil {
-			err = fmt.Errorf("%w\nIf this machine does not reach the destination of the plan, bring the folder of the backup here and name it with --from file:///DIRECTORY", err)
+			err = fmt.Errorf("%w\n%s", err, s.whereBackupsAre())
 		}
 		return err
 	}
@@ -592,26 +597,5 @@ func (s *restoreRun) backupArgs(from *url.URL) []string {
 	if len(s.r.backupSigning.trustedKeys) > 0 {
 		args = append(args, "-trusted-keys", s.copyFile(trustedFile))
 	}
-	return args
-}
-
-// storeArgs are the arguments for an S3 store.
-func (s *restoreRun) storeArgs() []string {
-	var args []string
-	add := func(flag, value string) {
-		if value != "" {
-			args = append(args, flag, value)
-		}
-	}
-	if b := s.r.plan.Backup; b != nil && b.Destination.Type != "directory" {
-		add("-endpoint", b.Destination.Endpoint)
-		if b.Destination.ForcePathStyle {
-			args = append(args, "-force-path-style")
-		}
-	}
-	add("-s3-region", s.o.S3.Region)
-	add("-credentials-file", s.o.S3.CredentialsFile)
-	add("-profile", s.o.S3.Profile)
-	add("-ca-file", s.o.S3.CAFile)
 	return args
 }

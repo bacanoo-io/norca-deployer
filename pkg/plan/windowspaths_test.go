@@ -220,6 +220,43 @@ func TestCheckPurge(t *testing.T) {
 	}
 }
 
+// The directory of the backups can be in one of Norca. No node that leaves takes the backups with it.
+func TestCheckPurge_Backups(t *testing.T) {
+	p, err := Parse([]byte(windowsPathsPlan("linux", "", "")), FormatYAML, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Backup = &BackupConfig{Destinations: []BackupDestinationConfig{{Name: "far", Bucket: "bkt"}, {Name: "near", Type: "directory", Path: "/data/backups"}}}
+	for _, tt := range []struct {
+		dir, role string
+		refused   bool
+	}{{"/data", RoleMaster, true}, {"/data", "", true}, {"/data/backups", RoleMaster, true}, {"/data/other", RoleMaster, false}, {"/data", RoleClient, false}} {
+		d := &DecommissionNode{Role: tt.role, PurgeData: true}
+		d.PathOverrides = &PathConfig{DataDir: tt.dir, LogDir: "/srv/log", AppsDir: "/srv/apps"}
+		err := p.CheckPurge(d)
+		if (err != nil) != tt.refused || err != nil && !strings.Contains(err.Error(), `purge_data deletes data_dir, but the backups of the destination "near" (/data/backups) are in `+tt.dir+". ") {
+			t.Errorf("%s of %q: %v", tt.dir, tt.role, err)
+		}
+	}
+}
+
+// What is on a file system of the storage block stays in an uninstall. A directory in data_dir is
+// refused all the same: the entry can leave the plan before the node does.
+func TestCheckPurge_BackupsOnStorage(t *testing.T) {
+	p, err := Parse([]byte(windowsPathsPlan("linux", "", "")), FormatYAML, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &DecommissionNode{Role: RoleMaster, PurgeData: true, PathOverrides: &PathConfig{DataDir: "/data", LogDir: "/srv/log", AppsDir: "/srv/apps"}}
+	for dir, refused := range map[string]bool{"/mnt/nas/backups": false, "/data/backups": true} {
+		p.Backup = &BackupConfig{Destination: BackupDestinationConfig{Name: "nas", Type: BackupTypeDirectory, Path: dir}}
+		p.Storage = []StorageConfig{{Name: "nas", Mount: dir}}
+		if err := p.CheckPurge(d); (err != nil) != refused {
+			t.Errorf("%s: %v", dir, err)
+		}
+	}
+}
+
 // The files of a host volume are those of the jobs, wherever the volume is.
 func TestCheckPurge_HostVolumes(t *testing.T) {
 	p, err := Parse([]byte(windowsPathsPlan("linux", "", "")), FormatYAML, t.TempDir())

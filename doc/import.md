@@ -18,7 +18,7 @@ You need:
 - A login to all machines with the same user and the same key, over SSH on the same port. A user other than `root` needs `sudo` or `doas` without a password.
 - A management token, if the cluster has ACLs.
 - The private key of the cluster CA, if you still have it. It is on no node. The deployer can use only an ECDSA key.
-- A [master key](security.md#the-master-key). `import` writes the gossip key, the token and the key of the CA encrypted, and does not run without a master key.
+- A [master key](security.md#the-master-key). `import` writes the gossip key, the token, the key of the CA and the login of the backups encrypted, and does not run without a master key.
 
 These clusters are refused, with a message that says why:
 
@@ -99,12 +99,27 @@ A client that `import` cannot read is not in the plan. The file `clients.hcl` ha
 | `inventory/<region>/defaults.hcl` | The login to the machines, and the bastion |
 | `inventory/<region>/servers.hcl`, `clients.hcl` | The nodes, each with the settings that only it has (see [Inventory directory](inventory.md)) |
 | `IMPORT.md` | The report |
-| `certs/` | The certificate of the CA, and its key if you gave it. A cluster without TLS has no such directory |
+| `certs/` | The certificate of the CA, and its key if you gave it, and the CA of each backup store with a `ca_file`. If there is none of them, the directory is missing |
 | `.norca-deployer/` | The list of installed nodes, the gossip key, the management token and the host keys. The key and the token are encrypted |
 
 The plan has the values that `import` found, not the defaults of the deployer. For example, it has the drivers of each client and the limit of open files. It has `cni.install: false`, because an `apply` would otherwise install the CNI plugins of the deployer on all nodes. So a new node gets no CNI plugins either, until you change this key.
 
 If the servers do not agree about ACLs or about the checks of the certificates, the plan has the stricter value. If they run several versions, the plan has the newest one. `IMPORT.md` says so in both cases. The gossip key is the one that the servers use now, which can be another one than that of their configuration.
+
+### The login of the backups
+
+The plan gets the login of each S3 destination of the backups, as an [`auth`](configuration.md#the-login-of-a-destination) block of the type `keys`. All its values are encrypted with the master key. `import` finds the login in one of these places on the servers:
+
+- `access_key`, `secret_key` and `session_token` of the destination.
+- The `credentials_file` of the destination, with its `profile`.
+- The variables `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` of the service.
+
+If the servers have different logins, or if one of them cannot be read, the plan gets no login. What happens then depends on where the login is:
+
+- If the login is in the configuration or in the variables of a server, the first `apply` removes it. `IMPORT.md` names the destination and the reason, and `plan` and `apply` warn. Give the destination an `auth` block before the first `apply`, because the backups can stop without it.
+- If the login is in a `credentials_file` on all servers, `import` keeps the block `backup` as it is in [`extra`](configuration.md#server_settings). The servers use the same file as before, and the backups go on.
+
+If a login comes from a drop-in of systemd or from the role of the machine, the plan gets none and nothing changes: an `apply` leaves both as they are.
 
 ## The report
 
@@ -161,12 +176,9 @@ Without the key of the CA, the plan has only the names that all servers have, an
 
 The agent has settings that no key of the plan has. If a setting is in the `server` or `client` block, `import` keeps it in [`extra`](configuration.md#server_settings). The report lists the others, each with its file and line. The first `apply` removes them from the nodes.
 
-The report never shows a secret. If a value is a secret, or its key has a name like one, the report has only the key, and the plan does not have the value. The first `apply` removes it from the node. The report names the key of the plan for it, if there is one. If a node needs the value, write it there before the first `apply`. The deployer keeps only the Consul token encrypted, in the file of `consul.token_file`. All other keys of the report have the value in clear text.
+The report never shows a secret. If a value is a secret, or its key has a name like one, the report has only the key, and the plan does not have the value. The first `apply` removes it from the node. The report names the key of the plan for it, if there is one. If a node needs the value, write it there before the first `apply`. The deployer can keep the Consul token encrypted, in the file of `consul.token_file`, and the login of a backup destination, in its `auth` block. All other keys of the report have the value in clear text.
 
-These values have no key in the plan, and what needs them stops after the first `apply`:
-
-- The login of a backup destination, such as `access_key`. The backups stop, unless the servers find a login elsewhere. Give them the variables `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, or a role of the machine.
-- The variables of the service. If an agent needs them, set them in a drop-in of systemd, for example `/etc/systemd/system/norca.service.d/variables.conf`. No `apply` changes a drop-in. Name a file that only `root` can read there with `EnvironmentFile=`, because every user can read the variables that are in the unit itself.
+The variables of the service have no key in the plan, and what needs them stops after the first `apply`. If an agent needs them, set them in a drop-in of systemd, for example `/etc/systemd/system/norca.service.d/variables.conf`. No `apply` changes a drop-in. Name a file that only `root` can read there with `EnvironmentFile=`, because every user can read the variables that are in the unit itself.
 
 ### What a lost state takes with it
 

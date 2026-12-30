@@ -8,8 +8,8 @@ import (
 	"encoding/pem"
 	"fmt"
 	"os"
+	"path"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
@@ -111,30 +111,39 @@ func syncAdmissionFiles(conn connector.Connector, paths *storage.ResolvedPaths, 
 		changed = changed || c
 		keep = append(keep, f.name)
 	}
-	if p, ok := conn.(*connector.PreviewConn); ok {
-		return changed, previewAdmissionCleanup(p, paths, keep)
-	}
-	if _, err := connector.Change(conn, "the files of former admission webhooks are removed", admissionCleanupCommand(paths, keep)); err != nil {
-		return false, fmt.Errorf("removing the files of former admission webhooks: %w", err)
-	}
-	return changed, nil
+	return changed, removeOtherTLSFiles(conn, paths, admissionFiles, "the files of former admission webhooks", keep)
 }
 
-// previewAdmissionCleanup records what admissionCleanupCommand would remove.
-func previewAdmissionCleanup(p *connector.PreviewConn, paths *storage.ResolvedPaths, keep []string) error {
-	cmd, sep := "for f in "+connector.ShellQuote(paths.TLSDir)+"/admission-*.pem; do [ ! -e \"$f\" ] || printf '%s\\n' \"$f\"; done", "/"
+// admissionFiles are the names of the files of the admission webhooks in the TLS directory.
+const admissionFiles = "admission-*.pem"
+
+// removeOtherTLSFiles removes the files of the TLS directory of a node that have a name like
+// pattern, but for those of keep. what names them for a message.
+func removeOtherTLSFiles(conn connector.Connector, paths *storage.ResolvedPaths, pattern, what string, keep []string) error {
+	if p, ok := conn.(*connector.PreviewConn); ok {
+		return previewTLSCleanup(p, paths, pattern, what, keep)
+	}
+	if _, err := connector.Change(conn, what+" are removed", tlsCleanupCommand(paths, pattern, keep)); err != nil {
+		return fmt.Errorf("removing %s: %w", what, err)
+	}
+	return nil
+}
+
+// previewTLSCleanup records what tlsCleanupCommand would remove.
+func previewTLSCleanup(p *connector.PreviewConn, paths *storage.ResolvedPaths, pattern, what string, keep []string) error {
+	cmd, sep := "for f in "+connector.ShellQuote(paths.TLSDir)+"/"+pattern+"; do [ ! -e \"$f\" ] || printf '%s\\n' \"$f\"; done", "/"
 	if strings.EqualFold(paths.Platform, "windows") {
-		cmd, sep = "Get-ChildItem -LiteralPath "+connector.PSQuote(paths.TLSDir)+" -Filter 'admission-*.pem' -ErrorAction SilentlyContinue | "+
+		cmd, sep = "Get-ChildItem -LiteralPath "+connector.PSQuote(paths.TLSDir)+" -Filter '"+pattern+"' -ErrorAction SilentlyContinue | "+
 			"ForEach-Object { $_.FullName }", `\`
 	}
 	out, err := connector.Query(p, cmd)
 	if err != nil {
-		return fmt.Errorf("the files of former admission webhooks: %w (output: %s)", err, strings.TrimSpace(out))
+		return fmt.Errorf("%s: %w (output: %s)", what, err, strings.TrimSpace(out))
 	}
 	for line := range strings.Lines(out) {
 		file := strings.TrimSpace(line)
 		name := file[strings.LastIndex(file, sep)+1:]
-		if !strings.HasPrefix(name, "admission-") || slices.Contains(keep, name) {
+		if ok, _ := path.Match(pattern, name); !ok || slices.Contains(keep, name) {
 			continue
 		}
 		if _, err := p.Remove(joinPath(paths, paths.TLSDir, name), true); err != nil {
@@ -144,27 +153,26 @@ func previewAdmissionCleanup(p *connector.PreviewConn, paths *storage.ResolvedPa
 	return nil
 }
 
-// admissionCleanupCommand removes the admission-*.pem files of the TLS
-// directory that keep does not name: the files of webhooks the plan no
-// longer has.
-func admissionCleanupCommand(paths *storage.ResolvedPaths, keep []string) string {
-	sort.Strings(keep)
+// tlsCleanupCommand removes the files of the TLS directory with a name like pattern that keep
+// does not name.
+func tlsCleanupCommand(paths *storage.ResolvedPaths, pattern string, keep []string) string {
+	keep = slices.Sorted(slices.Values(keep))
 	if strings.EqualFold(paths.Platform, "windows") {
 		names := make([]string, len(keep))
 		for i, k := range keep {
 			names[i] = connector.PSQuote(k)
 		}
-		return "Get-ChildItem -LiteralPath " + connector.PSQuote(paths.TLSDir) + " -Filter 'admission-*.pem' -ErrorAction SilentlyContinue | " +
+		return "Get-ChildItem -LiteralPath " + connector.PSQuote(paths.TLSDir) + " -Filter '" + pattern + "' -ErrorAction SilentlyContinue | " +
 			"Where-Object { @(" + strings.Join(names, ", ") + ") -notcontains $_.Name } | Remove-Item -Force"
 	}
 	q := connector.ShellQuote
 	if len(keep) == 0 {
-		return "rm -f " + q(paths.TLSDir) + "/admission-*.pem"
+		return "rm -f " + q(paths.TLSDir) + "/" + pattern
 	}
 	names := make([]string, len(keep))
 	for i, k := range keep {
 		names[i] = q(k)
 	}
-	return "for f in " + q(paths.TLSDir) + "/admission-*.pem; do [ -e \"$f\" ] || continue; " +
+	return "for f in " + q(paths.TLSDir) + "/" + pattern + "; do [ -e \"$f\" ] || continue; " +
 		"case \"${f##*/}\" in " + strings.Join(names, "|") + ") ;; *) rm -f \"$f\" ;; esac; done"
 }

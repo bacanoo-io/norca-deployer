@@ -17,6 +17,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/bacanoo-io/norca-deployer/internal/backupstore"
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/engine"
 	"github.com/bacanoo-io/norca-deployer/internal/host"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/disks"
@@ -85,7 +87,13 @@ var notRead = map[string]string{
 	"consul.token_file":     "a path on the machine of the deployer. The token is in the rest",
 	"consul.dns_forwarding": "nothing reads the resolver of a machine",
 
-	"backup.signing": "paths on the machine of the deployer. The keys are in the rest",
+	"backup.signing":                     "paths on the machine of the deployer. The keys are in the rest",
+	"backup.destination.ca_file":         "the import makes the file and gives it a name, see TestWrite_BackupLogin",
+	"backup.destination.auth.file":       "the plan gets the login itself",
+	"backup.destination.auth.profile":    "the plan gets the login itself",
+	"backup.destinations[].ca_file":      "the import makes the file and gives it a name, see TestWrite_BackupLogin",
+	"backup.destinations[].auth.file":    "the plan gets the login itself",
+	"backup.destinations[].auth.profile": "the plan gets the login itself",
 
 	"admission.webhooks[].ca_file":   "a path on the machine of the deployer. The one on the node is in the rest",
 	"admission.webhooks[].cert_file": "a path on the machine of the deployer. The one on the node is in the rest",
@@ -134,7 +142,10 @@ var roundTrips = map[string]func(p *config.DeploymentPlan){
 		o.TLSDir, o.CNIBinDir, o.CNIConfigDir, o.AppsDir = `D:\own\norca\tls`, `D:\own\norca\cni`, `D:\own\norca\cniconf`, `D:\own\norca\apps`
 	},
 	"no bind address": func(p *config.DeploymentPlan) { p.Network.BindAddress = "" },
-	"standby":         func(p *config.DeploymentPlan) { p.Inventory.Masters[0].ServerSettings.Role = config.ServerRoleStandby },
+	"one destination": func(p *config.DeploymentPlan) {
+		p.Backup.Destination, p.Backup.Destinations = p.Backup.Destinations[0], nil
+	},
+	"standby": func(p *config.DeploymentPlan) { p.Inventory.Masters[0].ServerSettings.Role = config.ServerRoleStandby },
 }
 
 // onlyHere are the keys that do not come back in one of these plans, and do in others.
@@ -152,7 +163,7 @@ var onlyHere = func() map[string]map[string]string {
 	standby := maps.Clone(onLinux)
 	standby["inventory.masters[].server_settings.bootstrap_expect"] = "a standby does not count, and there is no other server"
 	return map[string]map[string]string{
-		"linux": voters, "no bind address": voters, "standby": standby,
+		"linux": voters, "no bind address": voters, "one destination": voters, "standby": standby,
 		"windows": {
 			role: voter,
 			"inventory.masters[" + docker + "allow_seccomp_profiles[]": linux, "inventory.clients[" + docker + "allow_seccomp_profiles[]": linux,
@@ -238,7 +249,11 @@ func fullPlan(t *testing.T) *config.DeploymentPlan {
 	p.Metadata.Datacenter, p.Inventory.Masters[0].Datacenter = "dc7", ""
 	p.Network.BindAddress = "0.0.0.0"
 	p.Network.DynamicPorts = &config.PortRange{Min: 21000, Max: 22000}
-	p.Backup.Destination.Type = "s3"
+	b := p.Backup
+	b.Destinations[0].Type = "s3"
+	b.Destinations[0].Auth.Type = config.BackupAuthKeys
+	b.Destinations = append(b.Destinations, config.BackupDestinationConfig{Name: "nas", Type: "directory", Path: "/mnt"})
+	b.Destination = config.BackupDestinationConfig{} // see "one destination"
 	p.Release.Version = "v1.2.3"
 	p.CNI.Version = "v1.6.2"
 	both := &p.Storage[0]
@@ -363,13 +378,17 @@ func clusterOf(t *testing.T, p *config.DeploymentPlan) *Cluster {
 			n := &list[i]
 			paths := storage.ResolveNodePaths(n, p)
 			text := engine.GenerateNorcaConfig(n, p, paths, role == RoleServer, engine.GenOptions{GossipKey: p.Security.GossipEncryptionKey})
-			c.Nodes = append(c.Nodes, Node{
+			node := Node{
 				Name: n.Hostname, Address: n.Host, ClusterAddress: n.Address(), Role: role, Platform: n.Platform,
 				Facts: &host.Facts{Platform: n.Platform, Arch: n.Arch}, Version: strings.TrimPrefix(p.Release.Version, "v"), CNI: p.CNI.Version,
 				Service: Service{Name: "norca", User: "root", Program: joinDir(paths.BinDir, "norca"), FileLimit: p.Tuning.FileDescriptorLimit, dir: "/"},
 				Config:  []ConfigFile{{Path: joinDir(paths.ConfigDir, "norca.hcl"), Data: []byte(text)}},
 				Storage: storageOn(n, p, role),
-			})
+			}
+			if role == RoleServer {
+				readStores(t, &node, storeFiles(p, paths.TLSDir))
+			}
+			c.Nodes = append(c.Nodes, node)
 		}
 	}
 	add(RoleServer, p.Inventory.Masters)
@@ -386,6 +405,37 @@ func storageOn(n *config.NodeConfig, p *config.DeploymentPlan, role string) []di
 	return res
 }
 
+// storeFiles are the files that an apply writes for the backup stores of a plan with its logins in
+// clear.
+func storeFiles(p *config.DeploymentPlan, dir string) map[string]string {
+	files := map[string]string{}
+	var profiles []backupstore.Profile
+	for _, d := range p.Backup.AllDestinations() {
+		if a := d.Auth; a != nil {
+			profiles = append(profiles, backupstore.Profile{Name: d.Name, AccessKey: a.AccessKey, SecretKey: a.SecretKey, SessionToken: a.SessionToken})
+		}
+		files[joinDir(dir, "backup-"+d.Name+"-ca.pem")] = "the CA of " + d.Name
+	}
+	files[joinDir(dir, "backup-credentials")] = string(backupstore.CredentialsFile(profiles))
+	return files
+}
+
+// readStores reads the logins of the backups of a server from files.
+func readStores(t *testing.T, n *Node, files map[string]string) {
+	t.Helper()
+	conn := connector.NewFakeConnector()
+	for name, data := range files {
+		conn.Files[name] = []byte(data)
+	}
+	tree, err := ParseAgentConfig(n.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &machine{Node: *n, conn: conn, tree: tree, windows: n.Platform == "windows"}
+	m.backupStores()
+	n.BackupStores, n.notes = m.BackupStores, m.notes
+}
+
 const planOfTheTest = `
 metadata: {name: shop, region: eu, datacenter: dc1}
 release: {version: v1.2.3, source: local-path, local_binary_path: ./norca}
@@ -400,7 +450,7 @@ backup:
   enabled: true
   schedule: "@daily"
   destination: {name: nas, type: directory, path: /mnt/backup}
-  encryption: {recipients: [age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq]}
+  encryption: {recipients: [age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p]}
   retention: {keep_daily: 7}
 autoscaler:
   enabled: true
@@ -968,9 +1018,9 @@ server {
   backup {
     enabled = true
     schedule = "@daily"
-    jitter = "1m"
-    destination "s3" { type = "s3", bucket = "b", access_key = "hunter2", secret_key = "hunter2", kms_key = "k" }
-    encryption { recipients = ["age1"] }
+    new_setting = true
+    destination "s3" { type = "s3", bucket = "bkt", access_key = "hunter2", secret_key = "hunter2", kms_key = "k" }
+    encryption { recipients = ["age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"] }
     signing { trusted_keys = ["public"] }
   }
 }
@@ -990,7 +1040,7 @@ server {
 		others = append(others, r.Key+" "+r.Kept)
 	}
 	sameLines(t, secrets, []string{"consul.token", "server.new_api_token", "server.backup.destination.s3.access_key", "server.backup.destination.s3.secret_key"})
-	sameLines(t, others, []string{"server.acl_token_gc_threshold extra", "server.rotate_token extra", "server.backup.jitter extra", "server.backup.destination.s3.kms_key extra"})
+	sameLines(t, others, []string{"server.acl_token_gc_threshold extra", "server.rotate_token extra", "server.backup.new_setting extra"})
 }
 
 // Each key of the agent that has the name of a secret is one, or stands here because it is
@@ -1097,7 +1147,7 @@ func TestMap_SecretIsNotInThePlan(t *testing.T) {
   backup {
     enabled = true
     schedule = "@daily"
-    destination "s3" { type = "s3", bucket = "b", secret_key = "hunter2" }
+    destination "s3" { type = "s3", bucket = "bkt", secret_key = "hunter2" }
   }
   admission { webhook "w" { url = "https://u:hunter2@h", timeout = "3s" } }
   autoscaler {
@@ -1153,7 +1203,7 @@ func TestMap_FilesOfTheOperator(t *testing.T) {
     enabled = true
     schedule = "@daily"
     destination "nas" { type = "directory", path = "/mnt" }
-    encryption { recipients = ["age1"] }
+    encryption { recipients = ["age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"] }
     signing { key_file = "/etc/norca.d/tls/backup-signing-key.pem" }
   }
 }
@@ -1693,14 +1743,15 @@ func TestMappings(t *testing.T) {
 
 // The operator has to know where a secret can be, and that some have no place at all.
 func TestMap_PlaceOfASecret(t *testing.T) {
-	const s3 = "server {\n enabled = true\n bootstrap_expect = 1\n backup {\n  enabled = true\n  schedule = \"@daily\"\n%s  destination \"far\" {\n   type = \"s3\"\n   bucket = \"b\"\n   access_key = \"hunter2\"\n   secret_key = \"hunter2\"\n   session_token = \"hunter2\"\n  }\n  encryption {\n   recipients = [\"age1\"]\n  }\n }\n}\n"
+	const s3 = "server {\n enabled = true\n bootstrap_expect = 1\n backup {\n  enabled = true\n  schedule = \"@daily\"\n%s  destination \"far\" {\n   type = \"s3\"\n   bucket = \"bkt\"\n   access_key = \"hunter2\"\n   secret_key = \"hunter2\"\n   session_token = \"hunter2\"\n  }\n  encryption {\n   recipients = [\"age1\"]\n  }\n }\n}\n"
 	node := func(role, text string) Node { return aNode("n1", role, "10.0.0.11", text) }
 	for name, test := range map[string]struct {
 		nodes []Node
 		want  []string
 	}{
-		"backup": {[]Node{node(RoleServer, fmt.Sprintf(s3, ""))}, []string{"server.backup.destination.far.access_key: ", "server.backup.destination.far.secret_key: ", "server.backup.destination.far.session_token: "}},
-		"backup in extra": {[]Node{node(RoleServer, fmt.Sprintf(s3, "  jitter = \"1m\"\n"))}, []string{"server.backup.destination.far.access_key: server_settings.extra",
+		"backup": {[]Node{node(RoleServer, fmt.Sprintf(s3, ""))}, []string{"server.backup.destination.far.access_key: backup.destination.auth.access_key",
+			"server.backup.destination.far.secret_key: backup.destination.auth.secret_key", "server.backup.destination.far.session_token: backup.destination.auth.session_token"}},
+		"backup in extra": {[]Node{node(RoleServer, fmt.Sprintf(s3, "  new_setting = true\n"))}, []string{"server.backup.destination.far.access_key: server_settings.extra",
 			"server.backup.destination.far.secret_key: server_settings.extra", "server.backup.destination.far.session_token: server_settings.extra"}},
 		"others": {[]Node{node(RoleServer, `consul { address = "10.0.0.5:8500", token = "hunter2", auth = "a:b" }
 vault { token = "hunter2" }
@@ -1753,7 +1804,12 @@ func TestNotOwn(t *testing.T) {
 		"the program":                 {dir: "/srv/n", change: func(n *Node) { n.Service.Program = "/srv/n/norca" }, files: []string{"/srv/n/norca"}},
 		"relative paths":              {text: "tls { ca_file = \"pki/our.crt\" }\n", dir: "/srv/w/pki", change: func(n *Node) { n.Service.dir = "/srv/w" }, files: []string{"/srv/w/pki/our.crt"}},
 		"the default of the deployer": {text: "tls { ca_file = \"/srv/pki/ca.pem\" }\n", dir: "/etc/norca.d/tls", files: []string{"/etc/norca.d/tls/ca.pem", "/etc/norca.d/tls/server-key.pem"}},
-		"another place for the jobs":  {text: "client { alloc_dir = \"/var/lib/norca/jobs\" }\n", dir: "/var/lib/norca", files: []string{"/var/lib/norca/jobs/1/x"}},
+		"the backup stores":           {dir: "/etc/norca.d/tls", files: []string{"/etc/norca.d/tls/backup-credentials", "/etc/norca.d/tls/backup-far.b-ca.pem", "/etc/norca.d/tls/ca.pem"}},
+		"beside the backup stores": {dir: "/etc/norca.d/tls", want: "/etc/norca.d/tls also has backup-ca.pem, backup-credentials.old, backup-far-ca.pem.1, x-backup-far-ca.pem, which are",
+			files: []string{"/etc/norca.d/tls/backup-credentials.old", "/etc/norca.d/tls/backup-ca.pem", "/etc/norca.d/tls/backup-far-ca.pem.1", "/etc/norca.d/tls/x-backup-far-ca.pem"}},
+		"the backup stores in another place": {text: "tls { ca_file = \"/srv/pki/ca.pem\" }\nserver {\n backup {\n  destination \"far\" { credentials_file = \"/srv/pki/backup-credentials\" }\n }\n}\n", dir: "/srv/pki",
+			want: "/srv/pki also has backup-far-ca.pem, which is", files: []string{"/srv/pki/ca.pem", "/srv/pki/backup-credentials", "/srv/pki/backup-far-ca.pem"}},
+		"another place for the jobs": {text: "client { alloc_dir = \"/var/lib/norca/jobs\" }\n", dir: "/var/lib/norca", files: []string{"/var/lib/norca/jobs/1/x"}},
 		"the log of the secrets": {text: "server {\n secrets { audit_file = \"/srv/a/audit.log\" }\n}\nlog_file = \"/srv/a/norca\"\n", dir: "/srv/a",
 			files: []string{"/srv/a/audit.log", "/srv/a/audit.log.20261230T101112.000000001Z", "/srv/a/audit.log-20261230.xz", "/srv/a/norca", "/srv/a/norca-17.log"}},
 		"beside the log of the secrets": {text: "server {\n secrets { audit_file = \"/srv/a/audit.log\" }\n}\nlog_file = \"/srv/a/norca.log\"\n", dir: "/srv/a", want: "/srv/a also has audit-17.log, audit.log.20261230T101112.000000001Z.x, audit.log.20261230T1011Z, which are",
@@ -1767,6 +1823,8 @@ func TestNotOwn(t *testing.T) {
 		"a relative file of Vault": {text: "vault { cert_file = \"pki/our.crt\" }\ntls { ca_file = \"pki/our.crt\" }\n", dir: "/srv/w/pki", change: func(n *Node) { n.Service.dir = "/srv/w" }, want: "/srv/w/pki has /srv/w/pki/our.crt, which the vault block",
 			files: []string{"/srv/w/pki/our.crt"}},
 		"a file of Consul beside it": {text: "consul { ca_file = \"/srv/c2/ca.pem\" }\ntls { ca_file = \"/srv/c/ca.pem\" }\n", dir: "/srv/c", files: []string{"/srv/c/ca.pem"}},
+		"the backups of the second destination": {text: "server {\n backup {\n  destination \"far\" { bucket = \"bkt\" }\n  destination \"near\" {\n   type = \"directory\"\n   path = \"/var/lib/norca/backups\"\n  }\n }\n}\n",
+			dir: "/var/lib/norca", want: "/var/lib/norca has the backups of the cluster in /var/lib/norca/backups"},
 		"the backups": {text: "server {\n backup {\n  destination \"near\" {\n   type = \"directory\"\n   path = \"/var/lib/norca/backups\"\n  }\n }\n}\n", dir: "/var/lib/norca", want: "/var/lib/norca has the backups of the cluster in /var/lib/norca/backups",
 			files: []string{"/var/lib/norca/backups/eu/x"}},
 		"beside a log": {text: "log_file = \"/srv/a/norca.log\"\n", dir: "/srv/a", want: "/srv/a also has norca-1.log, norca.log.old, which are",

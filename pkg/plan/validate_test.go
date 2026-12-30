@@ -234,8 +234,8 @@ func TestValidateHostEqualToItsHostname(t *testing.T) {
 // (doc/errors.md 3.5).
 func TestValidateWhatTheAgentRefuses(t *testing.T) {
 	backup := func() *BackupConfig {
-		return &BackupConfig{Enabled: true, Destination: BackupDestinationConfig{Name: "s3", Bucket: "b"},
-			Encryption: BackupEncryptionConfig{Recipients: []string{"age1x"}}}
+		return &BackupConfig{Enabled: true, Destination: BackupDestinationConfig{Name: "s3", Bucket: "bkt"},
+			Encryption: BackupEncryptionConfig{Recipients: []string{goodRecipient}}}
 	}
 	for name, tc := range map[string]struct {
 		mod  func(*DeploymentPlan)

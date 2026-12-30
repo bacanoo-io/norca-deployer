@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bacanoo-io/norca-deployer/internal/backupstore"
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
@@ -31,6 +32,7 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/tuning"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/windowsdir"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
 type localWindows struct{ connector.Connector }
@@ -272,5 +274,102 @@ func TestLocalAnswers(t *testing.T) {
 	}
 	if _, err := connector.Holds(conn, ":"); err == nil {
 		t.Error("PowerShell understands a condition of the POSIX shell")
+	}
+}
+
+// The question about the path of a directory destination. The user of the test is no SYSTEM, so
+// the answer about the rights is that of the list of the directory.
+func TestLocalWindowsDirectoryQuestion(t *testing.T) {
+	conn := localWindows{connector.NewLocalConnector(t.Context())}
+	node := &config.NodeConfig{Host: "10.0.0.1", Platform: "windows"}
+	server := &target{node: node, conn: conn, paths: storage.ResolveNodePaths(node, &config.DeploymentPlan{})}
+	dir := filepath.Join(t.TempDir(), "it's [a] disk")
+	closed := filepath.Join(dir, "closed")
+	if err := os.MkdirAll(closed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.CommandContext(t.Context(), "icacls", dir, "/grant", "*S-1-5-18:(OI)(CI)F").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if out, err := exec.CommandContext(t.Context(), "icacls", closed, "/deny", "*S-1-5-18:(WD)").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	for _, tc := range []struct{ path, warning, remark string }{
+		{dir, "", ""},
+		{filepath.Join(dir, "a", "b"), "", "is not there yet"},
+		{filepath.Join(dir, "file", "b"), "is no directory", ""},
+		{filepath.Join(closed, "b"), "the agent cannot write in " + closed, ""},
+		{`Q:\not\there`, "the drive of", ""},
+	} {
+		warning, remark := checkDirectory(server, tc.path)
+		if (warning == "") != (tc.warning == "") || !strings.Contains(warning, tc.warning) || (remark == "") != (tc.remark == "") || !strings.Contains(remark, tc.remark) {
+			t.Errorf("%s: warning %q, remark %q", tc.path, warning, remark)
+		}
+	}
+	// A share that does not answer ends the question.
+	hangs := strings.NewReplacer("while (", "Start-Sleep 60; while (", "WaitOne(10000)", "WaitOne(500)").Replace(windowsDirectoryQuestion(dir))
+	start := time.Now()
+	if _, err := askDirectory(conn, hangs); !errors.Is(err, errLateDirectory) || time.Since(start) > directoryPatience {
+		t.Errorf("a share that hangs: %v after %s", err, time.Since(start))
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 2 {
+		t.Errorf("the question changed the directory: %v, %v", entries, err)
+	}
+}
+
+// The files for the backup stores are found by their first line. The question of the configuration
+// gives the files that an agent reads.
+func TestLocalWindowsBackupFiles(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "it's tls")
+	if err := os.MkdirAll(filepath.Join(dir, "backup-dir-ca.pem"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{
+		"backup-credentials": string(backupstore.CredentialsFile(nil)), "backup-a-ca.pem": backupCAHead + "x",
+		"backup-user-ca.pem": "x\n" + backupCAHead, "backup-empty-ca.pem": "", "ca.pem": backupCAHead, "backup-credentials.before-deployer": backupCAHead, "backup-a-ca.pem.before-deployer.1": backupCAHead, "norca.hcl": "", "more.json": "",
+	} {
+		writeTestFile(t, filepath.Join(dir, name), text)
+	}
+	conn := localWindows{connector.NewLocalConnector(t.Context())}
+	paths := &storage.ResolvedPaths{Platform: "windows", TLSDir: dir, ConfigDir: dir}
+	got, err := writtenBackupFiles(conn, paths)
+	slices.Sort(got)
+	if want := []string{"backup-a-ca.pem", "backup-credentials"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("got %q, %v, want %q", got, err, want)
+	}
+	if got, err := writtenBackupFiles(conn, &storage.ResolvedPaths{Platform: "windows", TLSDir: dir + "x"}); err != nil || len(got) != 0 {
+		t.Errorf("without the directory: %q, %v", got, err)
+	}
+	files := configFiles(&target{node: &config.NodeConfig{Platform: "windows"}, conn: conn, paths: paths})
+	slices.Sort(files)
+	if want := []string{filepath.Join(dir, "more.json"), filepath.Join(dir, "norca.hcl")}; !slices.Equal(files, want) {
+		t.Errorf("the configuration %q, want %q", files, want)
+	}
+}
+
+// The file goes to another name with its owner and its rights, and a copy stays in its place.
+func TestLocalWindowsPutAside(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "it's tls")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	from, to := filepath.Join(dir, "a"), filepath.Join(dir, "a.before-deployer")
+	conn := localWindows{connector.NewLocalConnector(t.Context())}
+	for _, text := range []string{"the first", "the second"} {
+		writeTestFile(t, from, text)
+		if out, err := conn.ExecuteCommand(putAsideWindows(from, to)); err != nil || strings.TrimSpace(out) != "" {
+			t.Fatalf("%v: %s", err, out)
+		}
+		for path, want := range map[string]string{from: text, to: "the first"} {
+			if got, err := os.ReadFile(path); err != nil || string(got) != want {
+				t.Errorf("%s: %q, %v, want %q", path, got, err, want)
+			}
+		}
+	}
+	if out, err := conn.ExecuteCommand(putAsideWindows(filepath.Join(dir, "gone"), filepath.Join(dir, "x"))); err == nil {
+		t.Errorf("a file that is gone is no error: %s", out)
 	}
 }

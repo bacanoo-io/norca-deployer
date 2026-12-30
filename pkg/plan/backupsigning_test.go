@@ -55,7 +55,7 @@ func TestBackupSigningValidate(t *testing.T) {
 		p := validPlan()
 		p.Backup = &BackupConfig{
 			Enabled: true, Destination: BackupDestinationConfig{Name: "nas", Type: "directory", Path: "/srv"},
-			Encryption: BackupEncryptionConfig{Recipients: []string{"age1abc"}}, Signing: s,
+			Encryption: BackupEncryptionConfig{Recipients: []string{goodRecipient}}, Signing: s,
 		}
 		err := p.Validate()
 		if want == "" {

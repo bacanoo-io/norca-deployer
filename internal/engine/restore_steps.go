@@ -478,6 +478,9 @@ func (s *restoreRun) openCluster(ctx context.Context) error {
 		first.wasRunning, first.changed = true, false
 	}
 	restartErr := r.restartMasters(ctx, s.masters)
+	if restartErr == nil {
+		r.endServerLogins(s.masters)
+	}
 	return errors.Join(restartErr, r.recordInstalled(s.masters, config.RoleMaster))
 }
 

@@ -151,6 +151,7 @@ func TestLinuxUninstall_WhatStays(t *testing.T) {
 			"the program and the scripts": {keeps: "*/bin/norca | */admission-x.pem | */deployer/scripts | */data",
 				want: "ROOT/bin/norca, ROOT/etc/tls/admission-x.pem, ROOT/deployer/scripts", hcl: true},
 			"the data":          {keeps: "*/data | */link", purge: true, want: "ROOT/data, ROOT/link", hcl: true},
+			"the login":         {keeps: "*/backup-a-ca.pem", want: "ROOT/etc/tls/backup-a-ca.pem", hcl: true},
 			"the CA":            {keeps: "*/tls/ca.pem", want: "ROOT/etc/tls/ca.pem"},
 			"the configuration": {keeps: "*/data | */norca.hcl", want: "ROOT/etc/norca.hcl", hcl: true},
 		} {
@@ -165,6 +166,11 @@ func TestLinuxUninstall_WhatStays(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+				writeTestFile(t, filepath.Join(root, "etc/tls/backup-a-ca.pem"), backupCAHead)
+				ofUser := filepath.Join(root, "etc/tls/backup-credentials.before-deployer")
+				writeTestFile(t, ofUser, backupCAHead)
+				ofUser = filepath.Join(root, "etc/tls/backup-credentials")
+				writeTestFile(t, ofUser, "[default]")
 				posix := shelltest.Path(root)
 				p := &storage.ResolvedPaths{Platform: "linux", BinDir: posix + "/bin", ConfigDir: posix + "/etc", TLSDir: posix + "/etc/tls",
 					DataDir: posix + "/data", LogDir: posix + "/link", AppsDir: posix + "/apps"}
@@ -197,6 +203,12 @@ for f in "$@"; do case $f in "$keep") ;; ` + tt.keeps + `) echo "find: cannot de
 						t.Errorf("the reason for %s, want %t: %s", dir, left, out)
 					}
 				}
+				if _, err := os.Stat(ofUser); err != nil {
+					t.Errorf("a file of the user: %v", err)
+				}
+				if _, err := os.Stat(ofUser + ".before-deployer"); err != nil {
+					t.Errorf("the file that was put aside: %v", err)
+				}
 				if _, err := os.Stat(filepath.Join(root, "etc/norca.hcl")); (err == nil) != tt.hcl {
 					t.Errorf("the configuration: %v", err)
 				}
@@ -217,7 +229,7 @@ func TestWindowsUninstallPreview(t *testing.T) {
 				t.Errorf("purge %t: %s is not in the preview:\n%s", purge, m, preview)
 			}
 		}
-		if want := map[bool]int{false: 13, true: 16}[purge]; n != want {
+		if want := map[bool]int{false: 14, true: 17}[purge]; n != want {
 			t.Errorf("purge %t: the script removes %d paths, want %d", purge, n, want)
 		}
 		if strings.Contains(preview, "Remove-Item") {
