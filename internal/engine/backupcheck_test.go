@@ -304,8 +304,6 @@ func TestCheckStore(t *testing.T) {
 		{name: "not one of the server", d: s3("example.com"), s: backupStore{login: login}, dial: secure.from("a"), files: map[string]string{rootFiles[0]: other}, want: "not trusted"},
 		{name: "the CAs of the server are not known", d: s3("https://example.com"), s: backupStore{login: login}, dial: secure.from("a"), want: "name the CA with ca_file", warns: true},
 		{name: "another name", d: s3("https://store.other"), s: backupStore{login: login, ca: ca}, dial: secure.from("a"), want: "not trusted"},
-		{name: "a directory", d: config.BackupDestinationConfig{Type: "directory", Path: "/srv"}, dial: nobody, files: map[string]string{"/srv": ""}},
-		{name: "no directory", d: config.BackupDestinationConfig{Type: "directory", Path: "/srv"}, dial: nobody, want: "the path /srv is not there", warns: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conn := connector.NewFakeConnector()

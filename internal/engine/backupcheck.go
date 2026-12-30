@@ -24,6 +24,7 @@ type storeFinding struct {
 	destination string
 	text        string
 	stops       bool // else it is a warning
+	normal      bool // it is no fault, and only for a run that reads
 }
 
 // checkBackupStores asks the backup stores, each from every server that takes part, with a
@@ -49,6 +50,12 @@ func (r *Runner) checkBackupStores(ctx context.Context, masters []*target) error
 	hosts := map[fault][]string{}
 	for i, t := range servers {
 		for _, f := range found[i] {
+			if f.normal {
+				if r.reading != nil {
+					r.reading.remark(fmt.Sprintf("[%s] backup destination %q: %s", t.node.Host, f.destination, f.text))
+				}
+				continue
+			}
 			if !f.stops {
 				r.printf("    [WARN] [%s] backup destination %q: %s\n", t.node.Host, f.destination, f.text)
 				continue
@@ -76,6 +83,12 @@ func (r *Runner) checkStoresFrom(ctx context.Context, t *target) []storeFinding 
 	var conf, logins []byte // of the server, read once
 	read := false
 	for i, d := range r.plan.Backup.AllDestinations() {
+		if !d.IsS3() {
+			if warning, remark := checkDirectory(t, d.Path); warning != "" || remark != "" {
+				res = append(res, storeFinding{destination: d.Name, text: warning + remark, normal: warning == ""})
+			}
+			continue
+		}
 		text, warns := r.checkStore(ctx, t, &d, r.backupStores[i])
 		if text == "" {
 			continue
@@ -97,18 +110,9 @@ func (r *Runner) checkStoresFrom(ctx context.Context, t *target) []storeFinding 
 	return res
 }
 
-// checkStore checks one destination from a server. The text says what is wrong, "" for nothing, and
+// checkStore checks an S3 destination from a server. The text says what is wrong, "" for nothing, and
 // warns that nobody can say from here that the backups fail for it.
 func (r *Runner) checkStore(ctx context.Context, t *target, d *config.BackupDestinationConfig, s backupStore) (text string, warns bool) {
-	if !d.IsS3() {
-		switch there, err := t.conn.FileExists(d.Path); {
-		case err != nil:
-			return fmt.Sprintf("the path %s cannot be read: %v", d.Path, err), true
-		case !there:
-			return fmt.Sprintf("the path %s is not there. The server makes it with its first backup, so look if a disk must be mounted there", d.Path), true
-		}
-		return "", false
-	}
 	store := backupstore.Store{
 		Endpoint: d.Endpoint, Bucket: d.Bucket, Region: d.Region, PathStyle: d.ForcePathStyle, Login: s.login,
 		Prefix: strings.ReplaceAll(cmp.Or(d.Prefix, backupstore.DefaultPrefix), "${region}", r.plan.Metadata.Region),

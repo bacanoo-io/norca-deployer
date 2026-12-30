@@ -154,7 +154,7 @@ func (m *machine) envLogin() (backupstore.Login, error) {
 	}
 	out, err := query(m.conn, question)
 	if err != nil {
-		return backupstore.Login{}, withoutOutput(err)
+		return backupstore.Login{}, connector.WithoutOutput(err)
 	}
 	if !strings.HasSuffix(strings.TrimSpace(out), answerEnd) {
 		return backupstore.Login{}, errors.New("the answer of the machine has no end")

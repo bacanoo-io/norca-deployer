@@ -239,11 +239,12 @@ What each `apply` does again on the nodes, such as loading the kernel modules, i
 
 `plan` never shows a secret. It says that the content of a file differs, or it names the setting, as in `differs too, but is not shown: client.meta.db_password`. For the same reason, the first part of the output has only the names of the `meta` keys and not their values.
 
-If there is something to say, three more parts follow the part `Cluster`:
+If there is something to say, four more parts follow the part `Cluster`:
 
 - `An apply stops:` lists the checks at which an `apply` stops, for example because a server does not answer, because a node was set up with [another CA](#local-state), or because an installed node is missing from the plan.
 - `New host keys, which an apply records:` lists the SSH host keys that this machine sees for the first time, with their fingerprints. `plan` does not record them.
 - `Made by the first apply:` names what does not exist yet, for example the CA of the cluster.
+- `Note:` says what is no fault and needs no action, for example that Norca makes the directory of the backups with the first backup.
 
 Warnings go to stderr as `[WARN] ...`. If several nodes have the same warning, it is one line, which ends with the number of the nodes and the first names.
 

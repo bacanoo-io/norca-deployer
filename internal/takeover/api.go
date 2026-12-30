@@ -171,7 +171,7 @@ func (a *api) get(path string, v any) error {
 			line, _, _ := strings.Cut(out[i:], "\n")
 			return fmt.Errorf("%s: %s", path, line)
 		}
-		return fmt.Errorf("%s: %w", path, withoutOutput(err))
+		return fmt.Errorf("%s: %w", path, connector.WithoutOutput(err))
 	}
 	if err := json.Unmarshal([]byte(out), v); err != nil {
 		return fmt.Errorf("%s: the answer of the agent cannot be read", path)

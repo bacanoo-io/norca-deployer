@@ -735,7 +735,7 @@ func TestPlanText_Notes(t *testing.T) {
 	plan.Inventory.Clients = []config.NodeConfig{{Host: "10.0.0.1", Hostname: "c1"}}
 	r := newPlanReading(unknownStatus(plan), nil, engine.Preview{Nodes: []engine.NodePlan{{Key: "c1", Host: "10.0.0.1", Role: "client", Error: "not compared: one\ntwo",
 		Changes: []engine.PlanChange{{Kind: "run", What: "firewall rules", DependsOn: "package nftables"}}}}},
-		engine.Notes{NewHostKeys: keys, Pending: []engine.Pending{{What: "the CA"}, {What: "the gossip key"}}, Refusals: []engine.Refusal{{Reason: "no server: \n - node [a]: x\n - node [b]: y"}}}, nil)
+		engine.Notes{NewHostKeys: keys, Pending: []engine.Pending{{What: "the CA"}, {What: "the gossip key"}}, Refusals: []engine.Refusal{{Reason: "no server: \n - node [a]: x\n - node [b]: y"}}, Remarks: []string{"a path is not there yet"}}, nil)
 	text := func(full bool) string {
 		var b strings.Builder
 		planText{w: &b, full: full}.write(r)
@@ -759,6 +759,7 @@ func TestPlanText_Notes(t *testing.T) {
 	for _, want := range []string{
 		"\nAn apply stops:\n  ! no server: \n     - node [a]: x\n     - node [b]: y\n",
 		"\nMade by the first apply: the CA, the gossip key\n",
+		"\nNote: a path is not there yet\n",
 		"\n  c1   1 change found, then not compared: one\n    two\n    * firewall rules   depends on: package nftables\n",
 	} {
 		if !strings.Contains(got, want) {
@@ -773,6 +774,9 @@ func TestPlanText_Notes(t *testing.T) {
 	res := readDocument(t, b.String())
 	if len(res.NewHostKeys) != 25 || res.NewHostKeys[1] != (hostKey{"10.0.0.01:22", "SHA256:k1"}) {
 		t.Errorf("the host keys: %+v", res.NewHostKeys)
+	}
+	if !slices.Equal(res.Remarks, []string{"a path is not there yet"}) {
+		t.Errorf("the remarks: %q", res.Remarks)
 	}
 	if !slices.Equal(res.Pending, []string{"the CA", "the gossip key"}) || len(res.Refusals) != 1 {
 		t.Errorf("made by the first apply %q, refusals %q", res.Pending, res.Refusals)

@@ -500,9 +500,16 @@ Before `apply` changes a server, each server asks each S3 destination for the na
 | No connection, and the service of Norca uses a proxy (`HTTPS_PROXY`) | It warns, because the check does not use the proxy |
 
 - With `auth.type: node`, the deployer has no login. The check then only connects to the store and looks at its certificate.
-- For a `directory`, the check looks if the path is there. If it is missing, `apply` warns and goes on, because Norca makes the directory.
-- The deployer trusts the CAs of `ca_file` or else those of the server. It cannot read those of a Windows server and uses the ones of the machine of the operator there. If these do not know the CA, it warns.
 - `plan` makes the same check. With `--limit`, only the selected servers ask.
+- The deployer trusts the CAs of `ca_file` or else those of the server. It cannot read those of a Windows server and uses the ones of the machine of the operator there. If these do not know the CA, it warns.
+
+For a `directory`, the check looks at the path on each server. It writes nothing there. A path that is missing is no fault, because Norca makes it with the first backup: `apply` says nothing, and `plan` has one line that begins with `Note:`. In these cases, `apply` and `plan` warn and go on:
+
+- `/etc/fstab` has a mount for the path or for a directory above it, and it is not mounted now. The backups would go to the disk below it.
+- The agent cannot write in the path. If the path is missing, this is about the nearest directory above it that is there.
+- The path, or a part of it, is no directory.
+- The server does not answer the question about the path within 10 seconds, for example because a file server is down.
+- On a Windows server, the drive is not there, or the login of the deployer does not reach the share. The agent uses the account of the machine for a share, so the check cannot tell if the agent can write there.
 
 ### Signed backups
 

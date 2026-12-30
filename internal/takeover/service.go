@@ -131,28 +131,10 @@ func readAgents(conn connector.Connector, windows bool) (*machineAgents, error) 
 	}
 	out, err := query(conn, question)
 	if err != nil {
-		return nil, fmt.Errorf("the agents of the machine: %w", withoutOutput(err))
+		return nil, fmt.Errorf("the agents of the machine: %w", connector.WithoutOutput(err))
 	}
 	return parse(out)
 }
-
-// withoutOutput is the error of a command without what the command wrote: that can
-// have an argument with a secret.
-func withoutOutput(err error) error {
-	text, _, cut := strings.Cut(err.Error(), " (output: ")
-	if !cut {
-		return err
-	}
-	return &shortError{text, err}
-}
-
-type shortError struct {
-	text string
-	err  error
-}
-
-func (e *shortError) Error() string { return e.text }
-func (e *shortError) Unwrap() error { return e.err }
 
 var errCutAnswer = errors.New("the agents of the machine: the answer has no end")
 
