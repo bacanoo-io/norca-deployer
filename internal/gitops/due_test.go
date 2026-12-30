@@ -414,8 +414,16 @@ func TestDue_BindingChangesDuringARun(t *testing.T) {
 				f := newFollower(t)
 				f.push(t, "v1")
 				var once sync.Once
+				debounce := func(d time.Duration) {
+					f.Reconciler.mu.Lock()
+					defer f.Reconciler.mu.Unlock()
+					f.debounce = d
+				}
 				change := func() {
 					once.Do(func() {
+						if polled {
+							debounce(time.Hour)
+						}
 						f.b.Values = map[string]any{"count": 2}
 						f.RegisterBinding(f.b)
 						f.changed(t)
@@ -431,10 +439,6 @@ func TestDue_BindingChangesDuringARun(t *testing.T) {
 						}
 					})
 				}
-				f.debounce = time.Hour
-				if !polled {
-					f.debounce = time.Millisecond
-				}
 				if when == "prepare" {
 					f.SetPreparer(func(_ context.Context, b config.GitOpsBinding) (*RunSetup, error) {
 						change()
@@ -443,11 +447,10 @@ func TestDue_BindingChangesDuringARun(t *testing.T) {
 				} else {
 					f.norca.logs = func(context.Context, int) *fakeAnswer { change(); return nil }
 				}
-				if err := f.ReconcileBinding(t.Context(), "b", triggerWebhook, &WebhookEvent{Event: "push", Tag: "v2"}); err != nil {
-					t.Fatal(err)
-				}
-				f.debounce = time.Millisecond
-				f.settle(t)
+				// The run starts as the ones of the program do, so the run of the change
+				// waits for its end.
+				f.push(t, "v2")
+				debounce(time.Millisecond)
 				f.poll(t)
 				f.wantApplied(t, "the change", "v1", "v2", "v2")
 				if got := f.norca.asked(); !strings.Contains(string(got[len(got)-1].ValuesJSON), `"count":2`) {

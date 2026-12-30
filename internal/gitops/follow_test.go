@@ -200,10 +200,16 @@ func (f *follower) open(t *testing.T, clock time.Time) {
 	f.settle(t)
 }
 
-// settle waits until no run is under way or scheduled.
+// settle waits until no run is under way or scheduled, also none that starts at the
+// end of another one.
 func (f *follower) settle(t *testing.T) {
 	t.Helper()
-	eventually(t, "the runs of the binding", func() bool { return !f.active("b") })
+	eventually(t, "the runs of the binding", func() bool {
+		f.Reconciler.mu.Lock()
+		defer f.Reconciler.mu.Unlock()
+		d, ok := f.debouncers["b"]
+		return !ok || (!d.running && !d.waiting && (d.pending == nil || f.closed))
+	})
 }
 
 // push is a push of a tag as the webhook of the daemon hands it on.
