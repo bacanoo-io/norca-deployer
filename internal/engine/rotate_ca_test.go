@@ -81,7 +81,7 @@ func onlyBelow(tree map[string]string, dir string) map[string]string {
 // rotateOrCancel begins a rotation, or gives it up. No node answers, so a cancel asks.
 func rotateOrCancel(plan *config.DeploymentPlan, vault *crypto.Vault, cancel bool) (*CARotationReport, error) {
 	if !cancel {
-		return RotateCA(plan, vault, RotateCAOptions{}, time.Now())
+		return rotateCA(plan, vault, RotateCAOptions{}, time.Now())
 	}
 	r := NewRunner(plan, vault)
 	r.connect = func(*config.NodeConfig) (connector.Connector, error) { return nil, errors.New("away") }
@@ -95,7 +95,7 @@ func TestRotateCA(t *testing.T) {
 			certPath, keyPath, _ := caPaths(plan)
 			oldCert, oldKey := readFile(t, certPath), readFile(t, keyPath)
 			now := time.Now()
-			res, err := RotateCA(plan, vault, RotateCAOptions{}, now)
+			res, err := rotateCA(plan, vault, RotateCAOptions{}, now)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -146,7 +146,7 @@ func TestRotateCA(t *testing.T) {
 			}
 			// A second one is refused and changes nothing. The error says how far the first one is.
 			before := dirTree(t, plan.BaseDir())
-			_, err = RotateCA(plan, vault, RotateCAOptions{}, now)
+			_, err = rotateCA(plan, vault, RotateCAOptions{}, now)
 			for _, want := range []string{"prepared", describeCA(rot.old), describeCA(rot.next), "--cancel"} {
 				if err == nil || !strings.Contains(err.Error(), want) {
 					t.Errorf("a second rotation: %v\nwants %q", err, want)
@@ -195,7 +195,7 @@ func TestRotateCA_Names(t *testing.T) {
 	now := time.Now()
 	year := now.UTC().Format("2006")
 	for _, want := range []string{"prod Root CA " + year, "prod Root CA " + year + "-2", "prod Root CA " + year} {
-		if _, err := RotateCA(plan, nil, RotateCAOptions{}, now); err != nil {
+		if _, err := rotateCA(plan, nil, RotateCAOptions{}, now); err != nil {
 			t.Fatal(err)
 		}
 		f := newCARotationFiles(plan, state.New(plan, nil), false)
@@ -231,7 +231,7 @@ func TestRotateCA_Configured(t *testing.T) {
 		t.Helper()
 		sameTree(t, before, onlyBelow(dirTree(t, plan.BaseDir()), own))
 	}
-	res, err := RotateCA(plan, vault, o, time.Now())
+	res, err := rotateCA(plan, vault, o, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func TestRotateCA_Configured(t *testing.T) {
 		t.Error("the copy of the key is in plain text")
 	}
 	// Nobody is told to move the files of a rotation that runs.
-	if _, err := RotateCA(plan, vault, copies, time.Now()); err == nil || !strings.Contains(err.Error(), "begun already") {
+	if _, err := rotateCA(plan, vault, copies, time.Now()); err == nil || !strings.Contains(err.Error(), "begun already") {
 		t.Errorf("a second rotation with the copies: %v", err)
 	}
 	f := newCARotationFiles(plan, state.New(plan, vault), false)
@@ -433,7 +433,7 @@ func TestRotateCA_Refuses(t *testing.T) {
 			nameNext(t, c, "certs/mine.pem", "certs/norca-ca-new-"+fingerprint(cert)[:16]+"-key.pem")
 		}, []string{"--ca-key", "norca-ca-new-", "another name"}},
 		{"content for a path", true, func(t *testing.T, c *rotateCase) { c.o.CAKey = readFile(t, c.o.CAKey) }, []string{"--ca-key", "not its content"}},
-		{"nobody was asked", false, func(_ *testing.T, c *rotateCase) { c.o.Immediately = true }, []string{"--immediately", "--yes"}},
+		{"nobody was asked", false, func(_ *testing.T, c *rotateCase) { c.o.Immediately = true }, []string{"nothing was changed", "--yes"}},
 		{"nobody was asked, and the key is missing", false, func(t *testing.T, c *rotateCase) {
 			c.o.Immediately = true
 			if err := os.Remove(caKeyFile(c.plan)); err != nil {
@@ -456,7 +456,7 @@ func TestRotateCA_Refuses(t *testing.T) {
 				unlock()
 			}
 			before := dirTree(t, c.plan.BaseDir())
-			_, err := RotateCA(c.plan, c.vault, c.o, time.Now())
+			_, err := rotateCA(c.plan, c.vault, c.o, time.Now())
 			if err == nil {
 				t.Fatal("accepted")
 			}
@@ -478,7 +478,7 @@ func TestRotateCA_AcceptsTheUsersCA(t *testing.T) {
 	plan, o := configuredCA(t, spiffePlan)
 	cert, key := testCA(t, func(c *x509.Certificate) { c.MaxPathLenZero, c.KeyUsage = true, 0 })
 	writeFiles(t, plan.BaseDir(), map[string]string{nextCACert: "Subject: CN = test\n" + cert, nextCAKey: key})
-	if _, err := RotateCA(plan, nil, o, time.Now()); err != nil {
+	if _, err := rotateCA(plan, nil, o, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if rot := readRotation(t, plan, nil); !strings.HasPrefix(string(rot.NextPEM), "Subject: ") {
@@ -508,7 +508,7 @@ func TestRotateCA_WarnsAboutTheNextCA(t *testing.T) {
 				keyName := map[string]string{ownCACert: ownCAKey, nextCACert: nextCAKey}[name]
 				writeFiles(t, plan.BaseDir(), map[string]string{name: cert, keyName: key})
 			}
-			res, err := RotateCA(plan, nil, o, now)
+			res, err := rotateCA(plan, nil, o, now)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -525,7 +525,7 @@ func TestRotateCA_WarnsAboutTheNextCA(t *testing.T) {
 }
 
 // The steps of a rotation wait for machines that the deployer does not see. The CA of today must
-// live that long, or the rotation is to wait for none.
+// live that long, or the rotation is to wait for none. The text has the way to that.
 func TestRotateCA_WarnsAboutTheOldCA(t *testing.T) {
 	const day = 24 * time.Hour
 	now := time.Now()
@@ -543,7 +543,7 @@ func TestRotateCA_WarnsAboutTheOldCA(t *testing.T) {
 		cert, key := testCA(t, func(c *x509.Certificate) { c.NotAfter = now.Add(tt.left) })
 		writeFiles(t, plan.BaseDir(), map[string]string{ownCACert: cert, ownCAKey: key})
 		o.Immediately, o.Yes = tt.immediately, tt.immediately
-		res, err := RotateCA(plan, nil, o, now)
+		res, err := rotateCA(plan, nil, o, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -553,7 +553,7 @@ func TestRotateCA_WarnsAboutTheOldCA(t *testing.T) {
 		if tt.want == "" {
 			continue
 		}
-		for _, w := range []string{tt.want, now.Add(tt.left).UTC().Format(time.DateOnly), "--cancel", "--immediately"} {
+		for _, w := range []string{tt.want, now.Add(tt.left).UTC().Format(time.DateOnly), "rotate-ca --immediately"} {
 			if !strings.Contains(res.Warnings[0], w) {
 				t.Errorf("%s\nwants %q", res.Warnings[0], w)
 			}
@@ -574,7 +574,7 @@ func TestRotateCA_LostKey(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			res, err := RotateCA(plan, vault, RotateCAOptions{LostKey: true}, time.Now())
+			res, err := rotateCA(plan, vault, RotateCAOptions{LostKey: true}, time.Now())
 			if err != nil || !res.LostKey {
 				t.Fatalf("%+v, %v", res, err)
 			}
@@ -592,14 +592,14 @@ func TestRotateCA_LostKey(t *testing.T) {
 func TestRotateCA_NodeScaling(t *testing.T) {
 	plan := managedCA(t, spiffePlan, nil)
 	plan.NodeScaling = &config.NodeScalingConfig{Enabled: true}
-	if _, err := RotateCA(plan, nil, RotateCAOptions{}, time.Now()); err != nil {
+	if _, err := rotateCA(plan, nil, RotateCAOptions{}, time.Now()); err != nil {
 		t.Error(err)
 	}
 }
 
 func TestRotateCA_Immediately(t *testing.T) {
 	plan := managedCA(t, spiffePlan, nil)
-	res, err := RotateCA(plan, nil, RotateCAOptions{Immediately: true, Yes: true}, time.Now())
+	res, err := rotateCA(plan, nil, RotateCAOptions{Immediately: true, Yes: true}, time.Now())
 	if err != nil || !res.Immediately || !readRotation(t, plan, nil).Immediately {
 		t.Errorf("%+v, %v", res, err)
 	}
@@ -623,7 +623,7 @@ func TestRotateCA_Regions(t *testing.T) {
 		}
 	}
 	writeFiles(t, plan.BaseDir(), map[string]string{".norca-deployer/other.json": "{}"})
-	res, err := RotateCA(plan, vault, RotateCAOptions{}, time.Now())
+	res, err := rotateCA(plan, vault, RotateCAOptions{}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -636,7 +636,7 @@ func TestRotateCA_Regions(t *testing.T) {
 	}
 	// A list that nobody can read can be one of a region with nodes.
 	writeFiles(t, plan.BaseDir(), map[string]string{".norca-deployer/nodes-us.json": "{"})
-	if _, err := RotateCA(plan, vault, RotateCAOptions{}, time.Now()); err == nil || !strings.Contains(err.Error(), "nodes-us.json") {
+	if _, err := rotateCA(plan, vault, RotateCAOptions{}, time.Now()); err == nil || !strings.Contains(err.Error(), "nodes-us.json") {
 		t.Errorf("a broken list: %v", err)
 	}
 }
@@ -660,7 +660,7 @@ func TestRotateCA_RegionInOtherLetters(t *testing.T) {
 	if _, err := os.Stat(store.Path("nodes-eu.json")); err == nil {
 		want = []string{"US", "eu"}
 	}
-	res, err := RotateCA(plan, nil, RotateCAOptions{}, time.Now())
+	res, err := rotateCA(plan, nil, RotateCAOptions{}, time.Now())
 	if err != nil || !slices.Equal(res.Regions, want) {
 		t.Errorf("got %+v, %v, want %q", res, err, want)
 	}
@@ -855,7 +855,7 @@ func TestRotateCA_AtTheSameTime(t *testing.T) {
 	const runs = 8
 	for range runs {
 		go func() {
-			res, err := RotateCA(plan, nil, RotateCAOptions{}, time.Now())
+			res, err := rotateCA(plan, nil, RotateCAOptions{}, time.Now())
 			results <- result{res, err}
 		}()
 	}
@@ -891,4 +891,11 @@ func TestRotateCA_AnotherCA(t *testing.T) {
 	if _, err := ShowCARotation(c.plan, nil); err != nil {
 		t.Error(err)
 	}
+}
+
+// rotateCA is the command for a cluster that does not answer. Yes answers its question.
+func rotateCA(plan *config.DeploymentPlan, vault *crypto.Vault, o RotateCAOptions, now time.Time) (*CARotationReport, error) {
+	r := NewRunner(plan, vault)
+	r.connect = func(*config.NodeConfig) (connector.Connector, error) { return nil, errors.New("no route to host") }
+	return r.RotateCA(context.Background(), o, now, func([]string, string) bool { return o.Yes })
 }

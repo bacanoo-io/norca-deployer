@@ -291,7 +291,7 @@ func TestPkiRotateCA_Immediately(t *testing.T) {
 		if err == nil || stdout != "" {
 			t.Errorf("answer %q: %v, %q", answer, err, stdout)
 		}
-		wantText(t, "the question", stderr, "three rolling restarts", "lose the cluster", "9 unseals")
+		wantText(t, "the question", stderr, "a rolling restart of all agents for each: 3 times", "loses the cluster", "nobody can tell", "9 unseals", "[y/N]")
 	}
 	if _, err := os.Stat(filepath.Join("certs", "ca-rotation.json")); !os.IsNotExist(err) {
 		t.Fatalf("a rotation has begun: %v", err)
@@ -300,19 +300,32 @@ func TestPkiRotateCA_Immediately(t *testing.T) {
 	if err != nil || stderr == "" {
 		t.Fatalf("yes: %v, %q", err, stderr)
 	}
-	wantText(t, "stdout", stdout, "all steps in one apply", "The next apply does all three steps")
+	wantText(t, "stdout", stdout, "all steps in one apply", "The next apply does all three steps", "Close the ports", "distrusted_ca_files", "retired")
 	if _, _, err := run("", "--cancel"); err == nil {
 		t.Error("--cancel with --immediately is accepted")
 	}
 	// Nobody has to answer a question about a rotation that cannot begin.
-	if _, stderr, err := run("yes\n"); err == nil || !strings.Contains(err.Error(), "begun already") || stderr != "" {
+	if _, stderr, err := run("yes\n"); err == nil || !strings.Contains(err.Error(), "already") || stderr != "" {
 		t.Errorf("a second one: %v, asked %q", err, stderr)
 	}
 	if code, _, stderr := execute(t, "pki", "rotate-ca", "-c", plan, "--cancel", "--yes"); code != exitOK {
 		t.Fatal(stderr)
 	}
-	if _, stderr, err = run("", "--yes"); err != nil || stderr != "" {
+	// --yes answers the question, and the user still sees what it costs.
+	_, stderr, err = run("", "--yes")
+	if wantText(t, "--yes", stderr, "loses the cluster"); err != nil || strings.Contains(stderr, "[y/N]") {
 		t.Errorf("--yes: %v, %q", err, stderr)
+	}
+	// A rotation that runs becomes an immediate one.
+	if code, _, stderr := execute(t, "pki", "rotate-ca", "-c", plan, "--cancel", "--yes"); code != exitOK {
+		t.Fatal(stderr)
+	}
+	if code, _, stderr := execute(t, "pki", "rotate-ca", "-c", plan); code != exitOK {
+		t.Fatal(stderr)
+	}
+	stdout, _, err = run("", "--yes")
+	if wantText(t, "hurried", stdout, "that are left (trust, issue, drop)", `at the step "prepared"`, "Close the ports"); err != nil {
+		t.Error(err)
 	}
 }
 

@@ -461,7 +461,7 @@ func TestApply_AnotherCADuringARotation(t *testing.T) {
 	if err := r.initPKI(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := RotateCA(managed, nil, RotateCAOptions{}, time.Now()); err != nil {
+	if _, err := rotateCA(managed, nil, RotateCAOptions{}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	c.plan.Security.PKI.CACertPath, c.plan.Security.PKI.CAKeyPath = ownCACert, ownCAKey

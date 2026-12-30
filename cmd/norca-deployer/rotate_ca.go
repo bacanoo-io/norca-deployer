@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -52,7 +53,9 @@ func newRotateCACmd() *cobra.Command {
 			"never changed.\n\n" +
 			"--lost-key is for a CA whose key nobody has any more. --immediately is for a stolen key: one\n" +
 			"apply does all steps that are left, and it waits for no machine that is not in the plan. If an\n" +
-			"apply stops, the next one goes on in the same way.",
+			"apply stops, the next one goes on in the same way. The command looks at the cluster, says which\n" +
+			"machines lose it, and asks. It works during a rotation too, from the present step on. There is\n" +
+			"no way back to one step in each apply.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if show && (o != engine.RotateCAOptions{}) {
 				return usageError{errors.New("--show goes with no other option")}
@@ -86,16 +89,18 @@ func newRotateCACmd() *cobra.Command {
 			if o.Cancel || o.FromNodes {
 				return changeRotation(cmd, engine.NewRunner(plan, vault), o)
 			}
-			res, err := engine.RotateCA(plan, vault, o, time.Now())
-			if errors.Is(err, engine.ErrNotAgreed) {
-				if !confirmWith(cmd, immediatelyQuestion(plan)) {
-					return errors.New("nothing was prepared")
-				}
-				o.Yes = true
-				res, err = engine.RotateCA(plan, vault, o, time.Now())
-			}
+			runner := engine.NewRunner(plan, vault)
+			ctx, ask, stop := askAfterReading(cmd, runner, o.Yes)
+			defer stop()
+			res, err := runner.RotateCA(ctx, o, time.Now(), ask)
 			if err != nil {
 				return err
+			}
+			if res.Hurried {
+				fmt.Fprintf(out, "[OK] The next apply does all steps of the rotation that are left (%s). The rotation is at the step %q.\n",
+					strings.Join(res.StepsLeft, ", "), res.Step)
+				printCARotation(out, res)
+				return nil
 			}
 			fmt.Fprintln(out, "[OK] The rotation of the cluster CA is prepared. No node knows about it.")
 			printCARotation(out, res)
@@ -124,18 +129,9 @@ func newRotateCACmd() *cobra.Command {
 // changeRotation runs --cancel or --step-from-nodes. Both look at the nodes before they change the
 // files.
 func changeRotation(cmd *cobra.Command, runner *engine.Runner, o engine.RotateCAOptions) error {
-	out, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
-	ctx, stop := interruptReading(cmd.Context(), stderr)
-	stop = sync.OnceFunc(stop)
+	out := cmd.OutOrStdout()
+	ctx, ask, stop := askAfterReading(cmd, runner, o.Yes)
 	defer stop()
-	ask := func(found []string, question string) bool {
-		stop() // the question ends with an interrupt as each other one does
-		planText{w: stderr, full: true}.hostKeys(runner.Notes().NewHostKeys)
-		for _, line := range found {
-			fmt.Fprintf(stderr, "  %s\n", line)
-		}
-		return o.Yes || confirmWith(cmd, question+" [y/N]")
-	}
 	if o.FromNodes {
 		res, err := runner.StepFromNodes(ctx, ask)
 		if err != nil {
@@ -165,14 +161,20 @@ func changeRotation(cmd *cobra.Command, runner *engine.Runner, o engine.RotateCA
 	return nil
 }
 
-// immediatelyQuestion says what a rotation without waiting costs.
-func immediatelyQuestion(plan *config.DeploymentPlan) string {
-	q := "One apply does all steps of the rotation, with three rolling restarts of the agents.\n" +
-		"Machines that are not in the plan lose the cluster: those of node scaling, and clients that joined by themselves.\n"
-	if k := plan.Keyring; k != nil && k.Seal == config.KeyringSealShares {
-		q += fmt.Sprintf("The servers need %d unseals, one for each server after each restart.\n", 3*len(plan.Inventory.Masters))
-	}
-	return q + "Prepare it?"
+// askAfterReading is the question of a command that looks at the nodes first. The context ends the
+// look with an interrupt.
+func askAfterReading(cmd *cobra.Command, runner *engine.Runner, yes bool) (context.Context, engine.AskUser, func()) {
+	stderr := cmd.ErrOrStderr()
+	ctx, stop := interruptReading(cmd.Context(), stderr)
+	stop = sync.OnceFunc(stop)
+	return ctx, func(found []string, question string) bool {
+		stop() // the question ends with an interrupt as each other one does
+		planText{w: stderr, full: true}.hostKeys(runner.Notes().NewHostKeys)
+		for _, line := range found {
+			fmt.Fprintf(stderr, "  %s\n", line)
+		}
+		return yes || confirmWith(cmd, question+" [y/N]")
+	}, stop
 }
 
 func printCARotation(out io.Writer, res *engine.CARotationReport) {
@@ -181,6 +183,10 @@ func printCARotation(out io.Writer, res *engine.CARotationReport) {
 	fmt.Fprintf(out, "  regions: %s\n", strings.Join(res.Regions, ", "))
 	if res.Immediately {
 		fmt.Fprintln(out, "  all steps in one apply (--immediately)")
+		if res.Step != "cancel" {
+			fmt.Fprintln(out, "  A stolen key is good until the step drop is done on all nodes. Close the ports of the cluster to strangers until then.")
+			fmt.Fprintf(out, "  After the end of the rotation, put %s into security.pki.distrusted_ca_files and apply.\n", res.OldAfter)
+		}
 	}
 	if res.LostKey {
 		fmt.Fprintln(out, "  the key of the old CA is lost (--lost-key): no node can be added until the next CA signs")

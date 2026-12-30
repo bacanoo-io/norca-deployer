@@ -1277,7 +1277,7 @@ func TestApplyRotation_BeganBefore(t *testing.T) {
 	var began error
 	h.answer = func(cmd string) (string, error, bool) {
 		if strings.Contains(cmd, "systemctl restart norca") {
-			_, began = RotateCA(c.plan, nil, RotateCAOptions{}, time.Now())
+			_, began = rotateCA(c.plan, nil, RotateCAOptions{}, time.Now())
 		}
 		return answer(cmd)
 	}

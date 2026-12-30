@@ -325,7 +325,8 @@ GitHub release.
   signs.
 - If the key of the cluster CA was stolen, `pki rotate-ca --immediately` has one `apply` do all steps of the rotation,
   with a rolling restart for each step. It waits for no machine outside the plan, and names those that lose the
-  cluster. With several regions it says in which order to apply their plans.
+  cluster. With several regions it says in which order to apply their plans. The command shows these machines and the
+  number of unseals before it asks. It works during a rotation too, from the present step on.
 - Runs of `apply` with TLS that use one directory share a lock (`certs/ca-rotation.lock`), so nobody can begin a
   rotation of the cluster CA while one runs. Plans of several regions in one directory still run side by side.
 

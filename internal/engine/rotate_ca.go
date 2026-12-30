@@ -6,6 +6,7 @@ package engine
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
@@ -30,7 +31,7 @@ type RotateCAOptions struct {
 	// every other cluster the deployer makes the next CA.
 	CACert, CAKey string
 	// Immediately: one apply does all steps, for a CA whose key was stolen. It waits for no
-	// machine that it cannot see, so somebody must have said yes (Yes).
+	// machine outside the plan, so somebody has to agree. Yes answers that question.
 	Immediately, Yes bool
 	// LostKey: nobody has the key of the CA any more.
 	LostKey bool
@@ -54,6 +55,12 @@ type CARotationReport struct {
 	// Files are the files of the rotation. PlainKey: the key of the next CA is not encrypted.
 	Files    []string
 	PlainKey bool
+	// Hurried: the rotation ran already, and Immediately is new.
+	Hurried bool
+	// StepsLeft are the steps after Step.
+	StepsLeft []string
+	// OldAfter is where the old CA is after the end of the rotation.
+	OldAfter string
 	// Ended: the rotation was given up, and no node knows about it. It has no files any more.
 	Ended bool
 	// Retired are the files in which the next CA is kept after a cancel.
@@ -76,6 +83,7 @@ func (f caRotationFiles) report(rot *caRotation) *CARotationReport {
 	res := &CARotationReport{
 		Step: string(rot.Step), Old: caInfo(rot.old), Next: caInfo(rot.next), StartedAt: rot.StartedAt,
 		Configured: rot.Configured, Immediately: rot.Immediately, LostKey: rot.LostKey,
+		StepsLeft: rot.stepsLeft(), OldAfter: f.oldCAFile(rot),
 	}
 	names, namesErr := f.regionNames()
 	waits, err := f.waits(rot)
@@ -143,15 +151,20 @@ func ShowCARotation(plan *config.DeploymentPlan, vault *crypto.Vault) (*CARotati
 // the options, and writes the state. The CA of today stays the one of the cluster. A rotation
 // that could not end well is refused here, before a node knows about it.
 //
-// With Immediately and without Yes the error is ErrNotAgreed when nothing else is in the way.
-func RotateCA(plan *config.DeploymentPlan, vault *crypto.Vault, o RotateCAOptions, now time.Time) (*CARotationReport, error) {
+// With Immediately it looks at the cluster and asks, when nothing else is in the way. A rotation
+// that runs already becomes an immediate one.
+func (r *Runner) RotateCA(ctx context.Context, o RotateCAOptions, now time.Time, ask AskUser) (*CARotationReport, error) {
+	plan := r.plan
 	if err := o.Check(); err != nil {
 		return nil, err
 	}
 	if o.Cancel || o.FromNodes {
 		return nil, errors.New("a change of a rotation is no new one")
 	}
-	files := newCARotationFiles(plan, state.New(plan, vault), false)
+	files := newCARotationFiles(plan, state.New(plan, r.vault), false)
+	if r.caDisk != nil {
+		files.disk = r.caDisk
+	}
 	if noLocalFile(files.state) { // the files of a rotation that runs have these names
 		if err := o.notACopy(files.nextCert, files.nextKey); err != nil {
 			return nil, err
@@ -175,6 +188,8 @@ func RotateCA(plan *config.DeploymentPlan, vault *crypto.Vault, o RotateCAOption
 		return nil, err
 	case rot != nil && rot.other:
 		return nil, files.errOtherCA(rot)
+	case rot != nil && o.Immediately && !o.LostKey && o.CACert == "":
+		return r.hurryCARotation(ctx, files, rot, ask)
 	case rot != nil:
 		return nil, errCARotationRuns(rot, files.state)
 	}
@@ -199,8 +214,10 @@ func RotateCA(plan *config.DeploymentPlan, vault *crypto.Vault, o RotateCAOption
 	if _, err := files.regionNames(); err != nil { // no step could end when a list cannot be read
 		return nil, err
 	}
-	if o.Immediately && !o.Yes {
-		return nil, ErrNotAgreed
+	if o.Immediately {
+		if err := r.agreeToHurry(ctx, files, rot, ask, "Begin the rotation?"); err != nil {
+			return nil, err
+		}
 	}
 	if err := files.prepare(rot, next.KeyPEM); err != nil {
 		return nil, err
@@ -220,8 +237,8 @@ func (rot *caRotation) warnings(now time.Time) []string {
 	end, oldEnd := rot.next.NotAfter, rot.old.NotAfter
 	if left := oldEnd.Sub(now); left < oldCALeft && !rot.Immediately {
 		res = append(res, fmt.Sprintf("The CA of today ends on %s (in %d days), and the agents lose the cluster then. The steps of a "+
-			"rotation wait for machines that are not in the plan, which can take up to %d days. If that is too long, begin again: "+
-			"`norca-deployer pki rotate-ca --cancel`, and then pki rotate-ca with --immediately, which waits for no machine",
+			"rotation wait for machines that are not in the plan, which can take up to %d days. If that is too long, "+
+			"`norca-deployer pki rotate-ca --immediately` makes this rotation wait for no machine",
 			oldEnd.Format(time.DateOnly), int(left.Hours()/24), int(oldCALeft.Hours()/24)))
 	}
 	if left := end.Sub(now); left < caExpiryWarning || end.Before(oldEnd) {
@@ -231,11 +248,6 @@ func (rot *caRotation) warnings(now time.Time) []string {
 	}
 	return res
 }
-
-// ErrNotAgreed is the error of a rotation with Immediately that nobody said yes to. All else is
-// right, so it is time to ask.
-var ErrNotAgreed = errors.New("--immediately cuts off every machine that is not in the plan, and nobody agreed to it: " +
-	"answer the question with yes, or give --yes")
 
 // OldBackups is the line after each change of the step: a directory of an earlier step does not fit
 // the nodes.

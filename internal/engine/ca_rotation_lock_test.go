@@ -73,7 +73,7 @@ func TestHoldCA(t *testing.T) {
 		if _, err := c.files().lock(); !errors.Is(err, errFileLocked) {
 			t.Errorf("%q: the step can change during an apply: %v", step, err)
 		}
-		if _, err := RotateCA(c.plan, nil, RotateCAOptions{}, time.Now()); !errors.Is(err, errFileLocked) {
+		if _, err := rotateCA(c.plan, nil, RotateCAOptions{}, time.Now()); !errors.Is(err, errFileLocked) {
 			t.Errorf("%q: rotate-ca during an apply: %v", step, err)
 		}
 		r.releaseCA()

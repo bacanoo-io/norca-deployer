@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -484,4 +485,230 @@ func TestNextPass(t *testing.T) {
 	if r.ForceRestart || r.StartStoppedCluster || r.ConfirmCAStep != "" || r.caGoesOn || r.caProgress != nil {
 		t.Errorf("the pass before is still there: %+v", r)
 	}
+}
+
+// hurry runs pki rotate-ca --immediately with an answer. It returns the question with what was found.
+func (c *caCluster) hurry(o RotateCAOptions, yes bool) (string, *CARotationReport, error) {
+	c.t.Helper()
+	o.Immediately = true
+	r, _ := c.newRun()
+	ask, asked := answering(yes)
+	res, err := r.RotateCA(c.t.Context(), o, time.Now(), ask)
+	return *asked, res, err
+}
+
+// The question has the machines that lose the cluster, the unseals and the restarts. A no changes
+// nothing.
+func TestHurry_Question(t *testing.T) {
+	c := scalingCluster(t)
+	c.plan.Keyring = &config.KeyringConfig{Seal: config.KeyringSealShares, Shares: 3, Threshold: 2}
+	files := c.certs()
+	for _, h := range c.hosts {
+		h.writes = 0
+	}
+	asked, _, err := c.hurry(RotateCAOptions{}, false)
+	if !errors.Is(err, errNotWanted) {
+		t.Errorf("no: %v", err)
+	}
+	contains(t, asked, "(trust, issue, drop), with a rolling restart of all agents for each: 3 times",
+		"2 machines outside the plan lose the cluster: joined, scaled", "9 unseals", "Begin the rotation?")
+	if strings.Contains(asked, "in this order") || strings.Contains(asked, "are not counted") || strings.Contains(asked, "certificate of the next CA already") {
+		t.Errorf("one region, and it says\n%s", asked)
+	}
+	if now := c.certs(); !maps.Equal(now, files) {
+		t.Errorf("a no changed the files: %q, before %q", slices.Sorted(maps.Keys(now)), slices.Sorted(maps.Keys(files)))
+	}
+	for host, h := range c.hosts {
+		if h.writes > 0 {
+			t.Errorf("%s was written", host)
+		}
+	}
+	c.machines.list = nil
+	asked, _, err = c.hurry(RotateCAOptions{}, false)
+	if contains(t, asked, "No machine outside the plan loses the cluster"); !errors.Is(err, errNotWanted) {
+		t.Error(err)
+	}
+}
+
+// A cluster that does not answer is no reason to keep a stolen key.
+func TestHurry_NoAnswer(t *testing.T) {
+	c := newCACluster(t)
+	c.allDown("10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.11", "10.0.0.12")
+	asked, res, err := c.hurry(RotateCAOptions{}, true)
+	if err != nil || !res.Immediately || res.Hurried {
+		t.Fatalf("%+v, %v", res, err)
+	}
+	contains(t, asked, "nobody can tell which ones there are", "s1", "no route to host")
+	c.want(caPrepared)
+
+	// The ACL token of the question is not in what it says.
+	c = scalingCluster(t)
+	c.machines.fails = nodesPath
+	asked, _, err = c.hurry(RotateCAOptions{}, true)
+	if contains(t, asked, "nobody can tell which ones there are", "broken"); err != nil || strings.Contains(asked, "secret-token") {
+		t.Errorf("%v\n%s", err, asked)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	c = newCACluster(t)
+	r, _ := c.newRun()
+	if _, err := r.RotateCA(ctx, RotateCAOptions{Immediately: true}, time.Now(), func([]string, string) bool {
+		t.Error("it asks after an interrupt")
+		return true
+	}); !errors.Is(err, context.Canceled) {
+		t.Error(err)
+	}
+	c.want("")
+}
+
+// A rotation that runs becomes an immediate one, from its present step on.
+func TestHurry_Running(t *testing.T) {
+	for step, want := range map[caStep][]string{
+		caPrepared: {"3 times", "9 unseals", "2 machines"},
+		caTrust:    {"(issue, drop)", "2 times", "7 unseals", "2 machines"},
+		caIssue:    {"(drop)", "1 time", "4 unseals", "1 machine outside the plan lose", ": scaled"},
+	} {
+		t.Run(string(step), func(t *testing.T) {
+			t.Parallel()
+			c := scalingCluster(t)
+			c.follows = true
+			c.to(step)
+			_, next := c.caPEMs()
+			nextKey := c.nextKey()
+			files := newCARotationFiles(c.plan, state.New(c.plan, nil), false)
+			if step != caPrepared { // one server still has to do the step
+				rot, err := files.read()
+				if err != nil {
+					t.Fatal(err)
+				}
+				reg, err := files.readRegion(rot, "eu")
+				if err != nil {
+					t.Fatal(err)
+				}
+				delete(reg.Nodes, slices.Sorted(maps.Keys(reg.Nodes))[2])
+				if step == caIssue { // the one with norca-join has its new certificate
+					reg.Renewed = []string{c.machines.list[1].ID}
+					c.machines.list[0].meta["norca.created_at"] = c.machines.now.Add(-24 * time.Hour).Format(time.RFC3339)
+				}
+				if err := files.writeRegion("eu", reg); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if step == caIssue { // no apply read the record of its certificate yet
+				rot, err := files.read()
+				if err != nil {
+					t.Fatal(err)
+				}
+				reg, err := files.readRegion(rot, "eu")
+				if err != nil {
+					t.Fatal(err)
+				}
+				renewed := reg.Renewed
+				reg.Renewed = nil
+				if err := files.writeRegion("eu", reg); err != nil {
+					t.Fatal(err)
+				}
+				c.machines.list[1].record["renewed"], c.machines.list[1].changed = c.machines.now.Format(time.RFC3339), reg.VariableAt.Add(time.Hour)
+				asked, _, _ := c.hurry(RotateCAOptions{}, false)
+				contains(t, asked, "2 machines outside the plan lose", "Of these, 1 machine can have a certificate of the next CA already")
+				reg.Renewed = renewed
+				if err := files.writeRegion("eu", reg); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c.plan.Keyring = &config.KeyringConfig{Seal: config.KeyringSealShares, Shares: 3, Threshold: 2}
+			if _, _, err := c.hurry(RotateCAOptions{}, false); !errors.Is(err, errNotWanted) {
+				t.Errorf("no: %v", err)
+			}
+			if rot, err := files.read(); err != nil || rot.Immediately {
+				t.Errorf("a no changed the state: %+v, %v", rot, err)
+			}
+			asked, res, err := c.hurry(RotateCAOptions{}, true)
+			if err != nil || !res.Hurried || !res.Immediately || res.Step != string(step) {
+				t.Fatalf("%+v, %v", res, err)
+			}
+			contains(t, asked, append(want, "Go on with the rotation like this?")...)
+			c.want(step)
+			if _, _, err := c.hurry(RotateCAOptions{}, true); err == nil || !strings.Contains(err.Error(), "already") {
+				t.Errorf("once more: %v", err)
+			}
+			c.plan.Keyring = nil
+			c.follows = false
+			c.losesMachines()
+			c.applied()
+			c.want("")
+			c.hasKey("the end", c.plan, next, nextKey)
+		})
+	}
+}
+
+// A rotation that is given up or at its last step cannot be hurried, and one that runs takes no
+// option of a new one.
+func TestHurry_Refused(t *testing.T) {
+	c := newCACluster(t)
+	c.to(caTrust)
+	refused := func(o RotateCAOptions, want string) {
+		t.Helper()
+		step := c.step()
+		if asked, _, err := c.hurry(o, true); err == nil || !strings.Contains(err.Error(), want) || asked != "" {
+			t.Errorf("%v, want %q, asked %q", err, want, asked)
+		}
+		c.want(step)
+	}
+	refused(RotateCAOptions{LostKey: true}, "begun already")
+	refused(RotateCAOptions{CACert: "a.pem", CAKey: "b.pem"}, "begun already")
+	c.cancel()
+	refused(RotateCAOptions{}, "given up")
+	c = newCACluster(t)
+	c.to(caIssue)
+	files := newCARotationFiles(c.plan, state.New(c.plan, nil), false)
+	rot, err := files.read()
+	if err == nil {
+		err = files.advance(rot, caDrop)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused(RotateCAOptions{}, "last step")
+}
+
+// The question has the order of the plans of all regions, and what nobody looked at.
+func TestHurry_Regions(t *testing.T) {
+	c := newCACluster(t)
+	us := c.beside(caPlanUS)
+	asked, _, _ := us.hurry(RotateCAOptions{}, false)
+	contains(t, asked, "in this order: us, eu, us, eu (eu 2 times, us 2 times)", "of the region eu are not counted here")
+	c.rotate(RotateCAOptions{})
+	us.applied()
+	c.applied()
+	asked, _, _ = us.hurry(RotateCAOptions{}, false) // all have the step
+	contains(t, asked, "in this order: us, eu, us (eu 1 time, us 2 times)")
+	us.cancel()
+	c.applied()
+	us.applied()
+	c.rotate(RotateCAOptions{})
+	c.applied()
+	asked, _, err := us.hurry(RotateCAOptions{}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, asked, "in this order: us, eu, us (eu 1 time, us 2 times)")
+	us.applied()
+	c.applied()
+	us.applied()
+	c.want("")
+}
+
+// A CA of the user needs a change of the plan in the middle.
+func TestHurry_CAOfTheUser(t *testing.T) {
+	c := caClusterOf(t, loadPlan(t, caPlanEU))
+	o, _ := c.ownCA()
+	c.applied()
+	asked, res, err := c.hurry(o, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, asked, `only from the step "issue" on`, "security.pki")
+	contains(t, res.OldAfter, "the file of the old CA")
 }

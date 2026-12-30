@@ -84,7 +84,7 @@ func (r *Runner) CancelCARotation(ctx context.Context, ask AskUser) (*CARotation
 			return nil, fmt.Errorf("the rotation of the cluster CA cannot be cancelled any more: at the step %q the agents have "+
 				"certificates of the next CA. It goes %s", rot.Step, rot.describe())
 		}
-		nodes, lookErr := r.askCANodes(ctx, rot)
+		nodes, lookErr := r.askCANodes(ctx, rot, nil)
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("interrupted (nothing was changed): %w", err)
 		}
@@ -144,7 +144,7 @@ func (r *Runner) StepFromNodes(ctx context.Context, ask AskUser) (*CARotationRep
 		if err != nil {
 			return nil, err
 		}
-		nodes, err := r.askCANodes(ctx, rot)
+		nodes, err := r.askCANodes(ctx, rot, nil)
 		if err := cmp.Or(ctx.Err(), err); err != nil {
 			return nil, fmt.Errorf("the nodes of the region (nothing was changed): %w", err)
 		}
@@ -293,8 +293,8 @@ func (f caRotationFiles) otherRegions() string {
 
 // askCANodes reads the CA files and the certificates of the nodes in the plan and in the list of
 // installed nodes, as an older list can lack some. A node that is gone for good by the plan is left
-// out.
-func (r *Runner) askCANodes(ctx context.Context, rot *caRotation) ([]*caNode, error) {
+// out. more, if it is not nil, can ask the nodes something else while they are connected.
+func (r *Runner) askCANodes(ctx context.Context, rot *caRotation, more func(ctx context.Context, all []*target)) ([]*caNode, error) {
 	if err := r.openReadOnly(ctx); err != nil {
 		return nil, err
 	}
@@ -347,6 +347,9 @@ func (r *Runner) askCANodes(ctx context.Context, rot *caRotation) ([]*caNode, er
 		if n.err != nil {
 			n.why = cut(out.text(n.err.Error()), maxText)
 		}
+	}
+	if more != nil {
+		more(r.reading.ctx, ts)
 	}
 	return nodes, nil
 }

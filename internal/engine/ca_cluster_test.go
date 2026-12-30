@@ -445,7 +445,8 @@ func (c *caCluster) copies(name string) {
 
 func (c *caCluster) rotate(o RotateCAOptions) {
 	c.t.Helper()
-	if _, err := RotateCA(c.plan, c.vault, o, time.Now()); err != nil {
+	r, _ := c.newRun()
+	if _, err := r.RotateCA(c.t.Context(), o, time.Now(), func([]string, string) bool { return o.Yes }); err != nil {
 		c.t.Fatal(err)
 	}
 }
