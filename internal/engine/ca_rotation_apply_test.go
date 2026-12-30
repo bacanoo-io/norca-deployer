@@ -294,6 +294,25 @@ func TestApplyRotation_NodeScalingTurnedOff(t *testing.T) {
 	c.applied()
 	c.want("")
 
+	// The Variable is behind too when nobody could write it. Node scaling is on then.
+	c = scalingCluster(t)
+	c.rotate(RotateCAOptions{})
+	c.machines.fails = "/v1/var/nodescaler/bootstrap"
+	if _, err := c.run(); err == nil {
+		t.Fatal("the write did not fail")
+	}
+	c.machines.fails = ""
+	for _, h := range c.hosts {
+		h.writes = 0
+	}
+	r, _ = c.newRun()
+	if _, err := c.previewWith(t, r); err != nil {
+		t.Fatal(err)
+	}
+	if w := strings.Join(r.Notes().Warnings, "\n"); strings.Contains(w, "turned off") {
+		t.Errorf("the write failed, and node scaling is on:\n%s", w)
+	}
+
 	// A region that never had it says nothing.
 	c = newCACluster(t)
 	c.rotate(RotateCAOptions{})
