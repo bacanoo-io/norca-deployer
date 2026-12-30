@@ -57,6 +57,8 @@ The first of these that a node has is its address in the cluster:
 
 `cluster_network` is one IPv4 range. An IPv6 range is refused, and so is an address with a prefix, such as `10.8.0.11/16`. The message has the right range then. The network of the card itself can be larger or smaller than the range.
 
+**The bridges for containers do not count for `cluster_network`,** because their addresses lead to no other machine. The deployer and the agent leave out the cards `docker0`, `docker_gwbridge`, `br-` with twelve hexadecimal digits (the networks of Docker) and `nomad` (the bridge that a Norca client makes). All other cards count, also a bridge with another name such as `virbr0`. A card that `cluster_interface` names is always used, whatever its name is.
+
 A card can have several addresses. The first IPv4 address in the order of the system counts, and those in `127.0.0.0/8` and `169.254.0.0/16` do not.
 
 All places take the same address:
@@ -84,7 +86,7 @@ With `cluster_network` it shows the card that has the address: `10.8.0.11 (enp7s
 **When there is no address to use:**
 
 - **The card of `cluster_interface` is not there or has no IPv4 address:** the run stops before its first change. The message names the cards that the machine has, with their addresses. So the card must exist before the first `apply`: a script of the plan cannot make it. If a script makes the card, use `cluster_address`.
-- **No address is in `cluster_network`, or addresses on more than one card are:** the run stops before its first change, also for `network.cluster_network`. The message names the cards of the machine with their addresses. The network must exist before the first `apply`. For a tunnel that a script of the plan makes, use `cluster_address`, or the other keys of `network`. If two cards have addresses in the range, for example because Docker took a part of it, write a smaller range or `cluster_interface`.
+- **No address is in `cluster_network`, or addresses on more than one card are:** the run stops before its first change, also for `network.cluster_network`. The message names the cards of the machine with their addresses. The network must exist before the first `apply`. For a tunnel that a script of the plan makes, use `cluster_address`, or the other keys of `network`. If two cards have addresses in the range, write a smaller range or `cluster_interface`. An agent that starts by itself does not stop then: it takes the first of these cards in the order of the system.
 - **No card fits `interface_prefix`, `interface_suffix` or `vpn` of `network`:** the run goes on with the `host` of the node and warns. If a script of the plan makes the card, the next `apply` finds it. That `apply` changes the lists of the servers on all nodes, and the agents restart again. `cluster_address` avoids that. The run stops only for a server whose `host` is a name when the plan has `hosts.servers`, because `/etc/hosts` needs an IP address.
 - **Two nodes have the same address:** the run stops and names both. This finds a wrong name such as `docker0`, which has the same address on most machines.
 - **The cards of a machine cannot be read,** for example because `ip` is missing: a server stops the run before its first change, and a client is left out with an error.

@@ -105,11 +105,12 @@ type machineScriptData struct {
 }
 
 // machineNetwork is the range of the cluster network. An address is in it if its number without the last
-// Shift bits is First.
+// Shift bits is First. BridgeID is the pattern for the end of the name of a bridge that Docker makes.
 type machineNetwork struct {
-	Range string
-	Shift int
-	First uint32
+	Range    string
+	Shift    int
+	First    uint32
+	BridgeID string
 }
 
 // newMachineNetwork is nil for an image: another machine runs the script then.
@@ -119,7 +120,8 @@ func newMachineNetwork(plan *config.DeploymentPlan, boot bool) *machineNetwork {
 		return nil
 	}
 	shift := 32 - card.Network.Bits()
-	return &machineNetwork{Range: card.String(), Shift: shift, First: binary.BigEndian.Uint32(card.Network.Addr().AsSlice()) >> shift}
+	return &machineNetwork{Range: card.String(), Shift: shift, First: binary.BigEndian.Uint32(card.Network.Addr().AsSlice()) >> shift,
+		BridgeID: strings.Repeat("[0-9a-f]", 12)}
 }
 
 // machineFamily is the part of the install script of one family: its host

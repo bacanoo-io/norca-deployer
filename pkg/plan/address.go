@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"fmt"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -37,8 +38,8 @@ const (
 type Card struct {
 	// Name is the exact name. Without one the name begins with Prefix, or ends with Suffix.
 	Name, Prefix, Suffix string
-	// Network is the range of the address. The card can have any name then, but only one card may
-	// have an address there.
+	// Network is the range of the address. The card can have any name then but that of a bridge for
+	// containers (ContainerBridges), and only one card may have an address there.
 	Network netip.Prefix
 	// Required: a run stops if the machine does not have it. It is so for the card of this node
 	// (cluster_interface) and for a range, as no script of a plan makes that network. A card of the
@@ -46,12 +47,26 @@ type Card struct {
 	Required bool
 }
 
+// ContainerBridges is a regular expression for the names of the cards that Docker and the client of Norca make
+// for containers. Their addresses are the same on many machines, and lead no other machine to this one, so a
+// range leaves these cards out. The agent does it with the same expression (discovery.cardTemplate), and the
+// script of a scaled machine with patterns of the shell (machine_install.sh.tmpl).
+const ContainerBridges = `^(docker0|docker_gwbridge|nomad|br-[0-9a-f]{12})$`
+
+var containerBridges = regexp.MustCompile(ContainerBridges)
+
+// LeavesOut says whether an address is in the range of the card and does not count, as it is on a bridge for
+// containers.
+func (c Card) LeavesOut(name string, addr netip.Addr) bool {
+	return c.Network.IsValid() && c.Network.Contains(addr) && containerBridges.MatchString(name)
+}
+
 // Matches says whether an address of a card can be the one of the node. The names are texts, and
 // never patterns.
 func (c Card) Matches(name string, addr netip.Addr) bool {
 	switch {
 	case c.Network.IsValid():
-		return c.Network.Contains(addr)
+		return c.Network.Contains(addr) && !c.LeavesOut(name, addr)
 	case c.Name != "":
 		return name == c.Name
 	case c.Prefix != "":

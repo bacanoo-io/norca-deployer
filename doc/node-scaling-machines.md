@@ -102,7 +102,7 @@ node_scaling:
 The deployer cannot ask a machine that does not exist yet, so the agent looks for the address when it starts:
 
 - **No address is in the range,** for example because the private network comes up later: the agent stops with the message `this machine has no address in the network 10.8.0.0/16`, and its service starts it again after 5 seconds, until there is one. The message is in the journal of the service `norca`. The agent takes no other address.
-- **Addresses in the range are on more than one card:** the agent takes the first one in the order of the system. For a node of the inventory the deployer stops then. So choose a range that only one network of the machine has.
+- **Addresses in the range are on more than one card:** the agent takes the first one in the order of the system. For a node of the inventory the deployer stops then. So choose a range that only one network of the machine has. The [bridges for containers](networking-and-tuning.md#the-address-of-a-node), such as `docker0`, do not count.
 
 With `install: boot`, the script looks for the address too and writes into its log what it found: `the address of this machine in the cluster is 10.8.0.21 (enp7s0)`, or a warning with all addresses of the machine. A script for an image does not look, because another machine runs it.
 

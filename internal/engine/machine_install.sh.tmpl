@@ -395,10 +395,13 @@ if command -v ip >/dev/null 2>&1; then
     card=${card%:}
     address=${address%%/*}
     case $address in '' | 127.* | 169.254.*) continue ;; esac
-    if [ $(($(address_number "$address") >> {{.Shift}})) -eq {{.First}} ]; then
-      in_network=${in_network:-$address (${card%%@*})}
+    card=${card%%@*}
+    bridge=
+    case $card in docker0 | docker_gwbridge | nomad | br-{{.BridgeID}}) bridge=", a bridge for containers" ;; esac
+    if [ -z "$bridge" ] && [ $(($(address_number "$address") >> {{.Shift}})) -eq {{.First}} ]; then
+      in_network=${in_network:-$address ($card)}
     else
-      others="${others:+$others, }$address (${card%%@*})"
+      others="${others:+$others, }$address ($card$bridge)"
     fi
   done <<CARDS_EOF
 $(ip -4 -o addr show)

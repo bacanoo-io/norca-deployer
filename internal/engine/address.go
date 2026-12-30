@@ -138,7 +138,11 @@ func noAddress(card config.Card, have []cardAddress) string {
 	}
 	others := slices.DeleteFunc(slices.Clone(have), func(a cardAddress) bool { return a.addr.IsLoopback() })
 	if card.Network.IsValid() {
-		return fmt.Sprintf("it has no address in %s. It has %s", card, cmp.Or(shownList(others), "no other one either"))
+		bridges := ""
+		if slices.ContainsFunc(have, func(a cardAddress) bool { return card.LeavesOut(a.card, a.addr) }) {
+			bridges = ", where the bridges for containers do not count"
+		}
+		return fmt.Sprintf("it has no address in %s%s. It has %s", card, bridges, cmp.Or(shownList(others), "no other one either"))
 	}
 	var useless []string
 	for _, a := range have {

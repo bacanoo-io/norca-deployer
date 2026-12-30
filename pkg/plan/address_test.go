@@ -135,7 +135,27 @@ func TestCard_Matches(t *testing.T) {
 	}
 }
 
-// A range fits by the address, whatever the name of the card is.
+// bridges are the names of cards that Docker and Norca make for containers, and noBridges are like them.
+var (
+	bridges   = []string{"docker0", "docker_gwbridge", "nomad", "br-0123456789ab", "br-ffffffffffff"}
+	noBridges = []string{"docker1", "docker0.5", "xdocker0", "docker_gwbridge0", "nomad0", "br0", "br-lan", "br-0123456789a", "br-0123456789abc", "br-0123456789AB", "br-0123456789ag", "xbr-0123456789ab"}
+)
+
+// A range leaves out the bridges for containers. A name in the plan counts, whatever it is.
+func TestCard_MatchesNoBridge(t *testing.T) {
+	addr := netip.MustParseAddr("172.17.0.1")
+	card := Card{Network: netip.MustParsePrefix("172.16.0.0/12")}
+	for _, name := range slices.Concat(bridges, noBridges) {
+		if got, want := card.Matches(name, addr), slices.Contains(noBridges, name); got != want {
+			t.Errorf("the range: Matches(%q) = %t", name, got)
+		}
+		if !(Card{Name: name}).Matches(name, addr) || !(Card{Prefix: name[:2]}).Matches(name, addr) {
+			t.Errorf("the name %q does not count", name)
+		}
+	}
+}
+
+// A range fits by the address, whatever the name of another card is.
 func TestCard_MatchesNetwork(t *testing.T) {
 	card := Card{Network: netip.MustParsePrefix("10.8.0.0/20")}
 	for addr, want := range map[string]bool{

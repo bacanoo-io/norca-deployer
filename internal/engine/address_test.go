@@ -140,6 +140,10 @@ func TestCardAddress(t *testing.T) {
 		{"a range, and two cards", inRange("10.8.0.0/16"), "eth1 10.8.1.2, eth2 10.8.0.2", ""},
 		{"a range, and two cards with the same address", inRange("10.8.0.0/16"), "eth1 10.8.0.2, br0 10.8.0.2", ""},
 		{"a range, and nothing there", inRange("10.8.0.0/16"), "eth0 10.0.0.2", ""},
+		{"a range without the bridges for containers", inRange("172.16.0.0/12"),
+			"docker0 172.17.0.1, br-0123456789ab 172.18.0.1, docker_gwbridge 172.19.0.1, " + firewall.DefaultBridge + " 172.26.64.1, br-lan 172.20.0.2", "172.20.0.2"},
+		{"a range with only a bridge for containers", inRange("172.16.0.0/12"), "docker0 172.17.0.1", ""},
+		{"a bridge for containers by its name", config.Card{Name: "docker0"}, "eth0 172.20.0.2, docker0 172.17.0.1", "172.17.0.1"},
 		{"a range with addresses that do not count", inRange("0.0.0.0/1"), "lo 127.0.0.1, eth0 10.0.0.2", "10.0.0.2"},
 		{"a range with link-local addresses", inRange("160.0.0.0/3"), "eth0 169.254.3.4, eth1 172.16.0.2", "172.16.0.2"},
 	} {
@@ -178,6 +182,20 @@ func TestNoAddress_ManyCards(t *testing.T) {
 	}
 	if got, want := noAddress(config.Card{Name: "wg0"}, have), "has only 169.254.0.0, 169.254.0.1, 169.254.0.2 and 37 more, which other machines cannot use"; !strings.HasSuffix(got, want) {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// The message about a range says that the bridges for containers do not count, if one of them is in it.
+func TestNoAddress_Bridges(t *testing.T) {
+	card := config.Card{Network: netip.MustParsePrefix("172.16.0.0/12")}
+	for have, want := range map[string]string{
+		"eth0 10.0.0.1, docker0 172.17.0.1":                    "it has no address in 172.16.0.0/12, where the bridges for containers do not count. It has eth0 (10.0.0.1), docker0 (172.17.0.1)",
+		"eth0 10.0.0.1, docker0 10.1.0.1":                      "it has no address in 172.16.0.0/12. It has eth0 (10.0.0.1), docker0 (10.1.0.1)",
+		"eth0 172.16.0.2, docker0 172.17.0.1, eth1 172.16.0.3": "it has addresses in 172.16.0.0/12 on more than one network card: eth0 (172.16.0.2), eth1 (172.16.0.3)",
+	} {
+		if got := noAddress(card, cardsOf(t, have)); got != want {
+			t.Errorf("%s:\ngot  %s\nwant %s", have, got, want)
+		}
 	}
 }
 
@@ -562,8 +580,8 @@ func TestApply_CardRefused(t *testing.T) {
 		{name: "nothing in the range", plan: byRange, cards: map[string][]string{"10.0.0.1": {"127.0.0.1 lo", "10.0.0.1 eth0", "10.9.0.1 enp7s0"}, "10.0.0.5": {}},
 			want: "s1: it has no address in 10.8.0.0/16. It has eth0 (10.0.0.1), enp7s0 (10.9.0.1). Set cluster_network to the range of the cluster network, or cluster_address\n" +
 				" - c2: it has no address in 10.8.0.0/16. It has no other one either. Set cluster_network to the range of the cluster network, or cluster_address"},
-		{name: "two cards in the range", plan: byRange, cards: map[string][]string{"10.0.0.4": {"10.0.0.4 eth0", "10.8.0.4 eth1", "10.8.0.14 eth1", "10.8.9.1 docker0"}},
-			want: "c1: it has addresses in 10.8.0.0/16 on more than one network card: eth1 (10.8.0.4, 10.8.0.14), docker0 (10.8.9.1). " +
+		{name: "two cards in the range", plan: byRange, cards: map[string][]string{"10.0.0.4": {"10.0.0.4 eth0", "10.8.0.4 eth1", "10.8.0.14 eth1", "10.8.9.1 virbr0"}},
+			want: "c1: it has addresses in 10.8.0.0/16 on more than one network card: eth1 (10.8.0.4, 10.8.0.14), virbr0 (10.8.9.1). " +
 				"Set cluster_network to a smaller range, cluster_interface to the right card, or cluster_address"},
 		{name: "the same address in the range", plan: byRange, cards: map[string][]string{"10.0.0.5": {"10.8.0.4 enp7s\x1b0"}},
 			want: "c1 (wg0) and c2 (enp7s\\x1b0) have the same address 10.8.0.4. Set cluster_interface to the card of the cluster, cluster_network to its range, or cluster_address"},

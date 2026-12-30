@@ -26,9 +26,11 @@ func orSentence(template, port, sentence string) string {
 	return strings.Replace(pipe, "{{ ", "{{ with ", 1) + " }}{{ . }}" + port + "{{ else }}this machine has no address " + sentence + "{{ end }}"
 }
 
-// rangeTemplate is that of the range 10.8.0.0/16.
+// rangeTemplate is that of the range 10.8.0.0/16. It leaves out the bridges for containers.
 func rangeTemplate(port string) string {
-	return orSentence(strings.Replace(template(`^10\\.8\\.`), `"name"`, `"address"`, 1), port, "in the network 10.8.0.0/16")
+	pipe := strings.Replace(template(`^10\\.8\\.`), `"name"`, `"address"`, 1)
+	pipe = strings.Replace(pipe, " | limit 1", ` | exclude "name" "^(docker0|docker_gwbridge|nomad|br-[0-9a-f]{12})$" | limit 1`, 1)
+	return orSentence(pipe, port, "in the network 10.8.0.0/16")
 }
 
 // cardTemplateOf is that of cluster_interface, for its name as a regular expression and as a text of Go.

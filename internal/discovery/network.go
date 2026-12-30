@@ -35,18 +35,19 @@ func ResolveNodeAddress(plan *config.DeploymentPlan, node *config.NodeConfig) st
 }
 
 // cardTemplate takes the first IPv4 address of the first card that fits, or the first one in the range
-// of the cluster network, in the order of the system, with port behind it. The deployer picks the same one
-// (internal/engine), so the two change together. Each network has an exclude of its own: go-sockaddr adds
-// an address once for each network of a list that does not have it.
+// of the cluster network that is not on a bridge for containers, in the order of the system, with port
+// behind it. The deployer picks the same one (internal/engine), so the two change together. Each network has
+// an exclude of its own: go-sockaddr adds an address once for each network of a list that does not have it.
 //
 // If the run stops without the card or the network, the agent stops too: the template then gives a sentence.
 // It is no address, so the error of the agent has it. With an empty result a client would start with a wrong
 // address. The keys of network that name a card have no sentence, as the run goes on with host for them.
 func cardTemplate(card config.Card, port string) string {
-	by, name := "name", "^"+regexp.QuoteMeta(card.Name)+"$"
+	by, name, without := "name", "^"+regexp.QuoteMeta(card.Name)+"$", ""
 	switch {
 	case card.Network.IsValid():
 		by, name = "address", networkPattern(card.Network)
+		without = fmt.Sprintf(`exclude "name" %q | `, config.ContainerBridges)
 	case card.Name != "":
 	case card.Prefix != "":
 		name = "^" + regexp.QuoteMeta(card.Prefix)
@@ -54,7 +55,7 @@ func cardTemplate(card config.Card, port string) string {
 		name = regexp.QuoteMeta(card.Suffix) + "$"
 	}
 	address := fmt.Sprintf(`GetAllInterfaces | include %q %q | include "type" "IPv4" | exclude "network" "127.0.0.0/8" | `+
-		`exclude "network" "169.254.0.0/16" | limit 1 | attr "address"`, by, name)
+		`exclude "network" "169.254.0.0/16" | %slimit 1 | attr "address"`, by, name, without)
 	if !card.Required {
 		return "{{ " + address + " }}" + port
 	}

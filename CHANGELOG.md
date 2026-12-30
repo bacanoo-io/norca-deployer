@@ -103,7 +103,8 @@ GitHub release.
 - `cluster_network`, for machines whose provider gives the network card its name: the IPv4 range of the cluster network, for
   example `10.8.0.0/16`, in place of `cluster_interface`. The address of a node is the one of the machine in this range, and
   `plan` shows the card that has it. The run stops before its first change when a machine has no address there, or has
-  addresses there on more than one card. `network.cluster_network` is one line for all nodes, and cannot stand beside
+  addresses there on more than one card. The bridges that Docker and Norca make for containers, such as `docker0`, do not
+  count, for the deployer and for the agent. `network.cluster_network` is one line for all nodes, and cannot stand beside
   the other keys of `network` for the card. It counts for the machines of the node scaling operator too: their agent
   told the servers the first private address of the machine until now. An agent that finds no address in the range
   stops with a message, and its service starts it again. A change from `cluster_interface` to `cluster_network` with the
