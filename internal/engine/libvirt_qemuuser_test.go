@@ -146,11 +146,17 @@ func TestAlpine_QEMUUserOfTheOperator(t *testing.T) {
 	}
 }
 
+// The text of a refusal says why the deployer does not go on with the value, and what to do.
 // The package has the two keys only as comments, so an active root is the choice of the
-// operator too. The text says what it means and what to do.
-func TestAlpine_QEMUUserRootOfTheOperator(t *testing.T) {
-	const cure = "take the active lines of user and group out of the file, and the deployer sets both to \"qemu\""
+// operator too.
+func TestAlpine_QEMUUserSaysWhy(t *testing.T) {
+	const (
+		cure  = "take the active lines of user and group out of the file, and the deployer sets both to \"qemu\""
+		other = "an account that is not the one of the QEMU package can lack the rights to /dev/kvm and to the keys of a live migration; "
+	)
 	for conf, want := range map[string]string{
+		"user = \"nobody\"\n":                 `user is set to "nobody": ` + other + cure,
+		"user = \"qemu\"\ngroup = \"kvm\"\n":  `group is set to "kvm": ` + other + cure,
 		"user = \"root\"\ngroup = \"root\"\n": `user is set to "root": a guest that breaks out of its VM is then root on this node; ` + cure,
 		"group = 'root'\n":                    `group is set to 'root': a guest that breaks out of its VM then has the rights of the group root on this node; ` + cure,
 		"user = \"+0\"\n":                     `user is set to "+0": a guest that breaks out of its VM is then root on this node; ` + cure,

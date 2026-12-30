@@ -32,7 +32,7 @@ type ConflictError struct {
 }
 
 func (e *ConflictError) Error() string {
-	if risk := e.qemuAsRoot(); risk != "" {
+	if risk := e.qemuUserRisk(); risk != "" {
 		return fmt.Sprintf("%s: %s is set to %s: %s; take the active lines of user and group out of the file, and the deployer sets both to %s",
 			e.File, e.Key, e.Value, risk, e.Wanted)
 	}

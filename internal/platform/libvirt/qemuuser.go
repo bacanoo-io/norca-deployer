@@ -28,19 +28,20 @@ func QEMUUserKeys(p *Profile) map[string][]Key {
 	}}
 }
 
-// qemuAsRoot says what a conflict of QEMUUserKeys means when the operator gave QEMU the user
-// or the group root, "" for any other conflict.
-func (e *ConflictError) qemuAsRoot() string {
-	if v := strings.TrimPrefix(unquote(e.Value), "+"); e.File != qemuConf || v != "root" && v != "0" {
+// qemuUserRisk says why the deployer does not go on with the user or the group that the operator
+// gave QEMU, "" for a conflict of any other key.
+func (e *ConflictError) qemuUserRisk() string {
+	if e.File != qemuConf || e.Key != "user" && e.Key != "group" {
 		return ""
 	}
-	switch e.Key {
-	case "user":
-		return "a guest that breaks out of its VM is then root on this node"
-	case "group":
-		return "a guest that breaks out of its VM then has the rights of the group root on this node"
+	v := strings.TrimPrefix(unquote(e.Value), "+")
+	if v != "root" && v != "0" {
+		return "an account that is not the one of the QEMU package can lack the rights to /dev/kvm and to the keys of a live migration"
 	}
-	return ""
+	if e.Key == "user" {
+		return "a guest that breaks out of its VM is then root on this node"
+	}
+	return "a guest that breaks out of its VM then has the rights of the group root on this node"
 }
 
 // SplitQEMUUser returns the lines of the record that give QEMU its user, and the record
