@@ -749,6 +749,20 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 			r.saveStatus(ctx, &binding, log, func(st *BindingStatus) { st.LastPollError = errWaits(waits).Error() })
 			return nil
 		}
+		// A window that opens is no word of a person about the version. So the run
+		// needs the commit, as a poll does: a rejected or failed one does not run.
+		if trigger == triggerWindow && env.err == nil {
+			var err error
+			if binding.IsSource() {
+				event.CommitSHA, err = sourceHead(ctx, env.client, &binding, "")
+			} else {
+				event, err = r.currentHead(ctx, &binding, event)
+			}
+			if err != nil {
+				log("WARN", "The head was not read; the run fetches it", err)
+			}
+			entry.CommitSHA = event.CommitSHA
+		}
 	}
 	// A poll looks at the tag or branch that the binding followed then. When
 	// a push chose another one since, a run would bring the older one back.

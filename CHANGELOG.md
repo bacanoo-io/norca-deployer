@@ -485,6 +485,8 @@ GitHub release.
 
 ### Fixed
 
+- The run at the opening of the change window of a GitOps binding does not submit a version again whose deployment was
+  rejected, or that failed and waits for a new commit or `gitops resume`.
 - `gitops run --commit` takes a commit that only its tag signs, when the `filter_tags` of the binding let the tag in, as
   `gitops rollback --commit` does.
 - `gitops resume` and `workbook resume` say when the next run comes: at the next poll, or at the next push if the plan

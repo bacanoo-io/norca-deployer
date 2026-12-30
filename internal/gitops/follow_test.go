@@ -1411,3 +1411,29 @@ func TestDaemon_AWebhookIsAnsweredWhenItsTagIsWritten(t *testing.T) {
 		t.Fatalf("status %+v, %v", st, err)
 	}
 }
+
+// The opening of the change window does not submit a rejected version again, nor one
+// that failed for good. The next version runs.
+func TestFollow_AWindowAfterARejection(t *testing.T) {
+	for name, set := range map[string]func(*BindingStatus, string){
+		"rejected": func(st *BindingStatus, commit string) { rejects(st, commit, reasonRejected) },
+		"failed":   func(st *BindingStatus, commit string) { st.Failed(commit, errors.New("refused"), 5, time.Now()) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFollower(t)
+			f.push(t, "v1")
+			if _, err := f.store.Change(t.Context(), &f.b, func(st *BindingStatus) { set(st, f.repo.v1) }); err != nil {
+				t.Fatal(err)
+			}
+			f.ScheduleTrigger("b", triggerWindow, nil)
+			f.settle(t)
+			f.wantApplied(t, "the window opens", "v1")
+			f.push(t, "v2")
+			f.ScheduleTrigger("b", triggerWindow, nil)
+			f.settle(t)
+			if got := f.applied(); got[1] != "v2" {
+				t.Fatalf("applied %q", got)
+			}
+		})
+	}
+}
