@@ -20,8 +20,9 @@ var ErrNoForwarding = errors.New("the SSH server does not allow TCP forwarding")
 // Forwarder is a connection through which a program on this machine reaches a port of the node.
 type Forwarder interface {
 	// Forward makes remote, an address as the node sees it ("127.0.0.1:4646"), available on this
-	// machine at local, until stop or the end of ctx. It fails when nobody listens at remote now.
-	// Later that only ends the connection of the client: the agent may restart.
+	// machine at local, until stop, the end of ctx or the end of the connection to the node. It
+	// fails when nobody listens at remote now. Later that only ends the connection of the client:
+	// the agent may restart.
 	//
 	// Each user of this machine can connect to local. So the server behind it must ask who is
 	// there, and a client must check the server by its name, as local says nothing about it.
@@ -71,6 +72,11 @@ func (s *SSHConnector) Forward(ctx context.Context, remote string) (local string
 		_ = ln.Close()
 	})
 	context.AfterFunc(ctx, end)
+	// Without the connection the port would take clients only to end them.
+	go func() {
+		_ = s.client.Wait()
+		end()
+	}()
 
 	go func() {
 		defer end()

@@ -287,6 +287,22 @@ func TestSSHConnector_Forward_ContextEnds(t *testing.T) {
 			portCloses(t, local)
 		})
 	}
+	for name, over := range map[string]func(*SSHConnector, *sshtest.Server){
+		"the connection is closed": func(c *SSHConnector, _ *sshtest.Server) { _ = c.Close() },
+		"the connection breaks":    func(_ *SSHConnector, node *sshtest.Server) { node.Break() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			noGoroutinesLeft(t)
+			node := forwardingNode(t, echoServer(t))
+			conn := connectTo(t, node)
+			local, _, err := conn.Forward(t.Context(), agentAddr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			over(conn, node)
+			portCloses(t, local)
+		})
+	}
 	t.Run("over before it begins", func(t *testing.T) {
 		noGoroutinesLeft(t)
 		conn := connectTo(t, forwardingNode(t, echoServer(t)))
