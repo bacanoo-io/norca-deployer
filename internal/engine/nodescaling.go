@@ -153,14 +153,10 @@ func GenerateNodeTemplate(plan *config.DeploymentPlan) string {
 var errNoNodeCA = errors.New("no node CA")
 
 // nodeScalingBootstrap returns the items of the bootstrap Variable, or an
-// error naming what is missing.
-func nodeScalingBootstrap(plan *config.DeploymentPlan) (map[string]string, error) {
+// error naming what is missing. trusted is the CA file of the machines: the
+// one of the nodes, which has two CAs during a rotation.
+func nodeScalingBootstrap(plan *config.DeploymentPlan, trusted []byte) (map[string]string, error) {
 	region := plan.Metadata.Region
-	caCert, _, _ := caPaths(plan)
-	ca, err := os.ReadFile(caCert)
-	if err != nil {
-		return nil, fmt.Errorf("the cluster CA: %w", err)
-	}
 	prefix := filepath.Join(plan.BaseDir(), "certs", "node-ca-"+region)
 	nodeCA, err := os.ReadFile(prefix + ".pem")
 	if errors.Is(err, fs.ErrNotExist) {
@@ -175,7 +171,7 @@ func nodeScalingBootstrap(plan *config.DeploymentPlan) (map[string]string, error
 	}
 	paths := storage.ResolveNodePaths(&config.NodeConfig{Platform: "linux"}, plan)
 	items := map[string]string{
-		"ca":           string(ca),
+		"ca":           string(trusted),
 		"node_ca":      string(nodeCA),
 		"node_ca_key":  string(nodeKey),
 		"agent_config": GenerateNodeTemplate(plan),
@@ -209,7 +205,7 @@ func nodeScalingBootstrap(plan *config.DeploymentPlan) (map[string]string, error
 // one script, so a region scales machines of one architecture at boot (an
 // image built with install: image has no such limit).
 func (r *Runner) nodeScalingBootstrapItems() (map[string]string, error) {
-	items, err := nodeScalingBootstrap(r.plan)
+	items, err := nodeScalingBootstrap(r.plan, r.trustedCAs())
 	if err != nil {
 		return nil, err
 	}

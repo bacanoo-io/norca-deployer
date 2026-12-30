@@ -150,18 +150,19 @@ func TestGenerateNodeTemplateVolumesAndLog(t *testing.T) {
 
 func TestNodeScalingBootstrap(t *testing.T) {
 	plan := loadPlan(t, nodeScalingPlan)
-	if err := storeRunner(plan, nil).initPKI(); err != nil {
+	r := storeRunner(plan, nil)
+	if err := r.initPKI(); err != nil {
 		t.Fatal(err)
 	}
 	// Without a node CA the bootstrap says how to make one.
-	if _, err := nodeScalingBootstrap(plan); err == nil || !strings.Contains(err.Error(), "pki issue-node-ca") {
+	if _, err := nodeScalingBootstrap(plan, nil); err == nil || !strings.Contains(err.Error(), "pki issue-node-ca") {
 		t.Fatalf("want a missing node CA, got %v", err)
 	}
 	files, err := IssueNodeCA(plan, NodeCAOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	items, err := nodeScalingBootstrap(plan)
+	items, err := r.nodeScalingBootstrapItems()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,6 +186,26 @@ func TestNodeScalingBootstrap(t *testing.T) {
 	network := nodeScalingNetwork(plan)
 	if network["cluster_cidrs"] != "10.0.0.0/16,10.1.0.0/16" || network["api_cidrs"] != "192.168.1.0/24" {
 		t.Fatalf("network: %v", network)
+	}
+}
+
+// During a rotation the machines get the CAs that the nodes get, also when the plan names the CA.
+func TestNodeScalingBootstrap_Rotation(t *testing.T) {
+	for _, configured := range []bool{false, true} {
+		for step, want := range map[caStep]string{caPrepared: "old", caTrust: "old next", caIssue: "next old", caDrop: "next", caCancel: "old"} {
+			c := newRotationCase(t, nil, configured).at(t, step)
+			c.plan.NodeScaling = &config.NodeScalingConfig{Enabled: true}
+			if _, err := IssueNodeCA(c.plan, NodeCAOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			items, err := c.loaded(t).nodeScalingBootstrapItems()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.names([]byte(items["ca"])); got != want {
+				t.Errorf("%s, configured %t: the machines get %q, want %q", step, configured, got, want)
+			}
+		}
 	}
 }
 
