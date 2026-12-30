@@ -426,6 +426,9 @@ const raftConfigurationPath = "/v1/operator/raft/configuration"
 // raftServer is a server of the Raft configuration.
 type raftServer struct{ ID, Node, Address string }
 
+// unnamed says that Serf does not know the server any more.
+func (s raftServer) unnamed() bool { return s.Node == "" || s.Node == unknownRaftNode }
+
 // leaveQuorum is what the leader reports about the voting servers other than
 // the one that leaves: how many there are, how many are healthy, and which
 // are not. voter is false when the leaving server has no vote (a standby or
@@ -558,8 +561,7 @@ func (r *Runner) peersOf(cfg raftConfiguration, d *config.DecommissionNode, memb
 		// By its address only an entry Serf no longer names: a server
 		// Serf names is another one, though it took the address (the
 		// replacement on the same machine).
-		unnamed := s.Node == "" || s.Node == unknownRaftNode
-		if s.Node == member || s.Node == d.Hostname || (unnamed && rpc != "" && s.Address == rpc) {
+		if s.Node == member || s.Node == d.Hostname || (s.unnamed() && rpc != "" && s.Address == rpc) {
 			res = append(res, s)
 		}
 	}

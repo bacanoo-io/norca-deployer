@@ -30,7 +30,7 @@ const (
 	clientID   = "/var/lib/norca/client/client-id"
 	serverID   = "/var/lib/norca/server/node-id"
 	namelessBy = "take it out by hand: find its ID with norca node status, remove it with norca operator api -X POST /v1/node/<ID>/purge " +
-		"(a server with norca operator raft remove-peer), and delete 10.9.0.2 from nodes-global.json in the state directory"
+		"(a server with norca operator raft remove-peer), take its entry out of inventory.decommission, and delete 10.9.0.2 from nodes-global.json in the state directory"
 	staysN1     = "    [WARN] The cluster has another node with the name w2, which stays: 11111111-1111-1111-1111-111111111111"
 	noSuch      = "    The cluster does not have the node of the ID 22222222-2222-2222-2222-222222222222 any more, so none is drained or removed for w2"
 	elsewhereOr = "\n  If its data directory is at another place, set path_overrides on its inventory.decommission entry. If the node is gone for good, " + namelessBy
@@ -118,6 +118,19 @@ func TestApply_KeepsTheIDsOfTheNodes(t *testing.T) {
 		t.Fatal(run.err)
 	}
 	same("a run for c1", want)
+
+	// A machine that was copied with its ID.
+	answerFirst(c.hosts["10.0.0.4"], func(cmd string) (string, error, bool) {
+		return "client " + uuid(5) + "\nserver \n", nil, strings.Contains(cmd, "node-id")
+	})
+	want["c1"], want["10.0.0.5"] = [2]string{uuid(5), ""}, [2]string{uuid(5), ""}
+	files("10.0.0.5", uuid(5), "")
+	for i := range 2 {
+		if out := c.applyKeep(t); strings.Count(out, "[WARN] 10.0.0.5 and c1 have the same ID "+uuid(5)) != 1-i {
+			t.Errorf("apply %d printed\n%s", i, out)
+		}
+	}
+	same("a copied machine", want)
 
 	// A plan reads nothing for the list.
 	before := maps.Clone(asked)
@@ -351,8 +364,11 @@ func TestDecommission_NodeByItsID(t *testing.T) {
 	for name, tt := range map[string]struct {
 		node, role  string // w2 and client
 		unreachable bool
+		host        string // in the entry
+		unlisted    bool   // the list does not have the node
 		listed      string // the ID in the list
 		address     string // the address in the list
+		other       string // another node of the list with this ID
 		begun       bool   // the installation broke off
 		both        bool   // the server runs a client too
 		api         *fakeAPI
@@ -360,18 +376,60 @@ func TestDecommission_NodeByItsID(t *testing.T) {
 		err         string
 		printed     string
 	}{
-		"the ID on the machine":       {api: &fakeAPI{twin: true, machine: client}, events: leaves, printed: staysN1},
-		"the ID of the list":          {listed: n2, api: &fakeAPI{twin: true}, events: leaves, printed: staysN1},
-		"the machine was set up anew": {listed: n1, api: &fakeAPI{staleNode: true, address1: "10.9.0.2", machine: client}, events: leaves + ", purge n1"},
-		"unreachable":                 {listed: n2, unreachable: true, api: &fakeAPI{twin: true}, events: "drain-status, drain, drain-status, gc, purge", printed: staysN1},
-		"unreachable, no ID":          {unreachable: true, api: &fakeAPI{}, events: "drain, drain-status, gc, purge"},
+		"the ID on the machine": {api: &fakeAPI{twin: true, machine: client}, events: leaves, printed: staysN1},
+		"the ID of the list":    {listed: n2, api: &fakeAPI{twin: true}, events: leaves, printed: staysN1},
+		"the machine was set up anew": {listed: n1, api: &fakeAPI{staleNode: true, address1: "10.9.0.2", machine: client}, events: leaves + ", purge n1",
+			printed: "[WARN] 10.9.0.2: the machine has the ID " + n2 + ", and the list of installed nodes has the ID " + n1 + ". The ID of the machine counts\n"},
+		"unreachable":        {listed: n2, unreachable: true, api: &fakeAPI{twin: true}, events: "drain-status, drain, drain-status, gc, purge", printed: staysN1},
+		"unreachable, no ID": {unreachable: true, api: &fakeAPI{}, events: "drain, drain-status, gc, purge"},
 		"another node": {api: &fakeAPI{clientNode: "w5", machine: client}, events: "connect w2, drain-status",
-			err: "the machine 10.9.0.2 is the node w5 of the cluster, and the entry has the hostname w2 (nothing was changed for it)"},
-		"no ID, and two that run": {api: &fakeAPI{twin: true}, events: "connect w2",
-			err: "the cluster has 2 nodes with the name w2 that are not down (" + n1 + " and " + n2 + "), and nobody can tell which one leaves: " + clientID +
-				", which has its ID, does not exist, and the list of installed nodes does not have it (nothing was changed for it)"},
+			err: "the machine 10.9.0.2 is the node w5 of the cluster, and the entry has the hostname w2 (nothing was changed for it)\n  Set unreachable: true"},
+		"no ID, and two that run": {api: &fakeAPI{twin: true, address1: "10.9.0.7"}, events: "connect w2",
+			err: "nobody can tell which node with the name w2 leaves: 2 of them are not down, and " + clientID +
+				", which has its ID, does not exist, and the list of installed nodes does not have it. The cluster has " +
+				n1 + " (10.9.0.7, ready) and " + n2 + " (10.9.0.2, ready) (nothing was changed for it)\n  If its data directory is at another place"},
 		"unreachable, no ID, and two that run": {unreachable: true, api: &fakeAPI{twin: true},
-			err: "nobody can tell which one leaves: the list of installed nodes does not have its ID (nothing was changed for it)"},
+			err: "nobody can tell which node with the name w2 leaves: 2 of them are not down, and the list of installed nodes does not have its ID. "},
+		"no ID, and the node at its address is down": {unreachable: true, api: &fakeAPI{staleNode: true, address1: "10.9.0.2", address2: "10.9.0.7"},
+			err: "nobody can tell which node with the name w2 leaves: the one that is not down has another address than the node that leaves, and one that is down has its address, " +
+				"and the list of installed nodes does not have its ID. The cluster has " + n1 + " (10.9.0.2, down) and " + n2 + " (10.9.0.7, ready) (nothing was changed for it)\n" +
+				"  If " + n2 + " is the node, stop its agent if it runs, and apply again when the node is down. Otherwise take it out by hand: "},
+		"no ID, and the node at the address of the list is down": {address: "172.16.0.2", api: &fakeAPI{staleNode: true, address1: "172.16.0.2", address2: "10.9.0.7"}, events: "connect w2",
+			err: "the one that is not down has another address"},
+		"no ID, and the node at the address of the entry is down": {unlisted: true, host: "10.9.0.2", unreachable: true, api: &fakeAPI{staleNode: true, address1: "10.9.0.2", address2: "10.9.0.7"},
+			err: "raft remove-peer), and take its entry out of inventory.decommission"},
+		"no ID, and the node at the host of the list is down": {host: "10.9.0.8", unreachable: true, api: &fakeAPI{staleNode: true, address1: "10.9.0.2", address2: "10.9.0.7"},
+			err: "the one that is not down has another address"},
+		"no ID, and one that is down has no address": {unreachable: true, api: &fakeAPI{staleNode: true, address2: "10.9.0.7"}, events: "drain, drain-status, gc, purge, purge n1"},
+		"a server without its ID, and its client is gone": {node: "s4", role: "master", both: true, api: &fakeAPI{servers: raft(), clientNode: "s4", gone: true,
+			hcl: map[string]string{"s4": "server {}\n"}, machine: map[string]string{clientID: n2}},
+			events: "connect s4, drain-status, restart s4, stop s4, left s4, uninstall s4, force-leave", printed: "could not fully check"},
+		"no ID, and a new address":                          {unreachable: true, api: &fakeAPI{address2: "10.9.0.7"}, events: "drain, drain-status, gc, purge"},
+		"no ID, and nobody has the address":                 {unreachable: true, api: &fakeAPI{staleNode: true, address1: "10.9.0.8", address2: "10.9.0.7"}, events: "drain, drain-status, gc, purge, purge n1"},
+		"no ID, and an earlier registration":                {unreachable: true, api: &fakeAPI{staleNode: true, address1: "10.9.0.2"}, events: "drain, drain-status, gc, purge, purge n1"},
+		"no ID, and no Norca":                               {api: &fakeAPI{noNorca: map[string]bool{"w2": true}}, events: "connect w2", err: "leaves: one of them is not down, but there is no Norca on the machine 10.9.0.2, and " + clientID},
+		"no ID, no Norca, and the node is down":             {api: &fakeAPI{noNorca: map[string]bool{"w2": true}, n2Down: true}, events: "connect w2, purge"},
+		"an installation, and the machine is gone":          {begun: true, unreachable: true, api: &fakeAPI{}, err: "leaves: one of them is not down, but the installation of the node broke off, and the list"},
+		"an installation, and no node in the cluster":       {begun: true, unreachable: true, api: &fakeAPI{gone: true}},
+		"an installation, and the node is down":             {begun: true, unreachable: true, api: &fakeAPI{n2Down: true}, events: "purge"},
+		"an installation, no Norca, and the ID of the list": {begun: true, listed: n2, api: &fakeAPI{twin: true, noNorca: map[string]bool{"w2": true}}, events: leaves, printed: staysN1},
+		"the ID is another node now": {listed: n2, unreachable: true, api: &fakeAPI{clientNode: "w5"}, events: "drain-status",
+			printed: "[WARN] The ID " + n2 + " of the node w2 belongs to the node w5 of the cluster now. Nothing is changed there\n"},
+		"the ID is another node now, and the machine is there": {listed: n2, api: &fakeAPI{clientNode: "w5"}, events: "connect w2, drain-status",
+			err: "the node of the entry is the node w5 of the cluster, and the entry has the hostname w2 (nothing was changed for it)\n  Set unreachable: true on its inventory.decommission entry: "},
+		"the ID is another server now": {node: "s6", role: "master", listed: s4, unreachable: true, api: &fakeAPI{servers: raft(), unreachable: map[string]bool{"s6": true}},
+			printed: "[WARN] The ID " + s4 + " of the node s6 belongs to the node s4 of the cluster now. Nothing is changed there\n"},
+		"two nodes of the list have the ID": {listed: n2, other: "w3", api: &fakeAPI{machine: client}, events: "connect w2, drain-status",
+			err: "the list of installed nodes has the ID " + n2 + " of the node w2 for w3 too, so both leave with it (nothing was changed for it)\n" +
+				"  Give one of the two machines an ID of its own: stop its agent, remove client/client-id and client/secret-id in its data directory, start the agent, and apply. Then the node can leave"},
+		"two nodes of the list have the ID, and one is gone": {listed: n2, other: "w3", unreachable: true, api: &fakeAPI{}, events: "drain-status", err: "for w3 too"},
+		"two nodes of the list have the ID, and it is the other one": {listed: n2, other: "w3", unreachable: true, api: &fakeAPI{clientNode: "w3"}, events: "drain-status",
+			printed: "belongs to the node w3 of the cluster now"},
+		"two servers of the list have the ID": {node: "s4", role: "master", listed: s4, other: "s3", api: &fakeAPI{servers: raft()}, events: "connect s4",
+			err: "for s3 too, so both leave with it (nothing was changed for it)\n  Give one of the two machines an ID of its own: stop its agent, remove server/node-id in its data directory, "},
+		"no ID, and a new server of the name": {node: "s4", role: "master", unreachable: true,
+			api:    &fakeAPI{servers: raft(), newServer: "s4", notInSerf: map[string]bool{"s4": true}, unreachable: map[string]bool{"s4": true}},
+			events: "remove-peer s4", printed: "[WARN] The cluster has another server with the name s4, which stays: " + nodeUUIDs["id-new"] + " (addr-new)\n"},
 		"no ID, and one that is down": {api: &fakeAPI{staleNode: true}, events: "connect w2, drain, drain-status, gc, stop w2, uninstall w2, purge, purge n1"},
 		"gone from the cluster, and another machine": {listed: n2, api: &fakeAPI{gone: true, twin: true, machine: client},
 			events: "connect w2, drain-status, stop w2, uninstall w2", printed: staysN1 + " (, ready)\n" + noSuch + "\n"},
@@ -427,6 +485,9 @@ func TestDecommission_NodeByItsID(t *testing.T) {
 			} else {
 				inst.Nodes[node].ServerID = tt.listed
 			}
+			if tt.other != "" {
+				inst.Nodes[tt.other] = &state.InstalledNode{Role: role, ClientID: inst.Nodes[node].ClientID, ServerID: inst.Nodes[node].ServerID, Node: config.NodeConfig{Hostname: tt.other, Host: "10.9.0.3"}}
+			}
 			if tt.both {
 				inst.Nodes[node].Node.ClientSettings = &config.ClientSettings{}
 			}
@@ -434,7 +495,14 @@ func TestDecommission_NodeByItsID(t *testing.T) {
 			if tt.begun {
 				inst.Nodes[node].State = state.StateInstalling
 			}
-			r, first, _ := decomRunner(t, planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: node, Unreachable: tt.unreachable}), inst, tt.api)
+			d := config.DecommissionNode{Host: tt.host, Hostname: node, Unreachable: tt.unreachable}
+			if tt.host != "" && !tt.unlisted { // the host of an entry counts only with a login
+				d.Connection = config.ConnectionConfig{Mode: "ssh", SSHUser: "root"}
+			}
+			r, first, _ := decomRunner(t, planWith([]string{"s1"}, nil, d), inst, tt.api)
+			if tt.unlisted {
+				delete(inst.Nodes, node)
+			}
 			var err error
 			out := captureStdout(t, func() { err = r.decommission(first, "") })
 			if tt.err == "" && err != nil || tt.err != "" && (err == nil || !strings.Contains(err.Error(), tt.err)) {
@@ -446,7 +514,10 @@ func TestDecommission_NodeByItsID(t *testing.T) {
 			if !strings.Contains(out, tt.printed) || tt.printed == "" && strings.Contains(out, "stays") {
 				t.Errorf("printed:\n%s", out)
 			}
-			if left := inst.Nodes[node] != nil; left != (tt.err != "") {
+			if strings.Contains(out, "the machine has the ID") && tt.listed == "" || strings.Contains(out, "belongs to") && strings.Contains(out, "does not have the node") {
+				t.Errorf("printed too much:\n%s", out)
+			}
+			if left := inst.Nodes[node] != nil; left != (tt.err != "" && !tt.unlisted) {
 				t.Errorf("the list has the node: %t", left)
 			}
 		})
@@ -624,6 +695,35 @@ func cutAndGoOn(t *testing.T, role string, nameless, purge bool, ids string, cut
 	return cut.broken
 }
 
+// The ways that the error names bring the next apply on, and the other machine stays.
+func TestDecommission_WaysOnWithoutAnID(t *testing.T) {
+	for _, way := range []string{"by hand", "it is the node"} {
+		api := &fakeAPI{uuids: true, staleNode: true, address1: "10.9.0.2", address2: "10.9.0.7"}
+		plan := planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: "w2", Unreachable: true})
+		inst := installedWith(map[string]string{"s1": "master", "w2": "client"})
+		r, first, _ := decomRunner(t, plan, inst, api)
+		err := r.decommission(first, "")
+		if err == nil || !strings.Contains(err.Error(), "take it out by hand: ") || len(api.events) > 0 {
+			t.Fatalf("%s: got %v, %q", way, err, api.events)
+		}
+		want := ""
+		if way == "by hand" {
+			// The purge of the old node, the list, and the plan.
+			api.staleNode, plan.Inventory.Decommission = false, nil
+			delete(inst.Nodes, "w2")
+		} else {
+			api.n2Down, want = true, "purge n1, purge"
+		}
+		if err := r.saveInstalled(); err != nil {
+			t.Fatal(err)
+		}
+		done, out, err := laterApply(t, r, plan, api)
+		if err != nil || strings.Join(done, ", ") != want {
+			t.Errorf("%s: the next apply ends with %v, did %q and printed\n%s", way, err, done, out)
+		}
+	}
+}
+
 // Nobody can edit an encrypted list, so the error does not tell the user to do it.
 func TestByHand_EncryptedList(t *testing.T) {
 	_, key, err := crypto.GenerateMasterKey()
@@ -643,7 +743,7 @@ func TestByHand_EncryptedList(t *testing.T) {
 	}
 	inst.Nodes = namelessNode("client").Nodes
 	_, _, err = resolveDecommission(plan, inst)
-	const want = "(a server with norca operator raft remove-peer), and take 10.9.0.2 out of nodes-global.json in the state directory. But this list is encrypted, " +
+	const want = "(a server with norca operator raft remove-peer), take its entry out of inventory.decommission, and take 10.9.0.2 out of nodes-global.json in the state directory. But this list is encrypted, " +
 		"so nobody can edit it by hand, and the deployer has no command for it"
 	if err == nil || !strings.HasSuffix(err.Error(), want) {
 		t.Errorf("got %v", err)

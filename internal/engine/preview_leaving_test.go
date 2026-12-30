@@ -513,11 +513,13 @@ func TestPreview_NodeByItsID(t *testing.T) {
 		machine, listed       string
 		begun, unsure, silent bool
 		nodes                 string
+		name                  string // what the servers call the node of the ID
+		both                  bool   // c1 has the ID too
 		want, warns           string
 	}{
 		"the ID of the machine":          {machine: id, nodes: own + "," + live, want: goes, warns: stays},
 		"the ID of the list":             {listed: id, nodes: own + "," + live, want: goes, warns: stays},
-		"no ID, and two that run":        {nodes: own + "," + live, want: "refused node c2: an apply stops here: the cluster has 2 nodes with the name c2 that are not down"},
+		"no ID, and two that run":        {nodes: own + "," + live, want: "refused node c2: an apply stops here: nobody can tell which node with the name c2 leaves: 2 of them are not down"},
 		"no ID":                          {nodes: own, want: goes},
 		"unreachable":                    {entry: "{hostname: c2, unreachable: true}", listed: id, nodes: own + "," + live, want: out, warns: stays},
 		"unreachable, no hostname":       {entry: "{host: 10.0.0.5, hostname: c2, unreachable: true}", nameless: true, listed: id, nodes: own + "," + live, want: out, warns: stays},
@@ -525,7 +527,14 @@ func TestPreview_NodeByItsID(t *testing.T) {
 		"gone, nobody knows the machine": {machine: id, unsure: true, nodes: live, want: "refused node c2: an apply stops here: the cluster does not have the node of the machine 10.0.0.5 any more", warns: stays},
 		"gone, the machine has the ID":   {machine: id, listed: id, unsure: true, nodes: live, want: goes, warns: "could not fully check"},
 		"no answer from the servers":     {unsure: true, silent: true, want: goes, warns: "could not fully check"},
-		"an installation that broke off": {begun: true, nodes: live, want: goes, warns: stays},
+		"the node at its address is down": {entry: "{hostname: c2, unreachable: true}", nodes: strings.Replace(own, "ready", "down", 1) + "," + live,
+			want: "refused node c2: an apply stops here: nobody can tell which node with the name c2 leaves: the one that is not down has another address"},
+		"another node now":                           {entry: "{hostname: c2, unreachable: true}", listed: id, name: "c5", want: out, warns: "belongs to the node c5 of the cluster now"},
+		"another node now, and the machine is there": {listed: id, name: "c5", want: "refused node c2: an apply stops here: the node of the entry is the node c5 of the cluster"},
+		"two nodes with one ID":                      {listed: id, both: true, nodes: own, want: "refused node c2: an apply stops here: the list of installed nodes has the ID " + id + " of the node c2 for c1 too"},
+		"two IDs":                                    {machine: id, listed: other, nodes: own, want: goes, warns: "the machine has the ID " + id + ", and the list of installed nodes has the ID " + other},
+		"an installation that broke off, and the ID of the list": {begun: true, listed: id, nodes: own, want: goes},
+		"an installation that broke off":                         {begun: true, nodes: live, want: goes, warns: stays},
 	} {
 		t.Run(name, func(t *testing.T) {
 			line, hostname := leavingC2, "c2"
@@ -537,6 +546,9 @@ func TestPreview_NodeByItsID(t *testing.T) {
 			f.answers["GET /v1/node/"+id] = "< HTTP/1.1 404 Not Found\nnode not found"
 			if strings.Contains(tt.nodes, id) {
 				f.answers["GET /v1/node/"+id] = answer200 + own
+			}
+			if tt.name != "" {
+				f.answers["GET /v1/node/"+id] = answer200 + strings.Replace(own, "c2", tt.name, 1)
 			}
 			if tt.silent {
 				f.answers["GET /v1/regions"] = "connect: connection refused"
@@ -558,6 +570,9 @@ func TestPreview_NodeByItsID(t *testing.T) {
 				t.Fatal(err)
 			}
 			inst.Nodes[hostname].ClientID = tt.listed
+			if tt.both {
+				inst.Nodes["c1"].ClientID = id
+			}
 			if tt.begun {
 				inst.Nodes[hostname].State = state.StateInstalling
 				delete(h.files, "/etc/norca.d/norca.hcl")

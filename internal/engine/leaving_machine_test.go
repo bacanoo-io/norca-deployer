@@ -254,15 +254,15 @@ func TestDecommission_MachineWithoutNorca(t *testing.T) {
 		stays            string
 		events           string
 	}{
-		{"a client", "w2", config.RoleClient, false, nil, "", "connect w2, drain, drain-status, gc, purge"},
+		{"a client", "w2", config.RoleClient, false, nil, "", "connect w2, purge"},
 		{"a client with purge_data", "w2", config.RoleClient, true, map[string]string{cliStateDir: "x"},
-			"the directory of the deployer (/var/lib/norca-deployer)", "connect w2, drain, drain-status, gc, purge"},
+			"the directory of the deployer (/var/lib/norca-deployer)", "connect w2, purge"},
 		{"a server", "s3", config.RoleMaster, true, map[string]string{cliStateDir: "x", libvirt.RecordPath: "{}"},
 			"the directory of the deployer (/var/lib/norca-deployer) and the libvirt setup that /var/lib/norca-deployer/libvirt lists", "connect s3, remove-peer s3, force-leave"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			plan := planWith([]string{"s1", "s2"}, nil, config.DecommissionNode{Hostname: tt.node, PurgeData: tt.purge})
-			api := &fakeAPI{servers: []string{"s1", "s2", "s3"}, noNorca: map[string]bool{tt.node: true}}
+			api := &fakeAPI{servers: []string{"s1", "s2", "s3"}, noNorca: map[string]bool{tt.node: true}, n2Down: true}
 			r, first, nodes := machineRunner(t, plan, tt.role, api, testCA(t, "ours"), tt.has, "")
 			var err error
 			out := captureStdout(t, func() { err = r.decommission(first, "") })

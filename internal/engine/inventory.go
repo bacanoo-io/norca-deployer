@@ -483,6 +483,10 @@ func (r *Runner) recordInstalled(ts []*target, role string) error {
 	r.installedMu.Lock()
 	defer r.installedMu.Unlock()
 	changed := false
+	before := map[string]state.InstalledNode{}
+	for key, e := range r.installed.Nodes {
+		before[key] = *e
+	}
 	for _, t := range ts {
 		if t.settled && t.conn != nil {
 			moved := len(r.movedNodes([]*target{t})) > 0
@@ -507,6 +511,7 @@ func (r *Runner) recordInstalled(ts []*target, role string) error {
 	if !changed {
 		return nil
 	}
+	r.warnSameID(before)
 	return r.saveInstalled()
 }
 

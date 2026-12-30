@@ -501,13 +501,17 @@ GitHub release.
   both were made from one image, or because it took the place of the old one. The decommission drained and purged it too,
   and a removal that broke off could go on with a new server of the name. `apply` now writes the ID of the client and of
   the server of each node into the list of installed nodes (`client_id` and `server_id`). For a decommission the ID in
-  the data directory of the machine counts first, then the one of the list. The servers give the name of this ID, and
-  `apply` stops if the entry has another one. Earlier registrations of the node that are down go too, if they have its
-  address. Every other node with the name stays, and a warning names it. If nobody has the ID, a node with a `hostname`
-  leaves by its name, and `apply` stops before the drain when several nodes with this name are not down. If the servers
-  do not know the ID, nothing is drained, and Norca is uninstalled only if the machine is surely the one of the node. An
-  installation that broke off before its agent ran changes nothing in the cluster. An older list has no IDs until the
-  next `apply`.
+  the data directory of the machine counts first, then the one of the list, and a warning names both if they differ. The
+  servers give the name of this ID, and `apply` stops if the entry has another one. With `unreachable: true` a node with
+  a `hostname` then leaves only the list, and nothing changes in the cluster. Earlier registrations of the node that are
+  down go too, if they have its address. Every other node with the name stays, and a warning names it. If nobody has the
+  ID, a node with a `hostname` leaves by its name. `apply` stops before the drain if the node of this name that runs can
+  be another machine: several of them run, one that is down has the address of the node, the machine has no Norca, or the
+  installation broke off. The error names the nodes and the ways on. If the servers do not know the ID, nothing is
+  drained, and Norca is uninstalled only if the machine is surely the one of the node. An installation that broke off
+  before its agent ran changes nothing in the cluster. If two nodes of the list have one ID, because a machine was
+  copied, `apply` warns when it writes the ID, and the decommission of one of them stops. An older list has no IDs until
+  the next `apply`.
 - A node that was installed without a `hostname` can be decommissioned: its entry has the `host` and, as `hostname`, the
   name that the machine has in the cluster. With only a `host` the entry was refused, and with both it counted as
   decommissioned earlier while the `apply` stopped because the node was missing from the plan. `unreachable: true` works
