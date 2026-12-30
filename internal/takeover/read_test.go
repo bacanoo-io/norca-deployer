@@ -786,6 +786,31 @@ func TestRead_ListWithoutRight(t *testing.T) {
 
 // A cluster in the middle of a rotation of its CA is refused. An apply would give all nodes one CA,
 // and cut off those that have a certificate of the other one.
+// The agent takes the first certificate of the file, which can have the key before it.
+func TestRead_FormOfTheCertificate(t *testing.T) {
+	bundle, err := testCA(t).Issue(pki.ServerIdentity("eu", []string{"127.0.0.11"}, []string{"api.example.com"}), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, key := string(bundle.CertPEM), string(bundle.KeyPEM)
+	for text, want := range map[string]bool{cert: true, key + cert: true, cert + key: true, key: false, "text": false, "": false, "no file": false,
+		"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n": false} {
+		c := startCluster(t, 1, 0)
+		c.nodes[0].files["/etc/norca.d/norca.hcl"] += "tls {\n rpc = true\n cert_file = \"/etc/norca.d/tls/cert.pem\"\n}\n"
+		if c.nodes[0].files["/etc/norca.d/tls/cert.pem"] = text; text == "no file" {
+			delete(c.nodes[0].files, "/etc/norca.d/tls/cert.pem")
+		}
+		got := readCluster(t, c, c.options())
+		s := nodeNamed(t, got, "server-1")
+		if known := s.certificate() != nil && slices.Contains(s.certificate().DNSNames, "api.example.com"); known != want {
+			t.Errorf("%.40q: the names are known: %t", text, known)
+		}
+		if notes := strings.Count(strings.Join(got.Notes, "\n"), "the certificate of server-1 was not read, so nobody knows its names: "); (notes == 1) == want || notes > 1 {
+			t.Errorf("%.40q: %q", text, got.Notes)
+		}
+	}
+}
+
 func TestRead_RotationOfTheCA(t *testing.T) {
 	one, next := string(testCA(t).CertPEM), string(testCA(t).CertPEM)
 	for name, test := range map[string]struct {

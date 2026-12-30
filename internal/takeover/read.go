@@ -535,7 +535,9 @@ func (r *run) fill(m *machine, address, platform string) error {
 		if err != nil {
 			m.notes = append(m.notes, fmt.Sprintf("the certificate of %s was not read, so nobody knows its names: %v", m.Name, err))
 		}
-		m.Cert = string(data)
+		if m.Cert = string(data); err == nil && m.certificate() == nil {
+			m.notes = append(m.notes, fmt.Sprintf("the certificate of %s was not read, so nobody knows its names: %s has none that can be read", m.Name, n.Value))
+		}
 	}
 	if !m.windows && isTrue(child(child(m.tree, "client"), "enabled")) {
 		m.CNI, err = m.cniVersion()

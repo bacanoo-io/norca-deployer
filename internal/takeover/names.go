@@ -15,17 +15,23 @@ import (
 	"github.com/bacanoo-io/norca-pki"
 )
 
-// certificate is the certificate of the agent, nil when it is not known.
+// certificate is the certificate of the agent, nil when it is not known. The file can have the key
+// too, before it or behind it. The agent takes the first certificate.
 func (n *Node) certificate() *x509.Certificate {
-	block, _ := pem.Decode([]byte(n.Cert))
-	if block == nil {
-		return nil
+	for data := []byte(n.Cert); ; {
+		block, rest := pem.Decode(data)
+		if block == nil {
+			return nil
+		}
+		if data = rest; block.Type != "CERTIFICATE" {
+			continue
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil
+		}
+		return cert
 	}
-	cert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		return nil
-	}
-	return cert
 }
 
 // moreNames are the names and the addresses of a certificate that the deployer does not give
