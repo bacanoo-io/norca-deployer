@@ -5,9 +5,11 @@ package engine
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -66,7 +68,7 @@ func TestDeployTree(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "the ACL policy audit is in security.acl.policies of the plan") {
 		t.Fatalf("a conflict: %v", err)
 	}
-	if len(api.calls) != 0 {
+	if !slices.Equal(api.calls, []string{workbookStatus}) {
 		t.Fatalf("calls before the conflict was found: %v", api.calls)
 	}
 
@@ -141,7 +143,42 @@ func TestDeployTree_LayerOutsideTheWorkbook(t *testing.T) {
 	if err := r.deployTree(first, "token"); err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("got %v, want %q", err, want)
 	}
-	if len(api.calls) != 0 {
+	if !slices.Equal(api.calls, []string{workbookStatus}) {
 		t.Fatalf("calls before the layer was refused: %v", api.calls)
+	}
+}
+
+// workbookStatus is the question whether the workbook of the plan is paused.
+const workbookStatus = "GET /v1/var/gitops/workbook/status?namespace=default&region=eu"
+
+// statusAnswer is the Variable with a binding status.
+func statusAnswer(st string) string {
+	return answer200 + `{"ModifyIndex":7,"Items":{"status":` + strconv.Quote(st) + `}}`
+}
+
+// An apply sends nothing of a paused workbook, and says what ends the pause. When nobody can tell
+// whether it is paused, it is not applied.
+func TestDeployTree_Paused(t *testing.T) {
+	plan := bootstrapPlan + "\nworkbook:\n  path: " + filepath.ToSlash(treeDir(t, "")) + "\n"
+	for name, tt := range map[string]struct{ answer, says, fails string }{
+		"by a person": {statusAnswer(`{"paused":true,"pauseReason":"incident\u001b[2J"}`),
+			`is left out: it is paused (incident\x1b[2J); gitops resume workbook ends the pause`, ""},
+		"without a reason": {statusAnswer(`{"paused":true}`), "is left out: it is paused; gitops resume workbook ends the pause", ""},
+		"nobody knows":     {"< HTTP/1.1 500 Internal Server Error\nno leader", "", "reading the status of the binding workbook"},
+		"not any more":     {statusAnswer(`{"paused":false,"pauseReason":"x"}`), "Applying the workbook", "workbook"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, first, api := bootstrapRunner(t, plan)
+			api.answers["GET /v1/var/gitops/workbook/status"] = tt.answer
+			api.answers[regionsCall] = answer200 + `["eu"]`
+			var err error
+			out := captureStdout(t, func() { err = r.deployTree(first, "token") })
+			if tt.fails == "" && err != nil || !strings.Contains(fmt.Sprint(err), tt.fails) || !strings.Contains(out, tt.says) {
+				t.Errorf("%v\n%s", err, out)
+			}
+			if sent := slices.ContainsFunc(api.calls, func(c string) bool { return strings.HasPrefix(c, "PUT") }); sent != (name == "not any more") {
+				t.Errorf("calls %q", api.calls)
+			}
+		})
 	}
 }

@@ -22,6 +22,7 @@ type applyFlags struct {
 	startStopped bool
 	confirmCA    string
 	replace      bool
+	afterRestore bool
 }
 
 // check refuses a command line that has no meaning.
@@ -37,6 +38,8 @@ func (f *applyFlags) check() error {
 			strings.Join(engine.CARotationConfirmSteps, " or "), f.confirmCA)}
 	case limited && applyAdopt:
 		return usageError{errors.New("--adopt does not go with --limit, which leaves out the rigger and workbook stages")}
+	case limited && f.afterRestore:
+		return usageError{errors.New("--after-restore does not go with --limit, which leaves out the rigger stage")}
 	case limited && f.startStopped:
 		return usageError{errors.New("--start-stopped-cluster does not go with --limit, as all servers of a stopped cluster start together")}
 	case !limited && f.yes:
@@ -62,7 +65,12 @@ The command plan shows before what an apply would change. What each apply does w
 comparison, such as a script with always, runs again. A workbook binding of the plan is
 left to gitops daemon and gitops run, and apply says so. It also leaves out a GitOps
 binding that is paused or outside its change window, or whose version an operator
-rejected, and says what ends that.
+rejected, and says what ends that. It leaves out the workbook of the plan while that is
+paused (gitops pause workbook).
+
+After a restore, an apply leaves out the Rigger stack of the plan until one runs with
+--after-restore. The releases of the backup are older than the stack of the plan, so look
+at the output of plan first. With no stack in the plan, the flag does nothing.
 
 With --limit, apply prepares and restarts only the selected nodes, for example to repair
 one machine. Nothing is changed on another node or in the cluster: no ACLs, namespaces,
@@ -141,6 +149,7 @@ same CA, it goes as far as it can and says which plans to apply next. It refuses
 			runner.StartStoppedCluster = flags.startStopped
 			runner.ConfirmCAStep = flags.confirmCA
 			runner.ReplaceMachines = flags.replace
+			runner.AfterRestore = flags.afterRestore
 			runner.Abort = abort
 			if err := runner.Apply(gentle); err != nil {
 				return fmt.Errorf("deployment failed: %w", err)
@@ -160,6 +169,8 @@ same CA, it goes as far as it can and says which plans to apply next. It refuses
 		"In a rotation of the cluster CA: say that the machines which the deployer cannot place followed this step (trust or issue)")
 	applyCmd.Flags().BoolVar(&flags.replace, "replace-machines", false,
 		"In a rotation of the cluster CA: node scaling replaces its machines from before the step now, and their tasks move")
+	applyCmd.Flags().BoolVar(&flags.afterRestore, "after-restore", false,
+		"After a restore: apply the Rigger stack of the plan again, which every apply leaves out until then")
 
 	return applyCmd
 }

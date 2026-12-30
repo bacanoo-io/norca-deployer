@@ -115,6 +115,12 @@ func (r *Runner) deployRigger(first *target, token string) error {
 	rc := r.plan.Rigger
 	// A section of GitOps bindings only has no stack of the plan.
 	if rc == nil || !rc.HasStack() {
+		return r.store.ForgetEndedRestore(r.plan.Metadata.Region) // nothing waits for the user
+	}
+	if waits, err := r.stackWaits(); err != nil {
+		return err
+	} else if waits && !r.AfterRestore {
+		r.printf("    The Rigger stack is left out: %s\n", stackWaitsText)
 		return nil
 	}
 
@@ -165,7 +171,17 @@ func (r *Runner) deployRigger(first *target, token string) error {
 
 	r.printf("    [OK] Rigger stack %s: %s\n", stack.Name(), res)
 
-	return nil
+	return r.store.ForgetEndedRestore(r.plan.Metadata.Region)
+}
+
+// stackWaitsText says why an apply leaves the stack of the plan out after a restore.
+const stackWaitsText = "a restore brought the releases of its backup back, and the stack of the plan can be newer. " +
+	"`norca-deployer plan` shows what it changes, and `norca-deployer apply --after-restore` applies it"
+
+// stackWaits says whether the stack of the plan waits for the user since a restore.
+func (r *Runner) stackWaits() (bool, error) {
+	ended, err := r.store.EndedRestore(r.plan.Metadata.Region)
+	return ended != "", err
 }
 
 // ApplyAdoptFlag is the flag of norca-deployer apply that takes over for

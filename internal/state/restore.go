@@ -46,7 +46,7 @@ func (s *Store) RestorePath(region string) string { return s.Path("restore-" + r
 func (s *Store) RestoreDir(region string) string { return s.Path("restore-" + region) }
 
 // AfterRestorePath is the file with the ID of a restore of the region that came to its end. It
-// stays until the last stage of an apply ran again.
+// stays until an apply ran the Rigger stack of the plan again.
 func (s *Store) AfterRestorePath(region string) string { return s.Path("after-restore-" + region) }
 
 // LoadRestore reads the restore of a region that is not over, nil when there is none.
@@ -99,6 +99,17 @@ func (s *Store) EndRestore(r *Restore) error {
 	}
 	if err != nil {
 		return fmt.Errorf("the end of the restore is not kept: %w", err)
+	}
+	return nil
+}
+
+// ForgetEndedRestore removes AfterRestorePath: an apply did again what waited after the restore.
+func (s *Store) ForgetEndedRestore(region string) error {
+	if s.readOnly {
+		return ErrReadOnly
+	}
+	if err := os.Remove(s.AfterRestorePath(region)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("the restore that ended last: %w", err)
 	}
 	return nil
 }

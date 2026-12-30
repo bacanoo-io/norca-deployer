@@ -691,6 +691,43 @@ func TestGitOpsResume_SaysWhenTheNextRunComes(t *testing.T) {
 	}
 }
 
+// The workbook of the plan is paused under its name, where an apply looks for it.
+func TestGitOpsPause_TheWorkbookOfThePlan(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, text string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("metadata: {name: x, region: eu}\ninventory: {masters: [{host: 10.0.0.1, hostname: s1}]}\n"+text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	plan := write("plan.yaml", "workbook: {path: book, region: us}\n")
+	c, server := newBindingCluster(t)
+	for _, tt := range []struct {
+		args, says string
+		paused     bool
+	}{
+		{"pause|workbook|--reason|incident", "binding workbook paused\n", true},
+		{"resume|workbook", "the workbook of the plan is resumed: the next apply runs it\n", false},
+	} {
+		code, stdout, stderr := execute(t, append([]string{"gitops", "-c", plan, "--server", server}, strings.Split(tt.args, "|")...)...)
+		if code != exitOK || stdout != tt.says {
+			t.Fatalf("%s: %d\n%s%s", tt.args, code, stdout, stderr)
+		}
+		if raw := c.variables["gitops/workbook/status"]; strings.Contains(raw, `\"paused\":true`) != tt.paused {
+			t.Errorf("%s: %s", tt.args, raw)
+		}
+	}
+	if last := c.reads[len(c.reads)-1]; last != "/v1/var/gitops/workbook/status?namespace=default&region=us" {
+		t.Errorf("read %s", last)
+	}
+
+	code, _, stderr := execute(t, "gitops", "pause", "workbook", "-c", write("other.yaml", ""), "--server", server)
+	if code == exitOK || !strings.Contains(stderr, `binding "workbook" is not in`) {
+		t.Errorf("a plan without a workbook: %d, %s", code, stderr)
+	}
+}
+
 // readyAnswer is a release whose Ready condition has the status and the reason.
 func readyAnswer(status, reason string) string {
 	return `{"Namespace":"production","Name":"cache","Status":{"phase":"deployed","conditions":[{"type":"Ready","status":"` + status + `","reason":"` + reason + `"}]}}`

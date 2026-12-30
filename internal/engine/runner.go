@@ -85,6 +85,8 @@ type Runner struct {
 	// ReplaceMachines has node scaling replace its machines from before the step of a rotation of
 	// the cluster CA.
 	ReplaceMachines bool
+	// AfterRestore has an apply after a restore run the Rigger stack of the plan again.
+	AfterRestore bool
 	// caUnlock gives back the lock of the CA that an apply shares until its end (holdCA).
 	caUnlock func()
 	// caDisk are the changes of a rotation on the disk, nil for the real ones (replaced in tests).

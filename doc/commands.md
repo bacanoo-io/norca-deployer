@@ -98,7 +98,9 @@ Errors go to stderr as `[ERROR] ...`. A command with `-o json` prints a JSON doc
 
 apply brings the nodes and the cluster to the state of the plan. It changes only what differs. An agent restarts when one of these changes: its program, its certificate, its configuration, its service, the files of the admission webhooks or the key that signs the backups. It restarts too for a restart that an earlier apply left open and with `--force-restart`, and an agent that does not run starts.
 
-The command plan shows before what an apply would change. What each apply does without a comparison, such as a script with always, runs again. A workbook binding of the plan is left to `gitops daemon` and `gitops run`, and apply says so. It also leaves out a GitOps binding that is paused or outside its change window, or whose version an operator rejected, and says what ends that.
+The command plan shows before what an apply would change. What each apply does without a comparison, such as a script with always, runs again. A workbook binding of the plan is left to `gitops daemon` and `gitops run`, and apply says so. It also leaves out a GitOps binding that is paused or outside its change window, or whose version an operator rejected, and says what ends that. It leaves out the workbook of the plan while that is paused (`gitops pause` workbook).
+
+After a restore, an apply leaves out the Rigger stack of the plan until one runs with `--after-restore`. The releases of the backup are older than the stack of the plan, so look at the output of plan first. With no stack in the plan, the flag does nothing.
 
 With `--limit`, apply prepares and restarts only the selected nodes, for example to repair one machine. Nothing is changed on another node or in the cluster: no ACLs, namespaces, secrets, stacks or bindings, and no node is decommissioned. The servers are read all the same, as at least one must run, and as the others must be healthy before a server restarts. A run about clients goes on without a server that does not answer, if most servers of the plan answer and one of them knows a leader. It needs `--yes` then, as nobody knows the release of that server. At its end the run says what is left, which an apply without `--limit` does.
 
@@ -121,6 +123,7 @@ norca-deployer apply [flags]
 | Flag | Description |
 | --- | --- |
 | `--adopt` | Take over, in the rigger and workbook stages, the objects that exist and no release owns, and the releases another stack or manager owns (this run only) |
+| `--after-restore` | After a restore: apply the Rigger stack of the plan again, which every apply leaves out until then |
 | `--ca-rotation-confirm <string>` | In a rotation of the cluster CA: say that the machines which the deployer cannot place followed this step (trust or issue) |
 | `--force-restart` | Restart every agent (rolling), even when nothing changed |
 | `--limit <string>` | Change only the selected nodes, and nothing in the cluster: a hostname or host, or `role=`, `datacenter=` and `node_pool=` (repeatable) |
@@ -254,7 +257,9 @@ norca-deployer gitops logs [binding-name] [flags]
 
 ### gitops pause
 
-Stop the runs of a binding; it is still watched.
+Stop the runs of a binding; it is still watched. An apply leaves a paused binding out too.
+
+The name workbook is the workbook of the plan (its workbook block). It is no binding, but an apply leaves it out while it is paused.
 
 ```sh
 norca-deployer gitops pause <binding> [flags]
@@ -269,6 +274,8 @@ The command also takes `--norca-ca-cert`, `--norca-client-cert`, `--norca-client
 ### gitops resume
 
 Let a paused or Degraded binding run again.
+
+The name workbook is the workbook of the plan (its workbook block). It is no binding, but an apply leaves it out while it is paused.
 
 ```sh
 norca-deployer gitops resume <binding> [flags]

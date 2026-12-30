@@ -307,7 +307,25 @@ func (c *clusterRead) steps(first *target, token string) {
 		c.binding(&b, why)
 	}
 	if p.Tree != nil {
-		c.add(connector.ChangeRun, "workbook "+p.Tree.Path, notCompared+runsEveryTime)
+		c.workbook(why)
+	}
+}
+
+// workbook says whether an apply runs the workbook of the plan. noAnswer is as in binding.
+func (c *clusterRead) workbook(noAnswer error) {
+	b, name := c.plan.WorkbookBinding(), "workbook "+c.plan.Tree.Path
+	if noAnswer != nil {
+		c.add(connector.ChangeRun, name, notCompared+runsEveryTime+" unless it is paused, which only the servers know")
+		return
+	}
+	st, err := (&gitops.Runner{Client: c.api(gitops.StatusRight(b))}).LoadStatus(c.ctx, b)
+	switch {
+	case err != nil:
+		c.unknown(name, err)
+	case st.Paused:
+		c.add(connector.ChangeRun, name, notCompared+"an apply leaves it out now: "+workbookPaused(st))
+	default:
+		c.add(connector.ChangeRun, name, notCompared+runsEveryTime)
 	}
 }
 
@@ -816,6 +834,11 @@ func (c *clusterRead) stack() error {
 		}
 	}
 	name := "Rigger stack " + stack.Name()
+	if waits, err := c.stackWaits(); err != nil {
+		return err
+	} else if waits {
+		c.add(connector.ChangeRun, name, "an apply leaves it out now: "+stackWaitsText)
+	}
 	if err := c.compareStack(name, stack); err != nil {
 		c.unknown(name, err)
 	}

@@ -1218,10 +1218,18 @@ func newGitOpsPauseCmd(pause bool) *cobra.Command {
 	if pause {
 		use, short = "pause <binding>", "Stop the runs of a binding; it is still watched"
 	}
+	long := short + "."
+	if pause {
+		long += ` An apply leaves a paused binding out too.`
+	}
 	cmd := &cobra.Command{
 		Use:   use,
 		Short: short,
-		Args:  argsOrObject(&object, cobra.ExactArgs(1)),
+		Long: long + `
+
+The name ` + config.WorkbookBinding + ` is the workbook of the plan (its workbook block). It is no binding, but an
+apply leaves it out while it is paused.`,
+		Args: argsOrObject(&object, cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if object.set() {
 				return object.pause(cmd, cluster.client, pause, why)
@@ -1231,6 +1239,9 @@ func newGitOpsPauseCmd(pause bool) *cobra.Command {
 				return err
 			}
 			var binding *config.GitOpsBinding
+			if args[0] == config.WorkbookBinding {
+				binding = plan.WorkbookBinding()
+			}
 			for _, b := range plan.AllGitOpsBindings() {
 				if b.Name == args[0] {
 					binding = &b
@@ -1255,9 +1266,12 @@ func newGitOpsPauseCmd(pause bool) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if pause {
+			switch {
+			case pause:
 				fmt.Fprintf(cmd.OutOrStdout(), "binding %s paused\n", binding.Name)
-			} else {
+			case plan.Tree != nil && binding.Name == config.WorkbookBinding:
+				fmt.Fprintf(cmd.OutOrStdout(), "the workbook of the plan is resumed: the next apply runs it\n")
+			default:
 				fmt.Fprintf(cmd.OutOrStdout(), "binding %s resumed: %s (gitops sync runs its branch or ref now)\n", binding.Name, nextRun(binding, st, gitops.RunsAgain(binding, st)))
 			}
 			return nil

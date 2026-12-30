@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -221,6 +222,63 @@ rigger:
 
 	if sent.ValuesJSON != nil || sent.Prune {
 		t.Errorf("values %v, prune %t: the plan gives none", sent.ValuesJSON, sent.Prune)
+	}
+}
+
+// After a restore the stack of the plan waits until the user says it with a flag, once.
+func TestDeployRigger_AfterRestore(t *testing.T) {
+	const stack = "\nrigger:\n  stack_dir: stacks/platform\n"
+	restored := func(r *Runner) (marker string) {
+		marker = r.store.AfterRestorePath("eu")
+		if err := os.WriteFile(marker, []byte("ffff\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return marker
+	}
+	gone := func(path string) bool {
+		_, err := os.Stat(path)
+		return errors.Is(err, fs.ErrNotExist)
+	}
+
+	// Without the flag nothing is sent, however often an apply runs.
+	r, first, api := bootstrapRunner(t, bootstrapPlan+stack)
+	writeStack(t, r, "stacks/platform")
+	marker := restored(r)
+	riggerAnswers(api)
+	for range 2 {
+		var err error
+		out := captureStdout(t, func() { err = r.deployRigger(first, "token") })
+		if err != nil || !strings.Contains(out, "The Rigger stack is left out: ") || !strings.Contains(out, "norca-deployer apply --after-restore") {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		if len(api.calls) != 0 || gone(marker) {
+			t.Fatalf("calls %q, the marker is gone: %t", api.calls, gone(marker))
+		}
+	}
+
+	// A run that fails or has no token leaves the next one waiting.
+	r.AfterRestore = true
+	if err := r.deployRigger(first, ""); err != nil || gone(marker) {
+		t.Fatalf("without a token: %v, the marker is gone: %t", err, gone(marker))
+	}
+	api.answers["PUT /v1/rigger/stack/plan"] = "< HTTP/1.1 500 Internal Server Error\nno"
+	if err := r.deployRigger(first, "token"); err == nil || gone(marker) {
+		t.Fatalf("a refused stack: %v, the marker is gone: %t", err, gone(marker))
+	}
+
+	riggerAnswers(api)
+	if err := r.deployRigger(first, "token"); err != nil || !gone(marker) {
+		t.Fatalf("%v, the marker is gone: %t", err, gone(marker))
+	}
+	if !slices.Contains(api.calls, "PUT /v1/rigger/stack/apply?namespace=platform") {
+		t.Fatalf("calls %q", api.calls)
+	}
+
+	// Without a stack nothing waits.
+	r, first, _ = bootstrapRunner(t, bootstrapPlan)
+	marker = restored(r)
+	if err := r.deployRigger(first, "token"); err != nil || !gone(marker) {
+		t.Fatalf("a plan without a stack: %v, the marker is gone: %t", err, gone(marker))
 	}
 }
 

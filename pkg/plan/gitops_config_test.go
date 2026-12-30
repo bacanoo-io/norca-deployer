@@ -314,6 +314,27 @@ func TestGitOpsDisabledHasNoBindings(t *testing.T) {
 	}
 }
 
+// Without a workbook in the plan a binding may have the name.
+func TestWorkbookBinding(t *testing.T) {
+	plan, err := LoadFromFile(writePlan(t, "p.yaml", "gitops:\n  enabled: true\n  bindings:\n    - name: workbook\n"+
+		"      forgejo: {url: \"https://f.example/o/b.git\"}\n      policy: {mode: plan-only}\n"))
+	if err != nil || plan.WorkbookBinding() != nil {
+		t.Fatalf("%v, %v", err, plan.WorkbookBinding())
+	}
+	for text, want := range map[string]GitOpsBinding{
+		"{path: a}": {Region: "eu", Policy: &GitOpsPolicy{Mode: GitOpsModeApply}},
+		"{path: a, region: us, mode: plan-only, prune: true, prune_data: true}": {Region: "us", Policy: &GitOpsPolicy{Mode: GitOpsModePlanOnly, Prune: true, PruneData: true}},
+	} {
+		plan, err := LoadFromFile(writePlan(t, "p.yaml", "metadata: {name: x, region: eu}\nworkbook: "+text+"\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b := plan.WorkbookBinding(); b.Name != "workbook" || !b.IsTree() || b.Region != want.Region || !reflect.DeepEqual(b.Policy, want.Policy) {
+			t.Errorf("%s: %+v, %+v", text, b, b.Policy)
+		}
+	}
+}
+
 func TestGitOpsValidation(t *testing.T) {
 	bind := func(rest string) string {
 		return "gitops:\n  enabled: true\n  bindings:\n" + rest
@@ -321,6 +342,8 @@ func TestGitOpsValidation(t *testing.T) {
 	planOnly := "      policy:\n        mode: plan-only\n"
 	good := "    - name: a\n      forgejo:\n        url: https://f/o/r.git\n      verify:\n        public_keys: [KEY]\n" + planOnly
 	for name, tc := range map[string]struct{ plan, want string }{
+		"the name of the workbook": {"workbook: {path: book}\n" + bind(strings.Replace(good, "name: a", "name: workbook", 1)),
+			`the name "workbook" belongs to the workbook of the plan`},
 		"no name":     {bind("    - forgejo:\n        url: https://f/o/r.git\n" + planOnly), "binding name"},
 		"no provider": {bind("    - name: a\n" + planOnly), "exactly one"},
 		"two blocks":  {bind("    - name: a\n      forgejo:\n        url: u\n      gitea:\n        url: u\n" + planOnly), "exactly one"},
