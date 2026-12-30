@@ -40,25 +40,35 @@ func filtersChoose(b *config.GitOpsBinding) bool {
 }
 
 // choice is a tag or branch (refs/tags/<name>, refs/heads/<name>) that a push
-// chose for a binding, and the repository of the push. The zero choice is the
-// branch that the plan names, which gitops sync goes back to.
-type choice struct{ ref, repo string }
+// chose for a binding, and the repository of the push. Without a ref it is the
+// branch that the plan names, which gitops sync goes back to. at is when the push
+// was accepted, or the sync was asked for.
+type choice struct {
+	ref, repo string
+	at        time.Time
+}
 
 // chosenAt is the choice of a ref in the repository that the binding names now.
-func chosenAt(b *config.GitOpsBinding, ref string) choice {
-	if ref == "" {
-		return choice{}
+func chosenAt(b *config.GitOpsBinding, ref string, at time.Time) choice {
+	c := choice{ref: ref, at: at.UTC().Round(0)} // as the status gives it back
+	if ref != "" {
+		c.repo = SanitizeURL(b.EffectiveRepo().URL)
 	}
-	return choice{ref: ref, repo: SanitizeURL(b.EffectiveRepo().URL)}
+	return c
 }
 
 // follow records what the binding follows from now on, and reports whether the
-// status changed.
-func (st *BindingStatus) follow(c choice) bool {
-	if st.followed() == c.ref && st.FollowedRepo == c.repo {
+// status changed. Another process may have recorded a choice that was made later
+// than c: that one stays, however late c is written. A time after now is of another
+// clock, or of this one before it was set back, and holds no choice up.
+func (st *BindingStatus) follow(c choice, now time.Time) bool {
+	if c.at.Before(st.FollowedAt) && !st.FollowedAt.After(now) {
 		return false
 	}
-	st.FollowedRef, st.FollowedRepo, st.LastGoodRef = c.ref, c.repo, ""
+	if st.followed() == c.ref && st.FollowedRepo == c.repo && c.at.Equal(st.FollowedAt) {
+		return false
+	}
+	st.FollowedRef, st.FollowedRepo, st.FollowedAt, st.LastGoodRef = c.ref, c.repo, c.at, ""
 	return true
 }
 
@@ -142,9 +152,9 @@ func (st *BindingStatus) keepFollowed(b *config.GitOpsBinding) {
 		st.LastPollError = ""
 	}
 	if f.past {
-		st.follow(choice{})
+		st.follow(choice{at: st.FollowedAt}, st.FollowedAt)
 	} else if ref := st.followed(); ref != "" && st.FollowedRepo == "" {
-		st.follow(chosenAt(b, ref))
+		st.follow(chosenAt(b, ref, st.FollowedAt), st.FollowedAt)
 	}
 }
 
@@ -268,7 +278,7 @@ func (r *Reconciler) choose(name string, c choice) { r.chosen[name] = c }
 
 // chooseForRun is choose for a run that starts. A push that arrived after the
 // event of the run is newer than it and keeps its choice.
-func (r *Reconciler) chooseForRun(b *config.GitOpsBinding, ref string) {
+func (r *Reconciler) chooseForRun(b *config.GitOpsBinding, event *WebhookEvent, ref string) {
 	if !filtersChoose(b) {
 		return
 	}
@@ -277,7 +287,11 @@ func (r *Reconciler) chooseForRun(b *config.GitOpsBinding, ref string) {
 	if d, ok := r.debouncers[b.Name]; ok && d.pushed {
 		return
 	}
-	r.choose(b.Name, chosenAt(b, ref))
+	at := r.now()
+	if event != nil && !event.accepted.IsZero() {
+		at = event.accepted
+	}
+	r.choose(b.Name, chosenAt(b, ref, at))
 }
 
 // chosenFor is the choice that the status of a binding does not have yet.
@@ -456,8 +470,7 @@ func (r *Reconciler) stillPushed(ctx context.Context, name string, event *Webhoo
 		return true
 	}
 	if !chose {
-		r.chooseForRun(&b, ref)
-		return true
+		r.chooseForRun(&b, event, ref)
 	}
 
 	st, err := r.updateStatus(ctx, &b, nil)

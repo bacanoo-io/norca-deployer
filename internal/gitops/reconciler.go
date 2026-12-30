@@ -272,7 +272,7 @@ func (r *Reconciler) updateStatus(ctx context.Context, b *config.GitOpsBinding, 
 		if err != nil {
 			return nil, err
 		}
-		if chosen && !st.follow(pick) {
+		if chosen && !st.follow(pick, r.now()) {
 			// The status has it already.
 			r.recorded(b.Name, pick)
 		}
@@ -282,7 +282,7 @@ func (r *Reconciler) updateStatus(ctx context.Context, b *config.GitOpsBinding, 
 	}
 	st, err := store.Change(ctx, b, func(st *BindingStatus) {
 		if chosen {
-			st.follow(pick)
+			st.follow(pick, r.now())
 		}
 		if registered {
 			st.keepFollowed(&present)
@@ -310,7 +310,7 @@ func (r *Reconciler) owe(b *config.GitOpsBinding, event *WebhookEvent) {
 		return // the status has it (ScheduleFollowed)
 	}
 	ref, _ := chosenRef(b, event)
-	r.chooseForRun(b, ref)
+	r.chooseForRun(b, event, ref)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.owed[b.Name]++
@@ -685,14 +685,15 @@ func (r *Reconciler) schedule(name, trigger string, event *WebhookEvent) <-chan 
 		event = &WebhookEvent{}
 	}
 	b := r.bindings[name]
+	// The event may be of other bindings too.
+	mine := *event
+	mine.accepted = r.now()
 	if trigger == triggerWebhook {
-		// The event may be of other bindings too.
-		mine := *event
 		mine.repo = SanitizeURL(b.EffectiveRepo().URL)
-		event = &mine
 	}
+	event = &mine
 	if ref, ok := chosenRef(&b, event); ok && trigger == triggerWebhook {
-		r.choose(name, chosenAt(&b, ref))
+		r.choose(name, chosenAt(&b, ref, event.accepted))
 		d.pushed = true
 		recorded = r.startRecord(name)
 	}
@@ -785,7 +786,7 @@ func (r *Reconciler) stillNeeded(ctx context.Context, name string, event *Webhoo
 func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingName string, trigger string, event *WebhookEvent) error {
 	if b, ok := r.binding(bindingName); ok && trigger == triggerWebhook {
 		if ref, chooses := chosenRef(&b, event); chooses {
-			r.chooseForRun(&b, ref)
+			r.chooseForRun(&b, event, ref)
 		}
 	}
 	return r.reconcile(ctx, bindingName, trigger, event)
@@ -952,7 +953,7 @@ func (r *Reconciler) reconcile(ctx context.Context, bindingName string, trigger 
 	// a pause skips changes nothing.
 	if trigger == TriggerManual && (event == nil || event.Event != eventFollowed) {
 		ref, _ := chosenRef(&binding, event)
-		r.chooseForRun(&binding, ref)
+		r.chooseForRun(&binding, event, ref)
 	}
 
 	// started says that the status knows of the run.

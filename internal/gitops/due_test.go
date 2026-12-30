@@ -660,3 +660,93 @@ func TestDue_APushBeforeTheRetryOfARequest(t *testing.T) {
 		t.Fatalf("status %+v", st)
 	}
 }
+
+// A choice that is written late does not replace one that was made after it.
+func TestDue_LateWriteOfAChoice(t *testing.T) {
+	const head = "the head of the branch"
+	newer := func(f *follower, c choice) {
+		if _, err := f.store.MemoryStore.Change(t.Context(), &f.b, func(st *BindingStatus) { st.follow(c, c.at) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		event func(f *follower) // the late one
+		other func(f *follower) // of another process, later
+		want  string
+		ref   string
+	}{
+		{"a push after a push", func(f *follower) { f.Schedule("b", &WebhookEvent{Event: "push", Ref: "refs/tags/v1", Tag: "v1"}) },
+			func(f *follower) { newer(f, chosenAt(&f.b, "refs/tags/v2", f.now())) }, "v2", "refs/tags/v2"},
+		{"a push after a sync", func(f *follower) { f.Schedule("b", &WebhookEvent{Event: "push", Ref: "refs/tags/v1", Tag: "v1"}) },
+			func(f *follower) { newer(f, chosenAt(&f.b, "", f.now())) }, head, ""},
+		{"a sync after a push", func(f *follower) { f.ScheduleTrigger("b", TriggerManual, nil) },
+			func(f *follower) { newer(f, chosenAt(&f.b, "refs/tags/v2", f.now())) }, "v2", "refs/tags/v2"},
+		{"a push of the same time", func(f *follower) { f.Schedule("b", &WebhookEvent{Event: "push", Ref: "refs/tags/v1", Tag: "v1"}) },
+			func(f *follower) { f.later(-time.Minute); newer(f, chosenAt(&f.b, "refs/tags/v2", f.now())) }, "v1", "refs/tags/v1"},
+		{"the clock was set back", func(f *follower) { f.Schedule("b", &WebhookEvent{Event: "push", Ref: "refs/tags/v1", Tag: "v1"}) },
+			func(f *follower) { newer(f, chosenAt(&f.b, "refs/tags/v2", f.now().Add(time.Hour))) }, "v1", "refs/tags/v1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFollower(t)
+			f.store.failLoad.Store(true)
+			f.debounce = 50 * time.Millisecond
+			tc.event(f)
+			f.settle(t)
+			f.wantApplied(t, "without the status")
+			f.later(time.Minute)
+			tc.other(f)
+			f.store.failLoad.Store(false)
+			f.poll(t)
+			f.poll(t)
+			if got := f.applied(); len(got) == 0 || got[len(got)-1] != tc.want {
+				t.Fatalf("applied %q, want %s", got, tc.want)
+			}
+			if st := f.status(t); st.FollowedRef != tc.ref {
+				t.Fatalf("follows %q, want %q", st.FollowedRef, tc.ref)
+			}
+		})
+	}
+}
+
+// Another process records the push of v2 while an older event waits here for its
+// turn: v2 stays what the binding follows.
+func TestDue_AnOlderEventRunsLate(t *testing.T) {
+	const head = "the head of the branch"
+	for _, tc := range []struct {
+		name  string
+		event func(f *follower)
+		want  []string
+	}{
+		// A person asked for the branch, so it runs once.
+		{"a sync", func(f *follower) { f.ScheduleTrigger("b", TriggerManual, nil) }, []string{head, "v2"}},
+		{"a push before the filters", func(f *follower) {
+			hook := *f.b.Webhook
+			f.b.Webhook = &hook
+			f.b.Webhook.FilterTags = nil
+			f.RegisterBinding(f.b)
+			f.Schedule("b", &WebhookEvent{Event: "push", Ref: "refs/heads/" + f.repo.branch, Branch: f.repo.branch})
+			hook.FilterTags = []string{"v*"}
+			f.RegisterBinding(f.b)
+		}, []string{"v2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFollower(t)
+			f.debounce = 100 * time.Millisecond
+			tc.event(f)
+			f.later(time.Minute)
+			if _, err := f.store.MemoryStore.Change(t.Context(), &f.b, func(st *BindingStatus) {
+				st.follow(chosenAt(&f.b, "refs/tags/v2", f.now()), f.now())
+			}); err != nil {
+				t.Fatal(err)
+			}
+			f.later(time.Minute)
+			f.settle(t)
+			f.poll(t)
+			f.wantApplied(t, "the runs", tc.want...)
+			if st := f.status(t); st.FollowedRef != "refs/tags/v2" {
+				t.Fatalf("follows %q", st.FollowedRef)
+			}
+		})
+	}
+}

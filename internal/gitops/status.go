@@ -58,10 +58,12 @@ type BindingStatus struct {
 	// that the binding follows, when a push that its webhook filters let in
 	// chose another one than its plan names (follow.go), and FollowedRepo the
 	// repository of that push, without credentials: a tag of the same name in
-	// another repository is another version. LastGoodRef is what the status of
+	// another repository is another version. FollowedAt is when that push was
+	// accepted, or gitops sync asked for the branch of the plan. LastGoodRef is what the status of
 	// an earlier version has in place of FollowedRef.
 	FollowedRef      string    `json:"followedRef,omitempty"`
 	FollowedRepo     string    `json:"followedRepo,omitempty"`
+	FollowedAt       time.Time `json:"followedAt,omitzero"`
 	LastGoodRef      string    `json:"lastGoodRef,omitempty"`
 	LastOperation    string    `json:"lastOperation,omitempty"`
 	LastRun          time.Time `json:"lastRun,omitzero"`

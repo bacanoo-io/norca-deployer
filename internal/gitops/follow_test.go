@@ -1048,7 +1048,7 @@ func TestFollow_TheRepositoryOfAPush(t *testing.T) {
 	st := &BindingStatus{}
 	b := &config.GitOpsBinding{Name: "b", Webhook: &config.WebhookConfig{FilterTags: []string{"v*"}},
 		Forgejo: &config.RepoConfig{URL: "https://user:s3cr3t@Git.example.com:3000/Acme/Platform.git"}}
-	st.follow(chosenAt(b, "refs/tags/v1"))
+	st.follow(chosenAt(b, "refs/tags/v1", time.Now()), time.Now())
 	if st.FollowedRepo == "" || strings.Contains(st.FollowedRepo, "s3cr3t") {
 		t.Fatalf("repository %q", st.FollowedRepo)
 	}
@@ -1064,7 +1064,7 @@ func TestFollow_TheRepositoryOfAPush(t *testing.T) {
 		}
 	}
 	local := &config.GitOpsBinding{Name: "b", Webhook: b.Webhook, Forgejo: &config.RepoConfig{URL: "/srv/one"}}
-	st.follow(chosenAt(local, "refs/tags/v1"))
+	st.follow(chosenAt(local, "refs/tags/v1", time.Now()), time.Now())
 	local.Forgejo.URL = "/srv/two"
 	if f := followsOf(local, st); f.waits == "" {
 		t.Errorf("a local path: %+v", f)

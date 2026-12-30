@@ -485,6 +485,8 @@ GitHub release.
 
 ### Fixed
 
+- A daemon that writes the tag or branch of a push late, after its servers were away, no longer replaces a newer one
+  that another daemon recorded in the meantime.
 - Only a run that applies the branch or ref of the plan serves the `sync_request` of a `Binding` object. After a
   restart of the operator, a push of a tag or a run outside the change window ended the request, and the branch
   was never applied. The sync runs first now, and a push after it.

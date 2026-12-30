@@ -121,8 +121,9 @@ type WebhookEvent struct {
 	DeliveredAt time.Time
 
 	// repo is the repository that the binding named when the push was accepted for
-	// it (Schedule).
-	repo string
+	// it (Schedule), and accepted is when that was, also for a gitops sync.
+	repo     string
+	accepted time.Time
 	// gaveWay says that a sync request ran before the push already (giveWay).
 	gaveWay bool
 }
