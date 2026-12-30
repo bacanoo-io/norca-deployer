@@ -762,6 +762,18 @@ func TestApply_StorageUnknownNodes(t *testing.T) {
 			if !slices.ContainsFunc(r.Notes().Refusals, func(f Refusal) bool { return strings.Contains(f.Reason, tc.want) }) {
 				t.Errorf("a plan does not say it: %+v", r.Notes().Refusals)
 			}
+			if len(tc.limit) > 0 {
+				return
+			}
+			rep, err := c.runner().Status(t.Context(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, l := range rep.Nodes {
+				if l.Name == "c1" && (l.Level != LevelError || !strings.Contains(l.Detail, "storage[vms]: an apply refuses it: ") || !strings.Contains(l.Detail, tc.want) || strings.Contains(l.Detail, "FORMATS")) {
+					t.Errorf("the status says %+v", l)
+				}
+			}
 		})
 	}
 

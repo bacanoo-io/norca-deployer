@@ -324,7 +324,7 @@ type target struct {
 	// storage are the file systems of a Linux node that the probe found, and what
 	// checkStorage decided about them.
 	storage *nodeStorage
-	// storageErr is why they could not be read on a node that answers. It is in err too.
+	// storageErr is why they could not be read on a node that answers. In an apply it is in err too.
 	storageErr error
 }
 

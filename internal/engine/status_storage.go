@@ -19,14 +19,19 @@ func (s *statusRun) decideStorage(asked []*nodeState) {
 	}
 	var ts []*target
 	for _, n := range asked {
-		if n.asked && n.storageErr == nil {
-			if n.storage != nil {
-				n.storage.decide()
-			}
-			ts = append(ts, n.target)
+		if !n.asked {
+			continue
 		}
+		if n.storageErr == nil && n.storage != nil {
+			n.storage.decide()
+		}
+		ts = append(ts, n.target)
 	}
-	s.sharedDiskErrs, _, _ = s.sharedDisks(ts)
+	shared, unknown, takes := s.sharedDisks(ts)
+	s.sharedDiskErrs = shared
+	if len(unknown) > 0 {
+		s.unknownDisksErr = s.refuseUnknown(unknown, takes)
+	}
 }
 
 // sayStorage says how the file systems of the storage block are on a node.
@@ -47,6 +52,8 @@ func (s *statusRun) sayStorage(d *lineDraft, n *nodeState) {
 		switch {
 		case dec.Err != nil:
 			d.say(LevelError, "storage[%s]: an apply refuses it: %v", c.Name, agentDir(n.target, dec.Err))
+		case s.unknownDisksErr != nil && (dec.Action == disks.Format || dec.Action == disks.Adopt):
+			d.say(LevelError, "storage[%s]: an apply refuses it: %v", c.Name, s.unknownDisksErr)
 		case dec.Action == disks.Keep:
 			d.say(LevelOK, "storage[%s] mounted at %s", c.Name, c.Mount)
 			if dec.Locks {
