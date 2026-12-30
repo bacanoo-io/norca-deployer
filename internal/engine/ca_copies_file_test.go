@@ -6,6 +6,7 @@ package engine
 import (
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -110,6 +111,24 @@ func (c *shellConn) mkdir(names ...string) {
 			c.t.Fatal(err)
 		}
 	}
+}
+
+// with are the files below the directory that have a text.
+func (c *shellConn) with(text string) (res []string) {
+	c.t.Helper()
+	if err := filepath.WalkDir(c.dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if strings.Contains(string(data), text) {
+			res = append(res, path)
+		}
+		return err
+	}); err != nil {
+		c.t.Fatal(err)
+	}
+	return res
 }
 
 // noUpload says that no upload is left.

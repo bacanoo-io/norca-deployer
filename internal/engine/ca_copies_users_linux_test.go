@@ -4,7 +4,7 @@
 package engine
 
 import (
-	"io/fs"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/shelltest"
 )
 
@@ -28,17 +29,31 @@ type twoUsers struct {
 	*shellConn
 }
 
+// newTwoUsers makes the machine in a directory of its own: the temporary ones of the tests are
+// closed for the user. Everybody can write to the directory for uploads, as to /tmp.
 func newTwoUsers(t *testing.T, shell []string) *twoUsers {
 	c := &twoUsers{newShellConn(t, shell)}
-	for dir := c.dir; dir != filepath.Dir(dir) && strings.HasPrefix(dir, os.TempDir()) && dir != os.TempDir(); dir = filepath.Dir(dir) {
-		c.must(os.Chmod(dir, 0o755)) //nolint:gosec // G302: the user has to get to its directory
-	}
+	base, err := os.MkdirTemp(connector.CopyTempDir, "norca-users-")
+	c.must(err)
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	base, err = filepath.EvalSymlinks(base)
+	c.must(err)
+	c.dir, c.uploads = filepath.Join(base, "machine"), filepath.Join(base, "tmp")
+	c.at, c.temp = c.dir, c.uploads
 	c.mkdir("home/norca", "root")
-	c.must(os.Chmod(filepath.Join(c.dir, "root"), 0o755)) //nolint:gosec // G302: as /etc is
+	c.must(os.Mkdir(c.uploads, 0o700))
 	c.write("root/ca.pem", rootsText, 0o600)
 	c.write("home/norca/ca.pem", "old", 0o644)
 	for _, name := range []string{"home", "home/norca", "home/norca/ca.pem"} {
 		c.must(os.Lchown(filepath.Join(c.dir, name), otherUser, otherUser))
+	}
+	for name, mode := range map[string]os.FileMode{base: 0o755, c.dir: 0o755, filepath.Join(c.dir, "root"): 0o755, c.uploads: 0o777 | os.ModeSticky,
+		filepath.Join(c.dir, "home/norca/ca.pem"): 0o644} { // a umask could have taken some of it
+		c.must(os.Chmod(name, mode))
+	}
+	if out, err := c.asUser("cd '" + c.dir + "/root' && cd '" + c.uploads + "'").CombinedOutput(); err != nil {
+		list, _ := exec.CommandContext(t.Context(), "ls", "-ldn", "/", filepath.Dir(base), base, c.dir, "/bin/sh").CombinedOutput()
+		t.Fatalf("the user cannot get to its directory: %v: %s\n%s", err, out, list)
 	}
 	return c
 }
@@ -52,7 +67,7 @@ func (c *twoUsers) must(err error) {
 
 // asUser runs a script as the user.
 func (c *twoUsers) asUser(script string) *exec.Cmd {
-	cmd := exec.CommandContext(c.t.Context(), "sh", "-c", script) //nolint:gosec // G204: a script of the test
+	cmd := exec.CommandContext(c.t.Context(), "sh", "-c", "umask 022\n"+script)
 	cmd.Dir = filepath.Join(c.dir, "home")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: otherUser, Gid: otherUser}}
 	return cmd
@@ -86,15 +101,9 @@ func (c *twoUsers) roots() {
 	if entries, err := os.ReadDir(filepath.Join(c.dir, "root")); err != nil || len(entries) != 1 {
 		c.t.Errorf("the directory of root has %v, %v", entries, err)
 	}
-	c.must(filepath.WalkDir(filepath.Join(c.dir, "home"), func(path string, d fs.DirEntry, err error) error {
-		if err != nil || !d.Type().IsRegular() {
-			return err
-		}
-		if data, err := os.ReadFile(path); err != nil || strings.Contains(string(data), rootsText) {
-			c.t.Errorf("%s has the text of root, or %v", path, err)
-		}
-		return nil
-	}))
+	if found := c.with(rootsText); len(found) != 1 {
+		c.t.Errorf("the text of root is in %q", found)
+	}
 }
 
 func needsRoot(t *testing.T) {
@@ -144,7 +153,8 @@ func TestSendCAFiles_LinkOfAUser(t *testing.T) {
 	})
 }
 
-// exchange is what the user does all the time: each name leads to root for a moment.
+// exchange is what the user does all the time: each name leads to root for a moment. It also takes
+// what it can read of the private directories.
 const exchange = `
 while [ ! -e "$root/../stop" ]; do
   for name in ca.pem cli.pem cli-key.pem ca.pem.before-send-ca cli-key.pem.before-send-ca ca.pem.send-ca-restart; do
@@ -153,48 +163,61 @@ while [ ! -e "$root/../stop" ]; do
     rm -f "norca/$name"
     echo mine >"norca/$name"
   done
-  for dir in norca/*.norca-*; do
+  cat norca/*/*/* "$temp"/*/* >>stolen
+  for dir in norca/*.norca-* "$temp"/*; do
+    case $dir in *.x) continue ;; esac
     if [ -d "$dir" ] && [ ! -L "$dir" ]; then mv "$dir" "$dir.x" && ln -s "$root" "$dir"; fi
   done
   mv norca norca.real && ln -s "$root" norca && rm norca
   mv norca.real norca
 done 2>/dev/null
-exit 0`
+for name in ca.pem cli.pem cli-key.pem; do rm -f "norca/$name" && echo mine >"norca/$name" || exit 1; done`
 
 // The user exchanges the names while root works there. A run may fail, but nothing of root changes
-// and the user gets nothing of it.
+// and the user gets nothing of it. When the user is done, a run works again.
 func TestSendCAFiles_ExchangedByAUser(t *testing.T) {
 	needsRoot(t)
 	shelltest.Each(t, func(t *testing.T, shell []string) {
 		c := newTwoUsers(t, shell)
-		cmd := c.asUser("root='" + filepath.Join(c.dir, "root") + "'" + exchange)
-		c.must(cmd.Start())
-		m, wrote, rounds := c.files(), 0, 0
-		for end := time.Now().Add(3 * time.Second); time.Now().Before(end); rounds++ {
+		m := c.files()
+		p := &pairCopy{cert: remoteFile{path: c.path("home/norca/cli.pem")}, key: remoteFile{path: c.path("home/norca/cli-key.pem")}, whole: true}
+		run := func() error {
 			f, err := m.look(c.path("home/norca/ca.pem"))
 			if err != nil {
-				continue
+				return err
 			}
 			if f.there {
 				if f.data, err = c.ReadFile(f.path); err != nil {
-					continue
+					return err
 				}
-				_ = m.keep(f.path)
+				if len(f.data) > 200 { // each change makes it longer
+					f.data = nil
+				}
+				err = m.keep(f.path)
 			}
-			if m.replace(f, append([]byte("new "), f.data...), f.mark()) == nil {
-				wrote++
+			return errors.Join(err, m.replace(f, append([]byte("new "), f.data...), f.mark()),
+				m.writePair(p, f.path, []byte("cert"), []byte("key"), f.mark()))
+		}
+		cmd := c.asUser("root='" + filepath.Join(c.dir, "root") + "'; temp='" + c.uploads + "'" + exchange)
+		c.must(cmd.Start())
+		whole, rounds := 0, 0
+		for end := time.Now().Add(3 * time.Second); time.Now().Before(end); rounds++ {
+			if run() == nil {
+				whole++
 			}
-			p := &pairCopy{cert: remoteFile{path: c.path("home/norca/cli.pem")}, key: remoteFile{path: c.path("home/norca/cli-key.pem")}, whole: true}
-			if m.writePair(p, f.path, []byte("cert"), []byte("key"), f.mark()) == nil {
-				wrote++
-			}
-			_, _ = m.clean(f.path, p.cert.path, p.key.path)
+			_, _ = m.clean(c.path("home/norca/ca.pem"), p.cert.path, p.key.path)
 		}
 		c.write("stop", "", 0o600)
-		if err := cmd.Wait(); err != nil {
-			t.Error(err)
+		c.must(cmd.Wait())
+		t.Logf("%d of %d runs worked", whole, rounds)
+		c.roots()
+		if data, err := os.ReadFile(filepath.Join(c.dir, "home/stolen")); err != nil || len(data) > 0 {
+			t.Errorf("the user got %q, %v", data, err)
 		}
-		t.Logf("%d changes in %d rounds", wrote, rounds)
+		if err := run(); err != nil {
+			t.Errorf("a run after the user is done: %v", err)
+		}
+		c.has("home/norca/cli-key.pem", otherUser, 0o600, "key")
 		c.roots()
 	})
 }

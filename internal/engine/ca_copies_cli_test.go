@@ -597,8 +597,8 @@ func TestWritePair_LinkAfterTheLook(t *testing.T) {
 					c.want("d/cli.pem", "new cert")
 					c.want("d/ca.pem"+openSuffix, "")
 				}
-				if out, _ := c.ExecuteCommand("grep -rl 'new key' " + connector.ShellQuote(c.at)); (out != "") != tt.ok {
-					t.Errorf("the new key is in %q", out)
+				if found := c.with("new key"); (len(found) > 0) != tt.ok {
+					t.Errorf("the new key is in %q", found)
 				}
 				c.noUpload()
 			})
