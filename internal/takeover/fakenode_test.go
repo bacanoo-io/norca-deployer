@@ -345,7 +345,7 @@ func (h *fakeNode) PosixRename(r *sftp.Request) error { return h.Filecmd(r) }
 func (h *fakeNode) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if _, ok := h.files[r.Filepath]; !ok && (r.Filepath == disks.RecordPath || r.Filepath == disks.FstabPath) {
+	if _, ok := h.files[r.Filepath]; !ok && (r.Filepath == disks.RecordPath || r.Filepath == disks.FstabPath || path.Base(r.Filepath) == "closed-port") {
 		return nil, os.ErrNotExist
 	}
 	return dirList{r.Filepath}, nil

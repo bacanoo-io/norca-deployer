@@ -205,6 +205,71 @@ func TestRead_TwoRegions(t *testing.T) {
 	}
 }
 
+// While a restore runs, its first server is alone, and has the state of no cluster or an old one.
+func TestRead_RestoreThatIsNotOver(t *testing.T) {
+	const noteFile = "/var/lib/norca-deployer/closed-port"
+	const note = "restore r-7\nregion eu\nsince 2026-12-28T10:00:00Z\nport 4648\nprogram nft\n"
+	named := []string{"the restore r-7 of the region eu, which began on 2026-12-28 10:00 UTC", "has to end before an import", "run `norca-deployer restore` there again"}
+	for name, tt := range map[string]struct {
+		change func(c *fakeCluster)
+		want   []string
+		// asked: the cluster was asked before. ofNode: want is the error of server-2 alone, with which
+		// nobody can write the plan.
+		asked, ofNode bool
+	}{
+		"the given server": {func(c *fakeCluster) {
+			c.nodes[0].files[noteFile] = note
+			c.token = "another one"
+		}, append(named, "the server 127.0.0.11", "systemctl stop norca\n", "mv '/opt/norca' '/opt/norca.restore-r-7'\n", "nft delete table inet norca_restore\n"), false, false},
+		"no agent runs": {func(c *fakeCluster) {
+			c.nodes[0].files[noteFile] = note
+			c.nodes[0].args = nil
+		}, append(named, "mv 'DATA_DIR' ", "DATA_DIR is the data directory"), false, false},
+		"another server": {func(c *fakeCluster) { c.nodes[1].files[noteFile] = note }, append(named, "the server 127.0.0.12"), true, false},
+		"another server that cannot be read": {func(c *fakeCluster) {
+			c.nodes[1].files[noteFile] = note
+			c.nodes[1].args = nil
+		}, append(named, "the server 127.0.0.12"), true, false},
+		"a damaged note": {func(c *fakeCluster) {
+			c.nodes[0].files[noteFile] = "restore r-7\n"
+			c.nodes[0].args = nil
+		}, []string{"no agent of Norca runs", noteFile + " is damaged", "To end that restore by hand"}, false, false},
+		"a damaged note on another server": {func(c *fakeCluster) { c.nodes[1].files[noteFile] = "restore r-7\n" }, []string{noteFile + " is damaged", "To end that restore by hand"}, true, true},
+		"another region behind an address": {func(c *fakeCluster) {
+			c.nodes[1].files[noteFile] = strings.Replace(note, "eu", "us", 1)
+			c.nodes[1].args = nil
+		}, []string{"no agent of Norca runs"}, true, true},
+		// The machine was a server once.
+		"a client": {func(c *fakeCluster) { c.nodes[2].files[noteFile] = note }, nil, true, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := startCluster(t, 2, 1)
+			o := c.options()
+			tt.change(c)
+			got, err := Read(t.Context(), o, c.connect)
+			if len(c.asked) > 0 != tt.asked {
+				t.Errorf("the cluster was asked for %q", c.asked)
+			}
+			if (tt.want == nil || tt.ofNode) != (err == nil) {
+				t.Fatalf("got %v", err)
+			}
+			if tt.ofNode {
+				err = errors.New(nodeNamed(t, got, "server-2").Error)
+			}
+			for _, w := range tt.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("no %q in: %v", w, err)
+				}
+			}
+			for _, h := range c.nodes {
+				if len(h.writes) > 0 && !tt.asked {
+					t.Errorf("%s got %q", h.Host, h.writes)
+				}
+			}
+		})
+	}
+}
+
 // Two servers that do not know each other are two clusters.
 func TestRead_ServersOfTwoClusters(t *testing.T) {
 	c := startCluster(t, 1, 0)

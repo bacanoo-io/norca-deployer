@@ -251,6 +251,10 @@ func runImport(cmd *cobra.Command, f *importFlags) error {
 	if err != nil {
 		return err
 	}
+	// The servers say it themselves only until the others come in.
+	if err := engine.RefuseInRestore(state.At(config.StateDirName, f.vault), cluster.Region); err != nil {
+		return err
+	}
 	fmt.Fprintf(out, "Read the region %s: %s.\n", cluster.Region, counted(len(cluster.Nodes), "node"))
 	res, err := takeover.Write(cluster, takeover.WriteOptions{
 		Dir: f.out, Vault: f.vault, Token: f.token, CACert: f.caCertData, CAKey: f.caKeyData, KnownHosts: knownHosts,

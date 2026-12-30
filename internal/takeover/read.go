@@ -31,6 +31,8 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/engine"
 	"github.com/bacanoo-io/norca-deployer/internal/host"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/disks"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -192,6 +194,10 @@ func Read(ctx context.Context, o Options, connect Connect) (*Cluster, error) {
 			return nil, ctx.Err()
 		}
 		given = append(given, m)
+		m.askRestore()
+		if m.restore != nil {
+			return nil, &RefusedError{[]string{m.restoreRuns()}}
+		}
 		if m.Error == "" && lists == nil {
 			var err error
 			if lists, err = r.lists(m); err == nil {
@@ -226,6 +232,7 @@ func Read(ctx context.Context, o Options, connect Connect) (*Cluster, error) {
 
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, nodesAtOnce)
+	restores := make([]string, len(c.Nodes))
 	for i := range c.Nodes {
 		n := &c.Nodes[i]
 		if n.Scaled {
@@ -239,6 +246,12 @@ func Read(ctx context.Context, o Options, connect Connect) (*Cluster, error) {
 			if m == nil {
 				m = r.read(n.Address, n.Platform)
 				defer m.close()
+				if n.Role == RoleServer { // a client that was a server once can have an old note
+					m.askRestore()
+				}
+			}
+			if m.restore != nil && m.restore.Region == c.Region { // the address can lead to another cluster
+				restores[i] = m.restoreRuns()
 			}
 			n.take(m, c.Region)
 		})
@@ -246,6 +259,9 @@ func Read(ctx context.Context, o Options, connect Connect) (*Cluster, error) {
 	wg.Wait()
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if restores = slices.DeleteFunc(restores, func(s string) bool { return s == "" }); len(restores) > 0 {
+		return nil, &RefusedError{restores}
 	}
 	c.oneName()
 	for _, n := range c.Nodes {
@@ -418,6 +434,8 @@ type machine struct {
 	tree    *yaml.Node
 	// forgotten are the entries of the record of the file systems that nothing uses.
 	forgotten []string
+	// restore closed the RPC port of the machine, nil without one.
+	restore *firewall.Closed
 }
 
 // close ends the connection. It waits for the removal of the token, which goes on in the
@@ -426,6 +444,30 @@ func (m *machine) close() {
 	if m.login != nil {
 		_ = m.login.Close()
 	}
+}
+
+// askRestore asks a server whether a restore closed its RPC port. Such a server is alone, and nobody
+// knows yet which state it gets. It is also asked when it was not read: its agent may be stopped.
+func (m *machine) askRestore() {
+	if m.conn == nil {
+		return
+	}
+	var err error
+	if m.restore, err = firewall.ReadClosed(m.conn, m.windows); err != nil {
+		m.Error = strings.TrimPrefix(m.Error+"; "+err.Error(), "; ")
+	}
+}
+
+// restoreRuns says why the cluster of the machine is not taken over now, and what ends that.
+func (m *machine) restoreRuns() string {
+	dataDir, note := "DATA_DIR", ".\n  DATA_DIR is the data directory of the agent"
+	if s := child(m.tree, "data_dir"); s != nil && s.Value != "" {
+		dataDir, note = m.inDir(s.Value), ""
+	}
+	return fmt.Sprintf("%s, closed the RPC port of the server %s, and it has to end before an import.\n"+
+		"  It goes on from its own directory: run `norca-deployer restore` there again. If it has ended, run `norca-deployer apply` there, which opens the port.\n"+
+		"  To end it without that directory, %s%s",
+		m.restore.Restore, m.Address, m.restore.EndByHand(service.For(m.windows).StopCommand(), dataDir), note)
 }
 
 // open logs in and looks what the machine is. Without a platform both are tried: a

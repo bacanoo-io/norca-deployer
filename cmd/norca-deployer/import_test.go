@@ -23,8 +23,10 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/sshtest"
+	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -489,6 +491,35 @@ func TestImport_RefusedFirst(t *testing.T) {
 		t.Errorf("%d connections", n)
 	}
 	c.nothingWritten()
+}
+
+// From step 10 on, only the directory of a restore knows that it is not over.
+func TestImport_RestoreOfThisDirectory(t *testing.T) {
+	c := newLostCluster(t, importHead, 1, 0, nil)
+	t.Chdir(t.TempDir())
+	here := state.At(config.StateDirName, nil)
+	for region, want := range map[string]int{"us": exitOK, "eu": exitError} {
+		if err := os.Mkdir(config.StateDirName, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		r := &state.Restore{ID: "r-7", Region: region, StartedAt: time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC), Backup: "b-1", First: "s1", Begun: 11, Done: 10}
+		if err := here.SaveRestore(r); err != nil {
+			t.Fatal(err)
+		}
+		code, _, stderr := c.run()
+		if code != want {
+			t.Errorf("%s: exit code %d, stderr %q", region, code, stderr)
+		}
+		if text := "the restore of the region eu from the backup b-1, which began on 2026-12-28 10:00 UTC, is not over: step 11 of 12"; strings.Contains(stderr, text) != (want == exitError) {
+			t.Errorf("%s: stderr %q", region, stderr)
+		}
+		if want == exitError {
+			c.nothingWritten()
+		}
+		if err := errors.Join(os.RemoveAll(config.StateDirName), os.RemoveAll(c.out)); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestImport_NodeThatIsNotReached(t *testing.T) {

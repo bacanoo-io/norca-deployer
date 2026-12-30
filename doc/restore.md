@@ -242,6 +242,7 @@ Until the restore is over, no `apply` changes a server of the region:
 
 - An `apply` in the directory of the restore stops and names the step.
 - An `apply` from another directory finds the note of the restore on the first server. It stops before its first change. It shows since when the restore runs, and the commands that end it by hand. Run them in their order. The first two stop the agent and move its data directory away. Leave these two out only if the restore had reached step 10, because the server then has the state of the backup and other servers have joined it.
+- An `import` of the region stops too, if it can see the restore (see [A restore that is not over](import.md#a-restore-that-is-not-over)).
 
 The `norca` program goes on when it cannot restore the values of the Consul KV or the key of the secret store. The restore then stops once in step 7 and names the reason. The next run restores the backup once more. If the same part fails again, the restore goes on without it, and the report says how you restore the Consul KV by hand. All other warnings of this program are in the output and in the report, and do not stop the restore.
 

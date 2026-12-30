@@ -32,6 +32,17 @@ These clusters are refused, with a message that says why:
 - The cluster has ACLs, and the token is not a management token.
 - The region has a name that no plan can have, for example one with a space.
 - The servers that you give are from several regions. Import each region alone.
+- A [restore](restore.md) of the region is not over. End it first: the message says how. See [A restore that is not over](#a-restore-that-is-not-over).
+
+### A restore that is not over
+
+During a restore, one server has the state of a backup or no state yet, and the other nodes are not there. A plan of such a cluster would lack nodes. `import` sees a restore in these cases:
+
+- In the steps 4 to 9 of the restore, the first server keeps a note of it. `import` sees the note if you name the first server with `--server`. The other servers do not run in these steps. If you name only one of them, `import` fails because no agent runs there, and does not name the restore.
+- The note can also stay after the end of the restore, until the next `apply` in the directory of the restore opens the port. `import` refuses then too.
+- From step 10 on, the servers have no note. `import` sees the restore only if you run it in the directory in which the restore ran. If the restore ran in another directory, end it before you import.
+
+If the directory of the restore is lost, the message shows the commands that end the restore by hand.
 
 ## The import
 

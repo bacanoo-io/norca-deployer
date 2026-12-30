@@ -281,8 +281,12 @@ func (s *restoreRun) restoreID() firewall.Restore {
 
 // refuseInRestore stops an apply of a region with a restore that is not over: it would open the
 // port of a server that has no state yet.
-func (r *Runner) refuseInRestore() error {
-	st, err := r.store.LoadRestore(r.plan.Metadata.Region)
+func (r *Runner) refuseInRestore() error { return RefuseInRestore(r.store, r.plan.Metadata.Region) }
+
+// RefuseInRestore is the error of a command that waits for the end of a restore of the region, nil
+// when the directory of the store has none.
+func RefuseInRestore(store *state.Store, region string) error {
+	st, err := store.LoadRestore(region)
 	if st == nil || err != nil {
 		return err
 	}

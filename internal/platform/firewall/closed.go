@@ -271,6 +271,13 @@ func (c *Closed) ByHand(stop, dataDir string) []string {
 	return append(res, "rm "+closedPortFile)
 }
 
+// EndByHand tells a person to run the commands of ByHand, for an error.
+func (c *Closed) EndByHand(stop, dataDir string) string {
+	return fmt.Sprintf("run these commands on the server as an administrator, each one only when the one before succeeded:\n    %s\n  %s.\n  %s.\n"+
+		"  If you moved the data directory away, begin a new restore then",
+		strings.Join(c.ByHand(stop, dataDir), "\n    "), OwnDisk, SafeOrder)
+}
+
 // ReadClosed asks a node for the port that a restore closed. It is nil when there is none.
 func ReadClosed(conn connector.Connector, windows bool) (*Closed, error) {
 	file := closedFile(windows)
