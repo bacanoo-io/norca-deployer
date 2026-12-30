@@ -5,6 +5,7 @@ package takeover
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -52,6 +53,8 @@ type fakeNode struct {
 	api func(path, token string) (status int, body string)
 	// windows answers a command line of a machine with Windows, nil on another one.
 	windows func(line string) (string, uint32)
+	// service is the name of its service there, "" for norca.
+	service string
 	// writes are all files that were written, and commands all that ran.
 	writes, commands []string
 	// asRoot are the programs that made a command one of root.
@@ -322,6 +325,17 @@ func (c *fakeCluster) id(i int) string {
 	return fmt.Sprintf("n-%04d", i-c.servers+1)
 }
 
+// attributes are those that the list of the nodes has.
+func (c *fakeCluster) attributes(i int, os bool) map[string]string {
+	res := map[string]string{"norca.version": "1.2.3"}
+	if os {
+		if res["os.name"] = "debian"; c.nodes[i].windows != nil {
+			res["os.name"] = "Microsoft Windows Server 2022 Standard"
+		}
+	}
+	return res
+}
+
 func (c *fakeCluster) answer(p, token string) (int, string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -356,7 +370,7 @@ func (c *fakeCluster) answer(p, token string) (int, string) {
 			list = append(list, map[string]any{"ID": c.id(i + c.servers), "Name": c.name(i + c.servers), "Address": h.Host,
 				"Status": "ready", "Datacenter": "dc1", "NodePool": "default", "ModifyIndex": 5,
 				"Drivers":    map[string]any{"podman": map[string]any{"Detected": true}, "docker": map[string]any{"Detected": false}},
-				"Attributes": map[string]string{"norca.version": "1.2.3", "kernel.name": "linux"}})
+				"Attributes": c.attributes(i+c.servers, u.Query().Get("os") == "true")})
 		}
 		list = append(list, c.more...)
 		q := u.Query()
@@ -445,7 +459,7 @@ func (h *fakeNode) makeWindows(t *testing.T, name string) {
 			if err != nil {
 				t.Error(err)
 			}
-			return `{"Host":"` + name + `","Env":[],"Agents":[{"Line":` + string(line) + `,"Program":"C:\\Norca\\norca.exe","Service":"norca","User":"LocalSystem"}]}` + "\r\nnorca-end\r\n", 0
+			return `{"Host":"` + name + `","Env":[],"Agents":[{"Line":` + string(line) + `,"Program":"C:\\Norca\\norca.exe","Service":"` + cmp.Or(h.service, "norca") + `","User":"LocalSystem"}]}` + "\r\nnorca-end\r\n", 0
 		case strings.Contains(cmd, listWindows(file)):
 			return "file\r\nnorca-end\r\n", 0
 		case strings.Contains(cmd, "secure_dir "):

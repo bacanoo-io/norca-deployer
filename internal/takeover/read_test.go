@@ -798,6 +798,23 @@ func TestParseAgents_Windows(t *testing.T) {
 	}
 }
 
+// The cluster says which client has Windows, so that no login is lost there.
+func TestRead_PlatformOfAClient(t *testing.T) {
+	c := startCluster(t, 1, 2)
+	h := c.nodes[1]
+	h.makeWindows(t, "client-1")
+	h.files["/C:/ProgramData/Norca/config/norca.hcl"] = "name = \"client-1\"\n" + clientConfig
+	got := readCluster(t, c, c.options())
+	if w, l := nodeNamed(t, got, "client-1"), nodeNamed(t, got, "client-2"); w.Error != "" || w.Platform != "windows" || l.Platform != "linux" || c.opened != 3 {
+		t.Errorf("%d logins, %+v %+v", c.opened, w, l)
+	}
+	for system, want := range map[string]string{"": "", "Microsoft Windows 11 Pro": "windows", "alpine": "linux"} {
+		if got := platformOf(system); got != want {
+			t.Errorf("%q: %q", system, got)
+		}
+	}
+}
+
 func TestWindowsWords(t *testing.T) {
 	for line, want := range map[string][]string{
 		`a b  c`:                 {"a", "b", "c"},

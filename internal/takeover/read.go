@@ -700,7 +700,7 @@ func (r *run) nodeLists(a *api, l *lists) error {
 			n = &l.nodes[len(l.nodes)-1]
 		}
 		n.ClientID, n.NodePool, n.Scaled, n.Drivers = e.ID, e.NodePool, ofScaling[e.ID], slices.Sorted(maps.Keys(e.Drivers))
-		n.Platform = platformOf(e.Attributes["kernel.name"])
+		n.Platform = platformOf(e.Attributes["os.name"])
 	}
 	first := make([]Node, 0, len(servers)+len(l.nodes))
 	for _, name := range slices.Sorted(maps.Keys(servers)) {
@@ -710,12 +710,16 @@ func (r *run) nodeLists(a *api, l *lists) error {
 	return nil
 }
 
-// platformOf is the platform of a kernel, "" for one that nobody knows.
-func platformOf(kernel string) string {
-	if kernel == "linux" || kernel == "windows" {
-		return kernel
+// platformOf is the platform of a system by its name, such as "debian" or "Microsoft
+// Windows Server 2022 Standard", and "" without a name.
+func platformOf(system string) string {
+	switch {
+	case system == "":
+		return ""
+	case strings.Contains(strings.ToLower(system), "windows"):
+		return "windows"
 	}
-	return ""
+	return "linux"
 }
 
 // current are the entries of the node list that count, by name and ID. A node that was made
@@ -741,7 +745,7 @@ func current(all []clientEntry) []clientEntry {
 // clientList reads the node list, a page at a time. The servers sort it by the ID.
 func clientList(a *api, filter string) ([]clientEntry, error) {
 	var res []clientEntry
-	q := url.Values{"per_page": {strconv.Itoa(pageOfNodes)}}
+	q := url.Values{"per_page": {strconv.Itoa(pageOfNodes)}, "os": {"true"}}
 	if filter != "" {
 		q.Set("filter", filter)
 	}
