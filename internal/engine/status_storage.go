@@ -26,7 +26,7 @@ func (s *statusRun) decideStorage(asked []*nodeState) {
 			ts = append(ts, n.target)
 		}
 	}
-	s.sharedDiskErrs, _ = s.sharedDisks(ts)
+	s.sharedDiskErrs, _, _ = s.sharedDisks(ts)
 }
 
 // sayStorage says how the file systems of the storage block are on a node.

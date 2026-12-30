@@ -324,6 +324,8 @@ type target struct {
 	// storage are the file systems of a Linux node that the probe found, and what
 	// checkStorage decided about them.
 	storage *nodeStorage
+	// storageErr is why they could not be read on a node that answers. It is in err too.
+	storageErr error
 }
 
 // restartFor notes a change that needs the agent restarted, and what it is.

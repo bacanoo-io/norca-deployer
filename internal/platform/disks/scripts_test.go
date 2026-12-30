@@ -205,6 +205,9 @@ func TestProbe(t *testing.T) {
 	shelltest.Each(t, func(t *testing.T, shell []string) {
 		n := newFakeNode(t, shell)
 		n.write("fstab", "")
+		// The kernel shows a single path of a disk beside the disk, and says so.
+		n.write("sys/block/nvme0c0n1/hidden", "1\n")
+		n.write("sys/block/nvme0c0n1/wwid", "eui.01\n")
 		f := n.probe()
 		e := f.Entries["vms"]
 		if len(f.Missing) > 0 {
@@ -378,6 +381,10 @@ func TestFormatCommand_Refuses(t *testing.T) {
 				out, err := n.format(n.entry())
 				if err == nil || !strings.Contains(out, "error ") || !strings.Contains(out, tc.want) {
 					t.Errorf("%v\n%s", err, out)
+				}
+				// It waits half a minute for the lock, and not forever.
+				if tries := strings.Count(n.read("calls"), "flock "); name == "another program has the lock" && tries != 30 {
+					t.Errorf("it tried %d times", tries)
 				}
 				if called := strings.Contains(n.read("calls"), "mkfs"); called != tc.mkfs {
 					t.Errorf("mkfs was called: %t", called)

@@ -104,7 +104,12 @@ Right before the format, one script on the node takes the lock of the disk, does
 
 Two nodes can see the same disk, for example over a storage network. The deployer compares the disks of all nodes by their WWN, or by their serial number if one of the two disks has no WWN. It refuses to format or to take over a disk that a second node sees too. It also refuses a disk that has neither a WWN nor a serial number.
 
-For a node that the run does not read, such as a client that does not answer or a node that `--limit` leaves out, the deployer uses the disks that an earlier `apply` noted. If no `apply` has read the disks of a node yet, a warning names the node.
+For a node that the run does not read, such as a client that does not answer or a node that `--limit` leaves out, the deployer uses the disks that an earlier `apply` noted. If no `apply` has read the disks of a node yet, or if a node answers but its disks or its record cannot be read, nobody knows the disks of this node:
+
+- An `apply` of all nodes then refuses to format or to take over any disk, and the error names the nodes that it does not know.
+- An `apply` with `--limit` formats empty disks, and a warning names the nodes that it does not know. It refuses to take over a file system (`adopt`), because a second node that mounts the file system destroys it.
+
+The deployer knows only the nodes of one plan. It does not notice a disk that a node of another plan or of another region sees too.
 
 Disks of virtual machines can have the same serial number by mistake. Give each of them a serial number of its own.
 

@@ -89,6 +89,9 @@ func (f *fakeDisks) answer(cmd string) (string, error, bool) {
 	}
 	switch {
 	case header == "# storage: read the disks":
+		if f.fail == "read" {
+			return "", errors.New("a timeout"), true
+		}
 		return f.read(cmd), nil, true
 	case strings.Contains(cmd, "apt-get -q -y") && strings.Contains(cmd, "util-linux"), strings.Contains(cmd, "apt-get -q -y") && strings.Contains(cmd, "xfsprogs"):
 		f.changes("install")

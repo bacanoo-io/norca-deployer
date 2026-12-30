@@ -139,18 +139,39 @@ func (r *Runner) checkStorage(all []*target) error {
 			problems = append(problems, fmt.Sprintf("node [%s]: %v", t.node.Host, err))
 		}
 	}
-	shared, unknown := r.sharedDisks(all)
+	shared, unknown, takes := r.sharedDisks(all)
 	for _, t := range all {
 		for _, err := range shared[config.NodeKey(t.node)] {
 			problems = append(problems, fmt.Sprintf("node [%s]: %v", t.node.Host, err))
 		}
 	}
-	if len(unknown) > 0 && r.firstWarning("disks unknown") {
-		r.printf("    [WARN] storage: nobody knows the disks of %s, because no apply with storage has read them. "+
-			"If one of them sees a disk of this apply too, it is not noticed\n", strings.Join(unknown, ", "))
+	if len(unknown) > 0 {
+		if err := r.refuseUnknown(unknown, takes); err != nil {
+			problems = append(problems, err.Error())
+		} else if len(takes) > 0 && r.firstWarning("disks unknown") {
+			r.printf("    [WARN] storage: nobody knows the disks of %s. If one of these nodes sees a disk that this apply formats, its data there is lost, and nobody notices it\n",
+				strings.Join(unknown, ", "))
+		}
 	}
 	if len(problems) > 0 {
 		return fmt.Errorf("storage (no disk was changed):\n - %s", strings.Join(problems, "\n - "))
+	}
+	return nil
+}
+
+// refuseUnknown refuses to take a disk that nobody can compare with those of the
+// unknown nodes. A run of all nodes has to know them. A limited one is
+// asked for on purpose: it formats empty disks, but a file system that another node
+// has mounted would be destroyed.
+func (r *Runner) refuseUnknown(unknown []string, takes map[disks.Action]bool) error {
+	const none = "nobody knows the disks of %s, so nobody can say whether one of these nodes has a disk of this apply too. "
+	switch {
+	case r.Selection == nil && len(takes) > 0:
+		return fmt.Errorf(none+"Bring these nodes back, or take them out of the plan. "+
+			"Or run apply with --limit for the nodes with new disks, if you know that no other node sees these", strings.Join(unknown, ", "))
+	case takes[disks.Adopt]:
+		return fmt.Errorf(none+"A second node that mounts the file system destroys it, so none is taken over (adopt). "+
+			"Run an apply that reads these nodes too", strings.Join(unknown, ", "))
 	}
 	return nil
 }
@@ -191,15 +212,19 @@ func agentDir(t *target, err error) error {
 }
 
 // sharedDisks refuses the disks that two nodes see, by the key of the node.
-// unknown are the nodes that nobody can compare with, if that matters: a disk is
-// formatted or taken over.
-func (r *Runner) sharedDisks(all []*target) (refused map[string][]error, unknown []string) {
+// unknown are the nodes that nobody can compare with, each with the reason, and takes
+// how the run takes a disk that it did not have before: Format, Adopt.
+func (r *Runner) sharedDisks(all []*target) (refused map[string][]error, unknown []string, takes map[disks.Action]bool) {
 	var nodes []disks.Node
+	takes = map[disks.Action]bool{}
 	read := map[string]bool{}
+	unread := map[string]error{}
 	machines := map[string]bool{}
-	takes := false
 	for _, t := range all {
 		s := t.storage
+		if t.storageErr != nil {
+			unread[config.NodeKey(t.node)] = t.storageErr
+		}
 		if t.err != nil || s == nil || s.facts == nil {
 			continue
 		}
@@ -219,15 +244,30 @@ func (r *Runner) sharedDisks(all []*target) (refused map[string][]error, unknown
 				continue
 			}
 			e := s.facts.Entries[c.Name]
-			takes = takes || d.Action == disks.Format || d.Action == disks.Adopt
+			if d.Action == disks.Format || d.Action == disks.Adopt {
+				takes[d.Action] = true
+			}
 			n.Uses = append(n.Uses, disks.Use{Name: c.Name, Device: c.Device, Path: e.Device, Action: d.Action, UUID: d.Entry.UUID, Below: e.Below})
 		}
 		nodes = append(nodes, n)
 		read[n.Name], machines[machineOf(t.node)] = true, true
 	}
 
-	// The others: a client that does not answer, and a node that the plan does
-	// not have any more, but whose agent still runs.
+	// The others: a node that does not answer, one that the run leaves out, one that
+	// no apply has installed yet, and one that the plan does not have any more, but whose
+	// agent still runs.
+	noted := map[string]bool{}
+	names := map[string]bool{} // of unknown
+	add := func(key string, why any) {
+		if !names[key] {
+			names[key] = true
+			unknown = append(unknown, fmt.Sprintf("%s (%v)", key, why))
+		}
+	}
+	for key, err := range unread {
+		add(key, err)
+	}
+	const never = "no apply has read its disks"
 	r.installedMu.Lock()
 	if r.installed != nil {
 		for key, e := range r.installed.Nodes {
@@ -235,9 +275,12 @@ func (r *Runner) sharedDisks(all []*target) (refused map[string][]error, unknown
 				continue
 			}
 			if len(e.Disks) == 0 {
-				unknown = append(unknown, key)
+				if !r.goneForGood(key, &e.Node) {
+					add(key, never)
+				}
 				continue
 			}
+			noted[key] = true
 			n := disks.Node{Name: key, Disks: e.Disks, UUIDs: map[string]string{}, Noted: true}
 			for _, s := range e.Storage {
 				n.UUIDs[s.Name] = s.UUID
@@ -246,11 +289,24 @@ func (r *Runner) sharedDisks(all []*target) (refused map[string][]error, unknown
 		}
 	}
 	r.installedMu.Unlock()
-	if !takes {
-		unknown = nil
+	for _, list := range [][]config.NodeConfig{r.plan.Inventory.Masters, r.plan.Inventory.Clients} {
+		for i := range list {
+			n := &list[i]
+			if key := config.NodeKey(n); !read[key] && !noted[key] && !machines[machineOf(n)] && n.Platform != "windows" {
+				add(key, never)
+			}
+		}
 	}
 	slices.Sort(unknown)
-	return disks.Shared(nodes), unknown
+	return disks.Shared(nodes), unknown, takes
+}
+
+// goneForGood says whether the plan decommissions a node whose machine does not
+// exist any more: it can have no disk.
+func (r *Runner) goneForGood(key string, n *config.NodeConfig) bool {
+	return slices.ContainsFunc(r.decom, func(d *config.DecommissionNode) bool {
+		return d.Unreachable && config.EntryMeans(&d.NodeConfig, key, n.Host)
+	})
 }
 
 // machineOf tells the machine of a node: two entries of the list can be one

@@ -381,6 +381,17 @@ func TestApply_StorageTools(t *testing.T) {
 		t.Errorf("the client did %v", f.log)
 	}
 
+	// The disks are compared with those of the other nodes again: before, nobody knew
+	// that this one would be formatted.
+	c, nodes = newStorageCluster(t)
+	f = nodes[storageClient]
+	f.missing = []string{"blkid", "wipefs"}
+	nodes[storageOther].disks[0].serial = f.disks[1].serial
+	c.applyFails(t, "the node c2 sees the disk")
+	if len(f.formats) > 0 {
+		t.Errorf("the client formatted %v", f.formats)
+	}
+
 	// What the tools then show stops the run before a format on any node.
 	c, nodes = newStorageCluster(t)
 	f = nodes[storageClient]
@@ -503,7 +514,7 @@ func TestApply_StorageLimited(t *testing.T) {
 		t.Fatalf("a disk of a node outside the run: %v", res.err)
 	}
 	nodes[storageClient].disks[1].serial = "data-10.0.0.4"
-	if res = c.limitedApply(t, nil, "c1"); res.err != nil {
+	if res = c.limitedApply(t, nil, "c1"); res.err != nil || strings.Contains(res.out, "nobody knows the disks") {
 		t.Fatalf("%v\n%s", res.err, res.out)
 	}
 	if !slices.Equal(nodes[storageClient].log, []string{"format", "mount"}) || len(nodes[storageOther].log) > 0 || len(nodes[storageServer].log) > 0 {
@@ -515,6 +526,143 @@ func TestApply_StorageLimited(t *testing.T) {
 	if res = c.limitedApply(t, nil, "c2"); res.err != nil || !strings.Contains(res.out, "nobody knows the disks of c1") {
 		t.Errorf("%v\n%s", res.err, res.out)
 	}
+}
+
+// The disks of all nodes that a run read are in the list before the first change, also
+// those of nodes without storage and of a run that fails: a later limited run
+// compares with them.
+func TestApply_StorageNotesTheDisks(t *testing.T) {
+	c, nodes := newStorageCluster(t)
+	entries, node := c.plan.Storage, &c.plan.Inventory.Clients[0]
+	devices, paths := node.StorageDevices, node.PathOverrides
+	c.plan.Storage, node.StorageDevices, node.PathOverrides = nil, nil, nil
+	c.apply(t)
+	for key, e := range c.installed(t).Nodes {
+		if len(e.Disks) > 0 {
+			t.Fatalf("%s: a plan without storage read the disks %+v", key, e.Disks)
+		}
+	}
+	c.plan.Storage, node.StorageDevices, node.PathOverrides = entries, devices, paths
+	nodes[storageServer].fail = "format"
+	c.applyFails(t, "mkfs failed")
+	for key, e := range c.installed(t).Nodes {
+		if len(e.Disks) != 2 {
+			t.Errorf("%s: the list has the disks %+v", key, e.Disks)
+		}
+	}
+}
+
+// A copy of a disk has another serial number. Its file system is known by the UUID,
+// also from a node that the run did not read.
+func TestApply_StorageCopyOnAnotherNode(t *testing.T) {
+	c, nodes := newStorageCluster(t)
+	c.apply(t)
+	have, of := nodes[storageClient].disks[1], nodes[storageOther].disks[1]
+	of.uuid, of.fs = have.uuid, have.fs
+	c.plan.Storage = append(c.plan.Storage, config.StorageConfig{Name: "copy", Hosts: []string{"c2"}, Device: of.link, Filesystem: "xfs", Mount: "/srv/copy", Adopt: true})
+	const want = "is also storage[vms] of the node c1"
+	if res := c.limitedApply(t, nil, "c2"); res.err == nil || !strings.Contains(res.err.Error(), want) {
+		t.Errorf("a limited apply: %v", res.err)
+	}
+	c.applyFails(t, want)
+	if nodes[storageOther].mounts["/srv/copy"] != nil {
+		t.Error("it is mounted")
+	}
+}
+
+// Nobody can compare a disk with those of a node that was not read. Then a run of
+// all nodes takes no disk, and a limited one takes over no file system.
+func TestApply_StorageUnknownNodes(t *testing.T) {
+	adopt := func(c *readCluster, nodes map[string]*fakeDisks) {
+		c.plan.Storage[1].Adopt = true
+		nodes[storageClient].disks[1].uuid, nodes[storageClient].disks[1].fs = "u1", "xfs"
+	}
+	// c2 is in the plan, and every apply left it out.
+	installed := func(t *testing.T) (*readCluster, map[string]*fakeDisks) {
+		c, nodes := newStorageCluster(t)
+		entries, devices, paths := c.plan.Storage, c.plan.Inventory.Clients[0].StorageDevices, c.plan.Inventory.Clients[0].PathOverrides
+		c.plan.Storage, c.plan.Inventory.Clients[0].StorageDevices, c.plan.Inventory.Clients[0].PathOverrides = entries[:1], nil, nil
+		c.apply(t)
+		c.changeInstalled(t, func(inst *state.Installed) { delete(inst.Nodes, "c2") })
+		c.plan.Storage, c.plan.Inventory.Clients[0].StorageDevices, c.plan.Inventory.Clients[0].PathOverrides = entries, devices, paths
+		return c, nodes
+	}
+	for name, tc := range map[string]struct {
+		change func(c *readCluster, nodes map[string]*fakeDisks)
+		limit  []string
+		want   string // of the error
+		warns  string
+	}{
+		"a client whose record is broken": {
+			change: func(_ *readCluster, n map[string]*fakeDisks) { n[storageOther].setFile(disks.RecordPath, "{") },
+			want:   "c2 (the record of the file systems",
+		},
+		"a client whose disks cannot be read": {
+			change: func(_ *readCluster, n map[string]*fakeDisks) { n[storageOther].fail = "read" },
+			want:   "c2 (the disks of the node cannot be read",
+		},
+		"a client that does not answer": {
+			change: func(c *readCluster, _ map[string]*fakeDisks) { delete(c.hosts, storageOther) },
+			want:   "c2 (no apply has read its disks)",
+		},
+		"left out, and never installed": {limit: []string{"c1"}, warns: "nobody knows the disks of c2 (no apply has read its disks)"},
+		"left out, never installed, and one to take over": {
+			change: adopt, limit: []string{"c1"}, want: "A second node that mounts the file system destroys it",
+		},
+		"nothing is taken": {
+			change: func(c *readCluster, n map[string]*fakeDisks) {
+				c.plan.Storage = c.plan.Storage[:1]
+				c.plan.Inventory.Clients[0].StorageDevices, c.plan.Inventory.Clients[0].PathOverrides = nil, nil
+			}, limit: []string{"c1"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, nodes := installed(t)
+			for _, f := range nodes {
+				f.log = nil
+			}
+			if tc.change != nil {
+				tc.change(c, nodes)
+			}
+			before := map[string]int{}
+			for host, h := range c.hosts {
+				before[host] = h.writes
+			}
+			res := c.limitedApply(t, nil, tc.limit...)
+			if tc.want == "" {
+				if res.err != nil || strings.Contains(res.out, "nobody knows the disks") != (tc.warns != "") || !strings.Contains(res.out, tc.warns) {
+					t.Errorf("%v\n%s", res.err, res.out)
+				}
+				return
+			}
+			if res.err == nil || !strings.Contains(res.err.Error(), tc.want) || !strings.Contains(res.err.Error(), "no disk was changed") {
+				t.Errorf("want an error with %q, got %v", tc.want, res.err)
+			}
+			for host, h := range c.hosts {
+				if len(nodes[host].log) > 0 || h.writes != before[host] {
+					t.Errorf("%s: %v, %d writes", host, nodes[host].log, h.writes-before[host])
+				}
+			}
+			// A plan says the same.
+			r := c.runner()
+			if len(tc.limit) > 0 {
+				r.Selection = selected(t, c.plan, tc.limit...)
+				r.AcceptRelease = true
+			}
+			if _, err := c.previewWith(t, r); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(r.Notes().Refusals, func(f Refusal) bool { return strings.Contains(f.Reason, tc.want) }) {
+				t.Errorf("a plan does not say it: %+v", r.Notes().Refusals)
+			}
+		})
+	}
+
+	// The rest of the cluster goes on when no disk is taken.
+	c, nodes := newStorageCluster(t)
+	c.apply(t)
+	nodes[storageOther].setFile(disks.RecordPath, "{")
+	c.applyFails(t, "client node provisioning failed")
 }
 
 // A failed format leaves the record, and the disk decides what comes next.
@@ -778,6 +926,12 @@ func TestApply_StorageSameMachine(t *testing.T) {
 		}
 	}
 	r := c.runner()
+	if _, err := c.previewWith(t, r); err != nil || len(r.Notes().Refusals) > 0 {
+		t.Errorf("%v, refused: %+v", err, r.Notes().Refusals)
+	}
+	// A machine that is gone for good has no disks that somebody has to know.
+	c.changeList(t, func(list map[string]*state.InstalledNode) { list["old"].Disks, list["old"].Node.Host = nil, "10.0.0.9" })
+	r = c.runner()
 	if _, err := c.previewWith(t, r); err != nil || len(r.Notes().Refusals) > 0 {
 		t.Errorf("%v, refused: %+v", err, r.Notes().Refusals)
 	}
