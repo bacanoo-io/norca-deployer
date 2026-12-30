@@ -1,12 +1,10 @@
 # Machines of the node scaling operator
 
-The node scaling operator (`norca-nodescaler` of `norca-platform`) asks a provider for new
-machines and hands each one a bootstrap: a cloud-init document with the configuration and the
-identity of the node. The bootstrap does not install anything. It expects the machine to already
-have the agent and what the agent needs. This page describes what that is, how one install
-script generated from the plan puts it there, and where the keys of a scaled node are. The node
-groups themselves are described in
-[Node groups](https://bacanoo-io.github.io/norca-doc/docs/features/node-scaling/nodegroup/).
+This page describes what a machine must have so that the node scaling operator can make it a node of the cluster, how one install script that is generated from the plan puts it there, and where the keys of such a node are.
+
+The node scaling operator (`norca-nodescaler` of `norca-platform`) asks a provider for new machines. It gives each machine a bootstrap, which is a cloud-init document with the configuration and the identity of the node. The bootstrap does not install anything. It expects that the machine already has the agent and what the agent needs.
+
+[Node groups](https://bacanoo-io.github.io/norca-doc/docs/features/node-scaling/nodegroup/) describes the node groups themselves.
 
 ## What a scaled machine needs
 
@@ -15,40 +13,29 @@ A scaled node is a Linux client of the plan. Before its bootstrap runs, the mach
 | What | Where (plan defaults) | From |
 | --- | --- | --- |
 | The `norca` binary of the release (the musl build on Alpine) | `paths.linux.bin_dir` (`/usr/local/bin/norca`) | `release` |
-| The CNI plugins | `paths.linux.cni_bin_dir` (`/opt/cni/bin`) | `cni`, when `cni.install` is true |
-| `norca-join`, for nodes that make their own key | `node_scaling.machine.join_binary` (`/usr/local/bin/norca-join`) | `node_scaling.machine.join_download`: a release of norca-platform (`source: official`), whose static binary runs on Alpine and the glibc distributions alike, or a file of your own; build that with `CGO_ENABLED=0` (a static binary) so that it runs on Alpine too |
-| The directories: bin `0755`, config `0750`, data `0750`, log `0750`, tls `0700`, CNI bin and config `0755` | `paths.linux` | the same modes as `apply` |
-| The service of the agent, enabled but not started | `/etc/systemd/system/norca.service`; on Alpine the OpenRC service `/etc/init.d/norca` in the default runlevel | the service `apply` writes, with `tuning.file_descriptor_limit` and the stop timeout of `drain_on_shutdown` (see [Draining on shutdown](node-labels-and-pools.md#draining-on-shutdown)) |
+| The CNI plugins | `paths.linux.cni_bin_dir` (`/opt/cni/bin`) | `cni`, if `cni.install` is true |
+| `norca-join`, for nodes that make their own key | `node_scaling.machine.join_binary` (`/usr/local/bin/norca-join`) | `node_scaling.machine.join_download`: a release of norca-platform (`source: official`) or a file of your own. The binary of the release is static, so it runs on Alpine and on the glibc distributions. Build a file of your own with `CGO_ENABLED=0`, so that it is static and runs on Alpine too |
+| The directories: bin `0755`, config `0750`, data `0750`, log `0750`, tls `0700`, CNI bin and config `0755` | `paths.linux` | The modes are the same as those of `apply` |
+| The service of the agent, enabled but not started | `/etc/systemd/system/norca.service`. On Alpine, the OpenRC service `/etc/init.d/norca` in the default runlevel | The service that `apply` writes, with `tuning.file_descriptor_limit` and the stop timeout of `drain_on_shutdown` (see [Draining on shutdown](node-labels-and-pools.md#draining-on-shutdown)) |
 | The host packages of a client (Docker, for example) | APT (Debian, Ubuntu), dnf (RHEL, Rocky Linux, AlmaLinux) or apk (Alpine) | `host_packages.apt`, `host_packages.dnf` and `host_packages.apk` with the role `client` (or no role) |
 | The sysctl tuning and the kernel modules | `/etc/sysctl.d/99-norca-production.conf`, `/etc/modules-load.d/norca-bridge.conf` | `tuning.apply_sysctl` |
 | The names of the `hosts` section, in a section of their own | `/etc/hosts` | `hosts` (see [Names in /etc/hosts](networking-and-tuning.md#names-in-etchosts)) |
-| A TPM 2.0, only for keys in the TPM (`join_key_store` of the operator `tpm` or `auto`) | `/dev/tpmrm0` | the machine: a virtual TPM on clouds (Google Shielded VM, Azure Trusted Launch, AWS NitroTPM), the firmware TPM on hardware |
+| A TPM 2.0, only for keys in the TPM (`join_key_store` of the operator `tpm` or `auto`) | `/dev/tpmrm0` | The machine: a virtual TPM in a cloud (Google Shielded VM, Azure Trusted Launch, AWS NitroTPM), the firmware TPM on hardware |
 
-The configuration (`norca.hcl`), the cluster CA and the certificate are not on this list: they
-belong to one node, and the bootstrap writes them (see [What the bootstrap writes](#what-the-bootstrap-writes)).
-The firewall is not on it either. A scaled machine gets its network rules from the security
-group of the cloud or from its image. The ranges of the region are in the Variable
-`nodescaler/network/<region>` (`cluster_cidrs`, `api_cidrs` of `tuning.firewall`), and the
-operator checks the network of a node group against them. `apply` writes its Variables into the
-namespace `node_scaling.namespace`, by default `norca-system`, where the `nodescaler-operator`
-module runs and reads them.
+The configuration (`norca.hcl`), the certificate of the cluster CA and the certificate of the node are not in this list. The configuration and the certificate of the node belong to one node, the cluster CA is the same for all nodes, and the bootstrap writes all three (see [What the bootstrap writes](#what-the-bootstrap-writes)).
+
+The firewall is not in the list either. A scaled machine gets its network rules from the security group of the cloud or from its image. The Variable `nodescaler/network/<region>` has the ranges of the region (`cluster_cidrs` and `api_cidrs` of `tuning.firewall`), and the node scaling operator checks the network of a node group against them.
+
+`apply` writes the Variables of the node scaling operator into the namespace `node_scaling.namespace`. The default is `norca-system`, where the `nodescaler-operator` module runs and reads them.
 
 ## One script, two modes
 
-`norca-deployer node-scaling install-script` prints a POSIX `sh` script that installs all of
-the above. It is made of the same steps `apply` runs over SSH on the nodes of its inventory (the
-names in `/etc/hosts`, the packages, the tuning, the DNS forwarding, the directories, the binary, the CNI plugins and the
-unit), rendered into shell. The plan decides when it runs (`node_scaling.machine.install`):
+`norca-deployer node-scaling install-script` prints a POSIX `sh` script that installs everything in the table above. The script has the same steps that `apply` runs over SSH on the nodes of its inventory, written as shell code: the names in `/etc/hosts`, the packages, the tuning, the DNS forwarding, the directories, the binary, the CNI plugins and the unit.
 
-- **`image`** (the default): run the script when the image of the provider is built, with Packer
-  or by hand. Every machine of the image then starts with everything in place, and needs no
-  download at boot.
-- **`boot`**: `apply` writes the script into the bootstrap Variable
-  `nodescaler/bootstrap/<region>` (item `install_script`). The bootstrap writes it to
-  `/usr/local/sbin/norca-node-install.sh` (mode `0700`) and runs it first, before it starts
-  `norca-join` or the agent. The machine then downloads the release, the CNI plugins and
-  `norca-join` at its first boot, so it needs to reach the download URLs. A plain image of the
-  distribution is enough.
+The key `node_scaling.machine.install` of the plan decides when the script runs:
+
+- `image` is the default. When you build the image of the provider, with Packer or by hand, run the script. Every machine of the image then starts with everything in place and needs no download at boot.
+- With `boot`, `apply` writes the script into the bootstrap Variable `nodescaler/bootstrap/<region>` (item `install_script`). The bootstrap writes it to `/usr/local/sbin/norca-node-install.sh` (mode `0700`) and runs it first, before it starts `norca-join` or the agent. The machine then downloads the release, the CNI plugins and `norca-join` at its first boot, so it must be able to reach the download URLs. A plain image of the distribution is enough.
 
 ```yaml
 node_scaling:
@@ -65,24 +52,14 @@ node_scaling:
       # checksum_sha256: 9f2c...  # 64 hex characters
 ```
 
-The keys are in the [configuration reference](configuration.md#node_scaling).
+The [configuration reference](configuration.md#node_scaling) describes the keys.
 
 `boot` has limits that `image` does not have:
 
-- The release and the CNI plugins must be downloadable: `release.source` `official`,
-  `custom-url` or `host-package`, and `cni.source` not `local-path`. The plan check refuses
-  `local-path` with `boot`.
-- An APT or dnf repository with `auth` that a scaled client gets is refused by the plan check (apk repositories take no credentials at all; a repository with `roles: [master]` is not in the script): its password would travel in the user data of
-  every machine (`... has credentials: at boot they would travel in the user data of the machine;
-  use node_scaling.machine.install: image`).
-- One region has one bootstrap Variable, so the script is for one architecture
-  (`node_scaling.machine.arch`). Machines of another architecture need an image built with
-  `install-script --arch`. A `join_download.url` is the `norca-join` of `node_scaling.machine.arch`:
-  `install-script --arch` for another architecture refuses it (use `join_download.source: official`,
-  or a plan with that `arch` and the URL of its build).
-- The script travels in the user data, base64 encoded. A plan with repositories and their keys,
-  and with several blocks (`apt`, `dnf`, `apk`), makes it larger: a cloud with a small user data
-  limit (16 KB on some) may need `image`.
+- The machine must be able to download the release and the CNI plugins. So `release.source` must be `official`, `custom-url` or `host-package`, and `cni.source` must not be `local-path`. The deployer refuses `local-path` with `boot`.
+- With `boot`, the password of a repository travels in the user data of every machine. So the deployer refuses an APT or dnf repository with `auth` that a scaled client gets (`... has auth, and at boot the credentials would travel in the user data of every machine; use install: image (or limit the repository to roles: [master])`). A repository with `roles: [master]` is not in the script, and apk repositories take no credentials at all.
+- One region has one bootstrap Variable, so the script is for one architecture (`node_scaling.machine.arch`). Machines of another architecture need an image that you build with `install-script --arch`. A `join_download.url` is the `norca-join` of `node_scaling.machine.arch`, so `install-script --arch` refuses it for another architecture. Use `join_download.source: official` then, or a plan with that `arch` and the URL of its build.
+- The script travels in the user data, base64 encoded. Repositories with their keys, and several blocks (`apt`, `dnf`, `apk`) in one plan, make it larger. A cloud with a small limit for the user data (16 KB on some) may need `image`.
 
 ### The address of a scaled machine
 
@@ -115,22 +92,15 @@ norca-deployer node-scaling install-script -c cluster.yaml > norca-node-install.
 norca-deployer node-scaling install-script -c cluster.yaml --arch arm64 > norca-node-install-arm64.sh
 ```
 
-The script is the whole output on stdout. The deployer only resolves the URLs and the SHA-256
-digests of the files; the machine downloads them itself. The URLs are the same as for `apply`
-(`release.download_base_url`, `cni.download_base_url`). The digests are those of
-`release.checksums_sha256` and `cni.checksums_sha256` for the platform of each archive (`linux_amd64`,
-`linux_amd64_musl` for the Alpine family, `linux_arm64` with `--arch arm64`, ...). A script for
-several families needs several release archives (glibc and musl), so the single `release.checksum_sha256`
-is refused there with an error that names the map; it serves a script of one family and one
-architecture. Without a digest for a platform the deployer downloads the checksum file of the release
-(`norca_<version>_SHA256SUMS`, `cni-plugins-linux-<arch>-<version>.tgz.sha256`) and writes the
-digest into the script, so the machine checks the archive against a digest the deployer chose.
-`norca-join` of `join_download.source: official` is checked the same way, against
-`norca-platform_<version>_SHA256SUMS`.
-The same plan always gives the same script, so `apply` rewrites the bootstrap Variable only when
-the plan changes.
+The script is the whole output on stdout. The deployer only resolves the URLs and the SHA-256 digests of the files, and the machine downloads the files itself. The URLs are the same as for `apply` (`release.download_base_url`, `cni.download_base_url`).
 
-With Packer, for example:
+The digests are those of `release.checksums_sha256` and `cni.checksums_sha256` for the platform of each archive: `linux_amd64`, `linux_amd64_musl` for the Alpine family, `linux_arm64` with `--arch arm64`, and so on. The Debian and the RHEL family take the same release archive (glibc), and the Alpine family takes another one (musl). If a script is for Alpine and for one more family, the deployer refuses the single `release.checksum_sha256`, with an error that names the map. The single digest works for a script that needs one archive.
+
+If the plan has no digest for a platform, the deployer downloads the checksum file of the release (`norca_<version>_SHA256SUMS`, `cni-plugins-linux-<arch>-<version>.tgz.sha256`) and writes the digest into the script. So the machine checks the archive against a digest that the deployer chose. `norca-join` of `join_download.source: official` is checked in the same way, against `norca-platform_<version>_SHA256SUMS`.
+
+The same plan always gives the same script, so `apply` writes the bootstrap Variable again only when the plan changes.
+
+This is an example with Packer:
 
 ```hcl
 provisioner "file" {
@@ -144,118 +114,61 @@ provisioner "shell" {
 
 ### What the script does
 
-The script runs as root under `set -eu` in `sh` (dash, bash or busybox ash), and is idempotent:
-it writes a file only when its content or mode differs, and a second run changes nothing (it ends
-with `done: nothing to change`). It first finds out the family of the machine from
-`/etc/os-release` (its `ID`, then `ID_LIKE`, as `apply` does over SSH) and runs the packages and
-the service of that family. It has the steps of the families a client of `apply` would be
-installed on: the Debian family (Debian, Ubuntu; `host_packages.apt`), the RHEL family (RHEL,
-Rocky Linux, AlmaLinux; `host_packages.dnf`) and the Alpine family (`host_packages.apk`, OpenRC).
-A family whose block is missing while another block has packages for the clients is left out, as
-`apply` refuses such a node, and so is the Alpine family when `consul.dns_forwarding` needs
-systemd-resolved (`method: systemd-resolved` or `docker: true`), as `apply` refuses an Alpine
-node then; a plan that leaves no family is an error of `install-script`. On a machine of a
-family it has no steps of, the script stops before it changes anything: `this script has no
-install for rocky (family rhel); it installs on the families: debian`. It also stops on a version
-older than `apply` installs on (Debian 11, Ubuntu 20.04, RHEL and its rebuilds 9, Alpine 3.22;
-see [Supported operating systems](getting-started.md#supported-operating-systems)), with the
-reason `apply` gives: `this machine is not supported: it runs debian 10, but Debian is supported
-from version 11: ...`. The tuning and the norca
-binary of a family that differ from the others' (on Alpine: the tuning of OpenRC and the musl
-build) are functions of that family. In order:
+The script runs as root under `set -eu` in `sh` (dash, bash or busybox ash). It is idempotent: it writes a file only when the content or the mode of the file differs, and a second run changes nothing. Such a run ends with `done: nothing to change`.
 
-1. **Host packages** of a client, with the manager of the family:
-   - `host_packages.apt`: the keyring, the deb822 source, the pin and the credentials of each
-     repository, `apt-get update` and `apt-get install` (on every run while `update_cache` is on,
-     as `apply` does; otherwise only when a package is missing or not at its version),
-     `apt-mark hold`/`unhold`, and a check of the installed versions.
-   - `host_packages.dnf`: the key and the repository file of each repository (with `dnf makecache`
-     of it when they changed), `dnf install` of the packages that are missing or not at their
-     version, the versionlock command (installed when a package is held) and the holds, and a
-     check of the installed versions.
-   - `host_packages.apk`: the keys and `/etc/apk/repositories.d/norca.list` (with `apk update`
-     when they changed), the removal of the keys of dropped repositories, `apk add` of the
-     packages that are missing, not at their version or without their world entry (the hold of
-     apk), and a check of the installed versions.
+First, the script finds out the family of the machine from `/etc/os-release`. It looks at `ID` and then at `ID_LIKE`, as `apply` does over SSH. Then it runs the steps for the packages and for the service of that family. It has the steps of the families on which `apply` can install a client:
 
-   It writes the same files as `apply`. A package from a local `.deb`, `.rpm` or `.apk` file
-   cannot be downloaded: the script checks that it is installed and says to install it into the
-   image first.
+- the Debian family (Debian, Ubuntu), with `host_packages.apt`,
+- the RHEL family (RHEL, Rocky Linux, AlmaLinux), with `host_packages.dnf`,
+- the Alpine family, with `host_packages.apk` and OpenRC.
 
-   On Alpine, after the packages and with or without `tuning.apply_sysctl`, **the init system**
-   as `apply` prepares it (see [Host packages and scripts](host-packages-and-scripts.md)): the
-   dependencies of the OpenRC services read again (`rc-update -u`) and the `cgroups` service put
-   into the `sysinit` runlevel when no cgroup file system is mounted, and started. While OpenRC
-   does not run (an image built in a container) neither is done now: the cgroups are mounted at
-   the next boot (a warning).
-2. **sysctl tuning**: the modules file (`/etc/modules-load.d/norca-bridge.conf`, so the modules
-   load at boot) and the sysctl file, `modprobe` and `sysctl --system`. A module that cannot be
-   loaded now is a warning; a failed `sysctl --system` is a warning where `/proc/sys` cannot be
-   written (an image built in a container: systemd applies the files at the next boot) and an
-   error elsewhere. On Alpine the same files (the `modules` and `sysctl` services of OpenRC read
-   them at boot), applied with `sysctl -p`; a key the machine does not have, or one that is
-   read-only there (a container), is a warning; the `modules` and `sysctl` services are put into
-   the boot runlevel when they are in none.
-   - With `consul.dns_forwarding` enabled, **the DNS forwarding of the consul domain**: the script
-     writes the POSIX `sh` script `apply` runs on the nodes of the inventory to
-     `/var/lib/norca-deployer/consul-dns.sh` and runs it (see
-     [DNS of the hosts](networking-and-tuning.md#dns-of-the-hosts-the-consul-domain)); its lines
-     are logged as `consul.dns_forwarding: ...`. The init system it drives is that of the
-     family of the machine: systemd on Debian and RHEL, OpenRC on Alpine (dnsmasq, with
-     `rc-service`). A machine without systemd-resolved or dnsmasq stops the script with the error
-     `apply` gives. When the init system does not run (an image built in a container), the
-     resolver is chosen by its enabled unit, on Alpine by dnsmasq in a runlevel;
-     `/etc/resolv.conf` is not checked, nothing is restarted, and with `docker: true` the
-     containers are left out when `docker0` is missing (a warning). The script does not run the
-     `scripts` of the plan, so the image build of an Alpine machine installs dnsmasq
-     (`apk add dnsmasq`) and runs the script of
-     [Alpine: dnsmasq](networking-and-tuning.md#alpine-dnsmasq) before the install script.
-3. **Directories** with the modes above, and `/var/lib/norca-deployer` (`0700`); the directories
-   of the host volumes of the client settings (`native_app_volumes`, and `custom_host_volumes`
-   with their `mode` and `owner`; without `mode` a new directory is `0755` and an existing one keeps
-   its mode), as `apply` makes them on an inventory client.
-4. **The norca binary**: download the release archive (on Alpine the `_musl` archive), check its
-   SHA-256, extract `norca` and install it. A marker with the digests of the archive and of the binary skips the download on
-   the next run, but a binary that was changed since is replaced.
-   - `release.source: local-path`: the image build names the file in `NORCA_BINARY` (the binary,
-     or a `.tar.gz` release archive); with a digest for the platform of the family in
-     `release.checksums_sha256` (or `release.checksum_sha256` for a script of one family) it is checked.
-   - `release.source: host-package`: the package installs it; the script only links it into the
-     bin directory when it is elsewhere, and checks that it is executable.
-5. **The CNI plugins**: download, check, unpack into `cni_bin_dir`, with the same marker file as
-   `apply` (`.norca-deployer-cni.sha256`). With `cni.source: local-path` the image build names
-   the archive in `NORCA_CNI_ARCHIVE`.
-6. **norca-join** from `join_download`, checked against its digest. With `source: official` the
-   file is `norca-join_<version>_linux_<arch>` of the release of norca-platform, and the digest
-   is the one of `norca-platform_<version>_SHA256SUMS`, which the deployer downloads when it
-   writes the script (once: it is cached in the state directory). Every family gets the same
-   static binary. Without `join_download` the script warns when `join_binary` is missing and
-   says how to provide it. A node whose key the operator makes (no join endpoint) does not use
-   `norca-join`.
-7. **The unit** `norca.service`, then `systemctl daemon-reload` (when systemd runs and the unit
-   changed) and `systemctl enable`. It does not start the agent: the bootstrap, or `norca-join`,
-   starts it once the configuration and the certificate exist. Without `systemctl` (an image
-   built in a container) the script enables the unit with the link
-   `/etc/systemd/system/multi-user.target.wants/norca.service`, which is what `systemctl enable`
-   creates, and says so. On Alpine: the OpenRC service `/etc/init.d/norca` and `rc-update add
-   norca default` (without `rc-update`, the link `/etc/runlevels/default/norca`).
-8. **On RHEL, the SELinux labels**: when the run changed something and `getenforce` says
-   SELinux is not disabled, `restorecon` restores the labels of what the script wrote, as `apply`
-   does (see [SELinux](host-packages-and-scripts.md#selinux)). Under SELinux enforcing the script
-   warns once at its start: Norca under SELinux enforcing is not verified yet.
+The script leaves out a family that `apply` refuses with the same plan:
 
-The downloads use `curl`, or `wget` when there is no `curl` (the `wget` of busybox on Alpine).
-The script needs `sha256sum`, `tar`, `install`, `base64`, `find`, `stat` and `mktemp` (GNU
-coreutils or busybox; a minimal RHEL image and Alpine have them all), and `apt-get`, `dnf` or
-`apk` only with host packages. **It needs no `bash` and no `cmp`.**
+- If the block of a family is missing while another block has packages for the clients, the script has no steps for this family.
+- If `consul.dns_forwarding` needs systemd-resolved (`method: systemd-resolved` or `docker: true`), the script has no steps for the Alpine family.
 
-**The bootstrap and Alpine.** The bootstrap of the operator (below) works on Alpine machines
-too: it decides at boot between systemd and OpenRC (see
-[systemd or OpenRC](#systemd-or-openrc-decided-at-boot)). An Alpine image needs a cloud-init
-of its own: the `cloud-init` package of Alpine, or tiny-cloud, the bootstrapper of the Alpine
-cloud images.
+If the plan leaves no family, `install-script` ends with an error.
 
-An excerpt of a generated script (defaults of the plan, `install: image`):
+On a machine of a family that it has no steps for, the script stops before it changes anything: `this script has no install for rocky (family rhel); it installs on the families: debian`. It also stops on a version that is older than those on which `apply` installs. The oldest ones are Debian 11, Ubuntu 20.04, RHEL and its rebuilds 9, and Alpine 3.22 (see [Supported operating systems](getting-started.md#supported-operating-systems)). The script gives the same reason as `apply`: `this machine is not supported: it runs debian 10, but Debian is supported from version 11: ...`.
+
+If the tuning or the `norca` binary of a family differs from that of the others, it is in a function of that family. On Alpine, these are the tuning of OpenRC and the musl build.
+
+If the plan has a `hosts` section, the script first writes its names into `/etc/hosts`, because the package repositories can need them. Then it does these steps in this order:
+
+1. It installs the host packages of a client, with the package manager of the family:
+   - `host_packages.apt`: the script writes the keyring, the deb822 source, the pin and the credentials of each repository. Then it runs `apt-get update` and `apt-get install`. While `update_cache` is on, it does this on every run, as `apply` does. Otherwise it does this only when a package is missing or does not have its version. It sets the holds with `apt-mark hold` and `unhold`, and it checks the installed versions.
+   - `host_packages.dnf`: the script writes the key and the repository file of each repository, and runs `dnf makecache` for a repository when they changed. `dnf install` installs the packages that are missing or do not have their version. If a package is held, the script also installs the versionlock command. Then it sets the holds and checks the installed versions.
+   - `host_packages.apk`: the script writes the keys and `/etc/apk/repositories.d/norca.list`, and runs `apk update` when they changed. It deletes the keys of dropped repositories. `apk add` installs the packages that are missing, do not have their version or have no world entry, which is the hold of apk. Then the script checks the installed versions.
+
+   The script writes the same files as `apply`. It cannot download a package from a local `.deb`, `.rpm` or `.apk` file. It checks that such a package is installed, and otherwise tells you to install it into the image first.
+
+   On Alpine, the script then prepares the init system as `apply` does (see [Host packages and scripts](host-packages-and-scripts.md)), with or without `tuning.apply_sysctl`. It reads the dependencies of the OpenRC services again (`rc-update -u`). If no cgroup file system is mounted, it puts the `cgroups` service into the `sysinit` runlevel and starts it. If OpenRC does not run, as in an image that is built in a container, the script only puts the service into the runlevel. The cgroups are then mounted at the next boot, and the script prints a warning.
+2. It does the sysctl tuning. It writes the modules file (`/etc/modules-load.d/norca-bridge.conf`), so that the modules load at boot, and the sysctl file. Then it runs `modprobe` and `sysctl --system`. If a module cannot be loaded now, the script warns. If `sysctl --system` fails, the script stops with an error, except where `/proc/sys` cannot be written. There, as in an image that is built in a container, it only warns, because systemd applies the files at the next boot.
+
+   On Alpine, the script writes the same files, which the `modules` and `sysctl` services of OpenRC read at boot, and applies them with `sysctl -p`. If the machine does not have a sysctl key, or if the key is read-only there (a container), the script warns. If the `modules` and `sysctl` services are in no runlevel, it puts them into the boot runlevel.
+
+   If `consul.dns_forwarding` is enabled, the script also sets up the DNS forwarding of the consul domain. It writes the POSIX `sh` script that `apply` runs on the nodes of the inventory to `/var/lib/norca-deployer/consul-dns.sh` and runs it (see [DNS of the hosts](networking-and-tuning.md#dns-of-the-hosts-the-consul-domain)). The lines of this second script are logged as `consul.dns_forwarding: ...`. It drives the init system of the family of the machine: systemd on Debian and RHEL, OpenRC on Alpine (dnsmasq, with `rc-service`). If a machine has neither systemd-resolved nor dnsmasq, the install script stops with the error that `apply` gives.
+
+   If the init system does not run, as in an image that is built in a container, the DNS forwarding differs in these points:
+   - The script chooses the resolver by its enabled unit, and on Alpine by dnsmasq in a runlevel.
+   - It does not check `/etc/resolv.conf`, and it restarts nothing.
+   - With `docker: true`, it leaves the containers out if `docker0` is missing, and warns.
+
+   The install script does not run the `scripts` of the plan. So when you build an image of an Alpine machine for a plan with this DNS forwarding, install dnsmasq (`apk add dnsmasq`) and run the script of [Alpine: dnsmasq](networking-and-tuning.md#alpine-dnsmasq) before the install script.
+3. It makes the directories with the modes above, and `/var/lib/norca-deployer` (`0700`). It also makes the directories of the host volumes in the client settings, as `apply` does on a client of the inventory. These are the directories of `native_app_volumes`, and those of `custom_host_volumes` with their `mode` and `owner`. Without `mode`, a new directory gets `0755` and an existing one keeps its mode.
+4. It installs the `norca` binary. It downloads the release archive (on Alpine the `_musl` archive), checks its SHA-256, extracts `norca` and installs it. A marker with the digests of the archive and of the binary skips the download on the next run. If the binary changed since then, the script still replaces it.
+   - With `release.source: local-path`, the build of the image names the file in `NORCA_BINARY`. This is the binary or a `.tar.gz` release archive. If `release.checksums_sha256` has a digest for the platform of the family, the script checks the file against it. If all families of the script take the same file, the digest can also be in `release.checksum_sha256`.
+   - With `release.source: host-package`, the package installs the binary. If the binary is not in the bin directory, the script makes a link to it there. It also checks that the binary is executable.
+5. It downloads the CNI plugins, checks them and unpacks them into `cni_bin_dir`, with the same marker file as `apply` (`.norca-deployer-cni.sha256`). With `cni.source: local-path`, the build of the image names the archive in `NORCA_CNI_ARCHIVE`.
+6. It installs `norca-join` from `join_download` and checks it against its digest. With `source: official`, the file is `norca-join_<version>_linux_<arch>` of the release of norca-platform, and the digest is the one in `norca-platform_<version>_SHA256SUMS`. The deployer downloads this checksum file when it writes the script. It does so only once, because the file is then cached in the state directory. Every family gets the same static binary. Without `join_download`, the script warns if `join_binary` is missing and says how to provide it. If the node scaling operator has no join endpoint, it makes the key of the node itself, and the node does not use `norca-join`.
+7. It writes the unit `norca.service`. Then it runs `systemctl daemon-reload`, if systemd runs and the unit changed, and `systemctl enable`. It does not start the agent. The bootstrap or `norca-join` starts the agent when the configuration and the certificate exist. If there is no `systemctl`, as in an image that is built in a container, the script enables the unit with the link `/etc/systemd/system/multi-user.target.wants/norca.service` and says so. `systemctl enable` creates the same link. On Alpine, the script writes the OpenRC service `/etc/init.d/norca` and runs `rc-update add norca default`. Without `rc-update`, it makes the link `/etc/runlevels/default/norca`.
+8. On RHEL, it restores the SELinux labels of what it wrote with `restorecon`, as `apply` does (see [SELinux](host-packages-and-scripts.md#selinux)). It does this only if the run changed something and `getenforce` says that SELinux is not disabled. Under SELinux enforcing, the script warns once at its start that Norca under SELinux enforcing is not verified yet.
+
+The downloads use `curl`, or `wget` if there is no `curl` (the `wget` of busybox on Alpine). The script needs no `bash` and no `cmp`. It needs `sha256sum`, `tar`, `install`, `base64`, `find`, `stat` and `mktemp`, from GNU coreutils or busybox. A minimal RHEL image and Alpine have all of them. It needs `apt-get`, `dnf` or `apk` only if there are host packages.
+
+The bootstrap of the node scaling operator works on Alpine machines too, because it decides at boot between systemd and OpenRC (see [systemd or OpenRC](#systemd-or-openrc-decided-at-boot)). An Alpine image needs a cloud-init of its own. This is the `cloud-init` package of Alpine, or tiny-cloud, which is the bootstrapper of the Alpine cloud images.
+
+This is a part of a generated script, with the defaults of the plan and `install: image`:
 
 ```sh
 #!/bin/sh
@@ -304,11 +217,9 @@ esac
 
 ## What the bootstrap writes
 
-The operator renders one cloud-init document per machine. The paths come from the bootstrap
-Variable (`tls_dir`, `config_file`, `service`), which `apply` fills from `paths.linux` of the
-plan: with the defaults, `/etc/norca.d/tls`, `/etc/norca.d/norca.hcl` and `norca`.
+The node scaling operator renders one cloud-init document for each machine. The paths come from the bootstrap Variable (`tls_dir`, `config_file`, `service`), which `apply` fills from `paths.linux` of the plan. With the defaults they are `/etc/norca.d/tls`, `/etc/norca.d/norca.hcl` and `norca`.
 
-**Basic mode** (the operator makes the key of the node):
+In basic mode, the node scaling operator makes the key of the node. The bootstrap writes these files:
 
 | File | Mode | Content |
 | --- | --- | --- |
@@ -316,62 +227,47 @@ plan: with the defaults, `/etc/norca.d/tls`, `/etc/norca.d/norca.hcl` and `norca
 | `<tls_dir>/client.pem` | `0644` | The certificate of the node and the node CA |
 | `<tls_dir>/client-key.pem` | `0600` | The key of the node |
 | `<config_file>` | `0640` | The agent configuration of the node |
-| `/usr/local/sbin/norca-node-install.sh` | `0700` | The install script, with `install: boot` only |
+| `/usr/local/sbin/norca-node-install.sh` | `0700` | The install script, only with `install: boot` |
 
-Then `runcmd` runs the install script (with `install: boot`) and enables and starts the service
-`norca` (see [systemd or OpenRC](#systemd-or-openrc-decided-at-boot)).
+Then `runcmd` runs the install script, if the plan has `install: boot`. After that it enables and starts the service `norca` (see [systemd or OpenRC](#systemd-or-openrc-decided-at-boot)).
 
-**Join mode** (the operator serves its join endpoint; the key stays on the node):
+In join mode, the node scaling operator serves its join endpoint, and the key stays on the node. The bootstrap writes these files:
 
 | File | Mode | Content |
 | --- | --- | --- |
 | `<tls_dir>/ca.pem` | `0644` | The cluster CA |
 | `<config_file>` | `0640` | The agent configuration of the node, with the meta `norca.identity = "join"` |
 | `<config dir>/norca-join.json` | `0600` | The configuration of `norca-join`, with the one-time token |
-| `/etc/systemd/system/norca-join.service` | `0644` | The unit of `norca-join`: `ExecStart=<join_binary> run -config <config dir>/norca-join.json`, restarted 10 seconds after it ended |
-| `/etc/init.d/norca-join` | `0755` | The OpenRC service of `norca-join`: the same command under `supervise-daemon`, started again 10 seconds after it ended, its output in syslog |
-| `/usr/local/sbin/norca-node-install.sh` | `0700` | The install script, with `install: boot` only |
+| `/etc/systemd/system/norca-join.service` | `0644` | The unit of `norca-join`, with `ExecStart=<join_binary> run -config <config dir>/norca-join.json`. It is restarted 10 seconds after it ended |
+| `/etc/init.d/norca-join` | `0755` | The OpenRC service of `norca-join`, with the same command under `supervise-daemon`. It is started again 10 seconds after it ended, and its output is in syslog |
+| `/usr/local/sbin/norca-node-install.sh` | `0700` | The install script, only with `install: boot` |
 
-Then `runcmd` runs the install script (with `install: boot`) and enables and starts the service
-`norca-join`. `norca-join` makes the key, gets the certificate from the endpoint, writes
-`client.pem` and `client-key.pem` into `tls_dir`, and enables and starts the service of the agent
-with the same init system; after each renewal it sends the agent `SIGHUP` (`systemctl kill
---signal=HUP`, or `rc-service norca reload`, which the OpenRC service of the install script
-has).
+Then `runcmd` runs the install script, if the plan has `install: boot`. After that it enables and starts the service `norca-join`.
+
+`norca-join` makes the key, gets the certificate from the endpoint, and writes `client.pem` and `client-key.pem` into `tls_dir`. Then it enables and starts the service of the agent with the same init system. After each renewal it sends the agent `SIGHUP`, with `systemctl kill --signal=HUP` or with `rc-service norca reload`. The OpenRC service that the install script writes has the second command.
 
 ### systemd or OpenRC, decided at boot
 
-One document serves every family of the install script: the last line of `runcmd` finds the
-init system when the machine boots. It is one line of POSIX `sh`:
+One document works for every family of the install script, because the last line of `runcmd` finds the init system when the machine boots. It is one line of POSIX `sh`:
 
 ```sh
 if [ -d /run/systemd/system ]; then rm -f /etc/init.d/norca-join && systemctl daemon-reload && systemctl enable --now norca-join; elif command -v rc-service >/dev/null 2>&1; then rc-update add norca-join default && rc-service norca-join start; else echo "norca bootstrap: neither systemd nor OpenRC runs on this machine: norca-join is not started" >&2; exit 1; fi
 ```
 
-- **systemd** runs when `/run/systemd/system` exists (Debian, Ubuntu, RHEL and its rebuilds):
-  `systemctl daemon-reload` and `systemctl enable --now`. In join mode the OpenRC service
-  `/etc/init.d/norca-join` is removed first: `systemctl enable` hands a script of `/etc/init.d`
-  with the name of the unit to `update-rc.d`, which refuses one without an LSB header.
-- **OpenRC** otherwise, when `rc-service` is there (Alpine): `rc-update add <service> default`
-  and `rc-service <service> start`.
-- **Neither**: the line fails with the message above, and cloud-init reports the error of
-  `runcmd` (`cloud-init status --long`, `/var/log/cloud-init-output.log`).
+- If `/run/systemd/system` exists, systemd runs, as on Debian, Ubuntu, RHEL and its rebuilds. The line then runs `systemctl daemon-reload` and `systemctl enable --now`. In join mode it deletes the OpenRC service `/etc/init.d/norca-join` first, because `systemctl enable` hands a script of `/etc/init.d` with the name of the unit to `update-rc.d`, which refuses a script without an LSB header.
+- If systemd does not run and `rc-service` is there, as on Alpine, the init system is OpenRC. The line then runs `rc-update add <service> default` and `rc-service <service> start`.
+- If the machine has neither, the line fails with the message above, and cloud-init reports the error of `runcmd` (`cloud-init status --long`, `/var/log/cloud-init-output.log`).
 
-The basic mode has the same line for `norca`, without the removal. `norca-join` decides the same
-way when it starts the agent: on a machine with neither systemd nor OpenRC it does not join, so
-the one-time token is not spent.
+Basic mode has the same line for `norca`, but it deletes nothing. `norca-join` decides in the same way when it starts the agent. On a machine with neither systemd nor OpenRC it does not join, so the one-time token stays unused.
 
-The entries of `runcmd` are shell lines (YAML strings), not the list form `[cmd, arg]`, so both
-bootstrappers of Alpine images run them:
+The entries of `runcmd` are shell lines (YAML strings) and not the list form `[cmd, arg]`, so both bootstrappers of Alpine images run them:
 
-- **cloud-init** (the `cloud-init` package; Alpine 3.22 has 24.3) runs them in its `sh` script
-  and handles the whole document. The document passes `cloud-init schema`.
-- **tiny-cloud** (3.2 on Alpine 3.22), the bootstrapper of the Alpine cloud images, runs each
-  line with `sh -c` and writes `write_files` (with `b64` content and `permissions`). It does not
-  read `hostname`: the machine keeps the host name of its metadata. The agent configuration
-  names the node, so the node name is the same either way.
+- cloud-init (the `cloud-init` package, version 24.3 on Alpine 3.22) runs them in its `sh` script and handles the whole document. The document passes `cloud-init schema`.
+- tiny-cloud (version 3.2 on Alpine 3.22), the bootstrapper of the Alpine cloud images, runs each line with `sh -c` and writes the files of `write_files` (with `b64` content and `permissions`). It does not read `hostname`, so the machine keeps the host name of its metadata. The agent configuration names the node, so the node name is the same in both cases.
 
-An example `norca-join.json`:
+### The configuration of norca-join
+
+This is an example of `norca-join.json`:
 
 ```json
 {
@@ -389,54 +285,40 @@ An example `norca-join.json`:
 }
 ```
 
-`urls` are the join endpoints, tried in order. `endpoint` is the only name the certificate of an
-endpoint may carry (`spiffe://no-spiffe.invalid/...` without SPIFFE). `token` is removed once it
-is used. `state_file` keeps the endpoints the operator last named and when the certificate was
-issued, and `service` is the unit `norca-join` starts and sends `SIGHUP` after a renewal.
-`key_store` is where the key is made: `file` (the default when it is missing), `tpm` or `auto`;
-the operator sets it from its `join_key_store` or the `join.key_store` of the group.
+- `urls` are the join endpoints. `norca-join` tries them in this order.
+- `endpoint` is the only name that the certificate of an endpoint may have. Without SPIFFE it is `spiffe://no-spiffe.invalid/...`.
+- `token` is the one-time token. It is removed after its use.
+- `state_file` keeps the endpoints that the node scaling operator named last, and the time when the certificate was issued.
+- `service` is the unit that `norca-join` starts, and to which it sends `SIGHUP` after a renewal.
+- `key_store` says where the key is made: `file`, `tpm` or `auto`. If it is missing, `file` is the default. The node scaling operator sets it from its `join_key_store` or from the `join.key_store` of the group.
 
-**A key in the TPM.** With `tpm`, or `auto` on a machine with `/dev/tpmrm0`, `norca-join` makes
-the key in the TPM 2.0 of the machine, and `client-key.pem` is a TSS2 key file
-(`-----BEGIN TSS2 PRIVATE KEY-----`) that only this TPM can load; the agent signs with the TPM.
-The install script needs nothing more: no TPM tools, no package. The units of `norca-join` and of
-the agent run as root, which can open `/dev/tpmrm0`; an image that runs the agent as another
-user must give it access to the device (the group `tss` on most distributions). Linux only.
+### A key in the TPM
+
+With `tpm`, or with `auto` on a machine that has `/dev/tpmrm0`, `norca-join` makes the key in the TPM 2.0 of the machine. `client-key.pem` is then a TSS2 key file (`-----BEGIN TSS2 PRIVATE KEY-----`) that only this TPM can load, and the agent signs with the TPM. This works on Linux only.
+
+The install script needs nothing more for this, no TPM tools and no package. The units of `norca-join` and of the agent run as root, which can open `/dev/tpmrm0`. If an image runs the agent as another user, it must give this user access to the device (the group `tss` on most distributions).
 
 ## Where the keys are
 
 | Key | Where | Who can read it |
 | --- | --- | --- |
-| The key of a node, basic mode | Made by the operator; it travels in the user data to the provider and stays in the user data of the machine in the cloud. On the node: `<tls_dir>/client-key.pem`, `0600`, root | The node's root; whoever can read the user data of the machine (the cloud account, and any process on the machine that can reach the metadata service, unless the cloud blocks it) |
-| The key of a node, join mode | Made on the machine by `norca-join`; it never leaves the machine | The node's root |
-| The key of a node, join mode with the TPM | Made in the TPM 2.0 of the machine; it never leaves the TPM. `<tls_dir>/client-key.pem` is a blob only this TPM can load | Nobody: the node's root can sign with it while it runs on the machine, but cannot copy it |
-| The key of the node CA of the region | The bootstrap Variable `nodescaler/bootstrap/<region>` (item `node_ca_key`), encrypted at rest in Raft like every Variable | The job of the operator: give the namespace of the Variable (`node_scaling.namespace`, by default `norca-system`, the namespace of the operator modules that `apply` creates) to the operator only |
-| The key of the cluster root CA | With the deployer only (`certs/` next to the plan), encrypted with the master key when there is one | Whoever runs the deployer with the master key |
+| The key of a node, basic mode | The node scaling operator makes it. It travels in the user data to the provider and stays in the user data of the machine in the cloud. On the node it is `<tls_dir>/client-key.pem`, `0600`, root | The root user of the node, and whoever can read the user data of the machine. This is the cloud account, and any process on the machine that can reach the metadata service, unless the cloud blocks it |
+| The key of a node, join mode | `norca-join` makes it on the machine, and it never leaves the machine | The root user of the node |
+| The key of a node, join mode with the TPM | It is made in the TPM 2.0 of the machine and never leaves the TPM. `<tls_dir>/client-key.pem` is a blob that only this TPM can load | Nobody. The root user of the node can sign with it while it runs on the machine, but cannot copy it |
+| The key of the node CA of the region | The bootstrap Variable `nodescaler/bootstrap/<region>` (item `node_ca_key`), encrypted at rest in Raft like every Variable | The job of the node scaling operator. Give the namespace of the Variable to the node scaling operator only. This is `node_scaling.namespace`, by default `norca-system`, the namespace of the operator modules that `apply` creates |
+| The key of the cluster root CA | Only with the deployer (`certs/` next to the plan), encrypted with the master key if there is one | Whoever runs the deployer with the master key |
 
-The node CA can only sign client certificates of its region, so a stolen key of the node CA
-cannot make a server. **There is no revocation: the validity of a node certificate (and of the node
-CA) bounds what a stolen key is worth.** A join-mode certificate lives 7 days by default and is
-renewed on the node.
+The node CA can sign only client certificates of its region, so a stolen key of the node CA cannot make a server. This protects the servers only while `security.verify_server_hostname` is on, which is the default.
+
+There is no revocation, so the validity of a node certificate (and of the node CA) limits what a stolen key is worth. A certificate of join mode lives 7 days by default, and it is renewed on the node.
 
 ## A container node is not a machine
 
-The docker provider of `norca-platform` runs each node as a container on one host. It mounts
-`norca` and `norca-join` from the host and does not run the install script or `runcmd`. That is
-enough for a lab, but it is not the isolation of a machine:
+The docker provider of `norca-platform` runs each node as a container on one host. It mounts `norca` and `norca-join` from the host and does not run the install script or `runcmd`. That is enough for a lab, but it is not the isolation of a machine:
 
-- The root user and the members of the `docker` group of the host can read the key of every
-  container node: from the files the provider writes on the host in basic mode, and from inside
-  the container (`docker exec`, `docker cp`) in join mode.
-- The containers run `--privileged`, as the agent of a client needs. A workload that breaks out
-  of its container reaches the host.
-- A container has no TPM of its own. A privileged container sees the devices of the host: on a
-  host with a TPM, `auto` and `tpm` make the keys of the container nodes in the TPM of the host
-  (shared by all of them); on a host without one, `auto` keeps them in files and `tpm` does not
-  join.
-- A container that is cloned (`docker commit` and run again, for example) carries the identity of
-  its node. The operator sees a second ready node with the name of an instance, reports it as
-  **foreign** and makes it ineligible for new work, but the certificate it holds stays valid until
-  it expires.
+- The root user and the members of the `docker` group of the host can read the key of every container node. In basic mode they read it from the files that the provider writes on the host, and in join mode from inside the container (`docker exec`, `docker cp`).
+- The containers run `--privileged`, because the agent of a client needs it. A workload that breaks out of its container reaches the host.
+- A container has no TPM of its own, but a privileged container sees the devices of the host. On a host with a TPM, `auto` and `tpm` make the keys of the container nodes in the TPM of the host, which all of them share. On a host without a TPM, `auto` keeps the keys in files and `tpm` does not join.
+- A cloned container, for example one from `docker commit` that runs again, carries the identity of its node. The node scaling operator sees a second ready node with the name of an instance. It reports this node as foreign and makes it ineligible for new work, but the certificate of the node stays valid until it expires.
 
-**Use the docker provider for labs and hosts you trust.** On a cloud, each node is a machine of its
-own, built from an image with the install script, or installed by the script at boot.
+Use the docker provider for labs and hosts that you trust. In a cloud, each node is a machine of its own. It starts from an image that was built with the install script, or the script installs it at boot.

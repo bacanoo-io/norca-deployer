@@ -4,8 +4,8 @@
 
 A plan can have its machines in two places:
 
-- **In the plan**, under `inventory.masters` and `inventory.clients`. This is the simplest way for a small installation.
-- **In a directory**, which `inventory.dir` names. The machines are then in files of their own, and the settings that they share are written once. The plans of all regions use the same directory, and each plan reads its own region.
+- In the plan, under `inventory.masters` and `inventory.clients`. This is the simplest way for a small installation.
+- In a directory, which `inventory.dir` names. The machines are then in files of their own, and you write the values that they share only once. The plans of all regions use the same directory, and each plan reads its own region.
 
 This page describes the directory. A complete example with two regions is in [examples/inventory](../examples/inventory).
 
@@ -40,25 +40,25 @@ inventory {
 }
 ```
 
-`dir` is relative to the plan. The plan reads `<dir>/defaults.*` and the directory `<dir>/<region>/`, where the region is `metadata.region` (`global` when the plan does not set it).
+`dir` is relative to the plan. The plan reads `<dir>/defaults.*` and the directory `<dir>/<region>/`. The region is `metadata.region`, or `global` if the plan does not set it.
 
-Use a relative `dir`: the deployer stores relative key paths of the nodes relative to the plan, and with an absolute `dir` outside the checkout it finds the keys only from a checkout at the same place. A `~` at the beginning of `dir` is not expanded, unlike in the paths of keys.
+Use a relative `dir`. The deployer stores relative key paths of the nodes relative to the plan. With an absolute `dir` outside the checkout, it finds the keys only from a checkout at the same place. The deployer does not expand a `~` at the beginning of `dir`, but it does expand one in the paths of keys.
 
-- The machines are in the plan or in the directory, not in both: `dir` together with `masters`, `clients`, `decommission` or `bastions` in the plan is an error.
+- The machines are in the plan or in the directory, but not in both. If the plan has `dir` together with `masters`, `clients`, `decommission` or `bastions`, this is an error.
 - The files of a region are all its files with the extension `.hcl`, `.yaml`, `.yml` or `.json`, in the order of their names. You can mix the formats. Only the name `defaults` has a meaning.
-- Files with another extension and names that begin with a dot are ignored.
-- The files of other regions are not read, so a fault in one region does not stop another one.
+- The deployer ignores files with another extension and names that begin with a dot.
+- It does not read the files of other regions, so a fault in one region does not stop another one.
 
-No machine is left out without a word. These are errors:
+The deployer never leaves a machine out without a message. These are errors:
 
-- a region without a directory. The name must match exactly, also on Windows. The error lists the directories that are there;
-- a file for machines directly in `<dir>`, or in a directory below the one of a region;
-- a link in the directory of a region, or below it, whose target cannot be reached, and a subdirectory there that cannot be read. This holds for every name that does not begin with a dot;
-- two files of defaults in one directory, such as `defaults.hcl` and `defaults.yaml`.
+- A region has no directory. The name must match exactly, also on Windows. The error lists the directories that are there.
+- A file for machines is directly in `<dir>`, or in a directory below the one of a region.
+- The target of a link in the directory of a region, or below it, cannot be reached, or a subdirectory there cannot be read. This holds for every name that does not begin with a dot.
+- A directory has two files of defaults, such as `defaults.hcl` and `defaults.yaml`.
 
 ## A file of a region
 
-A file has the keys of the `inventory` block of a plan: `masters`, `clients`, `decommission` and `bastions`. So you can move a list from a plan into a file as it is. The lists of all files are joined.
+A file has the keys of the `inventory` block of a plan: `masters`, `clients`, `decommission` and `bastions`. So you can move a list from a plan into a file as it is. The deployer joins the lists of all files.
 
 ```hcl
 # inventory/us-east/clients-web.hcl
@@ -78,7 +78,7 @@ The [configuration reference](configuration.md#inventory) describes the keys of 
 
 ## Defaults
 
-A file with the name `defaults` has what several nodes share. It has three blocks, each with the keys of a node, and it can have [`bastions`](#bastions):
+A file with the name `defaults` has what several nodes share. It can have three blocks, each with the keys of a node, and it can have [`bastions`](#bastions):
 
 | Block | For |
 | --- | --- |
@@ -105,7 +105,7 @@ clients {
 }
 ```
 
-`cluster_interface` is the network card with the address that the other nodes use. So the entry of a machine needs only its `host`, and the deployer reads the other address on the machine (see [The address of a node](networking-and-tuning.md#the-address-of-a-node)). A machine whose card has another name sets its own `cluster_interface`, and one with a special address sets `cluster_address`, which counts more.
+`cluster_interface` is the network card with the address that the other nodes use. So the entry of a machine needs only its `host`, and the deployer reads the other address on the machine (see [The address of a node](networking-and-tuning.md#the-address-of-a-node)). If the card of a machine has another name, set `cluster_interface` on this machine. If a machine has a special address, set `cluster_address` on it, which counts more.
 
 If the provider gives the cards their names, take `cluster_network = "10.8.0.0/16"` in place of `cluster_interface`: the address is then the one of the machine in this range. One file of defaults can have only one of the two keys. A more specific place replaces the other key of a more general one: a node with its own `cluster_interface` takes its card, also if the defaults have `cluster_network`, and the other way round. If the range is the same for all regions, `network.cluster_network` in the plan is one line for all of them.
 
@@ -118,18 +118,18 @@ A later place in this list wins over an earlier one:
 3. `masters` or `clients` in `<dir>/defaults`
 4. `node` in the `defaults` of the region
 5. `masters` or `clients` in the `defaults` of the region
-6. the node itself
+6. The node itself
 
 The deployer then fills what is still empty with its built-in defaults.
 
-- **Blocks are joined** key by key at every depth, and so are maps such as `meta`.
-- **A list or a single value replaces** the earlier one.
-- **A written value counts**, also `false`, `0`, `""` and `[]`. So `become = false` on a node wins over `become = true` in the defaults. Only a `null` in YAML or JSON counts as not written.
+- Blocks are joined key by key at every depth, and so are maps such as `meta`.
+- A list or a single value replaces the earlier one.
+- A written value counts, also `false`, `0`, `""` and `[]`. So `become = false` on a node wins over `become = true` in the defaults. Only a `null` in YAML or JSON counts as not written.
 
 > [!NOTE]
-> Two rules of `client_defaults` differ from those of a plan with its machines in it. There, a boolean is true when `client_defaults` or the node sets it, and the node takes the block of a driver in `driver_options` whole. With a directory, a written `false` wins, and the blocks of `driver_options` are joined key by key as all other blocks are. To refuse on one node what the defaults allow, write the key with `false` or an empty list.
+> Two rules of `client_defaults` differ from those of a plan with its machines in it. In such a plan, a boolean is true if `client_defaults` or the node sets it, and the node takes the block of a driver in `driver_options` whole. With a directory, a written `false` wins, and the blocks of `driver_options` are joined key by key as all other blocks are. To refuse on one node what the defaults allow, write the key with `false` or an empty list.
 
-`client_defaults` reaches a server only when the server has `client_settings`, on the node or in the defaults. It never gives a server `drain_on_shutdown`.
+`client_defaults` reaches a server only if the server has `client_settings`, on the node or in the defaults. It never gives a server `drain_on_shutdown`.
 
 ### What defaults cannot have
 
@@ -201,24 +201,34 @@ node {
 }
 ```
 
-- A name can be given only once for a region, and the bastions in `<dir>/defaults` count for every region. Two bastions with the same name are an error, not an override.
-- `bastion = ""` on a node takes the bastion of the defaults away: the deployer connects to that node directly. A node with `mode = "local"` needs it too.
-- **One login key can serve all machines.** A bastion without a login of its own takes `ssh_key_path`, `ssh_private_key`, `ssh_key_passphrase`, `ssh_agent` and `ssh_certificate_path` from `connection` in the `node` defaults, as in the example. It takes all of them or none: with a key, `ssh_agent`, a certificate or a password of its own it takes nothing. It never takes the password or the user of the nodes.
+- You can give a name only once for a region, and the bastions in `<dir>/defaults` count for every region. Two bastions with the same name are an error, and one does not override the other.
+- `bastion = ""` on a node takes the bastion of the defaults away, so the deployer connects to that node directly. A node with `mode = "local"` needs it too.
 - `forward_port` belongs to one node, so it cannot be in the defaults.
+
+### One login key for all machines
+
+One login key can serve all machines. If a bastion has no login of its own, it takes the login from `connection` in the `node` defaults, as in the example. This login is `ssh_key_path`, `ssh_private_key`, `ssh_key_passphrase`, `ssh_agent` and `ssh_certificate_path`.
+
+The bastion takes all of these or none. If it has a key, `ssh_agent`, a certificate or a password of its own, it takes nothing. It never takes the password or the user of the nodes.
 
 ## Paths and secrets
 
-A relative path of a node or of a bastion is relative **to the file it is written in**, since plans in different directories read that file. This holds for `connection.ssh_key_path`, `connection.ssh_certificate_path`, `connection.known_hosts_file`, `client_settings.driver_options.docker.auth.config_file`, and `ssh_key_path`, `ssh_certificate_path` and `known_hosts_file` of a bastion. A path that begins with `~/` and an absolute path stay as they are.
+A relative path of a node or of a bastion is relative to the file in which it is written, because plans in different directories read that file. This holds for these keys:
 
-When the defaults set `ssh_private_key`, a node that sets `ssh_key_path` must also set `ssh_private_key = ""`, because the private key wins over the path.
+- `connection.ssh_key_path`, `connection.ssh_certificate_path`, `connection.known_hosts_file` and `client_settings.driver_options.docker.auth.config_file` of a node.
+- `ssh_key_path`, `ssh_certificate_path` and `known_hosts_file` of a bastion.
 
-When the defaults set `ssh_certificate_path`, a node with another key must also set its own certificate, or `ssh_certificate_path = ""` for none. A node that does not use the SSH agent of the defaults sets `ssh_agent = false`.
+A path that begins with `~/` and an absolute path stay as they are.
+
+If the defaults set `ssh_private_key`, a node that sets `ssh_key_path` must also set `ssh_private_key = ""`, because the private key wins over the path.
+
+If the defaults set `ssh_certificate_path`, a node with another key must also set its own certificate, or `ssh_certificate_path = ""` for none. If a node does not use the SSH agent of the defaults, set `ssh_agent = false` on it.
 
 An `!enc:` value works in every file. The deployer decrypts it with the master key of the plan, so the plans that share a file need the same master key.
 
 ## See where a node is written
 
-`norca-deployer plan --offline` shows the file and the entry of each node without a connection to the nodes, and `plan` without the flag shows them too. The entries count from 0:
+`norca-deployer plan --offline` shows the file and the entry of each node without a connection to the nodes. `plan` without the flag shows them too. The entries count from 0:
 
 ```text
 Node Status (3):
@@ -241,4 +251,4 @@ With `-o json` the key is `source`. The errors of `validate` name a node in the 
 4. Set `inventory.dir` in the plan.
 5. Run `norca-deployer plan`. Under `Node Status`, every node must still be `installed`, and none `new` or `MISSING`. The last line must be `Plan: nothing to change.`, unless the nodes already differed from the plan before the move.
 
-The deployer knows an installed node by its name, not by its file. The move alone changes nothing on the machines. If `client_defaults` and a node set the same boolean or the same driver in `driver_options`, compare them with [the rules above](#which-value-counts) first.
+The deployer knows an installed node by its name, and not by its file. The move alone changes nothing on the machines. If `client_defaults` and a node set the same boolean or the same driver in `driver_options`, compare them with [the rules above](#which-value-counts) first.
