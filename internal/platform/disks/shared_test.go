@@ -26,11 +26,19 @@ func TestShared(t *testing.T) {
 		nodes []Node
 		err   string // of the node a
 	}{
-		"alone":                   {nodes: []Node{one}},
-		"other disks":             {nodes: []Node{one, {Name: "b", Disks: []Disk{disk("sdb", "wwn=0x5000c6", "serial=S2")}}}},
-		"the same WWN":            {nodes: []Node{one, {Name: "b", Disks: []Disk{disk("sdx", "wwn=0x5000c5")}}}, err: "the node b sees the disk"},
-		"the same serial":         {nodes: []Node{one, {Name: "b", Disks: []Disk{disk("sdx", "serial=S1")}}}, err: "serial number s1"},
-		"from the last apply":     {nodes: []Node{one, {Name: "b", Noted: true, Disks: []Disk{disk("sdx", "serial=S1")}}}, err: "did not read that node"},
+		"alone":               {nodes: []Node{one}},
+		"other disks":         {nodes: []Node{one, {Name: "b", Disks: []Disk{disk("sdb", "wwn=0x5000c6", "serial=S2")}}}},
+		"the same WWN":        {nodes: []Node{one, {Name: "b", Disks: []Disk{disk("sdx", "wwn=0x5000c5")}}}, err: "the node b sees the disk"},
+		"the same serial":     {nodes: []Node{one, {Name: "b", Disks: []Disk{disk("sdx", "serial=S1")}}}, err: "serial number s1"},
+		"from the last apply": {nodes: []Node{one, {Name: "b", Noted: true, Disks: []Disk{disk("sdx", "serial=S1")}}}, err: "did not read that node"},
+		"two namespaces of one controller": {nodes: []Node{
+			with(one, func(n *Node) { n.Disks = append(n.Disks[:2:2], disk("sdc", "wwn=eui.02", "serial=S1")) }),
+			{Name: "b", Disks: []Disk{disk("sdx", "wwn=eui.03", "serial=S1")}},
+		}},
+		"the same serial, one without a WWN": {nodes: []Node{
+			with(one, func(n *Node) { n.Disks = []Disk{disk("sdb", "serial=S1")} }),
+			{Name: "b", Disks: []Disk{disk("sdx", "wwn=eui.03", "serial=S1")}},
+		}, err: "serial number s1"},
 		"a serial is no WWN":      {nodes: []Node{one, {Name: "b", Disks: []Disk{disk("sdx", "wwn=S1")}}}},
 		"nothing to compare":      {nodes: []Node{with(one, func(n *Node) { n.Disks = []Disk{disk("sdb", "serial=0000", "wwn=")} })}, err: "tells neither"},
 		"a disk that is unknown":  {nodes: []Node{with(one, func(n *Node) { n.Disks = nil })}, err: "tells neither"},

@@ -102,7 +102,7 @@ Right before the format, one script on the node takes the lock of the disk, does
 
 ### A disk of two nodes
 
-Two nodes can see the same disk, for example over a storage network. The deployer compares the disks of all nodes by their WWN and serial number, and refuses to format or to take over a disk that a second node sees too. It also refuses a disk that has neither a WWN nor a serial number.
+Two nodes can see the same disk, for example over a storage network. The deployer compares the disks of all nodes by their WWN, or by their serial number if one of the two disks has no WWN. It refuses to format or to take over a disk that a second node sees too. It also refuses a disk that has neither a WWN nor a serial number.
 
 For a node that the run does not read, such as a client that does not answer or a node that `--limit` leaves out, the deployer uses the disks that an earlier `apply` noted. If no `apply` has read the disks of a node yet, a warning names the node.
 

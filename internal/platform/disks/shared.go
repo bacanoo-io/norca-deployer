@@ -126,12 +126,17 @@ func (n *Node) sharedWith(u *Use, o *Node) error {
 	return nil
 }
 
-// sameDisk names the identity that two disks have in common, "" for none.
+// sameDisk names the identity that two disks have in common, "" for none. The serial
+// number counts only if one of them has no WWN: that of an NVMe disk belongs to its
+// controller, and each of its namespaces is a disk of its own.
 func sameDisk(a, b *Disk) string {
 	for _, id := range a.WWNs {
 		if slices.Contains(b.WWNs, id) {
 			return "WWN " + id
 		}
+	}
+	if len(a.WWNs) > 0 && len(b.WWNs) > 0 {
+		return ""
 	}
 	for _, id := range a.Serials {
 		if slices.Contains(b.Serials, id) {
