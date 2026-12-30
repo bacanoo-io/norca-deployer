@@ -15,7 +15,6 @@ import (
 	"strings"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
-	"github.com/bacanoo-io/norca-deployer/internal/discovery"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
 	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -238,11 +237,7 @@ func (r *Runner) findClient(is *clusterNode, n *decomNode, d *config.Decommissio
 			is.drain = id.id
 		}
 	}
-	var address string
-	if e := installedNode(r.installed, d); e != nil {
-		address = e.ClusterAddress
-	}
-	address = cmp.Or(address, discovery.ResolveNodeAddress(&r.plan.Network, ClusterAddress(&d.NodeConfig)))
+	address := r.leavingAddress(d)
 	if i := slices.IndexFunc(named, func(c clientNode) bool { return c.ID == id.id }); i >= 0 {
 		address = cmp.Or(named[i].Address, address)
 	}
@@ -265,10 +260,10 @@ func (r *Runner) findClient(is *clusterNode, n *decomNode, d *config.Decommissio
 // byName takes the nodes of its hostname for d, as nobody has its ID. why says that. It stops if the
 // one that runs can be another machine.
 func (r *Runner) byName(is *clusterNode, n *decomNode, d *config.DecommissionNode, named []clientNode, why error) error {
-	addresses := []string{ClusterAddress(&d.NodeConfig)}
+	addresses := []string{d.Address()}
 	e := installedNode(r.installed, d)
 	if e != nil {
-		addresses = append(addresses, e.ClusterAddress, ClusterAddress(&e.Node))
+		addresses = append(addresses, e.ClusterAddress, e.Node.Address())
 	}
 	var all, run []string
 	var runsThere, wasThere bool // at the address of d

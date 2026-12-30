@@ -59,6 +59,7 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 			return nil, nil, fmt.Errorf("%s: the installed nodes %s have this address. Set the hostname of the one that leaves",
 				entryName(&d, name), strings.Join(keys, " and "))
 		}
+		onCard := "" // the address that its last apply read
 		key, e := "", (*state.InstalledNode)(nil)
 		if len(keys) == 1 {
 			key, e = keys[0], inst.Nodes[keys[0]]
@@ -71,6 +72,7 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 				return nil, nil, fmt.Errorf("%s: the installed node %s has this address, and it is in masters or clients of the plan (%s). "+
 					"If another node leaves, set its hostname", entryName(&d, name), key, inPlan[i].Host)
 			}
+			onCard = e.ClusterAddress
 			if other, ok := listed[key]; ok {
 				return nil, nil, fmt.Errorf("%s: it is the same installed node as %s (%s, %s). Remove one of the two entries",
 					entryName(&d, name), other, key, e.Node.Host)
@@ -119,7 +121,7 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 		// unreachable uninstalls nothing from its host (it takes the node
 		// out of the cluster by its name): a machine that is gone for good
 		// may have left its address to a node of the plan.
-		if n := planNodeAt(plan, d.Host, d.ClusterAddress); n != nil && !d.Unreachable {
+		if n := planNodeAt(plan, d.Host, d.ClusterAddress, onCard); n != nil && !d.Unreachable {
 			return nil, nil, fmt.Errorf("%s: its host %s is the host of %s in the plan, and the decommission would uninstall Norca from it; "+
 				"a rename is not a removal. %s", entryName(&d, name), d.Host, config.NodeKey(n), renameHint)
 		}
@@ -359,7 +361,7 @@ func checkInventory(plan *config.DeploymentPlan, inst *state.Installed, decom []
 		switch {
 		case leaving[key]:
 		case !ok:
-			if n := planNodeAt(plan, e.Node.Host, e.Node.ClusterAddress); n != nil {
+			if n := planNodeAt(plan, e.Node.Host, e.Node.ClusterAddress, e.ClusterAddress); n != nil {
 				renamed = append(renamed, fmt.Sprintf("%s (%s, now %s in the plan)", key, e.Node.Host, config.NodeKey(n)))
 				continue
 			}
@@ -461,6 +463,15 @@ func (r *Runner) addressesKnown(all []*target, told []string) error {
 	return r.saveInstalled()
 }
 
+// addressOnCard is the address that the other nodes get for a node that was read and whose plan
+// names a network card, "" for another node. It is host while the card is not there.
+func (r *Runner) addressOnCard(n *config.NodeConfig) string {
+	if _, ok := r.plan.AddressCard(n); !ok {
+		return ""
+	}
+	return n.Address()
+}
+
 // keepAddresses writes the addresses that the run found on a node into its entry of the list,
 // and says whether that changed it. One that the run did not look for stays: the agent can
 // still run with the plan of the last apply.
@@ -471,7 +482,7 @@ func (r *Runner) keepAddresses(t *target) bool {
 		return false
 	}
 	before := [2]string{e.ClusterAddress, e.MigrationAddress}
-	e.ClusterAddress = cmp.Or(r.allocMigrateAddrs[key], e.ClusterAddress)
+	e.ClusterAddress = cmp.Or(r.addressOnCard(t.node), e.ClusterAddress)
 	e.MigrationAddress = cmp.Or(r.libvirtAddrs[key], e.MigrationAddress)
 	return before != [2]string{e.ClusterAddress, e.MigrationAddress}
 }
@@ -501,9 +512,8 @@ func (r *Runner) recordInstalled(ts []*target, role string) error {
 			if rec := t.libvirtRecord; e.MigrationAddress == "" && rec != nil && rec.ListenerPending() {
 				e.MigrationAddress = rec.Address
 			}
-			if !r.allocMigrateUnreached[key] {
-				e.ClusterAddress = r.allocMigrateAddrs[key]
-			}
+			e.ClusterAddress = r.addressOnCard(t.node)
+			r.keepAgentAddress(t, e)
 			e.Moved = e.Moved || moved // until addressesKnown
 			changed = true
 		}
@@ -519,6 +529,31 @@ func (r *Runner) recordInstalled(ts []*target, role string) error {
 // so that no later apply works on its machine again. dataLeft are the directories that stayed.
 func (r *Runner) recordRemoved(d *config.DecommissionNode, dataLeft []string) error {
 	r.installed.RecordRemoved(&d.NodeConfig, d.Role, dataLeft)
+	return r.saveInstalled()
+}
+
+// keepAgentAddress writes the address with which the agent of a node started into its entry of the
+// list, and says whether that changed it. A plan without a network card tells the address itself.
+func (r *Runner) keepAgentAddress(t *target, e *state.InstalledNode) (changed bool) {
+	before := e.AgentAddress
+	if _, card := r.plan.AddressCard(t.node); !card {
+		e.AgentAddress = ""
+	} else if addr := r.addrs.found[config.NodeKey(t.node)]; addr != "" {
+		e.AgentAddress = addr
+	}
+	return e.AgentAddress != before
+}
+
+// recordAgentAddress writes the address of a server whose agent has just started into the list.
+func (r *Runner) recordAgentAddress(t *target) error {
+	r.installedMu.Lock()
+	defer r.installedMu.Unlock()
+	if r.installed == nil {
+		return nil
+	}
+	if e := r.installed.Nodes[config.NodeKey(t.node)]; e == nil || !r.keepAgentAddress(t, e) {
+		return nil
+	}
 	return r.saveInstalled()
 }
 

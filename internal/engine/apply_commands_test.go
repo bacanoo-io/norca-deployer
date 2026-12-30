@@ -5,6 +5,7 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -84,6 +85,21 @@ var threeServersPlan = strings.NewReplacer(
 	"    - {host: 10.0.0.4, hostname: c1}\n", "    - {host: 10.0.0.4, hostname: c1, cluster_address: 10.1.0.4}\n    - {host: 10.0.0.5, hostname: c2}\n",
 ).Replace(clusterPlan)
 
+// threeServersOnCards is threeServersPlan with the addresses of all nodes on their cards.
+var threeServersOnCards = strings.Replace(threeServersPlan, ", cluster_address: 10.1.0.4", "", 1)
+
+// allVote is the Raft configuration in which all servers vote, with the addresses of the plan and of
+// the cards.
+func allVote(plan *config.DeploymentPlan) string {
+	var servers []string
+	for i := range plan.Inventory.Masters {
+		m := &plan.Inventory.Masters[i]
+		name := cmp.Or(m.Hostname, fmt.Sprintf("machine-%d", i+1)) + "." + plan.Metadata.Region
+		servers = append(servers, fmt.Sprintf(`{"Node":%q,"Address":"%s:4647","Voter":true}`, name, m.Address()))
+	}
+	return answer200 + `{"Servers":[` + strings.Join(servers, ",") + `]}`
+}
+
 // newThreeServers are the nodes of threeServersPlan before the first apply. The peers of
 // Raft are the servers that run.
 func newThreeServers(t *testing.T, text string) (*readCluster, *clusterAPI) {
@@ -103,6 +119,8 @@ func newThreeServers(t *testing.T, text string) (*readCluster, *clusterAPI) {
 					"3: eth1    inet 10.2.0." + last + "/24 brd 10.2.0.255 scope global eth1\\\n", nil, true
 			case strings.HasPrefix(cmd, "stat -c '%n %G %a' "):
 				return keyStat("libvirt-qemu"), nil, true
+			case strings.Contains(cmd, "/v1/operator/raft/configuration"):
+				return allVote(c.plan), nil, true
 			case strings.Contains(cmd, "/v1/status/peers"):
 				return answer200 + `["10.0.0.1:4647","10.0.0.2:4647","10.0.0.3:4647"]`, nil, true
 			}
@@ -117,7 +135,22 @@ func newThreeServers(t *testing.T, text string) (*readCluster, *clusterAPI) {
 // after the other. testdata has the digests of what the nodes got, which -update writes
 // after a change that is meant.
 func TestApply_Commands(t *testing.T) {
-	c, f := newThreeServers(t, threeServersPlan)
+	testApplyCommands(t, threeServersPlan, "apply_commands.golden")
+}
+
+// The same cluster, whose plan names no network card: the nodes are asked for none, and all
+// addresses are those of the plan.
+func TestApply_CommandsWithoutCard(t *testing.T) {
+	const card = "network: {interface_prefix: eth}\n"
+	if !strings.Contains(threeServersPlan, card) {
+		t.Fatal("the plan has no card to take out")
+	}
+	testApplyCommands(t, strings.Replace(threeServersPlan, card, "", 1), "apply_commands_no_card.golden")
+}
+
+func testApplyCommands(t *testing.T, plan, golden string) {
+	t.Helper()
+	c, f := newThreeServers(t, plan)
 	f.applies = true
 	var got []string
 	sent := map[string][]string{} // by the line of the digest
@@ -148,7 +181,7 @@ func TestApply_Commands(t *testing.T) {
 	c.plan.Metadata.Datacenter = "dc9"
 	apply("another configuration")
 
-	file := filepath.Join("testdata", "apply_commands.golden")
+	file := filepath.Join("testdata", golden)
 	if *update {
 		if err := os.WriteFile(file, []byte(strings.Join(got, "\n")+"\n"), 0o600); err != nil {
 			t.Fatal(err)

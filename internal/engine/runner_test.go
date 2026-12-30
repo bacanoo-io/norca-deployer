@@ -74,6 +74,12 @@ func (c *fakeCluster) conn(host string) *connector.FakeConnector {
 				peers = append(peers, fmt.Sprintf("\"10.0.0.%d:4647\"", i+1))
 			}
 			return "< HTTP/1.1 200 OK\n[" + strings.Join(peers, ",") + "]", nil, true
+		case strings.Contains(cmd, "/v1/operator/raft/configuration"): // all peers vote
+			var servers []string
+			for i := range c.peers {
+				servers = append(servers, fmt.Sprintf(`{"Node":"machine-%d.global","Address":"10.0.0.%d:4647","Voter":true}`, i+1, i+1))
+			}
+			return "< HTTP/1.1 200 OK\n{\"Servers\":[" + strings.Join(servers, ",") + "]}", nil, true
 		}
 		return "", nil, true
 	}
@@ -431,7 +437,7 @@ func TestServerWaitsForAllPeers(t *testing.T) {
 		m.wasRunning = true
 	}
 	masters[0].changed = true
-	cluster.peers = 2 // one server missing
+	cluster.onRestart = func(string) { cluster.peers = 2 } // one server missing
 
 	if err := r.restartMasters(t.Context(), masters); err == nil || !strings.Contains(err.Error(), "2 of 3 raft peers") {
 		t.Fatalf("expected a peer count error, got %v", err)

@@ -20,8 +20,9 @@ import (
 // the nodes one after the other, cost their wait together, whichever question it is.
 func TestPreviewNodes_HangInChecks(t *testing.T) {
 	const limit = 500 * time.Millisecond
-	plan := strings.Replace(strings.Replace(readOnlyPlan, "migration: {enabled: true}", "migration: {enabled: true, interface: eth0}", 1), "libvirt:\n", "network: {interface_prefix: eth}\nlibvirt:\n", 1) +
-		"    - {host: 10.0.0.5, hostname: vm-02, cluster_address: 10.1.0.5}\n    - {host: 10.0.0.6, hostname: vm-03, cluster_address: 10.1.0.6}\n"
+	plan := strings.NewReplacer("migration: {enabled: true}", "migration: {enabled: true, interface: eth0}",
+		"libvirt:\n", "network: {interface_prefix: eth}\nlibvirt:\n", ", cluster_address: 10.1.0.4", "").Replace(readOnlyPlan) +
+		"    - {host: 10.0.0.5, hostname: vm-02}\n    - {host: 10.0.0.6, hostname: vm-03}\n"
 	for name, tt := range map[string]struct {
 		what  string // in the question at which the nodes stop
 		noKey bool
@@ -31,7 +32,7 @@ func TestPreviewNodes_HangInChecks(t *testing.T) {
 		"the key of a certificate":  {"/client-key.pem", true},
 		"the record of libvirt":     {libvirt.RecordPath, false},
 		"the CA of libvirt":         {libvirtHostCAPath, false},
-		"the addresses of the node": {"ip -4 -o addr show 2>", false},
+		"the addresses of the node": {linuxCards, false},
 		"the migration interface":   {"ip -4 -o addr show dev ", false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -64,7 +65,7 @@ func TestPreviewNodes_HangInChecks(t *testing.T) {
 						asked.Store(true)
 						return
 					}
-					if !asked.Load() || !stopped.Load() && !strings.Contains(what, tt.what) {
+					if !asked.Load() || !stopped.Load() && (!strings.Contains(what, tt.what) || tt.what == linuxCards && what != linuxCards) {
 						return
 					}
 					stopped.Store(true)

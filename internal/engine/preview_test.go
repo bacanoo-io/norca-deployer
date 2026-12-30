@@ -110,7 +110,9 @@ func (h *previewHost) MkdirAll(p string, mode os.FileMode) error {
 
 func (h *previewHost) CopyFile(src io.Reader, dest string, mode os.FileMode) error {
 	h.mu.Lock()
-	h.writes++
+	if !strings.HasPrefix(dest, "/var/lib/norca-deployer/cli-") { // the private file of a call, which goes again
+		h.writes++
+	}
 	h.mu.Unlock()
 	return h.equivHost.CopyFile(src, dest, mode)
 }

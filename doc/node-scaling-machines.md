@@ -84,6 +84,30 @@ The keys are in the [configuration reference](configuration.md#node_scaling).
   and with several blocks (`apt`, `dnf`, `apk`), makes it larger: a cloud with a small user data
   limit (16 KB on some) may need `image`.
 
+### The address of a scaled machine
+
+An agent tells the servers an address of its machine. By default it is the first private one that it finds. On a machine with two networks that can be the wrong one. If the plan has the range of the cluster network, the agent takes the address in this range, whatever the name of the card is:
+
+```yaml
+network:
+  cluster_network: 10.8.0.0/16     # for the nodes of the inventory and for the scaled machines
+node_scaling:
+  enabled: true
+  machine:
+    install: boot
+```
+
+`apply` writes the range into the agent configuration of the bootstrap Variable. Machines that are there already keep their configuration. The other keys of `network` for a card (`interface_prefix`, `interface_suffix`, `vpn`) do not reach a scaled machine.
+
+There is one range for all scaled machines, so it must have the addresses of all machines that the operator makes, in each datacenter.
+
+The deployer cannot ask a machine that does not exist yet, so the agent looks for the address when it starts:
+
+- **No address is in the range,** for example because the private network comes up later: the agent stops with the message `this machine has no address in the network 10.8.0.0/16`, and its service starts it again after 5 seconds, until there is one. The message is in the journal of the service `norca`. The agent takes no other address.
+- **Addresses in the range are on more than one card:** the agent takes the first one in the order of the system. For a node of the inventory the deployer stops then. So choose a range that only one network of the machine has. The [bridges for containers](networking-and-tuning.md#the-address-of-a-node), such as `docker0`, do not count.
+
+With `install: boot`, the script looks for the address too and writes into its log what it found: `the address of this machine in the cluster is 10.8.0.21 (enp7s0)`, or a warning with all addresses of the machine. A script for an image does not look, because another machine runs it.
+
 ### Generate the script
 
 ```shell

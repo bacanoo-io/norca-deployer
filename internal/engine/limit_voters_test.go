@@ -181,10 +181,7 @@ func TestApply_NoVoterRuns(t *testing.T) {
 				t.Errorf("the plan refuses %q, and the apply says %v", notes.Refusals, run.err)
 			}
 			for host, l := range run.logs {
-				got := slices.DeleteFunc(l.changes(), func(line string) bool { // the private file of a question to the API
-					return line == "> /var/lib/norca-deployer/ 0700" || strings.HasPrefix(line, "$ rm -f '/var/lib/norca-deployer/X.env' #")
-				})
-				if len(got) > 0 {
+				if got := l.changesBesideCalls(); len(got) > 0 {
 					t.Errorf("%s was changed: %q", host, got)
 				}
 			}

@@ -57,6 +57,37 @@ type validateResult struct {
 	// Warnings are what only the facts of the nodes decide, which apply
 	// checks; the plan is valid with them.
 	Warnings []string `json:"warnings,omitempty"`
+	// Addresses are the nodes whose address is on a network card, which only an apply reads.
+	Addresses []cardNode `json:"addresses,omitempty"`
+}
+
+// cardNode is a node whose address in the cluster is on a network card.
+type cardNode struct {
+	Key         string `json:"key"`
+	AddressFrom string `json:"address_from"`
+}
+
+// cardNodes are the nodes of a plan whose address is on a network card. Nothing is read.
+func cardNodes(plan *config.DeploymentPlan) []cardNode {
+	var res []cardNode
+	for _, nodes := range [][]config.NodeConfig{plan.Inventory.Masters, plan.Inventory.Clients} {
+		for i := range nodes {
+			if from := addressLater(plan, &nodes[i]); from != "" {
+				res = append(res, cardNode{config.NodeKey(&nodes[i]), from})
+			}
+		}
+	}
+	return res
+}
+
+// addressLater says that the address of a node is on a network card, which a command that
+// connects to nothing cannot read. It is "" for another node.
+func addressLater(plan *config.DeploymentPlan, n *config.NodeConfig) string {
+	card, ok := plan.AddressCard(n)
+	if !ok {
+		return ""
+	}
+	return card.String() + ", read at apply"
 }
 
 // planResult is the JSON output of `plan`.
@@ -93,6 +124,12 @@ type nodeStatus struct {
 	Status string `json:"status"`
 	// Source is the file and entry of a node from inventory.dir.
 	Source string `json:"source,omitempty"`
+	// Address is the address in the cluster of a node whose plan names a network card,
+	// AddressFrom where it is from, and AddressBefore the one that it had before, if it
+	// was another one (engine.NodePlan). Without a connection only AddressFrom is known.
+	Address       string `json:"address,omitempty"`
+	AddressFrom   string `json:"address_from,omitempty"`
+	AddressBefore string `json:"address_before,omitempty"`
 }
 
 func nodeInfos(nodes []config.NodeConfig) []nodeInfo {
@@ -113,8 +150,12 @@ func buildPlanResult(plan *config.DeploymentPlan, report []engine.NodeStatus) pl
 		Clients:    nodeInfos(plan.Inventory.Clients),
 		Nodes:      make([]nodeStatus, 0, len(report)),
 	}
+	from := map[string]string{}
+	for _, n := range cardNodes(plan) {
+		from[n.Key] = n.AddressFrom
+	}
 	for _, n := range report {
-		res.Nodes = append(res.Nodes, nodeStatus{Key: n.Key, Host: n.Host, Role: n.Role, Status: n.Status, Source: n.Source})
+		res.Nodes = append(res.Nodes, nodeStatus{Key: n.Key, Host: n.Host, Role: n.Role, Status: n.Status, Source: n.Source, AddressFrom: from[n.Key]})
 	}
 	return res
 }

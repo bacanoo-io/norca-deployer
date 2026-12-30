@@ -5,6 +5,7 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -167,7 +168,7 @@ func libvirtIdentity(plan *config.DeploymentPlan, node *config.NodeConfig, migra
 	}
 	addDNS(node.Hostname)
 	addDNS("localhost")
-	for _, a := range []string{node.Host, node.ClusterAddress, migrationAddr, "127.0.0.1"} {
+	for _, a := range []string{node.Host, cmp.Or(node.ClusterAddress, node.FoundAddress), migrationAddr, "127.0.0.1"} {
 		addAddr(a)
 	}
 	return id

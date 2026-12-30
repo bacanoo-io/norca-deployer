@@ -94,6 +94,13 @@ func (l *commandLog) changes() []string {
 	})
 }
 
+// changesBesideCalls are the changes without the private file of a question to the API, which goes again.
+func (l *commandLog) changesBesideCalls() []string {
+	return slices.DeleteFunc(l.changes(), func(line string) bool {
+		return line == "> /var/lib/norca-deployer/ 0700" || strings.HasPrefix(line, "$ rm -f '/var/lib/norca-deployer/X.env' #")
+	})
+}
+
 func (l *commandLog) restarts() int {
 	if l == nil {
 		return 0

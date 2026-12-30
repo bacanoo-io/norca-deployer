@@ -202,7 +202,7 @@ The **migration address** of a VM host is the address its migration traffic uses
 1. the node's `libvirt.migration_address`;
 2. the node's `libvirt.migration_interface`: the first IPv4 address of that interface;
 3. the block's `migration.interface`: the first IPv4 address of that interface on the node;
-4. the cluster address of the node (`cluster_address`, else `host`).
+4. the [address of the node in the cluster](networking-and-tuning.md#the-address-of-a-node).
 
 **Where the deployer writes the address:**
 
@@ -212,9 +212,9 @@ The **migration address** of a VM host is the address its migration traffic uses
 
 **The on-node check.** The address must be on the node, and `apply` checks it before it changes anything: `node [<host>]: libvirt migration_address <address> is not an address of the node (nothing was changed)`. A `migration_interface` or `migration.interface` that has no IPv4 address on the node is refused too: `node [<host>]: libvirt migration interface <interface> has no IPv4 address (nothing was changed)`.
 
-**A host given by name.** When the cluster address of a node is a name and no other source gives an address, the apply refuses it, naming the node: `libvirt migration needs an IP address, and the cluster address of the node is the name <name>: set its cluster_address, libvirt.migration.interface, or migration_interface or migration_address in the node's libvirt block (nothing was changed)`.
+**A host given by name.** When the cluster address of a node is a name and no other source gives an address, the apply refuses it, naming the node: `libvirt migration needs an IP address, and the cluster address of the node is the name <name>: set its cluster_address, cluster_interface or cluster_network, libvirt.migration.interface, or migration_interface or migration_address in the node's libvirt block (nothing was changed)`.
 
-**All addresses are resolved once, before any node is prepared**, so a node prepared early has the certificate names and firewall sources of the peers prepared later. A VM host the apply cannot reach keeps its allowance on the peers: its address from the plan, or the last address the peers' records name (`libvirt: <host> not reached; its plan address <address> is kept in the peers' migration rules`).
+**All addresses are resolved once, before any node is prepared**, so a node prepared early has the certificate names and firewall sources of the peers prepared later. A VM host the apply cannot reach keeps its allowance on the peers: its address from the plan or from the last `apply`, or the last address the peers' records name (`libvirt: <host> not reached; its plan address <address> is kept in the peers' migration rules`).
 
 ### The libvirt CA
 
@@ -233,7 +233,7 @@ One certificate per VM host, for server and client authentication, used by the d
 | --- | --- |
 | Subject | `CN=<hostname, else host>, OU=libvirt-<region>, O=<metadata.name>` |
 | DNS names | the node's `hostname`, `localhost` |
-| IP addresses | `host`, `cluster_address`, the migration address, `127.0.0.1` |
+| IP addresses | `host`, the address in the cluster, the migration address, `127.0.0.1` |
 | Validity | 3 years, never beyond the CA |
 
 - **It is reissued** when any copy on the node is missing or the copies differ, when the key does not belong to the certificate, when the group or mode of a key file is wrong (the daemon's keys are 0600, QEMU's are `root:<qemu group>` 0640), when the names or the migration address changed, or when 30 days or less are left. Otherwise it is kept, and a second apply writes nothing.

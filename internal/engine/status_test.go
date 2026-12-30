@@ -772,12 +772,12 @@ func TestStatus_OneNameTwoAddresses(t *testing.T) {
 }
 
 // dnsServers is a plan that says nothing of the names and the addresses in the cluster: its
-// hosts are names of the DNS, and an interface has the address.
+// hosts are names of the DNS.
 const dnsServers = `
 metadata: {name: prod, region: eu}
 release: {version: v0.2.0}
 security: {tls_enabled: true}
-network: {interface_prefix: wg}
+network: {bind_address: 0.0.0.0}
 inventory:
   masters: [{host: srv1.example.com}, {host: srv2.example.com}, {host: srv3.example.com}]
   clients: [{host: work1.example.com}]

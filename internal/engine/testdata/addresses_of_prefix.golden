@@ -1,0 +1,70 @@
+10.0.0.1 /etc/norca.d/norca.hcl: http = "127.0.0.1 {{ GetAllInterfaces | include \"name\" \"^wg\" | include \"type\" \"IPv4\" | exclude \"network\" \"127.0.0.0/8\" | exclude \"network\" \"169.254.0.0/16\" | limit 1 | attr \"address\" }}"
+10.0.0.1 /etc/norca.d/norca.hcl: rpc  = "{{ GetAllInterfaces | include \"name\" \"^wg\" | include \"type\" \"IPv4\" | exclude \"network\" \"127.0.0.0/8\" | exclude \"network\" \"169.254.0.0/16\" | limit 1 | attr \"address\" }}"
+10.0.0.1 /etc/norca.d/norca.hcl: serf = "{{ GetAllInterfaces | include \"name\" \"^wg\" | include \"type\" \"IPv4\" | exclude \"network\" \"127.0.0.0/8\" | exclude \"network\" \"169.254.0.0/16\" | limit 1 | attr \"address\" }}"
+10.0.0.1 /etc/norca.d/norca.hcl: http = "{{ GetAllInterfaces | include \"name\" \"^wg\" | include \"type\" \"IPv4\" | exclude \"network\" \"127.0.0.0/8\" | exclude \"network\" \"169.254.0.0/16\" | limit 1 | attr \"address\" }}:4646"
+10.0.0.1 /etc/norca.d/norca.hcl: rpc  = "{{ GetAllInterfaces | include \"name\" \"^wg\" | include \"type\" \"IPv4\" | exclude \"network\" \"127.0.0.0/8\" | exclude \"network\" \"169.254.0.0/16\" | limit 1 | attr \"address\" }}:4647"
+10.0.0.1 /etc/norca.d/norca.hcl: serf = "{{ GetAllInterfaces | include \"name\" \"^wg\" | include \"type\" \"IPv4\" | exclude \"network\" \"127.0.0.0/8\" | exclude \"network\" \"169.254.0.0/16\" | limit 1 | attr \"address\" }}:4648"
+10.0.0.1 /etc/norca.d/norca.hcl: "10.8.0.1:4648",
+10.0.0.1 /etc/norca.d/norca.hcl: "10.9.0.2:4648",
+10.0.0.1 /etc/norca.d/tls/server.pem: [127.0.0.1 10.0.0.1 10.8.0.1]
+10.0.0.1 $ # check: hosts: 10.8.0.1 s1
+10.0.0.1 $ # check: hosts: 10.9.0.2 s2
+10.0.0.1 $ # apply: hosts: 10.8.0.1 s1
+10.0.0.1 $ # apply: hosts: 10.9.0.2 s2
+10.0.0.2 /etc/nftables.d/norca.nft: ip saddr 10.9.0.2/32 tcp dport 4651 accept comment "norca:4651/tcp:10.9.0.2/32"
+10.0.0.2 /etc/nftables.d/norca.nft: ip saddr 10.8.0.4/32 tcp dport 4651 accept comment "norca:4651/tcp:10.8.0.4/32"
+10.0.0.2 /etc/nftables.d/norca.nft: ip saddr 10.9.0.5/32 tcp dport 4651 accept comment "norca:4651/tcp:10.9.0.5/32"
+10.0.0.2 /etc/nftables.d/norca.nft: oifname "nomad" ip saddr 10.9.0.2/32 meta l4proto tcp ct original proto-dst 4651 accept comment "norca:fwd:4651/tcp:10.9.0.2/32"
+10.0.0.2 /etc/nftables.d/norca.nft: oifname "nomad" ip saddr 10.8.0.4/32 meta l4proto tcp ct original proto-dst 4651 accept comment "norca:fwd:4651/tcp:10.8.0.4/32"
+10.0.0.2 /etc/nftables.d/norca.nft: oifname "nomad" ip saddr 10.9.0.5/32 meta l4proto tcp ct original proto-dst 4651 accept comment "norca:fwd:4651/tcp:10.9.0.5/32"
+10.0.0.2 /etc/norca.d/norca.hcl: http = "127.0.0.1 10.9.0.2"
+10.0.0.2 /etc/norca.d/norca.hcl: rpc  = "10.9.0.2"
+10.0.0.2 /etc/norca.d/norca.hcl: serf = "10.9.0.2"
+10.0.0.2 /etc/norca.d/norca.hcl: http = "10.9.0.2:4646"
+10.0.0.2 /etc/norca.d/norca.hcl: rpc  = "10.9.0.2:4647"
+10.0.0.2 /etc/norca.d/norca.hcl: serf = "10.9.0.2:4648"
+10.0.0.2 /etc/norca.d/norca.hcl: "10.8.0.1:4648",
+10.0.0.2 /etc/norca.d/norca.hcl: "10.9.0.2:4648",
+10.0.0.2 /etc/norca.d/norca.hcl: "10.8.0.1:4647",
+10.0.0.2 /etc/norca.d/norca.hcl: "10.9.0.2:4647",
+10.0.0.2 /etc/norca.d/tls/server.pem: [127.0.0.1 10.0.0.2 10.9.0.2]
+10.0.0.2 $ # check: hosts: 10.8.0.1 s1
+10.0.0.2 $ # check: hosts: 10.9.0.2 s2
+10.0.0.2 $ # apply: hosts: 10.8.0.1 s1
+10.0.0.2 $ # apply: hosts: 10.9.0.2 s2
+10.0.0.4 /etc/nftables.d/norca.nft: ip saddr 10.9.0.2/32 tcp dport 4651 accept comment "norca:4651/tcp:10.9.0.2/32"
+10.0.0.4 /etc/nftables.d/norca.nft: ip saddr 10.8.0.4/32 tcp dport 4651 accept comment "norca:4651/tcp:10.8.0.4/32"
+10.0.0.4 /etc/nftables.d/norca.nft: ip saddr 10.9.0.5/32 tcp dport 4651 accept comment "norca:4651/tcp:10.9.0.5/32"
+10.0.0.4 /etc/nftables.d/norca.nft: oifname "nomad" ip saddr 10.9.0.2/32 meta l4proto tcp ct original proto-dst 4651 accept comment "norca:fwd:4651/tcp:10.9.0.2/32"
+10.0.0.4 /etc/nftables.d/norca.nft: oifname "nomad" ip saddr 10.8.0.4/32 meta l4proto tcp ct original proto-dst 4651 accept comment "norca:fwd:4651/tcp:10.8.0.4/32"
+10.0.0.4 /etc/nftables.d/norca.nft: oifname "nomad" ip saddr 10.9.0.5/32 meta l4proto tcp ct original proto-dst 4651 accept comment "norca:fwd:4651/tcp:10.9.0.5/32"
+10.0.0.4 /etc/norca.d/norca.hcl: http = "127.0.0.1 {{ GetAllInterfaces | include \"name\" \"^wg\" | include \"type\" \"IPv4\" | exclude \"network\" \"127.0.0.0/8\" | exclude \"network\" \"169.254.0.0/16\" | limit 1 | attr \"address\" }}"
+10.0.0.4 /etc/norca.d/norca.hcl: rpc  = "{{ GetAllInterfaces | include \"name\" \"^wg\" | include \"type\" \"IPv4\" | exclude \"network\" \"127.0.0.0/8\" | exclude \"network\" \"169.254.0.0/16\" | limit 1 | attr \"address\" }}"
+10.0.0.4 /etc/norca.d/norca.hcl: serf = "{{ GetAllInterfaces | include \"name\" \"^wg\" | include \"type\" \"IPv4\" | exclude \"network\" \"127.0.0.0/8\" | exclude \"network\" \"169.254.0.0/16\" | limit 1 | attr \"address\" }}"
+10.0.0.4 /etc/norca.d/norca.hcl: http = "{{ GetAllInterfaces | include \"name\" \"^wg\" | include \"type\" \"IPv4\" | exclude \"network\" \"127.0.0.0/8\" | exclude \"network\" \"169.254.0.0/16\" | limit 1 | attr \"address\" }}:4646"
+10.0.0.4 /etc/norca.d/norca.hcl: rpc  = "{{ GetAllInterfaces | include \"name\" \"^wg\" | include \"type\" \"IPv4\" | exclude \"network\" \"127.0.0.0/8\" | exclude \"network\" \"169.254.0.0/16\" | limit 1 | attr \"address\" }}:4647"
+10.0.0.4 /etc/norca.d/norca.hcl: serf = "{{ GetAllInterfaces | include \"name\" \"^wg\" | include \"type\" \"IPv4\" | exclude \"network\" \"127.0.0.0/8\" | exclude \"network\" \"169.254.0.0/16\" | limit 1 | attr \"address\" }}:4648"
+10.0.0.4 /etc/norca.d/norca.hcl: "10.8.0.1:4647",
+10.0.0.4 /etc/norca.d/norca.hcl: "10.9.0.2:4647",
+10.0.0.4 $ # check: hosts: 10.8.0.1 s1
+10.0.0.4 $ # check: hosts: 10.9.0.2 s2
+10.0.0.4 $ # apply: hosts: 10.8.0.1 s1
+10.0.0.4 $ # apply: hosts: 10.9.0.2 s2
+10.0.0.5 /etc/nftables.d/norca.nft: ip saddr 10.9.0.2/32 tcp dport 4651 accept comment "norca:4651/tcp:10.9.0.2/32"
+10.0.0.5 /etc/nftables.d/norca.nft: ip saddr 10.8.0.4/32 tcp dport 4651 accept comment "norca:4651/tcp:10.8.0.4/32"
+10.0.0.5 /etc/nftables.d/norca.nft: ip saddr 10.9.0.5/32 tcp dport 4651 accept comment "norca:4651/tcp:10.9.0.5/32"
+10.0.0.5 /etc/nftables.d/norca.nft: oifname "nomad" ip saddr 10.9.0.2/32 meta l4proto tcp ct original proto-dst 4651 accept comment "norca:fwd:4651/tcp:10.9.0.2/32"
+10.0.0.5 /etc/nftables.d/norca.nft: oifname "nomad" ip saddr 10.8.0.4/32 meta l4proto tcp ct original proto-dst 4651 accept comment "norca:fwd:4651/tcp:10.8.0.4/32"
+10.0.0.5 /etc/nftables.d/norca.nft: oifname "nomad" ip saddr 10.9.0.5/32 meta l4proto tcp ct original proto-dst 4651 accept comment "norca:fwd:4651/tcp:10.9.0.5/32"
+10.0.0.5 /etc/norca.d/norca.hcl: http = "127.0.0.1 10.9.0.5"
+10.0.0.5 /etc/norca.d/norca.hcl: rpc  = "10.9.0.5"
+10.0.0.5 /etc/norca.d/norca.hcl: serf = "10.9.0.5"
+10.0.0.5 /etc/norca.d/norca.hcl: http = "10.9.0.5:4646"
+10.0.0.5 /etc/norca.d/norca.hcl: rpc  = "10.9.0.5:4647"
+10.0.0.5 /etc/norca.d/norca.hcl: serf = "10.9.0.5:4648"
+10.0.0.5 /etc/norca.d/norca.hcl: "10.8.0.1:4647",
+10.0.0.5 /etc/norca.d/norca.hcl: "10.9.0.2:4647",
+10.0.0.5 $ # check: hosts: 10.8.0.1 s1
+10.0.0.5 $ # check: hosts: 10.9.0.2 s2
+10.0.0.5 $ # apply: hosts: 10.8.0.1 s1
+10.0.0.5 $ # apply: hosts: 10.9.0.2 s2

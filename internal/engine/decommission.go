@@ -5,6 +5,7 @@ package engine
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,7 +17,6 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
-	"github.com/bacanoo-io/norca-deployer/internal/discovery"
 	"github.com/bacanoo-io/norca-deployer/internal/host"
 	"github.com/bacanoo-io/norca-deployer/internal/platform"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/firewall"
@@ -424,7 +424,12 @@ func (r *Runner) decommissionServer(cli *remoteCLI, n *decomNode, d *config.Deco
 const raftConfigurationPath = "/v1/operator/raft/configuration"
 
 // raftServer is a server of the Raft configuration.
-type raftServer struct{ ID, Node, Address string }
+type raftServer struct {
+	ID, Node, Address string
+	Voter             bool
+	// down: autopilot does not say that it is healthy (markDown).
+	down bool
+}
 
 // unnamed says that Serf does not know the server any more.
 func (s raftServer) unnamed() bool { return s.Node == "" || s.Node == unknownRaftNode }
@@ -470,23 +475,33 @@ func (q leaveQuorum) leaveAllowed() bool {
 	return q.others > 0 && (q.stopKeepsQuorum() || q.healthy == q.others)
 }
 
+// autopilotServer is a server in what the leader knows of the health.
+type autopilotServer struct {
+	ID, Name       string
+	Healthy, Voter bool
+}
+
+// autopilotHealth reads the health of the servers, which the leader knows.
+func autopilotHealth(cli *remoteCLI) ([]autopilotServer, error) {
+	status, out, err := cli.api(reads, "GET", healthPath, nil)
+	// 429: a server is not healthy; the answer still lists them all.
+	if err != nil || (status != 200 && status != 429) {
+		return nil, apiError("autopilot health", status, out, err)
+	}
+	var reply struct{ Servers []autopilotServer }
+	if err := json.Unmarshal([]byte(out), &reply); err != nil {
+		return nil, fmt.Errorf("autopilot health: %w", err)
+	}
+	return reply.Servers, nil
+}
+
 // quorumWithout asks the leader (/v1/operator/autopilot/health, through the
 // first server) about the voting servers other than the leaving one, whose
 // Raft entries are leaving.
 func quorumWithout(cli *remoteCLI, leaving []raftServer) (leaveQuorum, error) {
-	status, out, err := cli.api(reads, "GET", "/v1/operator/autopilot/health", nil)
-	// 429: a server is not healthy; the answer still lists them all.
-	if err != nil || (status != 200 && status != 429) {
-		return leaveQuorum{}, apiError("autopilot health", status, out, err)
-	}
-	var reply struct {
-		Servers []struct {
-			ID, Name       string
-			Healthy, Voter bool
-		}
-	}
-	if err := json.Unmarshal([]byte(out), &reply); err != nil {
-		return leaveQuorum{}, fmt.Errorf("autopilot health: %w", err)
+	servers, err := autopilotHealth(cli)
+	if err != nil {
+		return leaveQuorum{}, err
 	}
 	ids := map[string]bool{}
 	for _, s := range leaving {
@@ -494,7 +509,7 @@ func quorumWithout(cli *remoteCLI, leaving []raftServer) (leaveQuorum, error) {
 	}
 	// A leaving server the answer does not list counts as a voter.
 	q := leaveQuorum{voter: true}
-	for _, s := range reply.Servers {
+	for _, s := range servers {
 		switch {
 		case ids[s.ID]:
 			q.voter = s.Voter
@@ -533,15 +548,22 @@ func (r *Runner) waitLeaveQuorum(cli *remoteCLI, d *config.DecommissionNode, lea
 
 // raftConfig is the Raft configuration, asked through the first server, which
 // forwards to the leader.
-func (r *Runner) raftConfig(cli *remoteCLI) (cfg raftConfiguration, err error) {
+func (r *Runner) raftConfig(cli *remoteCLI) (raftConfiguration, error) {
+	cfg, _, err := askRaftConfig(cli)
+	return cfg, err
+}
+
+// askRaftConfig returns the Raft configuration, as the leader has it. status is
+// that of the answer, 0 without one: only a management token may read it.
+func askRaftConfig(cli *remoteCLI) (cfg raftConfiguration, status int, err error) {
 	status, out, err := cli.api(reads, "GET", raftConfigurationPath, nil)
 	if err != nil || status != 200 {
-		return cfg, apiError("raft configuration", status, out, err)
+		return cfg, status, apiError("raft configuration", status, out, err)
 	}
 	if err := json.Unmarshal([]byte(out), &cfg); err != nil {
-		return cfg, fmt.Errorf("raft configuration: %w", err)
+		return cfg, status, fmt.Errorf("raft configuration: %w", err)
 	}
-	return cfg, nil
+	return cfg, status, nil
 }
 
 type raftConfiguration struct{ Servers []raftServer }
@@ -550,10 +572,9 @@ type raftConfiguration struct{ Servers []raftServer }
 // name, or by its RPC address, as the configuration lists a server Serf no
 // longer knows ("(unknown)").
 func (r *Runner) peersOf(cfg raftConfiguration, d *config.DecommissionNode, member string) []raftServer {
-	// The address it advertised, when the plan names it (not an interface
-	// template, resolved on the node).
+	// The address it advertised, when somebody knows it.
 	var rpc string
-	if addr := discovery.ResolveNodeAddress(&r.plan.Network, ClusterAddress(&d.NodeConfig)); addr != "" && !strings.Contains(addr, "{{") {
+	if addr := r.leavingAddress(d); addr != "" {
 		rpc = net.JoinHostPort(addr, strconv.Itoa(r.plan.Network.Ports.RPC))
 	}
 	var res []raftServer
@@ -648,18 +669,36 @@ func (r *Runner) waitRaftGone(cli *remoteCLI, d *config.DecommissionNode, peers 
 	})
 }
 
+// timeout is upgrade.health_timeout, or least for something that can need longer.
+func (r *Runner) timeout(least time.Duration) time.Duration {
+	return max(least, time.Duration(r.plan.Upgrade.HealthTimeout)*time.Second)
+}
+
 // waitFor polls check until it is true, for up to upgrade.health_timeout.
 func (r *Runner) waitFor(what string, check func() (bool, string)) error {
-	deadline := time.Now().Add(time.Duration(r.plan.Upgrade.HealthTimeout) * time.Second)
+	return r.waitAtLeast(0, what, check)
+}
+
+// waitAtLeast is waitFor for something that can need longer than upgrade.health_timeout.
+func (r *Runner) waitAtLeast(least time.Duration, what string, check func() (bool, string)) error {
+	return r.waitUntil(r.abortCtx(), least, what, check)
+}
+
+// waitUntil is waitAtLeast that ends with ctx. A step that has begun waits until abortCtx is done,
+// which is the second interrupt. Before a step there is nothing to finish, and the first one is
+// enough.
+func (r *Runner) waitUntil(ctx context.Context, least time.Duration, what string, check func() (bool, string)) error {
+	limit := r.timeout(least)
+	deadline := time.Now().Add(limit)
 	for {
 		ok, reason := check()
 		if ok {
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("not %s after %ds: %s", what, r.plan.Upgrade.HealthTimeout, reason)
+			return fmt.Errorf("not %s after %.0fs: %s", what, limit.Seconds(), reason)
 		}
-		if err := sleep(r.abortCtx(), healthPollInterval); err != nil {
+		if err := sleep(ctx, healthPollInterval); err != nil {
 			return fmt.Errorf("waiting for %s aborted: %w", what, err)
 		}
 	}

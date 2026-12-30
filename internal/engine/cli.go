@@ -374,6 +374,13 @@ func apiError(what string, status int, out string, err error) error {
 	return fmt.Errorf("%s: %w: %s", what, err, out)
 }
 
+// seesNoLeader is why a server that answers is not healthy when it sees no leader.
+const seesNoLeader = "no leader elected yet"
+
+// saysNoLeader says whether an answer with an error is that of a server that sees no leader: a server
+// of Norca waits some seconds for one, and then answers so to each question that needs it.
+func saysNoLeader(body string) bool { return strings.Contains(body, "No cluster leader") }
+
 // healthy reports whether the local agent answers /v1/agent/health for its
 // role. Servers must also see a leader and the expected number of peers.
 func (c *remoteCLI) healthy(expectPeers int) (bool, string) {
@@ -384,6 +391,9 @@ func (c *remoteCLI) healthy(expectPeers int) (bool, string) {
 	status, body, err := c.api(reads, "GET", "/v1/agent/health?type="+kind, nil)
 	if err != nil {
 		return false, err.Error()
+	}
+	if saysNoLeader(body) {
+		return false, seesNoLeader
 	}
 	var health map[string]struct {
 		Ok      bool   `json:"ok"`
@@ -397,20 +407,35 @@ func (c *remoteCLI) healthy(expectPeers int) (bool, string) {
 	}
 
 	status, body, err = c.api(reads, "GET", "/v1/status/leader", nil)
+	if err == nil && saysNoLeader(body) {
+		return false, seesNoLeader
+	}
 	if err != nil || status != 200 {
 		return false, fmt.Sprintf("leader %d: %s", status, body)
 	}
 	var leader string
 	if json.Unmarshal([]byte(body), &leader) != nil || leader == "" {
-		return false, "no leader elected yet"
+		return false, seesNoLeader
 	}
-	status, body, err = c.api(reads, "GET", "/v1/status/peers", nil)
-	if err != nil || status != 200 {
-		return false, fmt.Sprintf("peers %d: %s", status, body)
+	peers, err := c.peers()
+	if err != nil {
+		return false, err.Error()
 	}
-	var peers []string
-	if json.Unmarshal([]byte(body), &peers) != nil || len(peers) < expectPeers {
+	if len(peers) < expectPeers {
 		return false, fmt.Sprintf("%d of %d raft peers", len(peers), expectPeers)
 	}
 	return true, ""
+}
+
+// peers are the addresses in the Raft configuration, with those of servers without a vote. No token
+// is needed for them.
+func (c *remoteCLI) peers() (addrs []string, err error) {
+	status, body, err := c.api(reads, "GET", "/v1/status/peers", nil)
+	if err != nil || status != 200 {
+		return nil, fmt.Errorf("peers %d: %s", status, body)
+	}
+	if err := json.Unmarshal([]byte(body), &addrs); err != nil {
+		return nil, fmt.Errorf("peers: %w", err)
+	}
+	return addrs, nil
 }

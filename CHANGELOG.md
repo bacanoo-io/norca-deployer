@@ -103,6 +103,33 @@ GitHub release.
   the SSH keys of the nodes, the master key and the state of `apply` (`.norca-deployer` and `certs` beside the plan),
   and does not start without a key that it needs. It does not need the key of the CA. When the files of the plan
   change, each check fails until the daemon is restarted.
+- `cluster_interface` of a node, also in the `defaults` of an inventory directory: the name of the network card with
+  the address that the other nodes use, in place of `cluster_address`. The deployer reads the address there before the
+  first change, and uses it in the lists of the servers, the certificates, `/etc/hosts`, `deployer_nodes`, the firewall
+  rules and the migration of libvirt. The run stops when the card is not there or has no IPv4 address, and when two
+  nodes have the same address, and the message names the cards of the machine. `plan` shows each address with its card
+  (`address`, `address_from` and `address_before` in JSON) and says when it is another one than before. An agent reads
+  its card only when it starts, so `apply` restarts the agent of a node whose card has another address since then. If
+  the card has no address at that start, the agent stops with a message, and its service starts it again. A server with
+  another address restarts before the other servers, and the next one waits until it votes again. If the old address of
+  a server can still answer, `apply` keeps its agent stopped until the other servers give that address up, for two
+  minutes at most. Norca can move the allocations of a server that is also a client in that time, and a cluster with
+  one or two voters has no leader. If the addresses of most servers change together, on their cards or in the plan, and
+  the servers have no leader, the run stops before its first change and says how to go back. If the servers of a first
+  installation never had a leader, the next `apply` stops their agents and starts them together as a new cluster, so
+  a wrong card or address can be corrected in the plan. A warning names the nodes whose address on a card is in none
+  of the `cluster_cidrs` when `default_deny` is on. `plan --offline` and `validate -o json` say `wg0, read at apply`.
+  See [The address of a node](doc/networking-and-tuning.md#the-address-of-a-node).
+- `cluster_network`, for machines whose provider gives the network card its name: the IPv4 range of the cluster network, for
+  example `10.8.0.0/16`, in place of `cluster_interface`. The address of a node is the one of the machine in this range, and
+  `plan` shows the card that has it. The run stops before its first change when a machine has no address there, or has
+  addresses there on more than one card. The bridges that Docker and Norca make for containers, such as `docker0`, do not
+  count, for the deployer and for the agent. `network.cluster_network` is one line for all nodes, and cannot stand beside
+  the other keys of `network` for the card. It counts for the machines of the node scaling operator too: their agent
+  told the servers the first private address of the machine until now. An agent that finds no address in the range
+  stops with a message, and its service starts it again. A change from `cluster_interface` to `cluster_network` with the
+  same address restarts each agent once. See
+  [The address of a scaled machine](doc/node-scaling-machines.md#the-address-of-a-scaled-machine).
 - `client_settings.driver_options` (also in `client_defaults` and `node_scaling.client`): what jobs may ask of the
   drivers, which Norca refuses by default. `docker` has `allow_privileged`, `allow_devices`, `allow_seccomp_profiles`,
   `allow_credential_specs` (Windows), `allow_caps`, `allow_runtimes` and `volumes.enabled`, and the limits
@@ -343,6 +370,15 @@ GitHub release.
   was only stopped, and keeps the records of what was written to it. No `apply` starts a voter without the state of a
   server while a standby or an observer that runs already belongs to a cluster and no voter runs. See
   [A cluster whose servers all stopped](doc/how-apply-works.md#a-cluster-whose-servers-all-stopped).
+- With `network.interface_prefix`, `interface_suffix` or `network.vpn`, all places take the address of the card as the
+  agent does: the lists of the servers, the certificates, `/etc/hosts`, `deployer_nodes` and the migration of libvirt
+  took `cluster_address` or `host` until now. A `cluster_address` counts more than these keys, now also for the agent,
+  and must be an IP address. The template of the agent takes the first IPv4 address of the card in the order of the
+  system, also for `network.vpn.interface_name`. **The agents of such a plan restart once at the next `apply`.** Run
+  `norca-deployer plan` first, and set `cluster_address` on a node for which it shows an address that you do not want.
+  Without the program `ip`, a server now stops the run and a client is left out with an error, unless the node has
+  `cluster_address`. For a plan without these keys nothing changes.
+- `init` writes `cluster_interface: wg0` into the sample in place of the interface keys of `network`.
 - `apply` works without the key of the cluster CA (`certs/norca-ca-key.pem` or `security.pki.ca_key_path`) while no
   certificate is due, and prints a warning. When a node or a client certificate next to the plan needs a new one, `apply`
   stops before it changes a node and names what needs it and why. A missing key always stopped it before. A key file

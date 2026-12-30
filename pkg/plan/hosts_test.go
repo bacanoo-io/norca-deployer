@@ -135,7 +135,7 @@ inventory:
 		// The address of the agent comes from the interface on the node,
 		// which the plan does not know.
 		"server reached by a name": {
-			plan: "hosts: {servers: true}\nnetwork: {interface_prefix: wg}\ninventory:\n  masters:\n    - {host: server-1.example.com, hostname: server-1}\n",
+			plan: "hosts: {servers: true}\nnetwork: {bind_address: 0.0.0.0}\ninventory:\n  masters:\n    - {host: server-1.example.com, hostname: server-1}\n",
 			err:  "hosts.servers: master server-1.example.com is reached by a name, not an IP address: give it cluster_address",
 		},
 		"server without a hostname": {

@@ -84,7 +84,9 @@ tuning {
 
 network {
   bind_address     = "0.0.0.0"
-  interface_prefix = "wg"              # Advertise the address of the first "wg*" interface.
+  interface_prefix = "wg"              # Nodes without cluster_address: their address is on the first "wg*" card.
+  # If the provider names the cards, take the range of the private network in place of the name:
+  # cluster_network = "10.8.0.0/16"
 
   ports {
     http = 4646
@@ -205,7 +207,7 @@ mtls {                                 # The same mtls block on every server: th
 # Names in /etc/hosts of the Linux nodes, in a section of the deployer (a few
 # names; DNS for many):
 # hosts {
-#   servers = true                     # The servers at their cluster_address.
+#   servers = true                     # The servers at their address in the cluster.
 #   entries {
 #     address = "10.0.5.20"
 #     names   = ["db-1", "db-1.example.internal"]
@@ -494,7 +496,8 @@ inventory {
   masters {
     host            = "203.0.113.10"
     hostname        = "norca-server-01"
-    cluster_address = "10.8.0.10"      # Address the other nodes use (VPN).
+    cluster_address = "10.8.0.10"      # Address the other nodes use (VPN); or: cluster_interface = "wg0"
+                                       # (you name the card), cluster_network = "10.8.0.0/16" (the provider does).
 
     connection {
       mode         = "ssh"

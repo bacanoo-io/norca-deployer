@@ -18,7 +18,7 @@ import (
 // those come from DNS. Windows nodes are left out.
 type HostsConfig struct {
 	// Servers adds the masters of the inventory: their hostname at the
-	// address the other nodes reach them on (cluster_address, or host).
+	// address the other nodes reach them on (NodeConfig.Address).
 	Servers bool `yaml:"servers,omitempty" json:"servers,omitempty"`
 	// Entries are names of other hosts.
 	Entries []HostsEntry `yaml:"entries,omitempty" json:"entries,omitempty"`
@@ -36,7 +36,7 @@ var hostNameRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])
 
 // HostsLines returns the lines of the section, "address name..." each: the
 // servers first, in the order of the inventory, then the entries. None
-// without the section.
+// without the section. The address of a server on a card must be read before.
 func (p *DeploymentPlan) HostsLines() []string {
 	h := p.Hosts
 	if h == nil {
@@ -45,21 +45,13 @@ func (p *DeploymentPlan) HostsLines() []string {
 	var lines []string
 	if h.Servers {
 		for _, m := range p.Inventory.Masters {
-			lines = append(lines, serverAddress(&m)+" "+m.Hostname)
+			lines = append(lines, m.Address()+" "+m.Hostname)
 		}
 	}
 	for _, e := range h.Entries {
 		lines = append(lines, e.Address+" "+strings.Join(e.Names, " "))
 	}
 	return lines
-}
-
-// serverAddress is the address the other nodes reach a master on.
-func serverAddress(m *NodeConfig) string {
-	if m.ClusterAddress != "" {
-		return m.ClusterAddress
-	}
-	return m.Host
 }
 
 // validateHostsSection checks the addresses and the names of the section; a name
@@ -78,9 +70,11 @@ func (p *DeploymentPlan) validateHostsSection() error {
 			if m.Hostname == "" {
 				return fmt.Errorf("hosts.servers: %s has no hostname", placeOf(&m, "master "+m.Host))
 			}
-			addr := serverAddress(&m)
-			if _, err := netip.ParseAddr(addr); err != nil {
-				return fmt.Errorf("hosts.servers: %s is reached by a name, not an IP address: give it cluster_address", placeOf(&m, "master "+addr))
+			if _, ok := p.AddressCard(&m); !ok { // the address on a card is an IP address
+				if _, err := netip.ParseAddr(m.Address()); err != nil {
+					return fmt.Errorf("hosts.servers: %s is reached by a name, not an IP address: give it cluster_address, cluster_interface or cluster_network",
+						placeOf(&m, "master "+m.Address()))
+				}
 			}
 			if !hostNameRe.MatchString(m.Hostname) || len(m.Hostname) > 253 {
 				return fmt.Errorf("hosts.servers: the hostname %q of %s is not a host name", m.Hostname, placeOf(&m, "master "+m.Host))
