@@ -1222,6 +1222,17 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 	return nil
 }
 
+// leavingServers are the servers that the plan decommissions, without those that are gone for good.
+func (r *Runner) leavingServers() []string {
+	var leaving []string
+	for _, d := range r.decom {
+		if d.Role == config.RoleMaster && !d.Unreachable {
+			leaving = append(leaving, d.Hostname)
+		}
+	}
+	return leaving
+}
+
 // checkNoServerReplacement refuses to start a new cluster while
 // inventory.decommission has servers: no voter of the plan runs, so the
 // servers of the plan would bootstrap a second, empty cluster, and the
@@ -1229,12 +1240,7 @@ func (r *Runner) restartMasters(ctx context.Context, masters []*target) error {
 // state (for the new cluster they are no Raft peers). A server marked
 // unreachable is gone for good and has nothing left to lose.
 func (r *Runner) checkNoServerReplacement(none, until string) error {
-	var leaving []string
-	for _, d := range r.decom {
-		if d.Role == config.RoleMaster && !d.Unreachable {
-			leaving = append(leaving, d.Hostname)
-		}
-	}
+	leaving := r.leavingServers()
 	if len(leaving) == 0 {
 		return nil
 	}

@@ -22,7 +22,7 @@ import (
 // there is nothing of that, and the usual checks go on.
 func (r *Runner) checkFirstInstall(servers []*target) (decided bool, err error) {
 	began := func(t *target) bool { return r.installed != nil && r.installed.Nodes[config.NodeKey(t.node)] != nil }
-	if !slices.ContainsFunc(servers, began) || len(r.stoppedServers(servers)) > 0 || r.checkNoServerReplacement("", "") != nil {
+	if !slices.ContainsFunc(servers, began) || len(r.stoppedServers(servers)) > 0 || len(r.leavingServers()) > 0 {
 		return false, nil // no apply was here, or the servers are of a cluster that had a leader, or join one
 	}
 	if err := r.askRunning(servers); err != nil {

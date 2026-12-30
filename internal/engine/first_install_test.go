@@ -291,3 +291,32 @@ func TestApply_FirstInstallStopFails(t *testing.T) {
 		t.Errorf("the next apply: err = %v", run.err)
 	}
 }
+
+// The usual ways stay as they were: a server that does not run starts beside others whose addresses are right, and
+// servers of which none answers are not told to be without a leader.
+func TestApply_FirstInstallGoesOn(t *testing.T) {
+	t.Run("one does not run", func(t *testing.T) {
+		c, f := wrongFirstApply(t, true)
+		f.runs["10.0.0.3"], f.right["10.0.0.1"], f.right["10.0.0.2"] = false, true, true
+		c.changeList(t, func(nodes map[string]*state.InstalledNode) {
+			nodes["s1"].AgentAddress, nodes["s2"].AgentAddress = "10.8.0.1", "10.8.0.2"
+		})
+		c.onRightCard()
+		run := c.limitedApply(t, nil)
+		if run.err != nil || len(f.events) == 0 || f.events[0] != "start 10.0.0.3" || strings.Contains(run.out, "New cluster") {
+			t.Errorf("err = %v, events %q\n%s", run.err, f.events, run.out)
+		}
+	})
+	t.Run("none answers", func(t *testing.T) {
+		c, f := wrongFirstApply(t, true)
+		c.onRightCard()
+		for _, m := range c.plan.Inventory.Masters {
+			answerFirst(c.hosts[m.Host], func(cmd string) (string, error, bool) {
+				return "connection refused", errors.New("exit status 1"), strings.Contains(cmd, "/v1/")
+			})
+		}
+		if run := c.limitedApply(t, nil); run.err == nil || strings.Contains(run.err.Error(), "never had a leader") || len(f.events) > 0 {
+			t.Errorf("err = %v, events %q", run.err, f.events)
+		}
+	})
+}
