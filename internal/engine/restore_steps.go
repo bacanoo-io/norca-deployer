@@ -415,11 +415,12 @@ func (s *restoreRun) prepareClients(ctx context.Context) error {
 // end is the last step: the restore is over, and an apply may run again.
 func (s *restoreRun) end(context.Context) error {
 	r := s.r
+	s.report()
 	if err := r.store.EndRestore(s.st); err != nil {
 		return err
 	}
 	r.printf("\n[SUCCESS] The region %s has the state of the backup %s, taken on %s.\n", s.st.Region, s.st.Backup,
 		s.st.BackupTime.UTC().Format("2006-01-02 15:04 MST"))
-	r.printf("Look at the cluster now, and then at what an apply changes:\n  norca-deployer status\n  norca-deployer plan\n  norca-deployer apply\n")
+	r.printf("%s", s.goesOn())
 	return nil
 }

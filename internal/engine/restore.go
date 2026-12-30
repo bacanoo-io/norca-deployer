@@ -117,6 +117,7 @@ func (s *restoreRun) steps() []restoreStep {
 		{stepSeal, "The seal of its keyring", s.seal},
 		{stepRestore, "Restoring the backup", s.restore},
 		{stepProve, "Proving the restored state", s.prove},
+		{stepPause, "Pausing the GitOps bindings", s.pause},
 		{stepOpen, "Opening the RPC port and starting the other servers", s.openCluster},
 		{stepClients, "Preparing the clients", s.prepareClients},
 		{stepEnd, "The end of the restore", s.end},

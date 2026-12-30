@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -19,11 +20,11 @@ func TestStore_Restore(t *testing.T) {
 	}
 	want := Restore{ID: "ab12", Region: "eu", StartedAt: time.Date(2026, 12, 30, 9, 15, 0, 0, time.UTC),
 		Backup: "20261224T140000Z-7", BackupTime: time.Date(2026, 12, 24, 14, 0, 0, 0, time.UTC), BackupIndex: 7,
-		First: "s1", Begun: 4, Done: 3, Accessor: "x", TokenSource: "--token-file"}
+		First: "s1", Begun: 4, Done: 3, Accessor: "x", TokenSource: "--token-file", Paused: []string{"web"}}
 	if err := s.SaveRestore(&want); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.LoadRestore("eu"); err != nil || *got != want {
+	if got, err := s.LoadRestore("eu"); err != nil || !reflect.DeepEqual(*got, want) {
 		t.Errorf("read %+v, %v", got, err)
 	}
 	if got, err := s.LoadRestore("us"); got != nil || err != nil {

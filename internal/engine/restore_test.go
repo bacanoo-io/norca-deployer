@@ -12,9 +12,12 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -89,6 +92,11 @@ type lostCluster struct {
 	secrets     string
 	readSecret  func(cmd string) (string, error, bool)
 	secretReads int
+	// statuses are the binding statuses of the backup, by the namespace and the path of the
+	// Variable, and objects its Binding objects, by namespace/name; nil without the kind.
+	statuses, objects map[string]string
+	// webhook refuses each change of a Binding object.
+	webhook bool
 	// node is what the servers have of the client, nil for nothing.
 	node func() string
 	// more answers a request before the cluster does.
@@ -131,6 +139,7 @@ func newLostCluster(t *testing.T, plan string) *lostCluster {
 		}
 		return answer200 + `{"Version":3,"Items":{"password":"` + secretValue + `"}}`, nil, true
 	}
+	c.statuses = map[string]string{"ops/gitops/web/status": `{"binding":"web","phase":"InSync","lastGoodCommit":"a1"}`}
 	for host, h := range c.hosts {
 		h.answer = func(cmd string) (string, error, bool) { return c.answer(host, h, cmd) }
 	}
@@ -272,11 +281,29 @@ func (c *lostCluster) answer(host string, h *previewHost, cmd string) (string, e
 			return refused("< HTTP/1.1 403 Forbidden\nACL token not found")
 		}
 		return done(answer200 + `{"AccessorID": "` + c.accessor + `", "Type": "` + cmp.Or(c.tokenType, "management") + `"}`)
+	case strings.Contains(cmd, "/v1/var"), strings.Contains(cmd, "/v1/object"):
+		m := apiCallRe.FindStringSubmatch(cmd)
+		body, _ := h.file(callFile(cmd, "body"))
+		status, text := c.stored(m[1], m[2], string(body))
+		if c.lost {
+			return "", broken, true
+		}
+		if status != http.StatusOK {
+			return refused(fmt.Sprintf("< HTTP/1.1 %d %s\n%s", status, http.StatusText(status), text))
+		}
+		return done(answer200 + text)
+	case strings.Contains(cmd, "/v1/releases"):
+		return done(answer200 + `[{"Namespace":"ops","Name":"gitops","Spec":{"Owner":{"Kind":"stack","Namespace":"ops","Name":"platform"}},
+			"Status":{"Resources":[{"Type":"job","Namespace":"ops","Name":"norca-gitops"},{"Type":"object","Namespace":"ops","Name":"gitops.norca.io/Binding/shop"}]}}]`)
 	case strings.Contains(cmd, "/v1/node/"+survivorID):
 		if !c.restored || c.node == nil {
 			return refused("< HTTP/1.1 404 Not Found\nnode not found")
 		}
 		return done(answer200 + c.node())
+	case strings.Contains(cmd, nodesPath+"?"):
+		return done(answer200 + `[{"ID":"` + survivorID + `","Name":"c1","Status":"ready"}]`)
+	case strings.Contains(cmd, "/v1/deployments?"):
+		return done(answer200 + "[]")
 	case strings.Contains(cmd, "/v1/secrets?namespace="):
 		if !c.restored {
 			return done(answer200 + "[]")
@@ -301,6 +328,92 @@ func (c *lostCluster) answer(host string, h *previewHost, cmd string) (string, e
 		return done(allVote(c.plan))
 	}
 	return healthyAgent(cmd)
+}
+
+// stored answers for the Variables and the objects of the restored state.
+func (c *lostCluster) stored(method, target, body string) (int, string) {
+	u, err := url.Parse(target)
+	if err != nil {
+		return http.StatusBadRequest, err.Error()
+	}
+	if !c.restored {
+		c.bad("the empty server is asked for " + u.Path)
+	}
+	namespace, cas := u.Query().Get("namespace"), u.Query().Get("cas")
+	const kind = "gitops.norca.io/Binding"
+	switch path, isVar := strings.CutPrefix(u.Path, "/v1/var/"); {
+	case u.Path == "/v1/vars":
+		list := []map[string]string{{"Namespace": "ops", "Path": "gitops/web/images/status"}, {"Namespace": "ops", "Path": "gitops/web/other"}}
+		for _, key := range slices.Sorted(maps.Keys(c.statuses)) {
+			ns, path, _ := strings.Cut(key, "/")
+			list = append(list, map[string]string{"Namespace": ns, "Path": path})
+		}
+		raw, _ := json.Marshal(list)
+		return http.StatusOK, string(raw)
+	case isVar && method == http.MethodGet:
+		st, ok := c.statuses[namespace+"/"+path]
+		switch {
+		case !ok:
+			return http.StatusNotFound, "variable not found"
+		case st == "":
+			return http.StatusInternalServerError, "no key to read the variable"
+		}
+		return http.StatusOK, `{"ModifyIndex":9,"Items":{"status":` + strconv.Quote(st) + `}}`
+	case isVar:
+		var v struct{ Items map[string]string }
+		if err := json.Unmarshal([]byte(body), &v); err != nil {
+			return http.StatusBadRequest, err.Error()
+		}
+		st, ok := c.statuses[namespace+"/"+path]
+		if want := map[bool]string{true: "9", false: "0"}[ok]; cas != want && (cas != "" || st != "") {
+			return http.StatusConflict, "cas " + cas
+		}
+		if !c.change("pause " + namespace + "/" + path) {
+			return 0, ""
+		}
+		c.statuses[namespace+"/"+path] = v.Items["status"]
+		return http.StatusOK, "{}"
+	case u.Path == "/v1/objects/"+kind && c.objects != nil:
+		return http.StatusOK, "[" + strings.Join(slices.Collect(maps.Values(c.objects)), ",") + "]"
+	case strings.HasPrefix(u.Path, "/v1/object/"+kind+"/"):
+		name := namespace + strings.TrimPrefix(u.Path, "/v1/object/"+kind)
+		switch {
+		case method == http.MethodGet:
+			return http.StatusOK, c.objects[name]
+		case c.webhook:
+			return http.StatusForbidden, `webhook "check" of ` + kind + ` failed: connection refused`
+		case !strings.Contains(c.objects[name], `"ModifyIndex":`+cas+`.0`):
+			return http.StatusConflict, "cas " + cas
+		case !c.change("pause " + name):
+			return 0, ""
+		}
+		c.objects[name] = body
+		return http.StatusOK, body
+	}
+	return http.StatusNotFound, "object kind not found"
+}
+
+// paused says whether the binding with this status or object is paused, and why.
+func paused(t *testing.T, text string) string {
+	t.Helper()
+	var st struct {
+		Paused      bool
+		PauseReason string
+		Spec        struct {
+			Paused bool
+			Reason string `json:"pause_reason"`
+		}
+	}
+	if err := json.Unmarshal([]byte(text), &st); err != nil {
+		t.Fatalf("%v: %s", err, text)
+	}
+	switch {
+	case st.Paused:
+		return st.PauseReason
+	case st.Spec.Paused:
+		return st.Spec.Reason
+	}
+	return "not paused"
 }
 
 // call is the norca program of this machine.
@@ -434,6 +547,13 @@ func (c *lostCluster) complete() {
 	if !c.restored {
 		c.t.Error("no backup was restored")
 	}
+	for _, all := range []map[string]string{c.statuses, c.objects} {
+		for name, text := range all {
+			if paused(c.t, text) == "not paused" {
+				c.t.Errorf("the binding %s is not paused", name)
+			}
+		}
+	}
 	if st := c.unfinished(); st != nil {
 		c.t.Errorf("the restore is not over: %+v", st)
 	}
@@ -459,7 +579,7 @@ func TestRestore(t *testing.T) {
 		t.Fatalf("%v\n%s", res.err, res.out)
 	}
 	c.complete()
-	want := []string{"close 10.0.0.1", "close 10.0.0.1", "start 10.0.0.1 alone", "bootstrap", "restore", "open 10.0.0.1",
+	want := []string{"close 10.0.0.1", "close 10.0.0.1", "start 10.0.0.1 alone", "bootstrap", "restore", "pause ops/gitops/web/status", "open 10.0.0.1",
 		"start 10.0.0.2", "start 10.0.0.3", "start 10.0.0.1", "start 10.0.0.4"}
 	if !slices.Equal(c.events, want) {
 		t.Errorf("events %q\nwant   %q", c.events, want)
@@ -498,6 +618,11 @@ func TestRestore(t *testing.T) {
 	if len(c.asked) != 1 {
 		t.Errorf("asked %q", c.asked)
 	}
+	for _, line := range []string{"gitops resume <binding>", "--after-restore", "Nobody can tell"} {
+		if strings.Contains(res.out, line) != (line == "gitops resume <binding>") {
+			t.Errorf("%q in the output:\n%s", line, res.out)
+		}
+	}
 
 	var known map[string]*state.InstalledNode
 	c.changeList(t, func(nodes map[string]*state.InstalledNode) { known = maps.Clone(nodes) })
@@ -524,10 +649,11 @@ func stopAtEachStep(t *testing.T, after bool) {
 	t.Helper()
 	for at := 1; ; at++ {
 		c := newLostCluster(t, restorePlan)
+		c.objects = bindingObjects()
 		c.breakAt, c.breakAfter = at, after
 		res := c.restore(nil)
 		if c.changes < at {
-			if at < 14 || res.err != nil {
+			if at < 17 || res.err != nil {
 				t.Errorf("a restore has %d changes only, or fails: %v", c.changes, res.err)
 			}
 			return
@@ -761,6 +887,20 @@ func TestRestore_ClientStopped(t *testing.T) {
 	c.complete()
 }
 
+// A client that gives no answer does not hold up the others, and the end names it.
+func TestRestore_ClientAway(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	c.more = func(host, _ string) (string, error, bool) {
+		return "", errors.New("no route to host"), host == "10.0.0.4"
+	}
+	res := c.restore(nil)
+	if res.err != nil || !strings.Contains(res.out, "[WARN] The client c1 is left out: ") ||
+		!strings.Contains(res.out, "    Clients that gave no answer to the deployer, so an apply must prepare them: c1\n") || slices.Contains(c.events, "start 10.0.0.4") {
+		t.Fatalf("%v, %q\n%s", res.err, c.events, res.out)
+	}
+	c.complete()
+}
+
 // The first server was built again while the restore was not over: the restore begins there again.
 func TestRestore_FirstServerRebuilt(t *testing.T) {
 	c := newLostCluster(t, restorePlan)
@@ -962,6 +1102,164 @@ func TestRestore_Secrets(t *testing.T) {
 	}
 }
 
+// bindingObjects are the objects of the operator in the backup: one of a stack, and one that somebody
+// paused before.
+func bindingObjects() map[string]string {
+	return map[string]string{
+		"ops/shop": `{"Group":"gitops.norca.io","Kind":"Binding","Namespace":"ops","Name":"shop","ModifyIndex":7.0,"Spec":{"stack":"shop","size":12345678901234567890}}`,
+		"ops/old":  `{"Group":"gitops.norca.io","Kind":"Binding","Namespace":"ops","Name":"old","ModifyIndex":8.0,"Spec":{"paused":true,"pause_reason":"incident"}}`,
+	}
+}
+
+// Whatever would bring the state of Git is paused before a second machine reaches the cluster.
+func TestRestore_Bindings(t *testing.T) {
+	const reason = "restored from backup " + restoredID
+	c := newLostCluster(t, restorePlan+`
+workbook: {path: book}
+gitops:
+  enabled: true
+  bindings:
+    - {name: young, namespace: ops, forgejo: {url: "https://git.example/a.git"}, policy: {mode: plan-only}}
+    - {name: web, namespace: ops, forgejo: {url: "https://git.example/a.git"}, policy: {mode: plan-only}}
+    - {name: far, region: us, forgejo: {url: "https://git.example/a.git"}, policy: {mode: plan-only}}
+`)
+	c.objects = bindingObjects()
+	c.statuses["shop/gitops/young/status"] = `{}`
+	c.statuses["ops/gitops/stopped/status"] = `{"paused":true,"pauseReason":"incident"}`
+	c.statuses["ops/gitops/rolled/status"] = `{"paused":true,"pauseReason":"rolled back","pausedHead":"b2"}`
+	res := c.restore(nil)
+	if res.err != nil {
+		t.Fatalf("%v\n%s", res.err, res.out)
+	}
+	c.complete()
+	for name, want := range map[string]string{"ops/gitops/web/status": reason, "ops/gitops/rolled/status": reason, "ops/gitops/stopped/status": "incident",
+		"ops/gitops/young/status": reason, "shop/gitops/young/status": reason, "default/gitops/workbook/status": reason} {
+		if got := c.statuses[name]; got == "" || paused(t, got) != want || strings.Contains(got, "b2") {
+			t.Errorf("%s: %s, want the reason %q", name, got, want)
+		}
+	}
+	if len(c.statuses) != 6 {
+		t.Errorf("statuses %q", c.statuses)
+	}
+	if !strings.Contains(c.statuses["ops/gitops/web/status"], `"lastGoodCommit":"a1"`) {
+		t.Errorf("the status lost a part: %s", c.statuses["ops/gitops/web/status"])
+	}
+	if got := c.objects["ops/shop"]; paused(t, got) != reason || !strings.Contains(got, "12345678901234567890") {
+		t.Errorf("the object: %s", got)
+	}
+	if got := paused(t, c.objects["ops/old"]); got != "incident" {
+		t.Errorf("the object that was paused before: %q", got)
+	}
+	if last, open := slices.Index(c.events, "pause ops/shop"), slices.Index(c.events, "open 10.0.0.1"); last < 0 || open < last {
+		t.Errorf("events %q", c.events)
+	}
+	for _, line := range []string{"8 bindings are paused", "\n      web of the namespace ops\n", "\n      workbook of the namespace default\n", "\n      the object ops/old\n",
+		"the object ops/shop, which belongs to the release ops/gitops of the stack ops/platform: its next run ends the pause", "gitops resume --object <namespace>/<name>"} {
+		if !strings.Contains(res.out, line) {
+			t.Errorf("the output has no %q:\n%s", line, res.out)
+		}
+	}
+}
+
+// A cluster without a binding says nothing of them at the end.
+func TestRestore_NoBindings(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	c.statuses = nil
+	res := c.restore(nil)
+	if res.err != nil || strings.Contains(res.out, "gitops resume") || strings.Contains(res.out, "bindings are paused:") {
+		t.Fatalf("%v\n%s", res.err, res.out)
+	}
+	c.complete()
+}
+
+// A webhook can need a job that runs on a client, and no client is there yet.
+func TestRestore_BindingRefused(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	c.objects, c.webhook = bindingObjects(), true
+	res := c.restore(nil)
+	if res.err == nil || !strings.Contains(res.err.Error(), "the Binding object ops/shop is not paused") || !strings.Contains(res.err.Error(), `webhook "check"`) {
+		t.Fatalf("%v", res.err)
+	}
+	if slices.Contains(c.events, "open 10.0.0.1") || c.unfinished().Begun != stepPause {
+		t.Errorf("events %q", c.events)
+	}
+	c.webhook = false
+	if res := c.restore(nil); res.err != nil {
+		t.Fatal(res.err)
+	}
+	c.complete()
+}
+
+// The end says what waits for somebody. A question without an answer does not fail the restore.
+func TestRestore_Report(t *testing.T) {
+	answers := map[string]string{
+		nodesPath + "?":    `[{"ID":"1","Name":"c1","Status":"ready"},{"ID":"2","Name":"c7","Status":"down"},{"ID":"3","Name":"gone","Status":"down"}]`,
+		"/v1/jobs?":        `[{"ID":"web","Status":"running"},{"ID":"db","Status":"running"},{"ID":"x","Status":"pending"},{"ID":"y","Status":"dead"}]`,
+		"/v1/deployments?": `[{"ID":"d1","Namespace":"shop","JobID":"web","Status":"pending","Gate":{}},{"ID":"d2","Status":"pending"},{"ID":"d3","Status":"successful","Gate":{"Decision":"approved"}},{"ID":"d4","Status":"pending","Gate":{"Decision":"approved"}},{"ID":"d5","Status":"cancelled","Gate":{}}]`,
+		"rigger.norca.io/Operation?": `[{"Namespace":"ops","Name":"op-new","ModifyIndex":1834570,"Spec":{"stack":"platform"},"Status":{"phase":"Interrupted"}},
+			{"Name":"op-old","ModifyIndex":5,"Status":{"phase":"Interrupted"}},{"Name":"op-good","ModifyIndex":1834570,"Status":{"phase":"Succeeded"}}]`,
+	}
+	plan := restorePlan + `
+rigger: {stack_dir: stack}
+secrets:
+  bootstrap:
+    - {path: db/app, items: {password: x}, overwrite: true}
+    - {type: variable, path: jobs/app, namespace: shop, items: {a: b}, overwrite: true}
+    - {path: db/once, items: {password: x}}
+`
+	for name, fails := range map[string]bool{"all answers": false, "no answer": true} {
+		t.Run(name, func(t *testing.T) {
+			c := newLostCluster(t, plan)
+			inst, err := c.store().LoadInstalled("eu")
+			if err != nil {
+				t.Fatal(err)
+			}
+			inst.Removed = []state.RemovedNode{{Name: "gone"}}
+			if err := c.store().SaveInstalled(inst); err != nil {
+				t.Fatal(err)
+			}
+			c.more = func(_, cmd string) (string, error, bool) {
+				if c.unfinished() == nil || c.unfinished().Begun < stepEnd {
+					return "", nil, false
+				}
+				for path, out := range answers {
+					if strings.Contains(cmd, path) {
+						if fails {
+							return "< HTTP/1.1 500 Internal Server Error\nno leader", errors.New("exit status 1"), true
+						}
+						return answer200 + out, nil, true
+					}
+				}
+				return "", nil, false
+			}
+			res := c.restore(nil)
+			if res.err != nil {
+				t.Fatal(res.err)
+			}
+			c.complete()
+			want := []string{"\n    These GitOps bindings are paused:\n      web of the namespace ops\n",
+				":\n      secret db/app of the namespace default\n      variable jobs/app of the namespace shop\n", "norca-deployer apply --after-restore\n"}
+			if fails {
+				want = append(want, "Nobody can tell which clients are ready: 500: no leader", "Nobody can tell which jobs run", "Nobody can tell which deployments", "Nobody can tell which operations")
+			} else {
+				want = append(want, "Clients: 1 of 3 are ready\n      not ready: c7 (down), gone (down)\n      removed after the backup, so they do not come back: gone\n",
+					"Jobs: 4, of which 2 run, 1 wait and 1 are over\n", "The deployment d1 of the job shop/web waits for an approval\n",
+					"The operation op-new of the stack ops/platform ran during the backup")
+			}
+			for _, line := range want {
+				if !strings.Contains(res.out, line) {
+					t.Errorf("the output has no %q:\n%s", line, res.out)
+				}
+			}
+			for _, no := range []string{"d2", "d3", "d4", "d5", "op-old", "op-good", "db/once"} {
+				if strings.Contains(res.out, no) {
+					t.Errorf("the output has %q:\n%s", no, res.out)
+				}
+			}
+		})
+	}
+}
+
 // The clients come back by themselves. The restore waits for each, and says which one needs
 // somebody.
 func TestRestore_FollowClients(t *testing.T) {
@@ -1007,6 +1305,11 @@ func TestRestore_FollowClients(t *testing.T) {
 			res := c.restore(nil)
 			if res.err != nil || strings.Count(res.out, tt.says) != 1 || strings.Contains(res.out, warn) != strings.Contains(tt.says, warn) {
 				t.Errorf("%v, want %q\n%s", res.err, tt.says, res.out)
+			}
+			// The report repeats who is missing.
+			if strings.Contains(res.out, "    Clients that were not back in time: c1\n") != strings.Contains(tt.says, warn) ||
+				strings.Contains(res.out, "    Clients that wait for a resync by hand (step 11 has the procedure): c1\n") != strings.Contains(tt.says, "resync these clients") {
+				t.Errorf("the report:\n%s", res.out)
 			}
 			c.complete()
 		})
@@ -1131,7 +1434,7 @@ func TestRestore_ClosesAgain(t *testing.T) {
 		t.Fatal(res.err)
 	}
 	c.complete()
-	if want := []string{"stop 10.0.0.1", "close 10.0.0.1", "close 10.0.0.1", "start 10.0.0.1 alone", "open 10.0.0.1"}; !slices.Equal(c.events[:5], want) {
+	if want := []string{"stop 10.0.0.1", "close 10.0.0.1", "close 10.0.0.1", "start 10.0.0.1 alone", "pause ops/gitops/web/status", "open 10.0.0.1"}; !slices.Equal(c.events[:6], want) {
 		t.Errorf("events %q, want %q first", c.events, want)
 	}
 }
@@ -1285,10 +1588,25 @@ func TestRestore_NoKeyring(t *testing.T) {
 	c.seal = func() string {
 		return `{"Servers":[{"Initialized":true,"SecretCoreInitialized":true,"SecretCoreActive":true}]}`
 	}
+	// The key of the Variables is lost, so nobody reads the old status again.
+	c.statuses["ops/gitops/web/status"] = ""
 	if res := c.restore(nil); res.err != nil {
 		t.Fatal(res.err)
 	}
 	c.complete()
+}
+
+// A status that cannot be read is replaced only when the backup says that its key is lost.
+func TestRestore_StatusNotRead(t *testing.T) {
+	c := newLostCluster(t, restorePlan)
+	c.statuses["ops/gitops/web/status"] = ""
+	res := c.restore(nil)
+	if res.err == nil || !strings.Contains(res.err.Error(), "the binding web of the namespace ops is not paused") || c.statuses["ops/gitops/web/status"] != "" {
+		t.Errorf("%v, %q", res.err, c.statuses)
+	}
+	if slices.Contains(c.events, "open 10.0.0.1") {
+		t.Errorf("events %q", c.events)
+	}
 }
 
 // The shares of the new server are made by people. The restore waits for them, and says what to

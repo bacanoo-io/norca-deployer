@@ -37,6 +37,8 @@ type Restore struct {
 	Accessor string `json:"bootstrap_accessor,omitempty"`
 	// TokenSource says where the management token came from.
 	TokenSource string `json:"token_source,omitempty"`
+	// Paused are the GitOps bindings that the restore paused, as its report names them.
+	Paused []string `json:"paused_bindings,omitempty"`
 }
 
 // RestorePath is the file of a restore that is not over.
