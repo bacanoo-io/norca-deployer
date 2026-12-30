@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/shelltest"
@@ -119,6 +120,81 @@ func TestRemoteFiles_Replace(t *testing.T) {
 		c.want(name+keptSuffix, "new\n")
 		if f, err = m.look(f.path); err != nil || f.open {
 			t.Errorf("a file without a service opened a restart: %+v, %v", f, err)
+		}
+	})
+}
+
+// ownerOf is what a shell says about the mode, the owner and the group of a file.
+func (c *shellConn) ownerOf(name string) string {
+	c.t.Helper()
+	out, err := c.ExecuteCommand("set -- $(ls -ldn " + connector.ShellQuote(c.path(name)) + "); echo \"$1 $3 $4\"")
+	if err != nil {
+		c.t.Fatalf("%v: %s", err, out)
+	}
+	return out
+}
+
+// The kept file is the old one with its owner, its rights and its time, and the new file has the
+// owner and the rights too. A umask would take rights of the mode 0666 from a plain copy.
+func TestRemoteFiles_Rights(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		c := newShellConn(t, shell)
+		m := remoteFiles{conn: c}
+		c.write("ca.pem", "old", 0o600)
+		file, then := filepath.Join(c.dir, "ca.pem"), time.Now().Add(-48*time.Hour).Truncate(time.Second)
+		if err := os.Chmod(file, 0o666); err != nil {
+			t.Fatal(err)
+		}
+		if os.Geteuid() == 0 {
+			if err := os.Chown(file, 1234, 1235); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Chtimes(file, then, then); err != nil {
+			t.Fatal(err)
+		}
+		want := c.ownerOf("ca.pem")
+		f := remoteFile{path: c.path("ca.pem"), there: true}
+		if err := errors.Join(m.keep(f.path), m.replace(f, []byte("new"), "")); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"ca.pem", "ca.pem" + keptSuffix} {
+			if got := c.ownerOf(name); got != want {
+				t.Errorf("%s has %q, want %q", name, got, want)
+			}
+		}
+		if info, err := os.Stat(file + keptSuffix); err != nil || !info.ModTime().Equal(then) {
+			t.Errorf("the kept file is not a copy with everything: %v, %v, want the time %s", info, err, then)
+		}
+	})
+}
+
+// An access list goes to both files. It is all that only the copy of the old file can bring.
+func TestRemoteFiles_AccessList(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		if len(shell) > 1 && shell[1] == "sh" {
+			t.Skip("cp of busybox has no access lists")
+		}
+		c := newShellConn(t, shell)
+		c.write("ca.pem", "old", 0o600)
+		list := func(name string) (string, error) {
+			return c.ExecuteCommand("getfacl -cn " + connector.ShellQuote(c.path(name)))
+		}
+		if out, err := c.ExecuteCommand("setfacl -m u:1234:r " + connector.ShellQuote(c.path("ca.pem"))); err != nil {
+			t.Skipf("no access lists here: %s", out)
+		}
+		want, err := list("ca.pem")
+		if err != nil || !strings.Contains(want, "user:1234:r--") {
+			t.Skipf("no access lists here: %s", want)
+		}
+		f, m := remoteFile{path: c.path("ca.pem"), there: true}, remoteFiles{conn: c}
+		if err := errors.Join(m.keep(f.path), m.replace(f, []byte("new"), "")); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"ca.pem", "ca.pem" + keptSuffix} {
+			if got, err := list(name); err != nil || got != want {
+				t.Errorf("%s has %q, %v, want %q", name, got, err, want)
+			}
 		}
 	})
 }

@@ -183,7 +183,8 @@ While a rotation is open, `apply`, `plan` and `status` name the machines of the 
 
 - The file can have CAs of others too. They stay, and the output names them. The command adds and takes out only CAs of this cluster.
 - If the deployer does not know an old CA of the cluster anymore, it cannot tell it from a CA of others. It stays too. The output has its name and fingerprint, so you can take it out by hand.
-- If the file has anything else than CA certificates, such as a private key or a comment, the command leaves it alone and says so.
+- Text between the certificates, such as a comment with the name of a CA, stays as it is.
+- If the file has a private key, a certificate that is not one of a CA or a block that nobody can read, the command leaves it alone and says so. It does the same with a file that has no certificate.
 - If there is no file and its directory exists, the command makes the file with the rights 0644. An existing file keeps its owner and its rights. If the path is a link, the file behind the link changes.
 - One copy of the old file stays beside it, with `.before-send-ca` at the end of its name.
 - The service in `restart` restarts after a change, and only if it runs. Until that is done, an empty file with `.send-ca-restart` at the end of its name is there, so that a later run does the restart if this one breaks off.

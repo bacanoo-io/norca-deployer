@@ -5,7 +5,6 @@ package engine
 
 import (
 	"context"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"slices"
@@ -370,7 +369,7 @@ func (cs *caCopies) lookAtFile(c *caCopy) (err error) {
 	if c.file, err = c.files().look(c.path); err != nil {
 		return err
 	}
-	var there []*x509.Certificate
+	var there []bundlePart
 	if c.file.there {
 		data, err := c.conn.ReadFile(c.file.path)
 		if err != nil {

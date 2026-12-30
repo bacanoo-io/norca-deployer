@@ -185,6 +185,8 @@ func TestSendCA(t *testing.T) {
 	other := newTestCA(t, "other")
 	old, fresh := c.copyTo("monitoring", "10.0.0.50"), c.copyTo("spare", "10.0.0.51")
 	old.put(copiedCA, other)
+	const note = "# a note of somebody\n"
+	old.files[copiedCA] = append([]byte(note), old.files[copiedCA]...)
 
 	before := maps.Clone(old.files)
 	res, err := c.show()
@@ -202,8 +204,11 @@ func TestSendCA(t *testing.T) {
 	if err != nil || states(res) != "new new" {
 		t.Fatalf("got %s, %v\n%s", states(res), err, out)
 	}
-	old.wantCAs(t, copiedCA, c.now(), other)
+	old.wantCAs(t, copiedCA, other, c.now())
 	old.wantCAs(t, copiedCA+keptSuffix, other)
+	if !strings.HasPrefix(string(old.files[copiedCA]), note) || strings.Contains(out+res.Machines[0].Foreign, "somebody") {
+		t.Errorf("the text of the file is gone, or the output has it:\n%s", out)
+	}
 	fresh.wantCAs(t, copiedCA, c.now())
 	if _, ok := fresh.file(copiedCA + keptSuffix); ok {
 		t.Error("a file that was not there was kept")
@@ -231,7 +236,6 @@ func TestSendCA(t *testing.T) {
 	}
 }
 
-// What a machine has at each step of a rotation is what the nodes have.
 // Somebody changes a file while the machines before it get theirs. What was added stays.
 func TestSendCA_ChangedMeanwhile(t *testing.T) {
 	c := newCACluster(t)
@@ -245,9 +249,10 @@ func TestSendCA_ChangedMeanwhile(t *testing.T) {
 		return answer(cmd)
 	}
 	c.mustSend("new new")
-	second.wantCAs(t, copiedCA, c.now(), other)
+	second.wantCAs(t, copiedCA, other, c.now())
 }
 
+// What a machine has at each step of a rotation is what the nodes have.
 func TestSendCA_Rotation(t *testing.T) {
 	c := newCACluster(t)
 	m := c.copyTo("monitoring", "10.0.0.50")

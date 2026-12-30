@@ -18,43 +18,79 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/state"
 )
 
-// The CA file of a machine outside the plan. It can have CAs of others too, which stay. So the
-// deployer has to understand all of it before it writes over it.
+// The CA file of a machine outside the plan. It can have CAs of others too, and text between the
+// certificates, as many bundles name each CA in a comment. All of that stays as it is, byte by
+// byte: only the blocks of CAs of this cluster come and go.
 
-// readBundle reads a file that has nothing but certificates of CAs. An error says what else is in
-// it, and has nothing of the content.
-func readBundle(data []byte) ([]*x509.Certificate, error) {
-	var res []*x509.Certificate
-	for rest := data; len(bytes.TrimSpace(rest)) > 0; {
-		block, after := pem.Decode(rest)
-		if block == nil {
-			return nil, errors.New("it has text that is no certificate")
+// bundlePart is a certificate in such a file, or with cert nil the text beside certificates.
+type bundlePart struct {
+	raw  []byte
+	cert *x509.Certificate
+}
+
+var (
+	pemBegin = []byte("-----BEGIN ")
+	pemEnd   = []byte("-----END ")
+
+	errBrokenBlock = errors.New("it has a block that nobody can read")
+)
+
+// readBundle takes a file apart that has no other blocks than certificates of CAs. An error says
+// what else is in it, and has nothing of the content.
+func readBundle(data []byte) ([]bundlePart, error) {
+	var res []bundlePart
+	found := false
+	for rest := data; len(rest) > 0; {
+		text := rest
+		if at := bytes.Index(rest, pemBegin); at >= 0 {
+			text = rest[:at]
 		}
-		// The decoder skips what it cannot read before a block.
-		text := bytes.TrimSpace(rest[:len(rest)-len(after)])
-		if !bytes.HasPrefix(text, []byte("-----BEGIN ")) || bytes.Count(text, []byte("-----BEGIN ")) != 1 {
-			return nil, errors.New("it has text that is no certificate")
+		// A mark that does not begin its line is one that programs read in different ways.
+		if bytes.Contains(text, pemEnd) || len(text) < len(rest) && len(text) > 0 && text[len(text)-1] != '\n' {
+			return nil, errBrokenBlock
 		}
-		switch {
-		case strings.Contains(block.Type, "PRIVATE KEY"):
-			return nil, errors.New("it has a private key")
-		case block.Type != "CERTIFICATE":
-			return nil, errors.New("it has something else than certificates")
+		if len(text) > 0 {
+			res = append(res, bundlePart{raw: text})
 		}
-		cert, err := x509.ParseCertificate(block.Bytes)
-		switch {
-		case err != nil:
-			return nil, errors.New("it has a certificate that nobody can read")
-		case !cert.IsCA:
-			return nil, errors.New("it has a certificate that is not one of a CA")
+		if rest = rest[len(text):]; len(rest) == 0 {
+			break
 		}
-		res = append(res, cert)
-		rest = after
+		cert, after, err := readCABlock(rest)
+		if err != nil {
+			return nil, err
+		}
+		res = append(res, bundlePart{raw: rest[:len(rest)-len(after)], cert: cert})
+		rest, found = after, true
 	}
-	if len(res) == 0 {
+	if !found {
 		return nil, errors.New("it has no certificate")
 	}
 	return res, nil
+}
+
+// readCABlock reads the block at the begin of data, and returns what comes after it.
+func readCABlock(data []byte) (*x509.Certificate, []byte, error) {
+	block, after := pem.Decode(data)
+	// The decoder goes on to the next block when it cannot read one.
+	if block == nil || bytes.Count(data[:len(data)-len(after)], pemBegin) != 1 {
+		return nil, nil, errBrokenBlock
+	}
+	switch {
+	case strings.Contains(block.Type, "PRIVATE KEY"):
+		return nil, nil, errors.New("it has a private key")
+	case block.Type != "CERTIFICATE":
+		return nil, nil, errors.New("it has something else than certificates")
+	case len(block.Headers) > 0: // Go programs, and so the agent, leave out such a certificate
+		return nil, nil, errBrokenBlock
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	switch {
+	case err != nil:
+		return nil, nil, errors.New("it has a certificate that nobody can read")
+	case !cert.IsCA:
+		return nil, nil, errors.New("it has a certificate that is not one of a CA")
+	}
+	return cert, after, nil
 }
 
 // clusterCAs are the CAs of this cluster: those that the nodes trust now, and those that they do
@@ -79,24 +115,30 @@ type caBundle struct {
 // changes in a rotation, so it is no reason to restart a service.
 func (b *caBundle) fits() bool { return len(b.missing) == 0 && len(b.old) == 0 }
 
-// mergeBundle is the file for a machine that has one with the certificates there.
-func (c clusterCAs) mergeBundle(there []*x509.Certificate) caBundle {
+// mergeBundle is the file for a machine that has one with these parts. What is missing comes at the
+// end.
+func (c clusterCAs) mergeBundle(there []bundlePart) caBundle {
 	var b caBundle
+	for _, p := range there {
+		switch {
+		case p.cert == nil || slices.ContainsFunc(c.trusted, p.cert.Equal):
+		case slices.ContainsFunc(c.others, p.cert.Equal):
+			b.old = append(b.old, p.cert)
+			continue
+		default:
+			b.foreign = append(b.foreign, p.cert)
+		}
+		b.data = append(b.data, p.raw...)
+	}
 	for _, ca := range c.trusted {
-		if !slices.ContainsFunc(there, ca.Equal) {
+		if !slices.ContainsFunc(there, func(p bundlePart) bool { return p.cert != nil && p.cert.Equal(ca) }) {
 			b.missing = append(b.missing, ca)
 		}
 	}
-	for _, cert := range there {
-		switch {
-		case slices.ContainsFunc(c.trusted, cert.Equal):
-		case slices.ContainsFunc(c.others, cert.Equal):
-			b.old = append(b.old, cert)
-		default:
-			b.foreign = append(b.foreign, cert)
-		}
+	if n := len(b.data); len(b.missing) > 0 && n > 0 && b.data[n-1] != '\n' {
+		b.data = append(b.data, '\n')
 	}
-	b.data = pemOf(slices.Concat(c.trusted, b.foreign))
+	b.data = append(b.data, pemOf(b.missing)...)
 	return b
 }
 

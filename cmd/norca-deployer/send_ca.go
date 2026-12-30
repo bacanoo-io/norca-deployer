@@ -28,9 +28,10 @@ func newSendCACmd() *cobra.Command {
 			"somebody joined by hand. Run it at each step of a rotation of the CA (pki rotate-ca). Who has\n" +
 			"the CAs already is left out, so you can run it again at any time. The key of the CA is never sent.\n\n" +
 			"The file on a machine can have CAs of others too. They stay, and the output names them. Only the\n" +
-			"CAs of this cluster are added and taken out. A file that has anything else than certificates of\n" +
-			"CAs is left alone. One copy of the old file stays beside it, with .before-send-ca at the end of\n" +
-			"its name. If the entry has restart, that service restarts after a change, if it runs.\n\n" +
+			"CAs of this cluster are added and taken out, and text between the certificates stays too. A file\n" +
+			"with a private key or a certificate that is not one of a CA is left alone. One copy of the\n" +
+			"old file stays beside it, with .before-send-ca at the end of its name. If the entry has restart,\n" +
+			"that service restarts after a change, if it runs.\n\n" +
 			"A machine with client: true also gets a new certificate with its key when it needs one, as a\n" +
 			"client of the inventory does. Then its agent restarts, and the command waits until it is healthy.\n" +
 			"The clients come one after the other. If one does not come back, the command stops there and says\n" +
