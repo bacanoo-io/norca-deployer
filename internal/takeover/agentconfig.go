@@ -343,6 +343,12 @@ func (r reader) block(raw *yaml.Node, k *agentKey, where string) (*yaml.Node, er
 				if err := r.labels(labels, v, known, path); err != nil {
 					return nil, err
 				}
+			case old != nil && known.kind == "values":
+				more, err := r.typed(v, known, path)
+				if err != nil {
+					return nil, err
+				}
+				old.Content = r.values([]*yaml.Node{old, more}, old.Line).Content
 			case old != nil:
 				// The agent refuses a file that has it.
 				return nil, r.errorf(key.Line, "%s is there twice", path)
@@ -451,20 +457,45 @@ func (r reader) typed(raw *yaml.Node, k *agentKey, where string) (*yaml.Node, er
 	if blocks == nil {
 		return wrong("no block")
 	}
+	if k.kind == "values" {
+		return r.values(blocks, raw.Line), nil
+	}
 	res := r.node(yaml.MappingNode, raw.Line)
 	for _, b := range blocks {
 		for i := 0; i < len(b.Content); i += 2 {
 			key, v := b.Content[i], b.Content[i+1]
-			if k.kind == "texts" {
-				if v.Kind != yaml.ScalarNode || v.Tag == "!!null" {
-					return nil, r.errorf(v.Line, "%s.%s is no text", where, key.Value)
-				}
-				v = r.scalar("!!str", v.Value, v.Line)
+			if v.Kind != yaml.ScalarNode || v.Tag == "!!null" {
+				return nil, r.errorf(v.Line, "%s.%s is no text", where, key.Value)
 			}
-			set(res, key, v)
+			set(res, key, r.scalar("!!str", v.Value, v.Line))
 		}
 	}
 	return res, nil
+}
+
+// values puts blocks together of which nobody here knows the keys. Of a key that a file
+// has twice the agent keeps both blocks, and all values of both lists. Of two other
+// values the last one counts.
+func (r reader) values(blocks []*yaml.Node, line int) *yaml.Node {
+	res := r.node(yaml.MappingNode, line)
+	for _, b := range blocks {
+		for i := 0; i < len(b.Content); i += 2 {
+			key, v := b.Content[i], b.Content[i+1]
+			if v.Kind == yaml.MappingNode {
+				v = r.values([]*yaml.Node{v}, v.Line)
+			}
+			old := child(res, key.Value)
+			switch {
+			case old != nil && old.Kind == yaml.MappingNode && v.Kind == yaml.MappingNode:
+				res.Content = append(res.Content, key, v)
+			case old != nil && old.Kind == yaml.SequenceNode && v.Kind == yaml.SequenceNode:
+				old.Content = append(old.Content, v.Content...)
+			default:
+				set(res, key, v)
+			}
+		}
+	}
+	return res
 }
 
 // set gives a key of a tree a value.

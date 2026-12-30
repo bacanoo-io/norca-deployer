@@ -552,6 +552,22 @@ func TestMap_Zero(t *testing.T) {
 	sameLines(t, restOf(rest), []string{"c1 client.auto_resync = false extra", "c1 client.no_host_uuid = false extra"})
 }
 
+// A plugin can have blocks with one name. All of them are in the rest, and in the extra
+// of a server.
+func TestMap_RepeatedBlocks(t *testing.T) {
+	p, rest := mapNodes(t, aNode("s1", RoleServer, "10.0.0.11", "server {\n enabled = true\n bootstrap_expect = 1\n autoscaler { apm \"p\" { config { h { a = 1 } h { a = 2 } } } }\n}\n"),
+		aNode("c1", RoleClient, "10.0.0.21", "client { enabled = true }\nplugin \"podman\" { config { socket { name = \"a\" } socket { name = \"b\" } } }\n"))
+	sameLines(t, restOf(rest), []string{"s1 server.autoscaler.apm.p.config.h.a = 1 extra", "s1 server.autoscaler.apm.p.config.h.a = 2 extra",
+		"c1 plugin.podman.config.socket.name = a", "c1 plugin.podman.config.socket.name = b"})
+	made, err := ParseAgentConfig([]ConfigFile{{Path: "a.hcl", Data: []byte("server {\n" + p.Inventory.Masters[0].ServerSettings.Extra + "\n}")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h := at(t, made, "server", "autoscaler", "apm", "p", "config").Content; len(h) != 4 {
+		t.Errorf("%s", p.Inventory.Masters[0].ServerSettings.Extra)
+	}
+}
+
 // What an apply gives a node that does nothing of the kind today.
 func TestMap_AlwaysWritten(t *testing.T) {
 	c := func(i int, text string) Node {

@@ -1,0 +1,100 @@
+{
+  "plugin": {
+    "podman": [
+      {
+        "config": {
+          "inner": [
+            {
+              "b": [
+                {
+                  "c": 1
+                },
+                {
+                  "c": 2
+                }
+              ],
+              "t": 2
+            }
+          ],
+          "kept": false,
+          "list": [
+            1,
+            2,
+            3
+          ],
+          "more": 1,
+          "objects": [
+            {
+              "a": 1
+            },
+            {
+              "a": 2
+            }
+          ],
+          "one": [
+            {
+              "deep": [
+                {
+                  "a": 1
+                }
+              ]
+            },
+            {
+              "deep": [
+                {
+                  "a": 2
+                }
+              ]
+            }
+          ],
+          "socket": [
+            {
+              "name": "a"
+            },
+            {
+              "name": "b",
+              "uri": "unix:///b"
+            },
+            {
+              "name": "c"
+            }
+          ],
+          "text": "y"
+        }
+      }
+    ]
+  },
+  "server": {
+    "autoscaler": {
+      "apm": {
+        "p": [
+          {
+            "config": {
+              "headers": [
+                {
+                  "E": "f"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "strategy": {
+        "s": [
+          {
+            "config": {
+              "step": [
+                {
+                  "a": 1
+                },
+                {
+                  "b": 2
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}
