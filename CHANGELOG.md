@@ -602,8 +602,8 @@ GitHub release.
   `bin_dir` and the CNI directories cannot be `/root`, `/home`, `/tmp`, `/boot` or a directory of private keys. If a
   node has its data in a refused directory, such as `/mnt`, a new `data_dir` alone would start the agent without its
   state: first stop the agent and move the data, for example to `/mnt/norca`, then set the path and apply. A
-  decommission with `purge_data` stops before it changes something when it would delete such a directory, on Linux and
-  Windows.
+  decommission with `purge_data` stops before it changes something when it would delete a directory of the system, the
+  home of a user or a directory with a host volume in it, on Linux and Windows.
 - A push of a version that was rejected, and a changed `Binding` at one, no longer hold up a sync request that waits
   for its run. They run nothing, so the sync runs in their place, and not only at the next poll.
 - A sync request of a `Binding` that could run only later, for example because the Git host was away, no longer takes

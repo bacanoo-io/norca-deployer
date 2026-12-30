@@ -157,8 +157,8 @@ func TestValidate_WindowsDirs(t *testing.T) {
 		{"data_dir: /opt", "data_dir: /opt is"},
 		{"data_dir: /mnt", "If the agent of the node has its data there already, first stop the agent and move the data to the new directory. Then set the path and apply"},
 		{"data_dir: /", "data_dir: / is the root"},
-		{"data_dir: /var/lib", "data_dir: /var/lib is"},
 		{"tls_dir: /etc/ssh", "tls_dir: /etc/ssh is"},
+		{"data_dir: /var/lib", "data_dir: /var/lib is"},
 		{"data_dir: /proc/x", "data_dir: /proc/x is inside /proc"},
 		{"log_dir: logs", "log_dir: \"logs\" is no absolute path"},
 		{"log_dir: /var/log/norca/..", "has a .."},
@@ -199,6 +199,11 @@ func TestCheckPurge(t *testing.T) {
 		{"linux", "log_dir", PathConfig{LogDir: "/var/log"}},
 		{"linux", "data_dir", PathConfig{DataDir: "/"}},
 		{"linux", "apps_dir", PathConfig{AppsDir: "/opt"}},
+		{"linux", "data_dir", PathConfig{DataDir: "/home/norca"}},
+		{"linux", "", PathConfig{DataDir: "/home/norca/data"}},
+		{"windows", "log_dir", PathConfig{LogDir: `C:\Users\norca`}},
+		{"windows", "", PathConfig{LogDir: `C:\Users\norca\log`}},
+		{"windows", "data_dir", PathConfig{DataDir: `C:\ProgramData\ssh`}},
 		{"windows", "", PathConfig{DataDir: `D:\n\data`, LogDir: `D:\n\log`, AppsDir: `D:\n\apps`}},
 		{"windows", "apps_dir", PathConfig{DataDir: `D:\n\data`, LogDir: `D:\n\log`, AppsDir: `D:\`}},
 	} {
@@ -212,5 +217,48 @@ func TestCheckPurge(t *testing.T) {
 		if err := p.CheckPurge(d); gone != nil || err != nil {
 			t.Errorf("nothing is deleted: %v, %v", gone, err)
 		}
+	}
+}
+
+// The files of a host volume are those of the jobs, wherever the volume is.
+func TestCheckPurge_HostVolumes(t *testing.T) {
+	p, err := Parse([]byte(windowsPathsPlan("linux", "", "")), FormatYAML, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	linux := &PathConfig{DataDir: "/data", LogDir: "/srv/log", AppsDir: "/srv/apps"}
+	for _, tt := range []struct {
+		platform, volume, want string
+		paths                  *PathConfig
+	}{
+		{"linux", "/data/shared/pg", "data_dir", linux},
+		{"linux", "/data", "data_dir", linux},
+		{"linux", "/srv/log/./web/", "log_dir", linux},
+		{"linux", "/srv/apps/own", "apps_dir", linux},
+		{"linux", "/srv/../data/x", "data_dir", linux},
+		{"linux", "/data2/pg", "", linux},
+		{"linux", "/srv", "", linux},
+		{"windows", `d:/DATA/pg`, "data_dir", &PathConfig{DataDir: `D:\data`}},
+		{"windows", `D:\data2`, "", &PathConfig{DataDir: `D:\data`}},
+	} {
+		volumes := []HostVolumeConfig{{Name: "other", Path: "/other"}, {Name: "pg", Path: tt.volume}}
+		d := &DecommissionNode{Role: RoleClient, PurgeData: true}
+		d.Platform, d.PathOverrides = tt.platform, tt.paths
+		d.ClientSettings = &ClientSettings{CustomHostVolumes: volumes}
+		check := func(how string) {
+			err := p.CheckPurge(d)
+			if (err == nil) != (tt.want == "") || err != nil && !strings.Contains(err.Error(), "purge_data deletes "+tt.want+", but the host volume pg ("+tt.volume+") is in ") {
+				t.Errorf("%s, %s: %v", tt.volume, how, err)
+			}
+		}
+		check("of the node")
+		p.ClientDefaults = &ClientSettings{CustomHostVolumes: volumes}
+		d.ClientSettings = nil
+		check("of all clients")
+		d.Role = RoleMaster
+		if err := p.CheckPurge(d); err != nil {
+			t.Errorf("a server: %v", err)
+		}
+		p.ClientDefaults = nil
 	}
 }

@@ -49,6 +49,30 @@ func CheckOwnDir(dir string, windows bool) error {
 	return nil
 }
 
+// CheckPurgeDir refuses a directory that nobody can delete as one of Norca alone: one that
+// CheckOwnDir refuses, and the home of a user.
+func CheckPurgeDir(dir string, windows bool) error {
+	if err := CheckOwnDir(dir, windows); err != nil {
+		return err
+	}
+	homes := "/home"
+	if windows {
+		homes = `C:\Users`
+	}
+	parts, err := pathParts(dir, windows)
+	if err != nil {
+		return err
+	}
+	above, err := pathParts(homes, windows)
+	if err != nil {
+		return err
+	}
+	if relation(parts, above) == relInside && len(parts) == len(above)+1 {
+		return fmt.Errorf("%s is the home of a user", dir)
+	}
+	return nil
+}
+
 func sharedDirs(windows bool) []string {
 	if windows {
 		return []string{`C:\ProgramData\ssh`} // the keys of the SSH server
@@ -79,18 +103,51 @@ func CheckProgramsOf(dir string) error {
 }
 
 // CheckPurge refuses directories of a node that leaves, when its purge_data would delete one of
-// the system.
+// the system, the home of a user or a host volume, whose files are those of the jobs.
 func (p *DeploymentPlan) CheckPurge(d *DecommissionNode) error {
 	if !d.PurgeData || d.Unreachable {
 		return nil
 	}
-	c := p.PathsOf(&d.NodeConfig)
+	const help = "Take purge_data out of the entry and delete the files of Norca by hand"
+	c, windows := p.PathsOf(&d.NodeConfig), strings.EqualFold(d.Platform, "windows")
+	var volumes []HostVolumeConfig
+	if d.ClientSettings != nil {
+		volumes = d.ClientSettings.CustomHostVolumes
+	}
+	if len(volumes) == 0 && d.Role != RoleMaster && p.ClientDefaults != nil {
+		volumes = p.ClientDefaults.CustomHostVolumes // as for the nodes of the plan
+	}
 	for _, dir := range [][2]string{{"data_dir", c.DataDir}, {"log_dir", c.LogDir}, {"apps_dir", c.AppsDir}} {
-		if err := CheckOwnDir(dir[1], strings.EqualFold(d.Platform, "windows")); err != nil {
-			return fmt.Errorf("purge_data deletes %s, but %w. Take purge_data out of the entry and delete the files of Norca by hand", dir[0], err)
+		if err := CheckPurgeDir(dir[1], windows); err != nil {
+			return fmt.Errorf("purge_data deletes %s, but %w. %s", dir[0], err, help)
+		}
+		for _, v := range volumes {
+			if isInDir(v.Path, dir[1], windows) {
+				return fmt.Errorf("purge_data deletes %s, but the host volume %s (%s) is in %s. %s", dir[0], v.Name, v.Path, dir[1], help)
+			}
 		}
 	}
 	return nil
+}
+
+// isInDir says that a path of the plan is a directory of a node or in it, however it is written.
+func isInDir(p, dir string, windows bool) bool {
+	clean := func(p string) ([]string, error) {
+		if windows {
+			p = strings.ReplaceAll(p, `\`, "/")
+		}
+		return pathParts(path.Clean(p), windows)
+	}
+	parts, err := clean(p)
+	if err != nil {
+		return false // it leads to no place on the node
+	}
+	above, err := clean(dir)
+	if err != nil {
+		return false
+	}
+	rel := relation(parts, above)
+	return rel == relIs || rel == relInside
 }
 
 // checkDirs refuses the paths of a node that get rights of their own and are of the system. The

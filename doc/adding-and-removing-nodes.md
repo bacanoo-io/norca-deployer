@@ -272,7 +272,7 @@ The service goes before the files of the agent, and the CA (`ca.pem`) and `norca
 
 If a file or a directory is still there at the end, the uninstall fails, and the error names it. The next `apply` tries again. On Windows, a task or a program that still runs can hold a file.
 
-With `purge_data`, the uninstall also deletes the data directory, the log directory and the application directory. On Linux, it unmounts the allocation mounts before it deletes the data directory.
+With `purge_data`, the uninstall also deletes the data directory, the log directory and the application directory. On Linux, it unmounts the allocation mounts before it deletes the data directory. If one of these directories is one of the system or the home of a user, or if a host volume of the node is in it, the deployer refuses the entry before it changes something. Then take `purge_data` out of the entry and delete the files of Norca by hand.
 
 On Linux, the uninstall also kills what the agent leaves running when it stops, because the service keeps the task executors and log plugins over a restart of the agent. With cgroup v2, it also kills what still runs in the cgroups of the tasks of the agent.
 
