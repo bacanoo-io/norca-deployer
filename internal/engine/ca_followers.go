@@ -684,7 +684,8 @@ func (m *caMachines) lines(step caStep) []string {
 			what = "a certificate of the next CA"
 		}
 		add("Machines outside the plan of which the deployer cannot tell what they have: %s. Give each of them %s and restart its agent. "+
-			"Then run apply with --ca-rotation-confirm %s", names(other), what, step)
+			"Then run apply with --ca-rotation-confirm %s. `norca-deployer pki send-ca` does all of it for a client in security.pki.ca_copies",
+			names(other), what, step)
 	}
 	down := slices.DeleteFunc(slices.Concat(staying, scaled, joins, other), func(f follower) bool { return !f.Down })
 	if len(down) > 0 {

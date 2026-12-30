@@ -163,6 +163,8 @@ During a [rotation of the cluster CA](ca-rotation.md), the line `rotation of the
 - The files of the rotation cannot be read. The line is a `warn`.
 - The key of the old CA is lost, and the next CA does not sign yet. The line then gives the end of the certificate that ends first. It is a `warn` from 30 days before that end, and an `error` after it.
 
+While a rotation is open, there is also a line for each machine in [`security.pki.ca_copies`](ca-rotation.md#machines-outside-the-plan). It is a `warn` if the machine does not have the CAs of the step, or if it did not answer within 10 seconds.
+
 Before a certificate ends, its line becomes a `warn`:
 
 | Certificate | `warn` from |
@@ -281,7 +283,7 @@ If `status` does not know a value, its key is missing. `kind` says what the line
 | `servers` | `acl_token`, `leader`, `peers`, `autopilot`, `server` |
 | `clients` | `client` |
 | `other_nodes` | `scaled_node`, `joined_node`, and `other_node` for a machine that can be either of them |
-| `certificates` | `cluster_ca`, `ca_rotation` for a rotation of the cluster CA that runs, `node_ca`, `libvirt_ca`, `link_root`, `node_certificate`, `local_certificate`, `scaled_certificate`, `join_record` |
+| `certificates` | `cluster_ca`, `ca_rotation` for a rotation of the cluster CA that runs, `ca_copy` for a machine of `security.pki.ca_copies` during a rotation, `node_ca`, `libvirt_ca`, `link_root`, `node_certificate`, `local_certificate`, `scaled_certificate`, `join_record` |
 | `backup` | `backup` |
 
 For example, this is the line of a certificate that ends soon:

@@ -109,6 +109,7 @@ func (r *Runner) previewStep(ctx context.Context, all []*target) error {
 	}
 	r.sayTurnedOff()
 	r.sayMachines()
+	r.sayCopies(ctx)
 	if err := r.sayLeftBehind(ctx, all); err != nil {
 		return err
 	}
@@ -369,6 +370,7 @@ func (r *Runner) endRotation(ctx context.Context, all []*target, failed bool) er
 	if err != nil {
 		return err
 	}
+	r.sayCopies(ctx)
 	step := r.rotation.Step
 	if len(waits) > 0 {
 		r.printf("    The rotation of the cluster CA is at the step %q, and the next step waits:\n", step)
@@ -415,7 +417,8 @@ func (r *Runner) endRotation(ctx context.Context, all []*target, failed bool) er
 			if r.caGoesOn {
 				when = "Give"
 			}
-			r.printf("    %s %s to what connects to the cluster and is not in the plan\n", when, r.caFileOfTheStep())
+			r.printf("    %s %s to what connects to the cluster and is not in the plan. `norca-deployer pki send-ca` does that for the machines "+
+				"in security.pki.ca_copies\n", when, r.caFileOfTheStep())
 		}
 	}
 	return nil

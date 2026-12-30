@@ -381,8 +381,9 @@ func TestSendCA_Refuses(t *testing.T) {
 		}
 		c.rotate(RotateCAOptions{})
 		for range 3 {
-			c.applied()
+			c.applied() // it looks at the machine during the rotation
 		}
+		m.calls = 0
 		if err := errors.Join(os.RemoveAll(certs), os.CopyFS(certs, os.DirFS(copied))); err != nil {
 			t.Fatal(err)
 		}
