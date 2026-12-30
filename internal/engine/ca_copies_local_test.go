@@ -8,6 +8,7 @@ package engine
 // These tests run the PowerShell of a Windows machine on this one (powershell_local_test.go).
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -32,7 +33,7 @@ func TestLocalRemoteFiles(t *testing.T) {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	m := newLocalFiles(t)
+	m, _ := newLocalFiles(t)
 	path := filepath.Join(dir, "$ca (1).pem")
 	want := func(path, text string) {
 		t.Helper()
@@ -138,10 +139,10 @@ func TestLocalRemoteFiles_Clean(t *testing.T) {
 			}
 		}
 	}
-	m := newLocalFiles(t)
+	m, temp := newLocalFiles(t)
 	// The directories of uploads of a run that was cut off, one that works now, and others.
-	up := filepath.Join(m.temp, uploadPlace+id)
-	for _, d := range []string{up, up + "0", filepath.Join(m.temp, uploadPlace+"aaaaaaaaaaaaaaaa")} {
+	up := filepath.Join(temp, uploadPlace+id)
+	for _, d := range []string{up, up + "0", filepath.Join(temp, uploadPlace+"aaaaaaaaaaaaaaaa")} {
 		if err := errors.Join(os.Mkdir(d, 0o700), os.WriteFile(filepath.Join(d, "key"), nil, 0o600)); err != nil {
 			t.Fatal(err)
 		}
@@ -151,7 +152,12 @@ func TestLocalRemoteFiles_Clean(t *testing.T) {
 			}
 		}
 	}
-	youngUp := filepath.Join(m.temp, uploadPlace+"aaaaaaaaaaaaaaaa")
+	// A link leads to a directory of this login, so that seems to be its owner. Everybody can make it.
+	junction := filepath.Join(temp, uploadPlace+"bbbbbbbbbbbbbbbb")
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", junction, dir).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	youngUp := filepath.Join(temp, uploadPlace+"aaaaaaaaaaaaaaaa")
 	if f, err := m.look(path); err != nil || !slices.Equal(f.left, []string{up, youngUp, path + keptSuffix + "-" + id, path + ".norca-" + id, path + young}) {
 		t.Errorf("the look found %q, %v", f.left, err)
 	}
@@ -159,7 +165,7 @@ func TestLocalRemoteFiles_Clean(t *testing.T) {
 	if err != nil || !slices.Equal(left, []string{youngUp, path + young}) {
 		t.Errorf("there is still %q, %v", left, err)
 	}
-	if err := errors.Join(os.RemoveAll(youngUp), os.RemoveAll(up+"0")); err != nil {
+	if err := errors.Join(os.RemoveAll(youngUp), os.RemoveAll(up+"0"), os.Remove(junction)); err != nil {
 		t.Fatal(err)
 	}
 	entries, err := os.ReadDir(dir)
@@ -188,7 +194,7 @@ func TestLocalRemoteFiles_Junction(t *testing.T) {
 	if out, err := exec.Command("icacls", dir, "/inheritance:r", "/grant:r", os.Getenv("USERNAME")+":(OI)(CI)F").CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	m := newLocalFiles(t)
+	m, _ := newLocalFiles(t)
 	for name, there := range map[string]bool{"ca.pem": true, "new.pem": false} {
 		f, err := m.look(filepath.Join(junction, name))
 		if err != nil || f.there != there || !f.linked || f.link || f.path != filepath.Join(real, name) {
@@ -285,7 +291,7 @@ func TestLocalWritePair(t *testing.T) {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	m := newLocalFiles(t)
+	m, _ := newLocalFiles(t)
 	ca, cert, key := filepath.Join(dir, "ca.pem"), filepath.Join(dir, "cli.pem"), filepath.Join(dir, "cli-key.pem")
 	write := func(path, text string) {
 		t.Helper()
@@ -367,16 +373,206 @@ func (c localFiles) CopyFile(src io.Reader, dest string, mode os.FileMode) error
 	return c.localWindows.CopyFile(src, dest, mode)
 }
 
-// newLocalFiles is this machine with a directory for uploads, which is empty at the end.
-func newLocalFiles(t *testing.T) remoteFiles {
+// newLocalFiles is this machine with a temporary directory of its own for the login. It has no upload
+// at the end.
+func newLocalFiles(t *testing.T) (m remoteFiles, temp string) {
 	t.Helper()
-	m := remoteFiles{conn: localWindows{connector.NewLocalConnector(t.Context())}, windows: true, temp: t.TempDir()}
+	temp = t.TempDir()
+	useTemp(t, temp)
+	return remoteFiles{conn: localWindows{connector.NewLocalConnector(t.Context())}, windows: true}, temp
+}
+
+// useTemp makes a directory the temporary one of the login, and looks for uploads in it at the end.
+func useTemp(t *testing.T, temp string) {
+	t.Helper()
+	uploads := func() []string {
+		found, err := filepath.Glob(filepath.Join(temp, uploadPlace+"*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+	before := uploads()
+	t.Setenv("TMP", temp)
+	t.Setenv("TEMP", temp)
 	t.Cleanup(func() {
-		if entries, err := os.ReadDir(m.temp); err != nil || len(entries) > 0 {
-			t.Errorf("the directory for uploads has %v, %v", entries, err)
+		if after := uploads(); !slices.Equal(after, before) {
+			t.Errorf("the directory for uploads has %q, and it had %q", after, before)
 		}
 	})
-	return m
+}
+
+// The login needs no rights of an administrator, and uses the temporary directory that Windows gave
+// it. It can make a directory in that of the system, but neither find nor remove it there.
+func TestLocalRemoteFiles_Login(t *testing.T) {
+	if windows.GetCurrentProcessToken().IsElevated() {
+		t.Log("this login is an administrator, so the test shows less")
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ := newLocalFiles(t)
+	useTemp(t, filepath.Join(cache, "Temp"))
+	dir := t.TempDir()
+	ca := filepath.Join(dir, "ca.pem")
+	p := &pairCopy{cert: remoteFile{path: filepath.Join(dir, "cli.pem")}, key: remoteFile{path: filepath.Join(dir, "cli-key.pem")}}
+	if err := errors.Join(m.replace(remoteFile{path: ca}, []byte("old"), ""), m.keep(ca), m.replace(remoteFile{path: ca, there: true}, []byte("new"), ""),
+		m.writePair(p, ca, []byte("cert"), []byte("key"), "")); err != nil {
+		t.Error(err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 4 {
+		t.Errorf("the directory has %v, %v", entries, err)
+	}
+	if f, err := m.look(ca); err != nil || len(f.left) > 0 {
+		t.Errorf("got %+v, %v", f, err)
+	}
+}
+
+// When a login cannot see what a directory has, nobody knows whether a key is left there. That is an
+// error, and it comes before any change.
+func TestLocalRemoteFiles_RefusedList(t *testing.T) {
+	m, temp := newLocalFiles(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ca.pem")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{temp, dir} {
+		icacls := func(args ...string) {
+			if out, err := exec.Command("icacls", append([]string{d}, args...)...).CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+		}
+		icacls("/deny", os.Getenv("USERNAME")+":(RD)")
+		f, lookErr := m.look(path)
+		left, cleanErr := m.clean(path)
+		icacls("/remove:d", os.Getenv("USERNAME"))
+		if lookErr == nil || cleanErr == nil {
+			t.Errorf("%s: the look found %+v, %v, and there is still %q, %v", d, f, lookErr, left, cleanErr)
+		}
+	}
+}
+
+// cutLocal is a machine whose connection breaks, at a copy or while a script runs there.
+type cutLocal struct {
+	localWindows
+	// file is the last file that arrives. in is the line of the script before which it ends.
+	file, in string
+	cut      *bool
+}
+
+var errCutLocal = errors.New("the connection is cut")
+
+func (c cutLocal) CopyFile(src io.Reader, dest string, mode os.FileMode) error {
+	if *c.cut {
+		return errCutLocal
+	}
+	data, err := io.ReadAll(src)
+	if err != nil {
+		return err
+	}
+	name := filepath.Base(dest)
+	if c.in != "" && name == uploadScript {
+		if strings.Count(string(data), c.in) != 1 {
+			return fmt.Errorf("the script has the line %q not once", c.in)
+		}
+		// Nothing of the script runs after this, also not what follows a "finally".
+		data = []byte(strings.Replace(string(data), c.in, "[Environment]::Exit(9)\n"+c.in, 1))
+	}
+	*c.cut = name == c.file
+	return c.localWindows.CopyFile(bytes.NewReader(data), dest, mode)
+}
+
+func (c cutLocal) ExecuteCommand(cmd string) (string, error) {
+	if *c.cut {
+		return "", errCutLocal
+	}
+	out, err := c.localWindows.ExecuteCommand(cmd)
+	*c.cut = c.in != "" && err != nil
+	return out, err
+}
+
+// A run that is cut off leaves files there. The next look names all of them, and a run after one hour
+// removes them and does the work.
+func TestLocalRemoteFiles_CutOff(t *testing.T) {
+	for name, tt := range map[string]struct {
+		file, in string
+		left     int
+	}{
+		"after the key":              {"key", "", 1},
+		"after the script":           {uploadScript, "", 1},
+		"before the first file":      {"", `Put "$up\key"`, 1},
+		"between the files":          {"", `Put "$up\cert"`, 2},
+		"when the old pair is away":  {"", "[IO.File]::Move($upKey, $key)", 3},
+		"when only the key is there": {"", "[IO.File]::Move($upCert, $cert)", 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, temp := newLocalFiles(t)
+			dir := t.TempDir()
+			ca, cert, key := filepath.Join(dir, "ca.pem"), filepath.Join(dir, "cli.pem"), filepath.Join(dir, "cli-key.pem")
+			for path, text := range map[string]string{ca: "ca", cert: "old cert", key: "old key"} {
+				if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			broken := m
+			broken.conn = cutLocal{localWindows{m.conn}, tt.file, tt.in, new(bool)}
+			p := &pairCopy{cert: remoteFile{path: cert}, key: remoteFile{path: key}, whole: true}
+			if err := broken.writePair(p, ca, []byte("new cert"), []byte("new key"), ""); !errors.Is(err, errCutLocal) {
+				t.Fatalf("got the error %v", err)
+			}
+			var left []string
+			for _, path := range []string{ca, cert, key} {
+				f, err := m.look(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, l := range f.left {
+					if !slices.Contains(left, l) {
+						left = append(left, l)
+					}
+				}
+			}
+			there, err := filepath.Glob(filepath.Join(dir, "*.norca-*"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			uploads, err := filepath.Glob(filepath.Join(temp, "*"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			there = append(uploads, there...)
+			slices.Sort(left)
+			slices.Sort(there)
+			if len(left) != tt.left || !slices.Equal(left, there) {
+				t.Errorf("the look found %q, and there is %q, want %d", left, there, tt.left)
+			}
+			closedFor(t, uploads[0], 3)
+			old := time.Now().Add(-3 * time.Hour)
+			for _, path := range there {
+				if err := os.Chtimes(path, old, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if left, err := m.clean(ca, cert, key); err != nil || len(left) > 0 {
+				t.Errorf("there is still %q, %v", left, err)
+			}
+			p.whole = false
+			if err := m.writePair(p, ca, []byte("new cert"), []byte("new key"), ""); err != nil {
+				t.Fatal(err)
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil || len(entries) != 3 {
+				t.Errorf("the directory has %v, %v", entries, err)
+			}
+			for path, text := range map[string]string{cert: "new cert", key: "new key"} {
+				if data, err := os.ReadFile(path); err != nil || string(data) != text {
+					t.Errorf("%s has %q, %v, want %q", path, data, err, text)
+				}
+			}
+		})
+	}
 }
 
 // Everybody can read the directory of the files, and somebody exchanges the files there while the
@@ -395,11 +591,11 @@ func TestLocalRemoteFiles_Exchanged(t *testing.T) {
 	if out, err := exec.Command("icacls", client, "/inheritance:r", "/grant:r", os.Getenv("USERNAME")+":F").CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	m := newLocalFiles(t)
+	m, temp := newLocalFiles(t)
 	copies := 0
 	m.conn = localFiles{localWindows{m.conn}, func(dest string) {
 		copies++
-		if up := filepath.Dir(dest); filepath.Dir(up) != m.temp {
+		if up := filepath.Dir(dest); filepath.Dir(up) != temp {
 			t.Errorf("an upload goes to %s", dest)
 		} else {
 			// The accounts are this one, the administrators and the system.

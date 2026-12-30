@@ -32,7 +32,7 @@ func SendCASuffixes() []string { return []string{keptSuffix, openSuffix} }
 type remoteFiles struct {
 	conn    connector.Connector
 	windows bool
-	// temp is the directory for uploads, "" for the usual one.
+	// temp is the directory for uploads, "" for the usual one. Windows has always that of the login.
 	temp string
 	// seen is the server that an agent saw as the leader before its files change. The mark for the
 	// restart has it, so a later run knows of which cluster the client is.
@@ -66,7 +66,11 @@ func (m remoteFiles) hold(p string) string {
 	return "Hold " + m.quote(p[:strings.LastIndexAny(p, `\/`)+1]) + "; "
 }
 
-const ownerWindows = "function Owner($p) { (Get-Item -Force -LiteralPath $p).GetAccessControl('Owner').GetOwner([Security.Principal.SecurityIdentifier]).Value }\n"
+// ownerWindows has the login, $me, and a function for the owner of a file or a directory.
+const ownerWindows = `$sid = [Security.Principal.SecurityIdentifier]
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+function Owner($p) { (Get-Item -Force -LiteralPath $p).GetAccessControl('Owner').GetOwner($sid).Value }
+`
 
 // putWindows makes a file with the text of another one. Its directory can belong to somebody else,
 // who can exchange each name in it. So the file is closed for others from its first moment, and
@@ -74,7 +78,7 @@ const ownerWindows = "function Owner($p) { (Get-Item -Force -LiteralPath $p).Get
 // its rights, and only the owner, the administrators and the system can open one without it.
 const putWindows = ownerWindows + `function Put($from, $to, $like, $owner) {
   $acl = New-Object Security.AccessControl.FileSecurity
-  $who = if ($owner) { $owner } else { [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+  $who = if ($owner) { $owner } else { $me }
   $acl.SetSecurityDescriptorSddlForm("D:P(A;;FA;;;BA)(A;;FA;;;SY)(A;;FA;;;$who)", 'Access')
   $file = New-Object IO.FileStream($to, [IO.FileMode]::CreateNew, [Security.AccessControl.FileSystemRights]::Write, [IO.FileShare]::None, 4096, [IO.FileOptions]::None, $acl)
   try {
@@ -207,7 +211,7 @@ func (m remoteFiles) upload(parts ...uploadPart) (string, error) {
 	sep := "/"
 	if m.windows {
 		sep = `\`
-		cmd = windowsStops + "$dir = " + m.windowsTemp() + " + " + m.quote(sep+uploadPlace+callName()) + `
+		cmd = windowsStops + "$dir = " + windowsTemp + " + '" + uploadPlace + callName() + `'
 $acl = New-Object Security.AccessControl.DirectorySecurity
 $acl.SetSecurityDescriptorSddlForm("D:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;FA;;;$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value))", 'Access')
 [IO.Directory]::CreateDirectory($dir, $acl) | Out-Null
@@ -247,13 +251,9 @@ func (m remoteFiles) tempDir() string {
 	return connector.CopyTempDir
 }
 
-// windowsTemp is tempDir as an expression of PowerShell.
-func (m remoteFiles) windowsTemp() string {
-	if m.temp != "" {
-		return m.quote(m.temp)
-	}
-	return `"$env:SystemRoot\Temp"`
-}
+// windowsTemp is the temporary directory of the login, with a "\" at the end. Each login can make a
+// directory in that of the system, but only an administrator can see and remove it there.
+const windowsTemp = "[IO.Path]::GetTempPath()"
 
 // keep puts a copy of each file beside it, in the place of an older copy. The old copies go together
 // at the end, so all of them are of one moment, and a client can go back to them.
@@ -332,15 +332,16 @@ done
 `
 
 // leftWindows are functions that find what runs that were cut off left there: Left the files beside a
-// file, and Uploads the directories of uploads. Everybody can make a directory with such a name, so
-// it has to belong to the administrators or to the login. A command line has little room: -ea is
-// -ErrorAction, 0 is SilentlyContinue, and ? is Where-Object.
-const leftWindows = ownerWindows + `function Left($dir, $name) {
-  Get-ChildItem -Force -File -ea 0 -LiteralPath $dir | ? { $_.Name -match ('^' + [regex]::Escape($name) + '\.(norca|before-send-ca)-[0-9a-f]{16}$') }
+// file, and Uploads the directories of uploads. If the login may not see what is there, that is an
+// error, as one of them can be a private key. The place can be one where everybody can make a directory
+// or a link with such a name, so it has to be a directory of the administrators or of the login. A
+// command line has little room: ? is Where-Object.
+const leftWindows = ownerWindows + `function List($dir, $name) {
+  if (Test-Path -LiteralPath $dir) { Get-ChildItem -Force -LiteralPath $dir | ? { $_.Name -match $name } }
 }
-function Uploads($dir) {
-  $known = 'S-1-5-32-544', [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-  Get-ChildItem -Force -Directory -ea 0 -LiteralPath $dir | ? { $_.Name -match '^norca-send-ca\.[0-9a-f]{16}$' -and $known -contains $(try { Owner $_.FullName } catch { }) }
+function Left($dir, $name) { List $dir ('^' + [regex]::Escape($name) + '\.(norca|before-send-ca)-[0-9a-f]{16}$') | ? { -not $_.PSIsContainer } }
+function Uploads {
+  List (` + windowsTemp + `) '^norca-send-ca\.[0-9a-f]{16}$' | ? { $_.PSIsContainer -and -not $_.LinkType -and 'S-1-5-32-544', $me -contains $(try { Owner $_.FullName } catch { }) }
 }
 `
 
@@ -358,7 +359,7 @@ const cleanWindows = `foreach ($item in $left) {
 func (m remoteFiles) clean(paths ...string) ([]string, error) {
 	var cmd strings.Builder
 	if m.windows {
-		cmd.WriteString(windowsStops + leftWindows + "$left = @(Uploads " + m.windowsTemp() + ")\n")
+		cmd.WriteString(windowsStops + leftWindows + "$left = @(Uploads)\n")
 		for _, p := range paths {
 			i := strings.LastIndexAny(p, `\/`) + 1
 			fmt.Fprintf(&cmd, "$left += @(Left %s %s)\n", m.quote(p[:i]), m.quote(p[i:]))
