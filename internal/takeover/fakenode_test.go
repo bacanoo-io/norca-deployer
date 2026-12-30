@@ -250,6 +250,8 @@ type fakeCluster struct {
 	regions  []string
 	releases string
 	vars     string
+	scaling  string // the Variable of node scaling, "" for none
+	linkCA   string
 	// more are entries of the node list without a machine.
 	more []map[string]any
 	// members are more servers in the list of the members.
@@ -294,7 +296,7 @@ client {
 
 func startCluster(t *testing.T, servers, clients int) *fakeCluster {
 	t.Helper()
-	c := &fakeCluster{servers: servers, regions: []string{"eu"}, releases: "[]", vars: "[]"}
+	c := &fakeCluster{servers: servers, regions: []string{"eu"}, releases: "[]", vars: "[]", linkCA: "{}"}
 	for i := range servers + clients {
 		h := startNode(t, 11+i)
 		name := c.name(i)
@@ -392,7 +394,19 @@ func (c *fakeCluster) answer(p, token string) (int, string) {
 	case "/v1/releases":
 		return 200, c.releases
 	case "/v1/vars":
+		if u.Query().Get("prefix") == "nodescaler/bootstrap/eu" {
+			if c.scaling == "" {
+				return 200, "[]"
+			}
+			return 200, `[{"Namespace": "scaling", "Path": "nodescaler/bootstrap/eu"}, {"Namespace": "default", "Path": "nodescaler/bootstrap/eu-west"}]`
+		}
 		return 200, c.vars
+	case "/v1/var/nodescaler/bootstrap/eu":
+		if c.scaling != "" && u.Query().Get("namespace") == "scaling" {
+			return 200, c.scaling
+		}
+	case "/v1/mtls/link-ca/status":
+		return 200, c.linkCA
 	}
 	return 404, "no such path"
 }

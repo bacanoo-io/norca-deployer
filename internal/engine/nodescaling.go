@@ -24,8 +24,10 @@ import (
 // configuration template below with the node's name, datacenter, pool,
 // class and meta (see the package bootstrap of norca-platform).
 
-// The paths of the Variables of the operator.
-func nodeScalingBootstrapPath(region string) string { return "nodescaler/bootstrap/" + region }
+// NodeScalingBootstrapPath is the path of the Variable with which the operator sets up a
+// machine of the region. It has the key of the node CA.
+func NodeScalingBootstrapPath(region string) string { return "nodescaler/bootstrap/" + region }
+
 func nodeScalingNetworkPath(region string) string   { return "nodescaler/network/" + region }
 
 // joinRecordsPath is where the operator keeps a record of each machine whose certificate
@@ -292,7 +294,7 @@ func (r *Runner) nodeScalingVariables() ([]nodeScalingVariable, error) {
 	case err != nil:
 		return nil, fmt.Errorf("node_scaling: the bootstrap Variable: %w", err)
 	default:
-		vars = append(vars, nodeScalingVariable{namespace, nodeScalingBootstrapPath(region), items})
+		vars = append(vars, nodeScalingVariable{namespace, NodeScalingBootstrapPath(region), items})
 	}
 
 	// Norca refuses a Variable whose keys and values are over 64 KiB
@@ -331,7 +333,7 @@ func (r *Runner) publishNodeScaling(first *target, token string) error {
 		return err
 	}
 	cli := first.cli(r, token)
-	bootstrap := nodeScalingBootstrapPath(r.plan.Metadata.Region)
+	bootstrap := NodeScalingBootstrapPath(r.plan.Metadata.Region)
 	if vars[len(vars)-1].path != bootstrap {
 		if err := r.noBootstrap(nodeScalingVariable{namespace: vars[0].namespace, path: bootstrap}); err != nil {
 			return err

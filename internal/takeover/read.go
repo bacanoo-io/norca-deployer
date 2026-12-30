@@ -27,6 +27,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/engine"
 	"github.com/bacanoo-io/norca-deployer/internal/host"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -73,9 +74,20 @@ type Cluster struct {
 	Releases   []Release
 	// Bindings are the Variables with the status of a GitOps daemon.
 	Bindings []string
+	// LinkCA: the region has a link CA, which a link root signed.
+	LinkCA bool
+	// Scaling is what the Variable of node scaling says, nil without one.
+	Scaling *Scaling
 	// Notes are what an operator must know: what could not be read, and what needs
 	// a look before the cluster is taken over.
 	Notes []string
+}
+
+// Scaling are the values of a plan that the Variable of node scaling has. Boot: the machines
+// are installed at their first boot.
+type Scaling struct {
+	Namespace, Validity, TrustDomain, JoinBinary string
+	Boot                                         bool
 }
 
 // Release is a release of Rigger. Owner is what installed it, "" for a person.
@@ -182,6 +194,7 @@ func Read(ctx context.Context, o Options, connect Connect) (*Cluster, error) {
 		return nil, fmt.Errorf("no server can be asked for the cluster: %w", errors.Join(errs...))
 	}
 	c.Region, c.Releases, c.Bindings, c.Notes = lists.region, lists.releases, lists.bindings, lists.notes
+	c.LinkCA, c.Scaling = lists.linkCA, lists.scaling
 	c.Nodes = lists.nodes
 	for _, err := range errs {
 		c.Notes = append(c.Notes, fmt.Sprintf("the server %v", err))
@@ -655,6 +668,8 @@ type lists struct {
 	nodes    []Node
 	releases []Release
 	bindings []string
+	linkCA   bool
+	scaling  *Scaling
 	notes    []string
 }
 
@@ -836,4 +851,36 @@ func (l *lists) others(a *api) {
 			l.bindings = append(l.bindings, v.Path)
 		}
 	}
+	var link struct{ Installed bool }
+	if err := a.get("/v1/mtls/link-ca/status", &link); err != nil {
+		l.notes = append(l.notes, fmt.Sprintf("nobody knows if the region has a link CA: %v", err))
+	}
+	l.linkCA = link.Installed
+	if err := l.nodeScaling(a); err != nil {
+		l.notes = append(l.notes, fmt.Sprintf("the settings of node scaling are not known: %v", err))
+	}
+}
+
+// nodeScaling reads the Variable with which the operator sets up a machine. It has the key
+// of the node CA too, which goes no further than here.
+func (l *lists) nodeScaling(a *api) error {
+	path := engine.NodeScalingBootstrapPath(l.region)
+	var vars []struct{ Namespace, Path string }
+	if err := a.get("/v1/vars?"+url.Values{"namespace": {"*"}, "prefix": {path}}.Encode(), &vars); err != nil {
+		return err
+	}
+	for _, v := range vars {
+		if v.Path != path {
+			continue
+		}
+		var got struct{ Items map[string]string }
+		if err := a.get("/v1/var/"+path+"?"+url.Values{"namespace": {v.Namespace}}.Encode(), &got); err != nil {
+			return err
+		}
+		_, boot := got.Items[engine.InstallScriptItem]
+		l.scaling = &Scaling{Namespace: v.Namespace, Validity: got.Items["validity"], TrustDomain: got.Items["trust_domain"],
+			JoinBinary: got.Items[engine.JoinBinaryItem], Boot: boot}
+		return nil
+	}
+	return nil
 }

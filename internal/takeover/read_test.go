@@ -382,6 +382,23 @@ func TestRead_Scaled(t *testing.T) {
 }
 
 // The list keeps the entry of a node that was made again for a while.
+// The Variable of node scaling has the key of a CA, which stays where it is.
+func TestRead_NodeScaling(t *testing.T) {
+	c := startCluster(t, 1, 0)
+	if got := readCluster(t, c, c.options()); got.Scaling != nil || got.LinkCA || len(got.Notes) != 0 {
+		t.Errorf("%+v", got)
+	}
+	c.scaling = `{"Path": "nodescaler/bootstrap/eu", "Items": {"node_ca_key": "hunter2", "validity": "60d", "trust_domain": "eu.norca", "join_binary": "/opt/norca-join", "install_script": "#!/bin/sh"}}`
+	c.linkCA = `{"Installed": true}`
+	got := readCluster(t, c, c.options())
+	if got.Scaling == nil || *got.Scaling != (Scaling{Namespace: "scaling", Validity: "60d", TrustDomain: "eu.norca", JoinBinary: "/opt/norca-join", Boot: true}) || !got.LinkCA {
+		t.Errorf("%+v %t", got.Scaling, got.LinkCA)
+	}
+	if strings.Contains(fmt.Sprintf("%+v", got), "hunter2") {
+		t.Error("the key is in the result")
+	}
+}
+
 func TestRead_OldEntryOfANode(t *testing.T) {
 	c := startCluster(t, 1, 1)
 	c.more = []map[string]any{
@@ -516,7 +533,7 @@ func TestRead_ListWithoutRight(t *testing.T) {
 	c := startCluster(t, 1, 0)
 	h := c.nodes[0]
 	h.api = func(p, token string) (int, string) {
-		if strings.HasPrefix(p, "/v1/releases") || strings.HasPrefix(p, "/v1/vars") {
+		if strings.HasPrefix(p, "/v1/releases") || strings.HasPrefix(p, "/v1/vars") || strings.HasPrefix(p, "/v1/mtls") {
 			if strings.Contains(p, "vars") {
 				return 200, "[{"
 			}
@@ -525,7 +542,8 @@ func TestRead_ListWithoutRight(t *testing.T) {
 		return c.answer(p, token)
 	}
 	got := readCluster(t, c, c.options())
-	if len(got.Notes) != 2 || !strings.Contains(got.Notes[0], "the token has no right to read this") || !strings.Contains(got.Notes[1], "cannot be read") {
+	if len(got.Notes) != 4 || !strings.Contains(got.Notes[0], "the token has no right to read this") || !strings.Contains(got.Notes[1], "cannot be read") ||
+		!strings.Contains(got.Notes[2], "link CA") || !strings.Contains(got.Notes[3], "node scaling") {
 		t.Errorf("notes: %q", got.Notes)
 	}
 }

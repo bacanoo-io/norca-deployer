@@ -15,6 +15,16 @@ import (
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
+func TestRecordImported(t *testing.T) {
+	inst := &Installed{Region: "eu", Nodes: map[string]*InstalledNode{}}
+	facts := &host.Facts{Platform: "linux", OSID: "debian"}
+	inst.RecordImported(&config.NodeConfig{Host: "10.0.0.1", Hostname: "s1"}, config.RoleMaster, "v0.2.0", facts, "s-1", "c-1")
+	e := inst.Nodes["s1"]
+	if e == nil || !e.Installed() || e.Role != config.RoleMaster || e.Release != "v0.2.0" || e.Facts != facts || e.ServerID != "s-1" || e.ClientID != "c-1" || e.InstalledAt.IsZero() {
+		t.Errorf("%+v", e)
+	}
+}
+
 func TestInstalledRoundTripEncrypted(t *testing.T) {
 	_, key, err := crypto.GenerateMasterKey()
 	if err != nil {

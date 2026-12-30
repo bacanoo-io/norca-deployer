@@ -632,7 +632,7 @@ func (r *Runner) sayTurnedOff() {
 	if p.NodeScaling || p.VariableStep == step || step != caTrust && !step.nextSigns() {
 		return
 	}
-	v := nodeScalingVariable{namespace: nodeScalingNamespace(r.plan), path: nodeScalingBootstrapPath(r.plan.Metadata.Region)}
+	v := nodeScalingVariable{namespace: nodeScalingNamespace(r.plan), path: NodeScalingBootstrapPath(r.plan.Metadata.Region)}
 	if prev, _ := r.nodeScalingMarker(v); prev == "" && p.VariableStep == "" {
 		return
 	}
