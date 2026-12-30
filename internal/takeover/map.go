@@ -188,7 +188,7 @@ func (m *mapper) make() (*config.DeploymentPlan, []Rest, error) {
 	for i, n := range m.nodes {
 		rest = append(rest, n.rest(p, made[i])...)
 	}
-	return p, rest, nil
+	return p, append(rest, m.certificates(p)...), nil
 }
 
 type mapper struct {

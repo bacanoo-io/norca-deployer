@@ -333,6 +333,24 @@ func TestImport_DirectoriesOfTheSystem(t *testing.T) {
 	}
 }
 
+// The names of the certificates come back too. The comparison alone does not miss them, and the
+// next certificate would be without them.
+func TestImport_CertificateNames(t *testing.T) {
+	head := strings.Replace(importHead, "security: {", "security: {pki: {server_additional_dns_sans: [api.example.com], server_additional_ip_sans: [192.0.2.7], spiffe: {enabled: true}}, ", 1)
+	c := newLostCluster(t, head, 1, 1, nil)
+	if code, stdout, stderr := c.run(); code != exitOK || !strings.Contains(stdout, "Plan: nothing to change.") {
+		t.Fatalf("exit code %d, stderr %q\n%s", code, stderr, stdout)
+	}
+	plan, err := config.LoadFromFile(filepath.Join(c.out, "cluster.hcl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := plan.Security.PKI; p == nil || !slices.Equal(p.ServerAdditionalDNSSANs, []string{"api.example.com"}) || !slices.Equal(p.ServerAdditionalIPSANs, []string{"192.0.2.7"}) ||
+		p.SPIFFE == nil || p.SPIFFE.TrustDomain != "prod.norca" {
+		t.Errorf("%+v", p)
+	}
+}
+
 // Without the key of the CA the nodes can be compared and changed, and no node can be added.
 func TestImport_NoKeyOfTheCA(t *testing.T) {
 	c := newLostCluster(t, importHead, 1, 1, nil)

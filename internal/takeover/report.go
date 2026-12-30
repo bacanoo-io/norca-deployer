@@ -171,7 +171,7 @@ func (w *writer) report() string {
 			"If a node needs one, write it into the plan before the first apply.",
 		some(w.rest, func(r Rest) bool { return gone(r) && r.Secret }))
 	w.settings(r, "Settings without a place in the plan",
-		"An apply removes these settings, or gives them the value of the plan.",
+		"An apply removes these settings, or gives them the value of the plan. A name of a certificate goes when the deployer issues the next one.",
 		some(w.rest, func(r Rest) bool { return gone(r) && !r.Secret }))
 	w.settings(r, "Settings that an apply adds",
 		"These nodes do not have these settings today. Most other nodes have them, or the deployer always writes them.",

@@ -220,6 +220,9 @@ func (w *writer) authority() error {
 	} else if _, err := pki.ParseCA(w.ca, o.CAKey); err != nil {
 		w.res.NoCAKey = "the one that was given cannot be used: " + err.Error()
 	}
+	if w.res.NoCAKey != "" {
+		w.keepCertificates()
+	}
 	return nil
 }
 

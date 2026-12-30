@@ -73,7 +73,7 @@ var notRead = map[string]string{
 	"network.advertise_mode":   "the deployer reads it nowhere",
 
 	"security.auto_generate_certificates":  "whether the CA is given is known where the plan is written",
-	"security.pki":                         "the CA is from the operator, and the names are in the certificates",
+	"security.pki":                         "the CA is from the operator. The names are those of the certificates, see TestMap_CertificateNames",
 	"security.region_links":                "the link root is on no node",
 	"security.acl.auto_bootstrap":          "the cluster has its first token",
 	"security.acl.management_token_output": "a path on the machine of the deployer",

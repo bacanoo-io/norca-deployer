@@ -117,7 +117,9 @@ type Node struct {
 	// last one is argumentsFile when the service has settings in its arguments.
 	Config []ConfigFile
 	// CA is the file with the CA of the cluster, "" without TLS.
-	CA      string
+	CA string
+	// Cert is the certificate of the agent, "" without TLS or when it was not read.
+	Cert    string
 	Version string
 	// GossipKey is the key that a server uses for the gossip, "" without one or when it is
 	// not known. It is a secret. The agent keeps it in a file, and that of the
@@ -264,7 +266,7 @@ func (n *Node) take(m *machine, region string) {
 		n.Error = fmt.Sprintf("the agent %s at %s has another ID than %s has in the cluster. It is one of another cluster, or a new one", m.Name, m.Address, n.Name)
 	default:
 		n.Address, n.Platform, n.Facts, n.Service, n.Config, n.CA, n.CNI = m.Address, m.Platform, m.Facts, m.Service, m.Config, m.CA, m.CNI
-		n.GossipKey, n.notes = m.GossipKey, m.notes
+		n.GossipKey, n.Cert, n.notes = m.GossipKey, m.Cert, m.notes
 		n.ownClientID = m.ClientID
 	}
 }
@@ -505,6 +507,13 @@ func (r *run) fill(m *machine, address, platform string) error {
 			return fmt.Errorf("the CA of the cluster: %w", err)
 		}
 		m.CA = string(data)
+	}
+	if n := child(child(m.tree, "tls"), "cert_file"); n != nil && n.Value != "" {
+		data, err := m.conn.ReadFile(m.inDir(n.Value))
+		if err != nil {
+			m.notes = append(m.notes, fmt.Sprintf("the certificate of %s was not read, so nobody knows its names: %v", m.Name, err))
+		}
+		m.Cert = string(data)
 	}
 	if !m.windows && isTrue(child(child(m.tree, "client"), "enabled")) {
 		m.CNI, err = m.cniVersion()

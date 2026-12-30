@@ -606,6 +606,7 @@ func TestRead_RotationOfTheCA(t *testing.T) {
 	h := c.nodes[0]
 	h.files["/etc/norca.d/norca.hcl"] += "tls {\n http = true\n rpc = true\n ca_file = \"/etc/norca.d/ca.pem\"\n cert_file = \"pki/c.pem\"\n key_file = \"/k\"\n}\n"
 	h.files["/etc/norca.d/ca.pem"] = twoCAs
+	h.files["/pki/c.pem"] = "x"
 	got := readCluster(t, c, c.options())
 	if n := got.Nodes[0]; n.CA != twoCAs {
 		t.Errorf("CA %q", n.CA)
@@ -648,6 +649,26 @@ func TestRead_CertificateWithoutTheAddress(t *testing.T) {
 	}
 	if got := readCluster(t, c, c.options()); len(got.Nodes) != 1 {
 		t.Errorf("%+v", got.Nodes)
+	}
+}
+
+// The certificate of an agent says its names. Without it the machine is read all the same.
+func TestRead_Certificate(t *testing.T) {
+	c := startCluster(t, 1, 1)
+	for i, h := range c.nodes {
+		h.files["/etc/norca.d/norca.hcl"] += "tls {\n rpc = true\n cert_file = \"/etc/norca.d/tls/cert.pem\"\n}\n"
+		if i == 0 {
+			h.files["/etc/norca.d/tls/cert.pem"] = "the certificate"
+		}
+	}
+	got := readCluster(t, c, c.options())
+	if s, w := nodeNamed(t, got, "server-1"), nodeNamed(t, got, "client-1"); s.Cert != "the certificate" || s.Error != "" || w.Error != "" || w.Cert != "" {
+		t.Errorf("%+v %+v", s, w)
+	}
+	if !slices.ContainsFunc(got.Notes, func(n string) bool {
+		return strings.HasPrefix(n, "the certificate of client-1 was not read, so nobody knows its names")
+	}) {
+		t.Errorf("%q", got.Notes)
 	}
 }
 
