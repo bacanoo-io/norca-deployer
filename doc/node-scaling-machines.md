@@ -99,6 +99,8 @@ node_scaling:
 
 `apply` writes the range into the agent configuration of the bootstrap Variable. Machines that are there already keep their configuration. The other keys of `network` for a card (`interface_prefix`, `interface_suffix`, `vpn`) do not reach a scaled machine.
 
+There is one range for all scaled machines, so it must have the addresses of all machines that the operator makes, in each datacenter.
+
 The deployer cannot ask a machine that does not exist yet, so the agent looks for the address when it starts:
 
 - **No address is in the range,** for example because the private network comes up later: the agent stops with the message `this machine has no address in the network 10.8.0.0/16`, and its service starts it again after 5 seconds, until there is one. The message is in the journal of the service `norca`. The agent takes no other address.
