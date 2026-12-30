@@ -708,7 +708,16 @@ Set the paths for each platform in `paths.linux` / `paths.windows`, and for one 
 | `apps_dir` | `/opt/norca/apps` | `C:\norca\apps` |
 | `programs_dir` | `/opt/norca/programs` | `C:\norca-programs` |
 
-An `apply` gives `config_dir`, `tls_dir`, `data_dir` and `log_dir` rights of their own, which close them for other users. So none of them can be the root, or a directory of the system that others use too, such as `/etc`, `/var/log` or `/etc/ssl/certs`. A directory for Norca alone in one of these is right, such as `/var/log/norca`. `bin_dir` and the CNI directories get mode 0755, and they cannot be `/root` or `/tmp`. If one of the directories that `purge_data` deletes is one of the system, the decommission stops before it changes something.
+An `apply` gives `config_dir`, `tls_dir`, `data_dir` and `log_dir` rights of their own, which close them for other users. So none of them can be the root, or a directory of the system that others use too, such as `/etc`, `/var/log` or `/etc/ssl/certs`. A directory for Norca alone in one of these is right, such as `/var/log/norca`. `bin_dir` and the CNI directories get mode 0755, and they cannot be `/root`, `/home`, `/tmp`, `/boot` or a directory of private keys such as `/etc/ssl/private`.
+
+A new `data_dir` alone starts the agent without its state. If a node has its data in a refused directory, such as `/mnt`, do this on one node after the other:
+
+1. Stop the agent.
+2. Move the data to a directory for Norca alone, such as `/mnt/norca`.
+3. Set this directory in the plan.
+4. Run `apply`, for this node alone with `--limit`.
+
+`purge_data` deletes `data_dir`, `log_dir` and `apps_dir`. If one of them is a directory of the system or the home of a user, or if a host volume is in it, the decommission stops before it changes something.
 
 On Windows, `apps_dir`, `programs_dir` and the CNI directories cannot be in `config_dir`, `tls_dir` or `log_dir`. If the plan has `config_dir: C:\ProgramData\norca`, it needs another `cni_config_dir` too, because the default is in it. See [the rights of the directories](windows.md#the-rights-of-the-directories).
 

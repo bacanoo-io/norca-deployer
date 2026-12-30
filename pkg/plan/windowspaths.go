@@ -16,7 +16,7 @@ import (
 var linuxSharedDirs = []string{
 	"/opt", "/opt/bin", "/srv", "/mnt", "/media",
 	"/etc/ssl", "/etc/ssl/certs", "/etc/ssl/private", "/etc/pki", "/etc/pki/tls", "/etc/pki/tls/certs", "/etc/pki/tls/private",
-	"/etc/pki/ca-trust", "/etc/ca-certificates", "/etc/default", "/etc/sysconfig", "/etc/init.d", "/etc/conf.d", "/etc/systemd", "/etc/systemd/system",
+	"/etc/pki/ca-trust", "/etc/ca-certificates", "/etc/ssh", "/etc/default", "/etc/sysconfig", "/etc/init.d", "/etc/conf.d", "/etc/systemd", "/etc/systemd/system",
 	"/usr/bin", "/usr/sbin", "/usr/lib", "/usr/lib64", "/usr/libexec", "/usr/share", "/usr/local", "/usr/local/bin", "/usr/local/sbin",
 	"/usr/local/etc", "/usr/local/lib", "/usr/local/share", "/usr/local/share/ca-certificates",
 	"/var/lib", "/var/log", "/var/cache", "/var/run", "/var/lock", "/var/spool", "/var/tmp", "/var/opt", "/var/db", "/var/lib/docker", "/var/lib/containerd",
@@ -43,22 +43,49 @@ func CheckOwnDir(dir string, windows bool) error {
 		}
 		// A directory in C:\ProgramData or /etc is the usual place. Nothing in these is.
 		if rel := relation(parts, other); rel == relIs || rel == relInside && slices.Contains([]string{`C:\Windows`, "/dev", "/proc", "/sys"}, s) {
+			if dir == s {
+				return fmt.Errorf("%s is a directory of the system", dir)
+			}
 			return fmt.Errorf("%s %s %s, a directory of the system", dir, rel, s)
 		}
 	}
 	return nil
 }
 
+// CheckPurgeDir refuses a directory that nobody can delete as one of Norca alone: one that
+// CheckOwnDir refuses, and the home of a user.
+func CheckPurgeDir(dir string, windows bool) error {
+	if err := CheckOwnDir(dir, windows); err != nil {
+		return err
+	}
+	homes := "/home"
+	if windows {
+		homes = `C:\Users`
+	}
+	parts, err := pathParts(dir, windows)
+	if err != nil {
+		return err
+	}
+	above, err := pathParts(homes, windows)
+	if err != nil {
+		return err
+	}
+	if relation(parts, above) == relInside && len(parts) == len(above)+1 {
+		return fmt.Errorf("%s is the home of a user", dir)
+	}
+	return nil
+}
+
 func sharedDirs(windows bool) []string {
 	if windows {
-		return nil
+		return []string{`C:\ProgramData\ssh`} // the keys of the SSH server
 	}
 	return linuxSharedDirs
 }
 
 // closedLinuxDirs are directories that lose their purpose or their protection when everybody
 // may read them and only root may write there, as in the directories of programs.
-var closedLinuxDirs = []string{"/root", "/tmp", "/var/tmp", "/dev", "/proc", "/sys"}
+var closedLinuxDirs = []string{"/root", "/tmp", "/var/tmp", "/dev", "/proc", "/sys", "/boot", "/home", "/etc/ssl/private", "/etc/pki/tls/private"}
 
 // CheckProgramsOf refuses a directory for the norca program or the CNI plugins that must keep
 // the rights that it has. Others, like /usr/local/bin, have these programs beside their own.
@@ -72,25 +99,67 @@ func CheckProgramsOf(dir string) error {
 	}
 	for _, s := range closedLinuxDirs {
 		if other, err := pathParts(s, false); err != nil || relation(parts, other) == relIs {
-			return cmp.Or(err, fmt.Errorf("%s is %s, a directory of the system", dir, s))
+			return cmp.Or(err, fmt.Errorf("%s is a directory of the system", dir))
 		}
 	}
 	return nil
 }
 
 // CheckPurge refuses directories of a node that leaves, when its purge_data would delete one of
-// the system.
+// the system, the home of a user, a host volume, whose files are those of the jobs, or the backups.
 func (p *DeploymentPlan) CheckPurge(d *DecommissionNode) error {
 	if !d.PurgeData || d.Unreachable {
 		return nil
 	}
-	c := p.PathsOf(&d.NodeConfig)
+	const help = "Take purge_data out of the entry and delete the files of Norca by hand"
+	c, windows := p.PathsOf(&d.NodeConfig), strings.EqualFold(d.Platform, "windows")
+	var volumes []HostVolumeConfig
+	if d.ClientSettings != nil {
+		volumes = d.ClientSettings.CustomHostVolumes
+	}
+	if len(volumes) == 0 && d.Role != RoleMaster && p.ClientDefaults != nil {
+		volumes = p.ClientDefaults.CustomHostVolumes // as for the nodes of the plan
+	}
+	var backups []BackupDestinationConfig
+	if d.Role != RoleClient { // the servers write them
+		backups = slices.DeleteFunc(p.Backup.AllDestinations(), func(b BackupDestinationConfig) bool { return b.IsS3() || b.Path == "" })
+	}
 	for _, dir := range [][2]string{{"data_dir", c.DataDir}, {"log_dir", c.LogDir}, {"apps_dir", c.AppsDir}} {
-		if err := CheckOwnDir(dir[1], strings.EqualFold(d.Platform, "windows")); err != nil {
-			return fmt.Errorf("purge_data deletes %s, but %w. Take purge_data out of the entry and delete the files of Norca by hand", dir[0], err)
+		if err := CheckPurgeDir(dir[1], windows); err != nil {
+			return fmt.Errorf("purge_data deletes %s, but %w. %s", dir[0], err, help)
+		}
+		for _, v := range volumes {
+			if isInDir(v.Path, dir[1], windows) {
+				return fmt.Errorf("purge_data deletes %s, but the host volume %s (%s) is in %s. %s", dir[0], v.Name, v.Path, dir[1], help)
+			}
+		}
+		for _, b := range backups {
+			if isInDir(b.Path, dir[1], windows) {
+				return fmt.Errorf("purge_data deletes %s, but the backups of the destination %q (%s) are in %s. %s", dir[0], b.Name, b.Path, dir[1], help)
+			}
 		}
 	}
 	return nil
+}
+
+// isInDir says that a path of the plan is a directory of a node or in it, however it is written.
+func isInDir(p, dir string, windows bool) bool {
+	clean := func(p string) ([]string, error) {
+		if windows {
+			p = strings.ReplaceAll(p, `\`, "/")
+		}
+		return pathParts(path.Clean(p), windows)
+	}
+	parts, err := clean(p)
+	if err != nil {
+		return false // it leads to no place on the node
+	}
+	above, err := clean(dir)
+	if err != nil {
+		return false
+	}
+	rel := relation(parts, above)
+	return rel == relIs || rel == relInside
 }
 
 // checkDirs refuses the paths of a node that get rights of their own and are of the system. The
@@ -102,6 +171,11 @@ func (p *DeploymentPlan) checkDirs(n *NodeConfig) error {
 	help := "Set another path in paths." + n.Platform + " or path_overrides"
 	for _, d := range [][2]string{{"config_dir", c.ConfigDir}, {"tls_dir", c.TLSDir}, {"log_dir", c.LogDir}, {"data_dir", c.DataDir}} {
 		if err := CheckOwnDir(d[1], windows); err != nil {
+			if d[0] == "data_dir" {
+				// A new path alone starts the agent without its state.
+				return fmt.Errorf("%s: %w. %s, for example to a directory below it. If the agent of the node has its data there already, first stop the agent and move the data to the new directory. "+
+					"Then set the path and apply", d[0], err, help)
+			}
 			return fmt.Errorf("%s: %w. %s", d[0], err, help)
 		}
 	}

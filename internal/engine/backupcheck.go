@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -188,6 +189,12 @@ func configFiles(t *target) []string {
 
 // loginVariables finds a variable from which the agent takes the login of a store.
 const loginVariables = `(^|[^A-Za-z0-9_])(AWS_(ACCESS_KEY|SECRET|SESSION|SHARED_CREDENTIALS|PROFILE|WEB_IDENTITY|ROLE|CONTAINER)|MINIO_(ROOT|ACCESS|SECRET))[A-Z_]*=`
+
+var loginVariableRe = regexp.MustCompile(loginVariables)
+
+// IsLoginVariable says whether the agent takes the login of a backup store from a variable of its
+// service.
+func IsLoginVariable(name string) bool { return loginVariableRe.MatchString(name + "=") }
 
 // serviceLoginQuestion prints "login" when the file of the service has such a variable, or names a
 // file with one. The deployer writes that file new. What is beside it stays: the drop-ins of

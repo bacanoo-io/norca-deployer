@@ -382,7 +382,7 @@ func clusterOf(t *testing.T, p *config.DeploymentPlan) *Cluster {
 	}
 	add(RoleServer, p.Inventory.Masters)
 	add(RoleClient, p.Inventory.Clients)
-	return c
+	return asked(t, c)
 }
 
 // storeFiles are the files that an apply writes for the backup stores of a plan with its logins in
@@ -507,11 +507,41 @@ const aServer = "server {\n enabled = true\n bootstrap_expect = 1\n}\n"
 
 func mapNodes(t *testing.T, nodes ...Node) (*config.DeploymentPlan, []Rest) {
 	t.Helper()
-	p, rest, err := Map(&Cluster{Region: "eu", Nodes: nodes})
+	p, rest, err := Map(asked(t, &Cluster{Region: "eu", Nodes: nodes}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return p, rest
+}
+
+// asked gives each node what a machine without files says of its directories.
+func asked(t *testing.T, c *Cluster) *Cluster {
+	t.Helper()
+	for i := range c.Nodes {
+		if n := &c.Nodes[i]; n.dirs == nil && n.Error == "" && !n.Scaled {
+			n.has(t, &fakeNode{})
+		}
+	}
+	return c
+}
+
+// has gives a node what a machine says of its directories, as Read does it.
+func (n *Node) has(t *testing.T, h *fakeNode) {
+	t.Helper()
+	tree, err := ParseAgentConfig(n.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.dirs = dirsOf(n, tree)
+	if err := n.dirs.askAll(n.dirsToAsk(tree), func(list, places []string) ([]*dirAnswer, error) {
+		var res []*dirAnswer
+		for i, p := range slices.Concat(list, places) {
+			res = append(res, h.dir(p, i < len(list)))
+		}
+		return res, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // restOf shows the rest as lines "node key = value", with the word extra for one that
@@ -1207,23 +1237,44 @@ func TestMap_SharedDirectories(t *testing.T) {
 		change func(n *Node)
 		want   []string
 		paths  config.PathConfig // that the node has as its own
+		files  []string          // that the machine has beside those of the agent
+		links  map[string]string
 	}{
-		"the configuration": {tls("/etc/norca.d/tls"), func(n *Node) { n.Config[0].Path = "/etc/norca.hcl" }, []string{"c1 config_dir = /etc > /etc/norca.d"}, config.PathConfig{}},
-		"another name":      {tls("/etc/norca.d/tls"), func(n *Node) { n.Config[0].Path = "/etc/cluster/a.hcl" }, []string{"c1 config_dir = /etc/cluster > /etc/norca.d"}, config.PathConfig{}},
+		"the configuration": {tls("/etc/norca.d/tls"), func(n *Node) { n.Config[0].Path = "/etc/norca.hcl" }, []string{"c1 config_dir = /etc > /etc/norca.d"}, config.PathConfig{}, nil, nil},
+		"another name":      {tls("/etc/norca.d/tls"), func(n *Node) { n.Config[0].Path = "/etc/cluster/a.hcl" }, nil, config.PathConfig{ConfigDir: "/etc/cluster"}, []string{"/etc/cluster/a.hcl"}, nil},
+		"a file beside it":  {tls("/etc/norca.d/tls"), func(n *Node) { n.Config[0].Path = "/etc/cluster/a.hcl" }, []string{"c1 config_dir = /etc/cluster > /etc/norca.d"}, config.PathConfig{}, []string{"/etc/cluster/b.hcl"}, nil},
 		"the log": {"log_file = \"/var/log/norca.log\"\n" + rotated + tls("/etc/norca.d/tls"), nil,
-			[]string{"c1 log_dir = /var/log > /var/log/norca"}, config.PathConfig{}},
-		"the certificates": {tls("/etc/ssl/certs"), nil, []string{"c1 tls_dir = /etc/ssl/certs > /etc/norca.d/tls"}, config.PathConfig{}},
+			[]string{"c1 log_dir = /var/log > /var/log/norca"}, config.PathConfig{}, nil, nil},
+		"the certificates": {tls("/etc/ssl/certs"), nil, []string{"c1 tls_dir = /etc/ssl/certs > /etc/norca.d/tls"}, config.PathConfig{}, nil, nil},
 		"another file": {strings.Replace(tls("/etc/ssl/certs"), "ca.pem", "our-ca.pem", 1), nil,
-			[]string{"c1 tls.ca_file = /etc/ssl/certs/our-ca.pem", "c1 tls_dir = /etc/ssl/certs > /etc/norca.d/tls"}, config.PathConfig{}},
-		"in data_dir":       {tls("/data/tls"), func(n *Node) { n.setData("/data") }, nil, config.PathConfig{DataDir: "/data", TLSDir: "/data/tls"}},
-		"only beside it":    {tls("/data2/tls"), func(n *Node) { n.setData("/data") }, []string{"c1 tls_dir = /data2/tls > /etc/norca.d/tls"}, config.PathConfig{DataDir: "/data"}},
-		"in one of its own": {tls("/srv/norca-eu/pki"), nil, nil, config.PathConfig{TLSDir: "/srv/norca-eu/pki"}},
-		"another program":   {tls("/srv/norcal"), nil, []string{"c1 tls_dir = /srv/norcal > /etc/norca.d/tls"}, config.PathConfig{}},
+			[]string{"c1 tls.ca_file = /etc/ssl/certs/our-ca.pem", "c1 tls_dir = /etc/ssl/certs > /etc/norca.d/tls"}, config.PathConfig{}, nil, nil},
+		"in data_dir": {tls("/data/tls"), func(n *Node) { n.setData("/data") }, nil, config.PathConfig{DataDir: "/data", TLSDir: "/data/tls"},
+			[]string{"/data/tls/ca.pem", "/data/client/x"}, nil},
+		"files that the configuration names": {tls("/srv/a"), nil, nil, config.PathConfig{TLSDir: "/srv/a"}, []string{"/srv/a/ca.pem", "/srv/a/client.pem", "/srv/a/client-key.pem"}, nil},
+		"certificates of another program":    {tls("/srv/a"), nil, []string{"c1 tls_dir = /srv/a > /etc/norca.d/tls"}, config.PathConfig{}, []string{"/srv/a/ca.pem", "/srv/a/server.pem", "/srv/a/server-key.pem"}, nil},
+		"the certificates of Consul": {tls("/etc/consul.d/tls") + "consul { ca_file = \"/etc/consul.d/tls/ca.pem\" }\n", nil,
+			[]string{"c1 consul.ca_file = /etc/consul.d/tls/ca.pem", "c1 +consul.auto_advertise = false", "c1 +consul.server_auto_join = false", "c1 +consul.client_auto_join = false", "c1 tls_dir = /etc/consul.d/tls > /etc/norca.d/tls"}, config.PathConfig{}, []string{"/etc/consul.d/tls/ca.pem"}, nil},
+		"others in the default for logs": {tls("/etc/norca.d/tls"), nil, []string{"c1 log_dir = /var/log/norca > /var/log/norca"}, config.PathConfig{}, []string{"/var/log/norca/other-app/x"}, nil},
+		"others in the old and the new one": {tls("/srv/a"), nil, []string{"c1 config_dir = /etc/norca.d > /etc/norca.d", "c1 tls_dir = /srv/a > /etc/norca.d/tls", "c1 tls_dir = /etc/norca.d/tls > /etc/norca.d/tls"}, config.PathConfig{},
+			[]string{"/srv/a/x", "/etc/norca.d/tls/x"}, nil},
+		"files of others":           {tls("/srv/a"), nil, []string{"c1 tls_dir = /srv/a > /etc/norca.d/tls"}, config.PathConfig{}, []string{"/srv/a/ca.pem", "/srv/a/api.key"}, nil},
+		"the home of a user":        {tls("/home/norca"), nil, []string{"c1 tls_dir = /home/norca > /etc/norca.d/tls"}, config.PathConfig{}, []string{"/home/norca/.ssh/authorized_keys"}, nil},
+		"an empty home":             {tls("/home/norca"), nil, []string{"c1 tls_dir = /home/norca > /etc/norca.d/tls"}, config.PathConfig{}, nil, nil},
+		"the name of another thing": {tls("/mnt/norca-nas/shared"), nil, []string{"c1 tls_dir = /mnt/norca-nas/shared > /etc/norca.d/tls"}, config.PathConfig{}, []string{"/mnt/norca-nas/shared/photos/x"}, nil},
+		"a file beside the usual ones": {tls("/etc/norca.d/tls"), nil, []string{"c1 config_dir = /etc/norca.d > /etc/norca.d"}, config.PathConfig{},
+			[]string{"/etc/norca.d/norca.hcl", "/etc/norca.d/notes.txt", "/etc/norca.d/tls/ca.pem"}, nil},
+		"a link to one of its own": {tls("/etc/norca.d/tls"), nil, []string{"c1 config_dir = /etc/norca.d > /etc/norca.d", "c1 tls_dir = /etc/norca.d/tls > /etc/norca.d/tls"}, config.PathConfig{},
+			[]string{"/srv/conf/norca.hcl", "/srv/conf/tls/ca.pem"}, map[string]string{"/etc/norca.d": "/srv/conf"}},
+		"a link to one of the system": {tls("/srv/pki"), nil, []string{"c1 tls_dir = /srv/pki > /etc/norca.d/tls"}, config.PathConfig{}, nil, map[string]string{"/srv/pki": "/etc/ssl/certs"}},
+		"a host volume": {"log_file = \"/srv/l/norca.log\"\n" + rotated + "client {\n enabled = true\n host_volume \"a\" { path = \"/srv/l/a\" }\n}\n" + tls("/etc/norca.d/tls"), nil,
+			[]string{"c1 log_dir = /srv/l > /var/log/norca"}, config.PathConfig{}, nil, nil},
 		"the program": {tls("/etc/norca.d/tls"), func(n *Node) { n.Service.Program = "/root/norca" },
-			[]string{"c1 bin_dir = /root > /usr/local/bin"}, config.PathConfig{}},
-		"a usual place of programs": {tls("/etc/norca.d/tls"), func(n *Node) { n.Service.Program = "/usr/bin/norca" }, nil, config.PathConfig{BinDir: "/usr/bin"}},
+			[]string{"c1 bin_dir = /root > /usr/local/bin"}, config.PathConfig{}, nil, nil},
+		"a usual place of programs":       {tls("/etc/norca.d/tls"), func(n *Node) { n.Service.Program = "/usr/bin/norca" }, nil, config.PathConfig{BinDir: "/usr/bin"}, []string{"/usr/bin/env"}, nil},
+		"a link in the place of programs": {tls("/etc/norca.d/tls"), nil, []string{"c1 bin_dir = /usr/local/bin > /usr/local/bin"}, config.PathConfig{}, []string{"/srv/bin/other"}, map[string]string{"/usr/local/bin": "/srv/bin"}},
+		"a link between two of them":      {tls("/etc/norca.d/tls"), func(n *Node) { n.Service.Program = "/bin/norca" }, nil, config.PathConfig{BinDir: "/bin"}, []string{"/usr/bin/other"}, map[string]string{"/bin": "/usr/bin"}},
 		"the networks": {tls("/etc/norca.d/tls") + "client {\n enabled = true\n cni_path = \"/usr/lib/cni:/x\"\n cni_config_dir = \"/etc/networks\"\n}\n", nil,
-			[]string{"c1 client.cni_path = /usr/lib/cni:/x", "c1 cni_config_dir = /etc/networks > /opt/cni/config"}, config.PathConfig{}},
+			[]string{"c1 client.cni_path = /usr/lib/cni:/x", "c1 cni_config_dir = /etc/networks > /opt/cni/config"}, config.PathConfig{}, []string{"/etc/networks/a.conflist", "/usr/lib/cni/bridge"}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			text := test.text
@@ -1237,8 +1288,18 @@ func TestMap_SharedDirectories(t *testing.T) {
 			if test.change != nil {
 				test.change(&n)
 			}
+			h := &fakeNode{files: map[string]string{}, links: test.links}
+			for _, f := range test.files {
+				h.files[f] = ""
+			}
+			n.has(t, h)
 			p, rest := mapNodes(t, server, n)
 			sameLines(t, restOf(rest), test.want)
+			for _, r := range rest {
+				if r.To != "" && (!strings.HasPrefix(r.Why, r.Value+" ") || len(test.links) > 0 && !strings.HasPrefix(r.Why, r.Value+" leads to ")) {
+					t.Errorf("the reason for %s is %q", r.Key, r.Why)
+				}
+			}
 			o := cmp.Or(p.Inventory.Clients[0].PathOverrides, &config.PathConfig{})
 			if *o != test.paths {
 				t.Errorf("the node has %+v", *o)
@@ -1279,8 +1340,10 @@ func TestMap_SharedAppsDir(t *testing.T) {
 		}
 		return text + "}\n"
 	}
-	p, rest := mapNodes(t, aNode("s1", RoleServer, "10.0.0.11", aServer), aNode("c1", RoleClient, "10.0.0.21", volumes("/srv/norca/apps")),
-		aNode("c2", RoleClient, "10.0.0.22", volumes("/srv/apps")))
+	shared := aNode("c2", RoleClient, "10.0.0.22", volumes("/srv/norca/apps"))
+	shared.has(t, &fakeNode{files: map[string]string{"/srv/norca/apps/bin/a": "", "/srv/norca/apps/photos/b": ""}})
+	p, rest := mapNodes(t, aNode("s1", RoleServer, "10.0.0.11", aServer), aNode("c1", RoleClient, "10.0.0.21", volumes("/srv/a")),
+		shared)
 	sameLines(t, restOf(rest), nil)
 	p.SetDefaults()
 	c1, c2 := p.Inventory.Clients[0], p.Inventory.Clients[1]
@@ -1294,6 +1357,7 @@ func TestMap_SharedAppsDir(t *testing.T) {
 
 func TestMap_WindowsPaths(t *testing.T) {
 	n := aNode("w1", RoleClient, "10.0.0.31", "log_file = \"D:\\\\norca\\\\log\\\\norca.log\"\nlog_rotate_bytes = 104857600\nlog_rotate_max_files = 10\nclient {\n enabled = true\n cni_path = \"D:\\\\cni\"\n}\n")
+	n.setData(`D:\\norca\\data`)
 	n.Platform, n.Facts = "windows", host.Windows("amd64")
 	n.Service.Program, n.Service.User, n.Service.dir = `D:\norca\norca.exe`, "LocalSystem", `C:\Windows\System32`
 	n.Config[0].Path = `D:\norca\conf\norca.hcl`
@@ -1597,7 +1661,7 @@ func TestMap_ValueThatCannotBeWritten(t *testing.T) {
 	}
 	c := &Cluster{Region: "eu", Nodes: []Node{aNode("s1", RoleServer, "10.0.0.11", aServer), odd(aNode("c1", RoleClient, "10.0.0.21", "")),
 		aNode("c2", RoleClient, "10.0.0.22", "client { enabled = true, gc_max_allocs = 7 }\n"), odd(aNode("c3", RoleClient, "10.0.0.23", ""))}}
-	p, rest, err := Map(c)
+	p, rest, err := Map(asked(t, c))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1706,5 +1770,143 @@ plugin "other" { config { token = "hunter2" } }
 			slices.Sort(test.want)
 			sameLines(t, got, test.want)
 		})
+	}
+}
+
+// What is in a directory decides, and not its name.
+func TestNotOwn(t *testing.T) {
+	for name, tt := range map[string]struct {
+		text, dir, want string // want is "" for a directory of Norca alone
+		change          func(n *Node)
+		files           []string
+		links           map[string]string
+	}{
+		"the program":                 {dir: "/srv/n", change: func(n *Node) { n.Service.Program = "/srv/n/norca" }, files: []string{"/srv/n/norca"}},
+		"relative paths":              {text: "tls { ca_file = \"pki/our.crt\" }\n", dir: "/srv/w/pki", change: func(n *Node) { n.Service.dir = "/srv/w" }, files: []string{"/srv/w/pki/our.crt"}},
+		"the default of the deployer": {text: "tls { ca_file = \"/srv/pki/ca.pem\" }\n", dir: "/etc/norca.d/tls", files: []string{"/etc/norca.d/tls/ca.pem", "/etc/norca.d/tls/server-key.pem"}},
+		"the backup stores":           {dir: "/etc/norca.d/tls", files: []string{"/etc/norca.d/tls/backup-credentials", "/etc/norca.d/tls/backup-far.b-ca.pem", "/etc/norca.d/tls/ca.pem"}},
+		"beside the backup stores": {dir: "/etc/norca.d/tls", want: "/etc/norca.d/tls also has backup-ca.pem, backup-credentials.old, backup-far-ca.pem.1, x-backup-far-ca.pem, which are",
+			files: []string{"/etc/norca.d/tls/backup-credentials.old", "/etc/norca.d/tls/backup-ca.pem", "/etc/norca.d/tls/backup-far-ca.pem.1", "/etc/norca.d/tls/x-backup-far-ca.pem"}},
+		"the backup stores in another place": {text: "tls { ca_file = \"/srv/pki/ca.pem\" }\nserver {\n backup {\n  destination \"far\" { credentials_file = \"/srv/pki/backup-credentials\" }\n }\n}\n", dir: "/srv/pki",
+			want: "/srv/pki also has backup-far-ca.pem, which is", files: []string{"/srv/pki/ca.pem", "/srv/pki/backup-credentials", "/srv/pki/backup-far-ca.pem"}},
+		"another place for the jobs": {text: "client { alloc_dir = \"/var/lib/norca/jobs\" }\n", dir: "/var/lib/norca", files: []string{"/var/lib/norca/jobs/1/x"}},
+		"the log of the secrets": {text: "server {\n secrets { audit_file = \"/srv/a/audit.log\" }\n}\nlog_file = \"/srv/a/norca\"\n", dir: "/srv/a",
+			files: []string{"/srv/a/audit.log", "/srv/a/audit.log.20261230T101112.000000001Z", "/srv/a/audit.log-20261230.xz", "/srv/a/norca", "/srv/a/norca-17.log"}},
+		"beside the log of the secrets": {text: "server {\n secrets { audit_file = \"/srv/a/audit.log\" }\n}\nlog_file = \"/srv/a/norca.log\"\n", dir: "/srv/a", want: "/srv/a also has audit-17.log, audit.log.20261230T101112.000000001Z.x, audit.log.20261230T1011Z, which are",
+			files: []string{"/srv/a/audit.log", "/srv/a/audit-17.log", "/srv/a/audit.log.20261230T1011Z", "/srv/a/audit.log.20261230T101112.000000001Z.x"}},
+		"certificates in another place": {text: "tls { ca_file = \"/srv/pki/ca.pem\" }\n", dir: "/srv/pki", want: "/srv/pki also has client-key.pem, client.pem, which are", files: []string{"/srv/pki/ca.pem", "/srv/pki/client.pem", "/srv/pki/client-key.pem"}},
+		"another configuration":         {change: func(n *Node) { n.Config[0].Path = "/srv/c/a.hcl" }, dir: "/srv/c", want: "/srv/c also has norca.hcl, which is", files: []string{"/srv/c/a.hcl", "/srv/c/norca.hcl"}},
+		"a file of Consul":              {text: "consul { ca_file = \"/srv/c/ca.pem\" }\ntls { ca_file = \"/srv/c/ca.pem\" }\n", dir: "/srv/c", want: "/srv/c has /srv/c/ca.pem, which the consul block names for another program", files: []string{"/srv/c/ca.pem"}},
+		"a file of Vault in the data":   {text: "vault { ca_path = \"/var/lib/norca/v\" }\n", dir: "/var/lib/norca", want: "/var/lib/norca has /var/lib/norca/v, which the vault block names for another program"},
+		"a file of Consul by a link": {text: "consul { ca_file = \"/c/ca.pem\" }\ntls { ca_file = \"/srv/c/ca.pem\" }\n", dir: "/srv/c", want: "/srv/c has /c/ca.pem, which", files: []string{"/srv/c/ca.pem"},
+			links: map[string]string{"/c": "/srv/c"}},
+		"a relative file of Vault": {text: "vault { cert_file = \"pki/our.crt\" }\ntls { ca_file = \"pki/our.crt\" }\n", dir: "/srv/w/pki", change: func(n *Node) { n.Service.dir = "/srv/w" }, want: "/srv/w/pki has /srv/w/pki/our.crt, which the vault block",
+			files: []string{"/srv/w/pki/our.crt"}},
+		"a file of Consul beside it": {text: "consul { ca_file = \"/srv/c2/ca.pem\" }\ntls { ca_file = \"/srv/c/ca.pem\" }\n", dir: "/srv/c", files: []string{"/srv/c/ca.pem"}},
+		"the backups of the second destination": {text: "server {\n backup {\n  destination \"far\" { bucket = \"bkt\" }\n  destination \"near\" {\n   type = \"directory\"\n   path = \"/var/lib/norca/backups\"\n  }\n }\n}\n",
+			dir: "/var/lib/norca", want: "/var/lib/norca has the backups of the cluster in /var/lib/norca/backups"},
+		"the backups": {text: "server {\n backup {\n  destination \"near\" {\n   type = \"directory\"\n   path = \"/var/lib/norca/backups\"\n  }\n }\n}\n", dir: "/var/lib/norca", want: "/var/lib/norca has the backups of the cluster in /var/lib/norca/backups",
+			files: []string{"/var/lib/norca/backups/eu/x"}},
+		"beside a log": {text: "log_file = \"/srv/a/norca.log\"\n", dir: "/srv/a", want: "/srv/a also has norca-1.log, norca.log.old, which are",
+			files: []string{"/srv/a/norca.log", "/srv/a/norca.log.old", "/srv/a/norca-1.log/x"}},
+		"the name of a log in another place": {text: "log_file = \"/srv/a/norca.log\"\n", dir: "/var/lib/norca", want: "/var/lib/norca also has norca.log, which is", files: []string{"/var/lib/norca/norca.log"}},
+		"a log by another way": {text: "log_file = \"/l/norca.log\"\n", dir: "/var/lib/norca", files: []string{"/var/lib/norca/logs/norca.log", "/var/lib/norca/logs/norca-1.log"},
+			links: map[string]string{"/l": "/var/lib/norca/logs"}},
+		"nobody asked":             {text: "tls { ca_file = \"/srv/v/ca.pem\" }\n", dir: "/srv/w", want: "nobody asked the machine what is in /srv/w", files: []string{"/srv/w/x"}},
+		"beside a file further in": {text: "tls { ca_file = \"/var/lib/norca/v/ca.pem\" }\n", dir: "/var/lib/norca", want: "/var/lib/norca also has v/x, which is", files: []string{"/var/lib/norca/v/x", "/var/lib/norca/v/ca.pem"}},
+		"a link of the system":     {text: "log_file = \"/var/log/norca.log\"\n", dir: "/var/log", want: "/var/log leads to /data/log by a link, and /var/log is a directory of the system", links: map[string]string{"/var/log": "/data/log"}},
+		"a volume that is a link":  {text: "client {\n enabled = true\n host_volume \"a\" { path = \"/var/lib/norca/v\" }\n}\n", dir: "/var/lib/norca", want: "/var/lib/norca has the host volume /var/lib/norca/v", links: map[string]string{"/var/lib/norca/v": "/mnt/v"}},
+		"the data by another way":  {text: "tls {\n ca_file = \"/y/ca.pem\"\n cert_file = \"/var/lib/norca/our.crt\"\n}\n", dir: "/y", files: []string{"/var/lib/norca/our.crt", "/var/lib/norca/server/x", "/var/lib/norca/ca.pem"}, links: map[string]string{"/y": "/var/lib/norca"}},
+		"a link in a link": {text: "tls { ca_file = \"/etc/norca.d/pki/ca.pem\" }\n", dir: "/etc/norca.d", files: []string{"/srv/conf/norca.hcl", "/srv/pki/ca.pem"},
+			links: map[string]string{"/etc/norca.d": "/srv/conf", "/srv/conf/pki": "/srv/pki"}},
+		"Windows": {text: "tls { ca_file = \"d:/DATA/tls/our.crt\" }\n", dir: `D:\data`, change: onWindows, files: []string{"/D:/data/tls/our.crt", "/D:/data/deployer/x", "/D:/data/Server/x"}},
+		"Windows with others": {text: "tls { ca_file = \"d:/DATA/tls/our.crt\" }\n", dir: `D:\data`, want: `D:\data also has tls/x, which is`, change: onWindows,
+			files: []string{"/D:/data/tls/our.crt", "/D:/data/tls/x"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := aNode("n1", RoleClient, "10.0.0.21", tt.text)
+			if tt.change != nil {
+				tt.change(&n)
+			}
+			h := &fakeNode{files: map[string]string{}, links: tt.links}
+			for _, f := range tt.files {
+				h.files[f] = ""
+			}
+			n.has(t, h)
+			if got := n.dirs.notOwn(tt.dir); tt.want == "" && got != "" || !strings.HasPrefix(got, tt.want) {
+				t.Errorf("got %q", got)
+			}
+		})
+	}
+}
+
+// onWindows makes a node one with Windows and its data in D:\data.
+func onWindows(n *Node) {
+	n.setData(`D:\\data`)
+	n.Platform, n.Service.dir, n.Service.Program = "windows", `C:\Windows\System32`, `D:\tools\norca.exe`
+	n.Config[0].Path = `D:\conf\norca.hcl`
+}
+
+// The common directory of the other nodes can be one of theirs alone, and on this node one of others.
+func TestMap_CommonDirectoryOfOthers(t *testing.T) {
+	uses := func(dir, role string) string {
+		return "log_rotate_bytes = 104857600\nlog_rotate_max_files = 10\nlog_file = \"" + dir + "/logs/norca.log\"\n" +
+			"tls {\n http = true\n rpc = true\n ca_file = \"" + dir + "/certs/ca.pem\"\n cert_file = \"" + dir + "/certs/" + role + ".pem\"\n key_file = \"" + dir + "/certs/" + role + "-key.pem\"\n verify_server_hostname = true\n}\n"
+	}
+	client := func(name, address, dir string) Node {
+		return aNode(name, RoleClient, address, "client { enabled = true }\n"+uses(dir, "client"))
+	}
+	s, c1 := aNode("s1", RoleServer, "10.0.0.11", aServer+uses("/data", "server")), client("c1", "10.0.0.21", "/data")
+	s.setData("/data")
+	c1.setData("/data")
+	shared := &fakeNode{files: map[string]string{"/data/certs/company.key": "", "/data/logs/web.log": ""}}
+	c2, c3 := client("c2", "10.0.0.22", "/data"), client("c3", "10.0.0.23", "/srv/x") // c3 was not asked what is in /data
+	c2.has(t, shared)
+	c3.has(t, &fakeNode{files: map[string]string{"/srv/x/certs/company.key": "", "/srv/x/logs/web.log": ""}})
+	p, rest := mapNodes(t, s, c1, c2, c3)
+	p.SetDefaults()
+	for i, want := range [][2]string{{"/data/certs", "/data/logs"}, {"/etc/norca.d/tls", "/var/log/norca"}, {"/etc/norca.d/tls", "/var/log/norca"}} {
+		if got := p.PathsOf(&p.Inventory.Clients[i]); got.TLSDir != want[0] || got.LogDir != want[1] {
+			t.Errorf("%s: %+v", p.Inventory.Clients[i].Hostname, got)
+		}
+	}
+	sameLines(t, restOf(rest), []string{"c2 tls_dir = /data/certs > /etc/norca.d/tls", "c2 log_dir = /data/logs > /var/log/norca",
+		"c3 tls_dir = /srv/x/certs > /etc/norca.d/tls", "c3 log_dir = /srv/x/logs > /var/log/norca"})
+}
+
+// A node that needs no directory of a kind gets none of its own, and one whose configuration does not
+// name it is not asked about that of the others.
+func TestMap_CommonDirectoryWithoutAWish(t *testing.T) {
+	const logs = "log_rotate_bytes = 104857600\nlog_rotate_max_files = 10\nlog_file = \"/srv/l/norca.log\"\n"
+	const cni = "client {\n enabled = true\n cni_path = \"/srv/cni\"\n}\n"
+	p, _ := mapNodes(t, aNode("s1", RoleServer, "10.0.0.11", aServer), aNode("c1", RoleClient, "10.0.0.21", logs+cni), aNode("c2", RoleClient, "10.0.0.22", logs+cni))
+	if want := (config.PathConfig{LogDir: "/var/log/norca"}); p.Paths.Linux.LogDir != "/srv/l" || p.Paths.Linux.CNIBinDir != "/srv/cni" || p.Inventory.Masters[0].PathOverrides == nil || *p.Inventory.Masters[0].PathOverrides != want {
+		t.Errorf("%+v, %+v", p.Paths.Linux, p.Inventory.Masters[0].PathOverrides)
+	}
+
+	// The default is no matter for a node that has the common one.
+	n := aNode("c3", RoleClient, "10.0.0.23", logs+clientTLS)
+	n.has(t, &fakeNode{links: map[string]string{"/etc/norca.d/tls": "/etc/ssl/certs"}})
+	for common, bad := range map[string]bool{"/srv/l": false, "/srv/other": true, "/etc/norca.d/tls": true} {
+		if err := (&nodePlan{Node: &n}).fit(dirRules[1], common, "/etc/norca.d/tls"); (err != nil) != bad {
+			t.Errorf("%s: %v", common, err)
+		}
+	}
+}
+
+// The default of the deployer can be a link to a directory of others. The plan has no other one then.
+func TestMap_DefaultDirectoryIsALink(t *testing.T) {
+	c := &Cluster{Region: "eu", Nodes: []Node{aNode("s1", RoleServer, "10.0.0.11", aServer+serverTLS), aNode("c1", RoleClient, "10.0.0.21", clientTLS), aNode("c2", RoleClient, "10.0.0.22", clientTLS)}}
+	c.Nodes[1].has(t, &fakeNode{links: map[string]string{"/etc/norca.d/tls": "/etc/ssl/certs"}})
+	c.Nodes[2].has(t, &fakeNode{files: map[string]string{"/data/log/norca/norca.log": ""}, links: map[string]string{"/var/log": "/data/log"}})
+	p, _, err := Map(asked(t, c))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "/etc/norca.d/tls leads to /etc/ssl/certs by a link, and /etc/ssl/certs is a directory of the system"; !strings.Contains(c.Nodes[1].Error, want) || c.Nodes[2].Error != "" {
+		t.Errorf("%q, %q", c.Nodes[1].Error, c.Nodes[2].Error)
+	}
+	if len(p.Inventory.Clients) != 1 || p.Inventory.Clients[0].Hostname != "c2" {
+		t.Errorf("%+v", p.Inventory.Clients)
 	}
 }

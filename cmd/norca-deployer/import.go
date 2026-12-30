@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -118,8 +119,8 @@ func (f *importFlags) check(cmd *cobra.Command) (err error) {
 	case f.sshPort < 1 || f.sshPort > 65535:
 		return usageError{fmt.Errorf("--ssh-port %d is no port: give a number from 1 to 65535. The port of the bastion is a part of --bastion", f.sshPort)}
 	}
-	for _, s := range f.servers {
-		if err := checkAddress("--server", s); err != nil {
+	for i, s := range f.servers {
+		if f.servers[i], err = checkAddress("--server", s); err != nil {
 			return err
 		}
 	}
@@ -129,7 +130,8 @@ func (f *importFlags) check(cmd *cobra.Command) (err error) {
 		if !ok || name == "" {
 			return usageError{fmt.Errorf("--node %q is not <name>=<address>", n)}
 		}
-		if err := checkAddress("--node", address); err != nil {
+		address, err := checkAddress("--node", address)
+		if err != nil {
 			return err
 		}
 		if f.addresses[name] != "" {
@@ -172,14 +174,22 @@ func (f *importFlags) check(cmd *cobra.Command) (err error) {
 	return nil
 }
 
-func checkAddress(flag, address string) error {
-	if address == "" || strings.ContainsAny(address, "/@ ") {
-		return usageError{fmt.Errorf("%s: %q is no address", flag, address)}
-	}
+// checkAddress refuses what is no address of a machine alone. An address of IPv6 can be in brackets,
+// and comes back without them.
+func checkAddress(flag, address string) (string, error) {
 	if _, _, err := net.SplitHostPort(address); err == nil {
-		return usageError{fmt.Errorf("%s: %q has a port. Give the address alone, and the port with --ssh-port, which is one for all machines", flag, address)}
+		return "", usageError{fmt.Errorf("%s: %q has a port. Give the address alone, and the port with --ssh-port, which is one for all machines", flag, address)}
 	}
-	return nil
+	bare := address
+	if strings.HasPrefix(address, "[") && strings.HasSuffix(address, "]") {
+		if ip, err := netip.ParseAddr(address[1 : len(address)-1]); err == nil && ip.Is6() {
+			bare = address[1 : len(address)-1]
+		}
+	}
+	if bare == "" || strings.ContainsAny(bare, "/@ []") {
+		return "", usageError{fmt.Errorf("%s: %q is no address", flag, address)}
+	}
+	return bare, nil
 }
 
 // login makes the connection of the new plan from the command line.

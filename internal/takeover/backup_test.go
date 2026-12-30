@@ -61,7 +61,7 @@ func TestMachine_BackupStores(t *testing.T) {
 		{name: "other variables", env: []string{"AWS_REGION", "AWS_ROLE_ARN"}, problem: "the service has AWS_ROLE_ARN, and"},
 		{name: "a usual file", config: "profile = \"p\"", problem: "a profile of the usual credentials file"},
 		{name: "a line break", config: "access_key = \"marker-1\"\nsecret_key = \"a\\nb\"", problem: "the secret key has a line break"},
-		{name: "nothing", env: []string{"AWS_REGION"}},
+		{name: "nothing", env: []string{"AWS_REGION", "AWS_EC2_METADATA_DISABLED", "NORCA_TOKEN_FILE"}},
 		{name: "a CA", config: "ca_file = \"/etc/ca.pem\"", files: map[string]string{"/etc/ca.pem": "PEM"}, ca: "PEM"},
 		{name: "no CA", config: "ca_file = \"/etc/ca.pem\"", note: "the CA of the backup destination far was not read on s1"},
 	} {

@@ -440,6 +440,16 @@ func arguments(args []string, dir string) (configs []string, file *ConfigFile, e
 
 func isWindowsPath(p string) bool { return len(p) > 2 && p[1] == ':' || strings.HasPrefix(p, `\\`) }
 
+func isFullPath(p string) bool { return strings.HasPrefix(p, "/") || isWindowsPath(p) }
+
+// fullPath is a path of the agent, whose service runs in a directory.
+func fullPath(dir, p string) string {
+	if p == "" || isFullPath(p) {
+		return p
+	}
+	return joinDir(dir, p)
+}
+
 // joinDir is a path in a directory of a node.
 func joinDir(dir, name string) string {
 	if isWindowsPath(dir) {
@@ -463,19 +473,115 @@ fi
 echo norca-end`
 }
 
-// dataNamesLinux asks for the names of all that is in a directory.
-func dataNamesLinux(p string) string {
-	return "norca_data=" + connector.ShellQuote(p) + `
-for norca_file in "$norca_data"/* "$norca_data"/.[!.]*; do
-  if [ -e "$norca_file" ] || [ -L "$norca_file" ]; then echo "in ${norca_file##*/}"; fi
-done
-echo norca-end`
+// dirsLinux asks for all names in directories, and where these and other paths are without links.
+// The answers are in the order of the paths. A directory that nobody can read has no line listed,
+// and one that is missing has it at once.
+func dirsLinux(list, places []string) string {
+	return `norca_dir() {
+  echo directory
+  norca_at=$2 norca_rest=
+  while [ -n "$norca_at" ] && [ ! -e "$norca_at" ] && [ ! -L "$norca_at" ]; do
+    norca_rest=/${norca_at##*/}$norca_rest
+    norca_at=${norca_at%/*}
+  done
+  norca_real=$(cd -P -- "${norca_at:-/}" 2>/dev/null && pwd -P) || return 0
+  printf 'real %s\n' "$norca_real$norca_rest"
+  if [ "$1" = names ] && [ -z "$norca_rest" ]; then
+    ls -A "$norca_real" >/dev/null 2>&1 || return 0
+    for norca_file in "$norca_real"/* "$norca_real"/.[!.]* "$norca_real"/..?*; do
+      if [ -L "$norca_file" ]; then norca_kind=link; elif [ -d "$norca_file" ]; then norca_kind=dir; elif [ -e "$norca_file" ]; then norca_kind=file; else continue; fi
+      printf '%s %s\n' "$norca_kind" "${norca_file##*/}"
+    done
+  fi
+  echo listed
+}
+` + dirCalls(list, places, connector.ShellQuote) + "echo " + answerEnd
 }
 
-func dataNamesWindows(p string) string {
-	return "$norca_data = " + connector.PSQuote(p) + `
-if (Test-Path -LiteralPath $norca_data) { Get-ChildItem -Force -LiteralPath $norca_data | ForEach-Object { "in $($_.Name)" } }
-'norca-end'`
+// dirCalls has a line for each path. Those of files end at the directory that has them.
+func dirCalls(list, places []string, quote func(string) string) string {
+	var b strings.Builder
+	for i, p := range slices.Concat(list, places) {
+		how := "names"
+		if i >= len(list) {
+			how = "place"
+		}
+		b.WriteString("norca_dir " + how + " " + quote(p) + "\n")
+	}
+	return b.String()
+}
+
+func dirsWindows(list, places []string) string {
+	return `function norca_dir($how, $p) {
+  'directory'
+  $rest = $p.Replace('/', '\'); $cur = ''; $links = 0; $there = $true
+  while ($rest) {
+    $n, $rest = $rest.Split('\', 2)
+    if (-not $n -or $n -eq '.') { continue }
+    $next = if ($cur) { $cur.TrimEnd('\') + '\' + $n } else { $n + '\' }
+    if ($there) {
+      try { [void][IO.File]::GetAttributes($next); $i = Get-Item -Force -LiteralPath $next -ErrorAction Stop }
+      catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { $there = $false }
+      catch { return }
+    }
+    if ($there -and 'Junction', 'SymbolicLink' -contains $i.LinkType) {
+      $to = [string]@($i.Target)[0] -replace '^\\\\\?\\', ''
+      if ($to -notlike 'Volume{*') {
+        if (++$links -gt 40) { return }
+        $to = [IO.Path]::GetFullPath([IO.Path]::Combine($cur, $to))
+        if ($to -notmatch '^[A-Za-z]:') { return }
+        $rest = $to + '\' + $rest; $cur = ''
+        continue
+      }
+    }
+    $cur = $next
+  }
+  "real $cur"
+  if ($how -eq 'names' -and $there) {
+    try {
+      Get-ChildItem -Force -LiteralPath $cur -ErrorAction Stop | ForEach-Object {
+        $kind = if ('Junction', 'SymbolicLink' -contains $_.LinkType) { 'link' } elseif ($_.PSIsContainer) { 'dir' } else { 'file' }
+        "$kind $($_.Name)"
+      }
+    } catch { return }
+  }
+  'listed'
+}
+` + dirCalls(list, places, connector.PSQuote) + "'" + answerEnd + "'"
+}
+
+// parseDirs reads the answers of dirsLinux and dirsWindows for as many paths.
+func parseDirs(out string, paths int) ([]*dirAnswer, error) {
+	lines := strings.Split(strings.TrimRight(strings.ReplaceAll(strings.TrimPrefix(out, "\ufeff"), "\r\n", "\n"), "\n"), "\n")
+	if lines[len(lines)-1] != answerEnd {
+		return nil, errors.New("the answer of the machine has no end")
+	}
+	var res []*dirAnswer
+	for _, l := range lines[:len(lines)-1] {
+		if l == "directory" {
+			res = append(res, &dirAnswer{})
+			continue
+		}
+		if len(res) == 0 {
+			return nil, errors.New("the machine gives another answer than expected")
+		}
+		a := res[len(res)-1]
+		kind, name, _ := strings.Cut(l, " ")
+		switch {
+		case kind == "real" && a.real == "" && !a.listed:
+			a.real = strings.Replace(name, "//", "/", 1)
+		case kind == "listed" && name == "":
+			a.listed = true
+		case kind == "link" || kind == "dir" || kind == "file":
+			a.names = append(a.names, dirEntry{name, kind == "dir"})
+		default: // the rest of a name with a line break
+			a.names = append(a.names, dirEntry{name: l})
+		}
+	}
+	if len(res) != paths {
+		return nil, fmt.Errorf("the machine answers for %d directories, and not for %d", len(res), paths)
+	}
+	return res, nil
 }
 
 func listWindows(p string) string {

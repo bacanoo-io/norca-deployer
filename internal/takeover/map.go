@@ -10,7 +10,6 @@ import (
 	"maps"
 	"path"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -150,6 +149,9 @@ func (m *mapper) make() (*config.DeploymentPlan, []Rest, error) {
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", n.Name, err)
 		}
+		if n.dirs == nil {
+			n.dirs = &ownDirs{windows: n.Platform == "windows"} // nobody asked
+		}
 		m.nodes = append(m.nodes, &nodePlan{Node: n, tree: withoutSecrets(tree), leaves: leavesOf(tree), planStores: stores, inExtra: map[string]bool{}, homeless: map[*yaml.Node]bool{}})
 	}
 	if !slices.ContainsFunc(m.nodes, func(n *nodePlan) bool { return n.Role == RoleServer }) {
@@ -269,15 +271,16 @@ type nodePlan struct {
 }
 
 // value is the text of a key, "" without it.
-func (n *nodePlan) value(path ...string) string {
-	at := n.tree
+func (n *nodePlan) value(path ...string) string { return valueOf(n.tree, path...) }
+
+func valueOf(tree *yaml.Node, path ...string) string {
 	for _, p := range path {
-		at = child(at, p)
+		tree = child(tree, p)
 	}
-	if at == nil {
+	if tree == nil {
 		return ""
 	}
-	return at.Value
+	return tree.Value
 }
 
 func (n *nodePlan) isClient() bool {
@@ -488,78 +491,59 @@ func (n *nodePlan) security() {
 }
 
 // directories finds the directories of a node. One that stays empty is not known, or not known
-// as one of Norca alone.
+// as one of Norca alone. That of the applications waits for nativeVolumes.
 func (n *nodePlan) directories() {
 	p := &n.paths
-	defer n.share()
-	p.BinDir = dirOf(n.Service.Program)
-	if len(n.Config) > 0 { // the arguments have no directory
-		p.ConfigDir = dirOf(n.Config[0].Path)
-	}
-	p.DataDir = n.full(n.value("data_dir")) // Read looked at it
-	p.LogDir = dirOf(n.full(n.value("log_file")))
+	*p = agentDirs(n.Node, n.tree)
+	p.AppsDir = ""
 	n.own.Tuning.SetupLogrotate = p.LogDir != ""
-	if n.own.Security.TLSEnabled {
-		p.TLSDir = dirOf(n.full(n.value("tls", "ca_file")))
+	if !n.own.Security.TLSEnabled {
+		p.TLSDir = ""
 	}
-	if n.isClient() {
-		p.CNIBinDir, p.CNIConfigDir = n.value("client", "cni_path"), n.value("client", "cni_config_dir")
-		if n.Platform != "windows" { // the agent has the same directory there, which is none of Windows
-			p.CNIBinDir = cmp.Or(p.CNIBinDir, agentKeyAt("client.cni_path").value.Value)
-			p.CNIConfigDir = cmp.Or(p.CNIConfigDir, agentKeyAt("client.cni_config_dir").value.Value)
+	if !n.isClient() {
+		p.CNIBinDir, p.CNIConfigDir = "", ""
+	}
+	for _, rule := range dirRules {
+		if dir := rule.of(p); *dir != "" && n.refused(rule, *dir) != "" {
+			n.shared[rule.key], *dir = *dir, ""
 		}
-		separator := ":"
-		if isWindowsPath(p.CNIBinDir) {
-			separator = ";"
-		}
-		p.CNIBinDir, _, _ = strings.Cut(p.CNIBinDir, separator)
 	}
 }
 
-// share takes the directories out of the paths that others can use too. An apply closes the
-// directories of the configuration, the certificates and the logs, and purge_data deletes that of
-// the logs. Those of programs and of CNI are for all, and get mode 0755.
-func (n *nodePlan) share() {
-	p := &n.paths
-	windows := n.Platform == "windows"
-	for _, d := range []struct {
-		key    string
-		dir    *string
-		shared bool
-	}{
-		{"config_dir", &p.ConfigDir, !n.isOwn(p.ConfigDir)}, {"tls_dir", &p.TLSDir, !n.isOwn(p.TLSDir)}, {"log_dir", &p.LogDir, !n.isOwn(p.LogDir)},
-		{"bin_dir", &p.BinDir, !windows && !n.isOwn(p.BinDir) && !slices.Contains(programDirs, p.BinDir)},
-		{"cni_bin_dir", &p.CNIBinDir, !windows && !n.isOwn(p.CNIBinDir) && !hasName(p.CNIBinDir, cniNameRe)},
-		{"cni_config_dir", &p.CNIConfigDir, !windows && !n.isOwn(p.CNIConfigDir) && !hasName(p.CNIConfigDir, cniNameRe)},
-	} {
-		if *d.dir != "" && d.shared {
-			n.shared[d.key], *d.dir = *d.dir, ""
-		}
+// dirRule is a directory of the plan that can be another one than on the node.
+type dirRule struct {
+	key string
+	of  func(p *config.PathConfig) *string
+	// usual are the places where many programs have theirs. An apply gives such a directory mode
+	// 0755, which it has anyway. Without them it is closed for all others.
+	usual []string
+}
+
+var dirRules = []dirRule{
+	{"config_dir", func(p *config.PathConfig) *string { return &p.ConfigDir }, nil},
+	{"tls_dir", func(p *config.PathConfig) *string { return &p.TLSDir }, nil},
+	{"log_dir", func(p *config.PathConfig) *string { return &p.LogDir }, nil},
+	{"bin_dir", func(p *config.PathConfig) *string { return &p.BinDir }, programDirs},
+	{"cni_bin_dir", func(p *config.PathConfig) *string { return &p.CNIBinDir }, cniDirs},
+	{"cni_config_dir", func(p *config.PathConfig) *string { return &p.CNIConfigDir }, cniConfigDirs},
+}
+
+// refused says why the plan cannot have a directory for the node, "" if it can.
+func (n *nodePlan) refused(rule dirRule, dir string) string {
+	if rule.usual != nil && (n.Platform == "windows" || slices.Contains(rule.usual, path.Clean(n.dirs.realOf(dir)))) {
+		return ""
 	}
+	return n.dirs.notOwn(dir)
 }
 
 // programDirs are the usual directories of programs, which all may read.
 var programDirs = []string{"/usr/local/bin", "/usr/local/sbin", "/usr/bin", "/usr/sbin", "/bin", "/sbin", "/opt/bin"}
 
+// cniDirs and cniConfigDirs are those that the programs with CNI share.
 var (
-	ownNameRe = regexp.MustCompile(`(?i)^norca($|[^a-z])`)
-	cniNameRe = regexp.MustCompile(`(?i)^cni($|[^a-z])`)
+	cniDirs       = []string{"/opt/cni/bin", "/usr/lib/cni", "/usr/libexec/cni", "/usr/local/lib/cni"}
+	cniConfigDirs = []string{"/opt/cni/config", "/opt/cni/net.d", "/etc/cni", "/etc/cni/net.d"}
 )
-
-// hasName says that a directory of a path has a name.
-func hasName(p string, name *regexp.Regexp) bool {
-	return slices.ContainsFunc(strings.FieldsFunc(p, func(c rune) bool { return c == '/' || c == '\\' }), name.MatchString)
-}
-
-// isOwn says that a directory is known as one of Norca alone: it or one above it has the name
-// Norca, or is data_dir. No list can have all directories that others use too, so what is not
-// known is not taken.
-func (n *nodePlan) isOwn(dir string) bool {
-	if config.CheckOwnDir(dir, n.Platform == "windows") != nil {
-		return false
-	}
-	return hasName(dir, ownNameRe) || isIn(dir, n.paths.DataDir)
-}
 
 // isIn says that a path of a node is a directory or in it.
 func isIn(p, dir string) bool {
@@ -583,12 +567,7 @@ func (n *nodePlan) moved(old, now string) bool {
 }
 
 // full is a path of the agent with the directory that its service runs in.
-func (n *nodePlan) full(path string) string {
-	if path == "" || strings.HasPrefix(path, "/") || isWindowsPath(path) {
-		return path
-	}
-	return joinDir(n.Service.dir, path)
-}
+func (n *nodePlan) full(p string) string { return fullPath(n.Service.dir, p) }
 
 // client is the drivers of a client and what the deployer writes for them, and the
 // volumes that it has a key for.
@@ -661,22 +640,8 @@ func (n *nodePlan) client() {
 
 // nativeVolumes finds the volumes of native_app_volumes: four directories of one.
 func (n *nodePlan) nativeVolumes(cs *config.ClientSettings) {
-	const prefix = "native-apps-"
-	dir := ""
-	found := map[string]bool{}
-	for _, v := range cs.CustomHostVolumes {
-		name, ok := strings.CutPrefix(v.Name, prefix)
-		if !ok {
-			continue
-		}
-		if dir == "" {
-			dir = dirOf(v.Path)
-		}
-		if slices.Contains([]string{"bin", "work", "config", "data"}, name) && v.Path == joinDir(dir, name) && v.ReadOnly == (name == "config") {
-			found[v.Name] = true
-		}
-	}
-	if len(found) != 4 || !n.isOwn(dir) {
+	dir, found := nativeApps(cs.CustomHostVolumes)
+	if dir == "" || n.dirs.notOwn(dir) != "" {
 		return // purge_data deletes the directory of the applications, and no other volume
 	}
 	cs.NativeAppVolumes = &config.NativeAppVolumes{EnableDefaults: true}
@@ -762,7 +727,7 @@ func (m *mapper) plan() *config.DeploymentPlan {
 	})}
 
 	p.Metadata.Datacenter = most(m.nodes, func(n *nodePlan) string { return n.entry.Datacenter })
-	commonPaths(p, m.nodes, defaults)
+	m.commonPaths(p, defaults)
 	for _, n := range m.nodes {
 		if n.entry.Datacenter == p.Metadata.Datacenter {
 			n.entry.Datacenter = ""
@@ -866,11 +831,12 @@ func shownValue(v reflect.Value) string {
 }
 
 // commonPaths gives each system of the cluster the directories that most of its nodes
-// have, and the others to the nodes.
-func commonPaths(p *config.DeploymentPlan, nodes []*nodePlan, defaults *config.DeploymentPlan) {
+// have, and the others to the nodes. A node without a directory of its own gets the common one
+// only when that is one of Norca there too, and else the default of the deployer.
+func (m *mapper) commonPaths(p, defaults *config.DeploymentPlan) {
 	for _, windows := range []bool{false, true} {
 		var some []*nodePlan
-		for _, n := range nodes {
+		for _, n := range m.nodes {
 			if (n.Platform == "windows") == windows {
 				some = append(some, n)
 			}
@@ -878,15 +844,25 @@ func commonPaths(p *config.DeploymentPlan, nodes []*nodePlan, defaults *config.D
 		if len(some) == 0 {
 			continue
 		}
-		common := *defaults.Paths.Linux
+		usual := *defaults.Paths.Linux
 		if windows {
-			common = *defaults.Paths.Windows
+			usual = *defaults.Paths.Windows
 		}
+		common := usual
 		all := reflect.ValueOf(&common).Elem()
 		for i := range all.NumField() {
 			if dir := most(some, func(n *nodePlan) string { return reflect.ValueOf(n.paths).Field(i).String() }); dir != "" {
 				all.Field(i).SetString(dir)
 			}
+		}
+		for _, n := range some {
+			for _, rule := range dirRules {
+				if err := n.fit(rule, *rule.of(&common), *rule.of(&usual)); err != nil {
+					n.Error, m.failed = err.Error(), true
+				}
+			}
+		}
+		for i := range all.NumField() {
 			for _, n := range some {
 				if dir := reflect.ValueOf(n.paths).Field(i).String(); dir != "" && dir != all.Field(i).String() {
 					if n.entry.PathOverrides == nil {
@@ -902,6 +878,27 @@ func commonPaths(p *config.DeploymentPlan, nodes []*nodePlan, defaults *config.D
 			p.Paths.Linux = &common
 		}
 	}
+}
+
+// fit gives a node without a directory of its own the default of the deployer, when the common
+// one is not one of Norca there.
+func (n *nodePlan) fit(rule dirRule, common, usual string) error {
+	dir := rule.of(&n.paths)
+	if *dir != "" || rule.usual != nil && n.shared[rule.key] == "" {
+		return nil
+	}
+	if common != usual && n.refused(rule, common) != "" {
+		*dir = usual
+	}
+	// The plan has no other directory. Files of others that are in it stay there, and the report
+	// names them. But a link can lead anywhere.
+	if cmp.Or(*dir, common) == usual && rule.usual == nil && n.dirs.isLink(usual) {
+		if why := n.dirs.notOwn(usual); why != "" {
+			return fmt.Errorf("the plan needs %s as %s. But %s. An apply would close that directory for all others. "+
+				"Make a directory for Norca alone in place of the link, and import the cluster again", usual, rule.key, why)
+		}
+	}
+	return nil
 }
 
 // commonClients moves what most clients have into client_defaults. A value goes there

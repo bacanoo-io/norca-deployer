@@ -133,6 +133,8 @@ func (c *lostCluster) answer(name string, server bool, cmd string) (string, uint
 			return "file\nnorca-end\n", 0, true
 		}
 		return "norca-end\n", 0, true
+	case strings.HasPrefix(cmd, "norca_dir() {"):
+		return h.dirs(cmd), 0, true
 	case strings.HasPrefix(cmd, "norca_cni='"):
 		return "", 0, true
 	case strings.HasPrefix(cmd, "umask 077; mktemp -d "):
@@ -145,6 +147,28 @@ func (c *lostCluster) answer(name string, server bool, cmd string) (string, uint
 		return c.api(u), 0, true
 	}
 	return "", 0, false
+}
+
+// dirs says what is in the directories that import asks for. The node has no links.
+func (h *fakeNode) dirs(cmd string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var b strings.Builder
+	for _, m := range regexp.MustCompile(`(?m)^norca_dir (names|place) '(.*)'$`).FindAllStringSubmatch(cmd, -1) {
+		b.WriteString("directory\nreal " + m[2] + "\n")
+		kinds := map[string]string{}
+		for f, file := range h.files {
+			if rest, ok := strings.CutPrefix(f, m[2]+"/"); ok && m[1] == "names" {
+				name, _, more := strings.Cut(rest, "/")
+				kinds[name] = map[bool]string{true: "dir", false: "file"}[more || file.mode.IsDir()]
+			}
+		}
+		for name, kind := range kinds {
+			b.WriteString(kind + " " + name + "\n")
+		}
+		b.WriteString("listed\n")
+	}
+	return b.String() + "norca-end\n"
 }
 
 func (c *lostCluster) api(u *url.URL) string {
@@ -313,8 +337,8 @@ func TestImport_DirectoriesOfTheSystem(t *testing.T) {
 	if code, stdout, stderr := c.run("--ca-key", c.caFile("norca-ca-key.pem")); code != exitOK || stderr != "" {
 		t.Fatalf("exit code %d, stderr %q\n%s", code, stderr, stdout)
 	}
-	for _, line := range []string{"- `config_dir`: `/etc` becomes `/etc/norca.d` on s1, c1\n", "- `tls_dir`: `/etc/ssl/certs` becomes `/etc/norca.d/tls` on s1, c1\n",
-		"- `log_dir`: `/var/log` becomes `/var/log/norca` on s1, c1\n"} {
+	for _, line := range []string{"- `config_dir`: `/etc` becomes `/etc/norca.d` on s1, c1, because /etc is a directory of the system\n", "- `tls_dir`: `/etc/ssl/certs` becomes `/etc/norca.d/tls` on s1, c1, because /etc/ssl/certs is a directory of the system\n",
+		"- `log_dir`: `/var/log` becomes `/var/log/norca` on s1, c1, because /var/log is a directory of the system\n"} {
 		if key, _, _ := strings.Cut(line, ":"); !strings.Contains(c.report(), line) || strings.Count(c.report(), key) != 1 {
 			t.Errorf("the report does not have %q:\n%s", line, c.report())
 		}
@@ -446,6 +470,8 @@ func TestImport_RefusedFirst(t *testing.T) {
 	}
 	for want, args := range map[string][]string{
 		"--server is missing": {"--out", "x"}, "--out is missing": {"--server", "x"}, "Give the address alone, and the port with --ssh-port": {"--server", "x:2222", "--out", "x"},
+		"[::1" + `" is no address`: {"--server", "[::1", "--out", "x"}, "[db1]" + `" is no address`: {"--node", "c1=[db1]", "--server", "x", "--out", "x"},
+		`"[::1]:22" has a port`:   {"--server", "[::1]:22", "--out", "x"},
 		"--ssh-port 0 is no port": {"--server", "x", "--out", "x", "--ssh-port", "0"}, "--ssh-port 65536 is no port": {"--server", "x", "--out", "x", "--ssh-port", "65536"},
 		"of the bastion is a part of --bastion": {"--server", "x", "--out", "x", "--ssh-port", "-1"}, "is no address": {"--server", "u@x", "--out", "x"},
 		"names no user": {"--server", "x", "--out", "x", "--ssh-user", ""}, "--ssh-key names no file": {"--server", "x", "--out", "x", "--ssh-key", ""},
@@ -569,5 +595,24 @@ func TestImport_StoppedCluster(t *testing.T) {
 	}
 	if code, stdout, stderr := execute(t, "apply", "-c", file, "--start-stopped-cluster"); code != exitOK {
 		t.Errorf("with the flag: exit code %d, stderr %q\n%s", code, stderr, stdout)
+	}
+}
+
+// An address of IPv6 can be in brackets, as in a URL. A connection puts its own around it.
+func TestImportFlags_AddressInBrackets(t *testing.T) {
+	for in, want := range map[string]string{"[::1]": "::1", "::1": "::1", "[fe80::1%eth0]": "fe80::1%eth0", "10.0.0.1": "10.0.0.1", "db1": "db1"} {
+		if got, err := checkAddress("--server", in); err != nil || got != want {
+			t.Errorf("%s: %q, %v", in, got, err)
+		}
+	}
+	for _, in := range []string{"[::1", "1::1]", "[db1]", "[10.0.0.1]", "[]", "["} {
+		if got, err := checkAddress("--server", in); err == nil {
+			t.Errorf("%s: %q", in, got)
+		}
+	}
+
+	f := importFlags{sshUser: "root", sshPort: 22, out: "x", servers: []string{"[::1]", "[::2]"}, nodes: []string{"c1=[::3]", "no address"}}
+	if err := f.check(newImportCmd()); err == nil || !slices.Equal(f.servers, []string{"::1", "::2"}) || f.addresses["c1"] != "::3" {
+		t.Errorf("%q, %q, %v", f.servers, f.addresses, err)
 	}
 }

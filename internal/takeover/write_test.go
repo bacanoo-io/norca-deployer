@@ -536,6 +536,13 @@ func TestReport_Special(t *testing.T) {
 		"no place":       {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "vault.token", Secret: true}} }, "on s1. The plan has no key for it\n"},
 		"the gossip key": {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "server.encrypt", Secret: true}} }, "on s1. The plan has the key that the servers use\n"},
 		"variables":      {func(w *writer) { w.rest = []Rest{{Node: "s1", Key: "the variable A of the service"}} }, "drop-in of systemd"},
+		"a directory that changes": {func(w *writer) {
+			w.rest = []Rest{{Node: "s1", Key: "tls_dir", Value: "/a", To: "/b", Why: "/a also has x"}}
+		},
+			"- `tls_dir`: `/a` becomes `/b` on s1, because /a also has x\n"},
+		"a directory that stays": {func(w *writer) {
+			w.rest = []Rest{{Node: "s1", Key: "log_dir", Value: "/a", To: "/a", Why: "/a leads to /b by a link"}, {Node: "s2", Key: "log_dir", Value: "/a", To: "/a", Why: "/a leads to /c by a link"}}
+		}, "- `log_dir`: /a leads to /b by a link on s1\n- `log_dir`: /a leads to /c by a link on s2\n"},
 		"drop-ins": {func(w *writer) {
 			w.cluster.Nodes = []Node{{Name: "s1", Service: Service{DropIns: []string{"/a.conf", "/b.conf"}}}, {Name: "s2", Service: Service{DropIns: []string{"/a.conf"}}}, {Name: "s3", Error: "x", Service: Service{DropIns: []string{"/a.conf"}}}}
 		}, "stay, and win over the service of the deployer: `/a.conf` on s1, s2; `/b.conf` on s1"},

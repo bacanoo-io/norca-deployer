@@ -408,6 +408,16 @@ func TestServiceLoginQuestion(t *testing.T) {
 	})
 }
 
+func TestIsLoginVariable(t *testing.T) {
+	for name, want := range map[string]bool{"AWS_ACCESS_KEY_ID": true, "AWS_SECRET_ACCESS_KEY": true, "AWS_SESSION_TOKEN": true, "AWS_PROFILE": true,
+		"AWS_SHARED_CREDENTIALS_FILE": true, "AWS_WEB_IDENTITY_TOKEN_FILE": true, "AWS_ROLE_ARN": true, "MINIO_ROOT_USER": true,
+		"AWS_REGION": false, "AWS_DEFAULT_REGION": false, "AWS_EC2_METADATA_DISABLED": false, "NORCA_TOKEN_FILE": false, "MY_AWS_PROFILE": false} {
+		if got := IsLoginVariable(name); got != want {
+			t.Errorf("%s: %t", name, got)
+		}
+	}
+}
+
 func TestStoresWithLogin(t *testing.T) {
 	text := func(server string) string { return "region = \"eu\"\nserver {\n  enabled = true\n" + server + "\n}\n" }
 	for name, tc := range map[string]struct {

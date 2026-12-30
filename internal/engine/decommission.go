@@ -913,6 +913,13 @@ const caFileName = "ca.pem"
 
 var tlsFiles = []string{"server.pem", "server-key.pem", "client.pem", "client-key.pem", distrustedCAFile, backupSigningKeyFile, dockerAuthFile}
 
+// TLSFiles are the names of the files that the deployer writes into the TLS directory of a node, but
+// for those with a name of the plan in them.
+func TLSFiles() []string { return append(slices.Clone(tlsFiles), caFileName, backupCredentialsFile) }
+
+// BackupCAFile is the name of the CA of a backup destination there.
+func BackupCAFile(destination string) string { return backupCAFileName(destination) }
+
 // linuxAgentFiles are the files of the agent that the uninstall removes, as
 // words of the shell, without its CA and its configuration.
 func linuxAgentFiles(p *storage.ResolvedPaths) string {

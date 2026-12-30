@@ -28,7 +28,7 @@ These clusters are refused, with a message that says why:
 - A server cannot be read. A plan needs all servers.
 - The cluster runs without TLS, and you give a CA. An `apply` cannot turn on TLS on one node after the other.
 - TLS is not the same for all nodes, or a node has only one of `tls.http` and `tls.rpc`. Turn on both on all nodes by hand first. Set `tls.rpc_upgrade_mode` on all nodes until the last one has TLS. You can also turn off TLS on all nodes.
-- A [rotation of the CA](ca-rotation.md) is in progress: a node trusts several CAs, or the nodes have different ones. End the rotation in the directory of the plan that began it. If that directory is lost, the message says what to do by hand.
+- A [rotation of the CA](ca-rotation.md) is in progress: a node trusts several CAs, or the nodes have different ones. End the rotation in the directory of the plan that began it. If that directory is lost, the message says what to do by hand. A CA file with a chain, for example a root and an intermediate CA, is refused too, because the deployer can use only one CA.
 - The cluster has ACLs, and the token is not a management token.
 - The region has a name that no plan can have, for example one with a space.
 - The servers that you give are from several regions. Import each region alone.
@@ -139,17 +139,25 @@ If an `apply` refuses the plan as it is, `import` writes the directory all the s
 
 ### Directories that change
 
-An `apply` sets the owner and the rights of the directories in the plan, so the plan has only directories of Norca alone. A directory is one of Norca if it is in `data_dir`, or if it or a directory above it has the name `norca`, alone or as the first word, such as `norca.d`. For all others, such as `/etc` or `/var/log`, the plan has the default of the deployer. The report has a line for each with the old and the new directory.
+An `apply` sets the rights of the directories in the plan, so the plan has only directories of Norca alone. The name of a directory says nothing about that. `import` asks each node what is in the directory, and takes it only if everything there is known:
+
+- The files that the agent and the deployer write, such as `server`, `client`, `alloc` and `plugins` in `data_dir`, and the log files.
+- The configuration files and the files that the configuration names, such as the certificates. If the configuration does not name a certificate, `import` knows it only in the default directory of the deployer.
+- The directories that the configuration gives to the agent alone, such as `plugin_dir` and `alloc_dir`. `import` does not look into them.
+
+`import` does not take a directory of the system, the home of a user or a directory that it cannot read. It also does not take a directory with a host volume, with the backups of the cluster, or with a file that the `consul` or `vault` block names. Consul or Vault can need such a file too. If a path leads over a link, the directory at its end decides. In place of the others, the plan has the default of the deployer. The report has a line for each with the old directory, the new one and the reason. The directories of programs that all users can read, such as `/usr/local/bin` or `/opt/cni/bin`, stay as they are.
+
+If the directory is the default of the deployer and has other files too, it stays in the plan, and the report names a few of the files. If others need them, move them before the first `apply`. If the default is a link to a directory of others, the node is not taken over.
 
 An `apply` moves and deletes no files. Copy what the nodes still need to the new directory before the first `apply`, for example the network files of CNI. After it, delete the old files of Norca, because some of them have secrets.
 
-If `data_dir` itself is a directory with other files, the node is not taken over, and the message says so.
+The data cannot go to another directory in this way, because the agent would start there without its state. So if `data_dir` itself has other files, the node is not taken over, and the message names a few of them. Move them to another place and run the import again. If `data_dir` is the home of the user of the service, it can have files such as `.bashrc` and `.profile`, which count too. If it has the backups of the cluster, give the backups another directory first. Or stop the agent, move its data into a directory of its own, set `data_dir` and start the agent. Then run the import again.
 
 ### Names in the certificates
 
 `import` reads the certificate of each agent. The names and addresses of the servers that the deployer does not add by itself go into [`security.pki`](security.md#node-certificates) as `server_additional_dns_sans` and `server_additional_ip_sans`. SPIFFE IDs turn on `spiffe` with their trust domain. The report names what the plan cannot have, for example another name in the certificate of a client. Such a name goes when the deployer issues the next certificate.
 
-Without the key of the CA, the plan has only the names that all servers have. The report names the others.
+Without the key of the CA, the plan has only the names that all servers have, and `spiffe` only when each node has its ID. The report names the others.
 
 ### Settings without a place in the plan
 

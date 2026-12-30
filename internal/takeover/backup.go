@@ -11,6 +11,7 @@ import (
 
 	"github.com/bacanoo-io/norca-deployer/internal/backupstore"
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/engine"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
 
@@ -128,12 +129,10 @@ const (
 	envSessionToken = "AWS_SESSION_TOKEN"     //nolint:gosec // G101: the name of a variable
 )
 
-// loginVariables are those of the variables that a store can take a login from.
+// loginVariables are those of the variables with which the servers log in to a store. The others,
+// such as AWS_REGION, are no login: a server can have the role of its machine.
 func loginVariables(names []string) []string {
-	return slices.DeleteFunc(slices.Clone(names), func(name string) bool {
-		return !strings.HasPrefix(name, "AWS_") && !strings.HasPrefix(name, "MINIO_") ||
-			name == "AWS_REGION" || name == "AWS_DEFAULT_REGION"
-	})
+	return slices.DeleteFunc(slices.Clone(names), func(name string) bool { return !engine.IsLoginVariable(name) })
 }
 
 // The questions for the values of the three variables: of the process on Linux, and of the service
