@@ -117,7 +117,7 @@ func TestApply_ClosedPortStays(t *testing.T) {
 // changes a server, also not one about the clients, and a plan says it before.
 func TestApply_RestoreOfOtherDirectory(t *testing.T) {
 	want := []string{"10.0.0.1", "the restore 0a1b2c3d of the region eu-1, which began on 2026-12-30 09:15 UTC", "nothing was changed",
-		"goes on from its own directory", "systemctl stop norca", "mv '/var/lib/norca' '/var/lib/norca.restore-0a1b2c3d'", "nft delete table inet norca_restore", "rm " + closedPortFile}
+		"goes on from its own directory", "systemctl stop norca", "mv '/var/lib/norca' '/var/lib/norca.restore-0a1b2c3d'", "is a disk of its own", "nft delete table inet norca_restore", "rm " + closedPortFile}
 	says := func(t *testing.T, err error) {
 		t.Helper()
 		for _, w := range want {

@@ -94,9 +94,9 @@ func restoreRuns(c *firewall.Closed, conn connector.Connector, services service.
 	return fmt.Errorf("%s, closed the RPC port of this server, and nothing here says that it is over (nothing was changed).\n"+
 		"  It goes on from its own directory: run `norca-deployer restore` there again.\n"+
 		"  To end it without that directory, run these commands on the server as an administrator, each one only when the one before succeeded:\n    %s\n"+
-		"  %s.\n"+
+		"  %s.\n  %s.\n"+
 		"  If you moved the data directory away, begin a new restore then. An apply would make an empty cluster",
-		c.Restore, strings.Join(c.ByHand(services.StopCommand(), dataDir), "\n    "), firewall.SafeOrder)
+		c.Restore, strings.Join(c.ByHand(services.StopCommand(), dataDir), "\n    "), firewall.OwnDisk, firewall.SafeOrder)
 }
 
 // checkRestores stops a run before its first change when a restore of another directory runs. The

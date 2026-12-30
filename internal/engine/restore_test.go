@@ -1206,6 +1206,7 @@ func TestRestore_NotProved(t *testing.T) {
 	for want, set := range map[string]func(*lostCluster){
 		"still has its empty state":           func(c *lostCluster) { c.silent = true },
 		"To give it up, stop the agents":      func(c *lostCluster) { c.silent = true },
+		"is a disk of its own":                func(c *lostCluster) { c.silent = true },
 		"the token is one of the type client": func(c *lostCluster) { c.tokenType = "client" },
 	} {
 		c := newLostCluster(t, restorePlan)

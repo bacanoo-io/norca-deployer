@@ -265,6 +265,7 @@ func (s *restoreRun) giveUp() string {
 		"Only then take the rule norca-restore out of the firewall of that server, then its file closed-port. Then remove %s", s.st.First, s.r.store.RestorePath(s.st.Region))
 }
 
+		firewall.OwnDisk+". "+
 // restoreID is how the first server knows this restore.
 func (s *restoreRun) restoreID() firewall.Restore {
 	return firewall.Restore{ID: s.st.ID, Region: s.st.Region, Since: s.st.StartedAt}

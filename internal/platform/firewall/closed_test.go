@@ -616,7 +616,7 @@ func TestReadClosed_Damaged(t *testing.T) {
 			t.Fatal("no error")
 		}
 		rest := err.Error()
-		for _, want := range []string{closedFile(windows), "is damaged", "stop the agent", "move its data directory away", "take away " + rule, "remove the file", "only if the restore had reached step 10"} {
+		for _, want := range []string{closedFile(windows), "is damaged", "stop the agent", "move its data directory away", "take away " + rule, "remove the file", "is a disk of its own", "only if the restore had reached step 10"} {
 			_, after, ok := strings.Cut(rest, want)
 			if !ok {
 				t.Fatalf("no %q at its place in: %v", want, err)
