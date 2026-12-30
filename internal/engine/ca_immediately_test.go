@@ -383,7 +383,7 @@ func TestImmediately_NodeScaling(t *testing.T) {
 	c.losesMachines()
 	next, _ = c.hurries()
 	c.machines.fails = "/bootstrap/"
-	if out, err := c.run(); err == nil || !strings.Contains(err.Error(), "broken") {
+	if out, err := c.run(); err == nil || !strings.Contains(err.Error(), "HTTP 500") {
 		t.Errorf("no Variable: %v\n%s", err, out)
 	}
 	c.want(caTrust)
