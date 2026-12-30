@@ -159,3 +159,39 @@ func TestLocalExecuteStdout(t *testing.T) {
 		t.Fatalf("ExecuteCommand = %q, want standard error with it", out)
 	}
 }
+
+// An empty file of Windows can have an access list that a new file would not have, so the copy
+// writes into it.
+func TestLocalCopyFileKeepsAnEmptyFileOfWindows(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "key.pem")
+	conn := NewLocalConnector(t.Context())
+	for _, tt := range []struct {
+		old  string
+		same bool
+	}{{"", runtime.GOOS == "windows"}, {"old", false}} {
+		if err := os.WriteFile(path, []byte(tt.old), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		before, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// On Windows the identity of a file is read from its path at the first comparison.
+		if !os.SameFile(before, before) {
+			t.Fatal("a file is not itself")
+		}
+		if err := conn.CopyFile(strings.NewReader("new"), path, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		after, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := os.SameFile(before, after); got != tt.same {
+			t.Errorf("a file with %q: written in place %t, want %t", tt.old, got, tt.same)
+		}
+		if data, err := os.ReadFile(path); err != nil || string(data) != "new" {
+			t.Errorf("got %q, %v", data, err)
+		}
+	}
+}

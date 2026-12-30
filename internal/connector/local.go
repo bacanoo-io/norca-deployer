@@ -96,8 +96,15 @@ func (l *LocalConnector) run(ctx context.Context, cmd string) (string, string, e
 
 // CopyFile implements Connector: the content goes to a private temporary
 // file next to the destination, gets the mode (whatever the umask) and is
-// renamed into place, so that a broken write never leaves a cut file.
+// renamed into place, so that a broken write never leaves a cut file. On Windows
+// an empty file that is there is written in place, as over SSH: somebody made it
+// for its access list, which a new file would not have.
 func (l *LocalConnector) CopyFile(srcReader io.Reader, destPath string, mode os.FileMode) error {
+	if runtime.GOOS == "windows" {
+		if info, err := os.Lstat(destPath); err == nil && info.Mode().IsRegular() && info.Size() == 0 {
+			return writeInPlace(srcReader, destPath)
+		}
+	}
 	tmp, err := os.CreateTemp(filepath.Dir(destPath), "."+filepath.Base(destPath)+".norca-tmp-*")
 	if err != nil {
 		return fmt.Errorf("failed to create destination file (%s): %w", destPath, err)
@@ -121,6 +128,18 @@ func (l *LocalConnector) CopyFile(srcReader io.Reader, destPath string, mode os.
 	if err := os.Rename(tmp.Name(), destPath); err != nil {
 		discard()
 		return fmt.Errorf("failed to move %s into place: %w", destPath, err)
+	}
+	return nil
+}
+
+func writeInPlace(srcReader io.Reader, destPath string) error {
+	file, err := os.OpenFile(destPath, os.O_WRONLY|os.O_TRUNC, 0)
+	if err != nil {
+		return fmt.Errorf("failed to open the destination file (%s): %w", destPath, err)
+	}
+	_, err = io.Copy(file, srcReader)
+	if err = errors.Join(err, file.Close()); err != nil {
+		return fmt.Errorf("failed to copy file contents (%s): %w", destPath, err)
 	}
 	return nil
 }
