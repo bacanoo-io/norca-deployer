@@ -111,10 +111,15 @@ func TestPkiRotateCA(t *testing.T) {
 	if code != exitOK {
 		t.Fatalf("cancel: exit %d, %q", code, stderr)
 	}
-	wantText(t, "cancel", stdout, "[OK]", "cancelled", `next CA: "`+next+`", valid until `+end, "SHA-256 fingerprint", "removed")
-	if _, err := os.Stat(filepath.Join(dir, "certs", "norca-ca-next-key.pem")); !os.IsNotExist(err) {
+	wantText(t, "cancel", stdout, "[OK]", "cancelled", `next CA: "`+next+`", valid until `+end, "SHA-256 fingerprint", "are kept")
+	if _, err := os.Stat(nextKey); !os.IsNotExist(err) {
 		t.Errorf("the key of the next CA is still there: %v", err)
 	}
+	kept, err := filepath.Glob(filepath.Join(dir, "certs", "retired", "norca-ca-*.pem"))
+	if err != nil || len(kept) != 2 {
+		t.Errorf("the next CA is not kept: %q, %v", kept, err)
+	}
+	wantText(t, "cancel", stdout, kept...)
 }
 
 func TestPkiRotateCA_Configured(t *testing.T) {

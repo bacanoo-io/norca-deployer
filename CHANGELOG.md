@@ -312,8 +312,9 @@ GitHub release.
   missing. An `apply` that comes too early does its normal work, and one with `--limit` never begins a step. A machine
   that was away or restored gets the files of the step over SSH; when most nodes have older files than the state in
   `certs/ca-rotation.json`, `apply` stops, because the directory is an old copy. `pki rotate-ca --cancel` gives the
-  rotation up before the next CA signs. With `keyring.seal = "shares"`, `apply` waits until each server is unsealed
-  before it restarts the next one. A CA of your own (`security.pki.ca_cert_path`) needs the files of the next one
+  rotation up before the next CA signs, and keeps the next CA with its key in `certs/retired/`. With
+  `keyring.seal = "shares"`, `apply` waits until each server is unsealed before it restarts the next one. A CA of your
+  own (`security.pki.ca_cert_path`) needs the files of the next one
   (`--ca-cert`, `--ca-key`), and the plan has to name them before the last step. A client that somebody joined by hand
   gets nothing from an `apply`: `apply` and `plan` name it, and the next step waits until you give it the CAs and run
   `apply --ca-rotation-confirm` with the name of the step. With `node_scaling`, each step waits until the operator has

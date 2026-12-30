@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -154,8 +155,16 @@ func TestRotateCA(t *testing.T) {
 			for _, e := range entries {
 				names = append(names, e.Name())
 			}
-			if want := []string{"ca-rotation.lock", "norca-ca-key.pem", "norca-ca.pem"}; err != nil || !slices.Equal(names, want) {
+			if want := []string{"ca-rotation.lock", "norca-ca-key.pem", "norca-ca.pem", "retired"}; err != nil || !slices.Equal(names, want) {
 				t.Errorf("after the cancel: %q, %v", names, err)
+			}
+			// The next CA is kept, and its key is as it was: this directory can be an older copy.
+			kept := filepath.Join(filepath.Dir(certPath), "retired", "norca-ca-"+rot.Next[:16])
+			if want := []string{kept + ".pem", kept + "-key.pem"}; !slices.Equal(res.Retired, want) {
+				t.Errorf("the next CA is in %q, want %q", res.Retired, want)
+			}
+			if readFile(t, kept+"-key.pem") != nextKey || !bytes.Equal([]byte(readFile(t, kept+".pem")), rot.NextPEM) {
+				t.Error("the next CA was changed")
 			}
 			if readFile(t, certPath) != oldCert || readFile(t, keyPath) != oldKey {
 				t.Error("the CA of today was changed")

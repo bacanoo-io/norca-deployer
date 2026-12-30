@@ -32,6 +32,8 @@ type rotationCase struct {
 	vault     *crypto.Vault
 	old, next *pki.CertificateAuthority
 	rot       *caRotation
+	// cancelled: the rotation was given up before an apply began it.
+	cancelled bool
 }
 
 // The files of a CA that the plan names, below the directory of the plan. A copy of the
@@ -221,6 +223,10 @@ func sameMap(t *testing.T, what string, got, want map[string]string) {
 func (c *rotationCase) layout(step caStep, lostKey bool) (certs, keys map[string]string) {
 	retiredKey := "certs/retired/norca-ca-" + fingerprint(c.old.Certificate)[:16] + "-key.pem"
 	certs, keys = map[string]string{}, map[string]string{}
+	if step == caCancel || c.cancelled {
+		certs["certs/retired"] = "next"
+		keys["certs/retired/norca-ca-"+fingerprint(c.next.Certificate)[:16]+"-key.pem"] = "next"
+	}
 	if c.rot.Configured {
 		keys[ownCAKey], keys[nextCAKey] = "old", "next"
 		if step != caDrop && step != "" && step != caCancel {
@@ -395,6 +401,7 @@ func TestCARotationFiles_StopAtEveryPoint(t *testing.T) {
 						err = f.advance(now.rot, move.to)
 					}
 					if err == nil {
+						now.cancelled = end == "" && move.to == caCancel
 						now.settled(t, end, kind.lostKey)
 						now.readable(t, end, kind.lostKey)
 						break
@@ -425,8 +432,9 @@ func (c *rotationCase) repairs(t *testing.T, stop int, from, to caStep, lostKey 
 		if rot.Step != from {
 			step = to
 		}
+		c.cancelled = rot.NotBegun
 		keys := c.privateKeys(t)
-		if !lostKey && !slices.Contains(mapValues(keys), "old") || rot.Step != caCancel && !slices.Contains(mapValues(keys), "next") {
+		if !lostKey && !slices.Contains(mapValues(keys), "old") || !slices.Contains(mapValues(keys), "next") {
 			t.Errorf("stop %d: a key is lost, there are %v", stop, keys)
 		}
 		if step != "" {
@@ -856,6 +864,17 @@ func TestCARotationFiles_KeepsRetiredKeys(t *testing.T) {
 		}
 		c.settled(t, caDrop, true)
 	})
+	t.Run("a rotation to the same CA is given up twice", func(t *testing.T) {
+		c := newRotationCase(t, nil, false)
+		first := "certs/retired/norca-ca-" + fingerprint(c.next.Certificate)[:16]
+		writeFiles(t, c.plan.BaseDir(), map[string]string{first + "-key.pem": "of another master key"})
+		c.at(t, caCancel)
+		for name, want := range map[string]string{first + "-key.pem": "of another master key", first + "-2-key.pem": string(c.next.KeyPEM)} {
+			if got := readFile(t, c.path(name)); strings.TrimSpace(got) != strings.TrimSpace(want) {
+				t.Errorf("%s has %.30q, want %.30q", name, got, want)
+			}
+		}
+	})
 	t.Run("the same CA again", func(t *testing.T) {
 		c := newRotationCase(t, nil, false)
 		first := "certs/retired/norca-ca-" + fingerprint(c.old.Certificate)[:16]
@@ -889,7 +908,7 @@ func TestCARotationFiles_KeepsRetiredKeys(t *testing.T) {
 		if err := f.advance(c.rot, caDrop); !errors.Is(err, errStopped) {
 			t.Fatalf("got %v", err)
 		}
-		if err := f.disk.(*stoppingDisk).caDisk.write(c.files().retiredName(c.rot)+".pem", c.old.CertPEM, 0o600); err != nil {
+		if err := f.disk.(*stoppingDisk).caDisk.write(c.files().retiredName(c.rot.Old)+".pem", c.old.CertPEM, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		before := dirTree(t, c.plan.BaseDir())

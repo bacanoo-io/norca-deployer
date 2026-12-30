@@ -54,6 +54,8 @@ type CARotationReport struct {
 	PlainKey bool
 	// Ended: the rotation was given up, and no node knows about it. It has no files any more.
 	Ended bool
+	// Retired are the files in which the next CA is kept after a cancel.
+	Retired []string
 	// Warnings are what can stop the rotation or make it of little use.
 	Warnings []string
 }
@@ -288,9 +290,7 @@ func (f caRotationFiles) giveUp(rot *caRotation) (*CARotationReport, error) {
 	case rot == nil:
 		return nil, errNoCARotation
 	case rot.ended:
-		res := f.report(rot)
-		res.Ended = true
-		return res, nil
+		return f.reportCancel(rot)
 	case rot.Step == caCancel:
 		return nil, fmt.Errorf("the rotation of the cluster CA is given up already (%s), and the next apply ends it: it went %s",
 			f.state, rot.describe())
@@ -301,9 +301,15 @@ func (f caRotationFiles) giveUp(rot *caRotation) (*CARotationReport, error) {
 	if err := f.cancel(rot); err != nil {
 		return nil, err
 	}
+	return f.reportCancel(rot)
+}
+
+func (f caRotationFiles) reportCancel(rot *caRotation) (*CARotationReport, error) {
 	res := f.report(rot)
 	res.Ended = rot.NotBegun
-	return res, nil
+	keys, _, err := f.retiredKeys(rot.Next)
+	res.Retired = append([]string{f.retiredName(rot.Next) + ".pem"}, keys...)
+	return res, err
 }
 
 // caOfToday is the CA that the rotation replaces, with its key unless that is lost.

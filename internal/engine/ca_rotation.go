@@ -599,14 +599,19 @@ func (f caRotationFiles) settle(rot *caRotation) error {
 		if !rot.Configured {
 			do(func() error { return f.retire(rot) })
 		}
+	case caCancel:
+		do(func() error { return f.retireNext(rot) })
 	}
 	if !rot.Configured {
 		do(func() error { return f.writeCert(f.cert, rot.trusted()) })
 	}
-	if rot.Step == caDrop || rot.Step == caCancel {
-		for _, path := range []string{f.nextKey, f.newKey(rot), f.nextCert} {
+	if rot.Step == caDrop {
+		for _, path := range []string{f.nextKey, f.newKey(rot)} {
 			do(func() error { return f.removeOwn(path) })
 		}
+	}
+	if rot.Step == caDrop || rot.Step == caCancel {
+		do(func() error { return f.removeOwn(f.nextCert) })
 	}
 	if err != nil {
 		return fmt.Errorf("the files of the rotation of the cluster CA: %w (the next run goes on with it)", err)
@@ -614,10 +619,28 @@ func (f caRotationFiles) settle(rot *caRotation) error {
 	return nil
 }
 
+// retireNext keeps the next CA of a rotation that was given up in certs/retired/. This directory
+// can be an older copy, and then the cluster uses that CA already, and its key is nowhere else.
+func (f caRotationFiles) retireNext(rot *caRotation) error {
+	if err := f.writeCert(f.retiredName(rot.Next)+".pem", rot.NextPEM); err != nil {
+		return err
+	}
+	for _, path := range []string{f.nextKey, f.newKey(rot)} {
+		_, free, err := f.retiredKeys(rot.Next)
+		if err != nil {
+			return err
+		}
+		if err := f.moveOver(path, free); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // retire keeps the old CA in certs/retired/ and puts the key of the next one in its place. It
 // writes over no key: a file that is there can be the only one with it.
 func (f caRotationFiles) retire(rot *caRotation) error {
-	if err := f.writeCert(f.retiredName(rot)+".pem", rot.OldPEM); err != nil {
+	if err := f.writeCert(f.retiredName(rot.Old)+".pem", rot.OldPEM); err != nil {
 		return err
 	}
 	if noLocalFile(f.nextKey) {
@@ -630,7 +653,7 @@ func (f caRotationFiles) retire(rot *caRotation) error {
 	case errors.Is(err, state.ErrNoMasterKey):
 		return fmt.Errorf("nobody can tell whether this is the key of the old CA or of the next one: %w", err)
 	}
-	_, free, err := f.retiredKeys(rot)
+	_, free, err := f.retiredKeys(rot.Old)
 	if err != nil {
 		return err
 	}
@@ -640,21 +663,22 @@ func (f caRotationFiles) retire(rot *caRotation) error {
 	return f.moveOver(f.nextKey, f.key)
 }
 
-func (f caRotationFiles) retiredName(rot *caRotation) string {
-	return filepath.Join(f.retired, "norca-ca-"+rot.Old[:16])
+// retiredName is the start of the names of a CA in certs/retired/, by its fingerprint.
+func (f caRotationFiles) retiredName(ca string) string {
+	return filepath.Join(f.retired, "norca-ca-"+ca[:16])
 }
 
-// retiredKeys are the files in certs/retired/ for the key of the old CA, and the first name that
-// is free. There can be more than one: when a backup comes back, a CA can be rotated twice.
-func (f caRotationFiles) retiredKeys(rot *caRotation) (there []string, free string, err error) {
+// retiredKeys are the files in certs/retired/ for the key of a CA, and the first name that is
+// free. There can be more than one: when a backup comes back, a CA can be rotated twice.
+func (f caRotationFiles) retiredKeys(ca string) (there []string, free string, err error) {
 	entries, err := os.ReadDir(f.retired)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, "", err
 	}
 	for i := 1; ; i++ {
-		free = f.retiredName(rot) + "-key.pem"
+		free = f.retiredName(ca) + "-key.pem"
 		if i > 1 {
-			free = fmt.Sprintf("%s-%d-key.pem", f.retiredName(rot), i)
+			free = fmt.Sprintf("%s-%d-key.pem", f.retiredName(ca), i)
 		}
 		if !slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() == filepath.Base(free) }) {
 			return there, free, nil

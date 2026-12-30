@@ -34,7 +34,7 @@ func newRotateCACmd() *cobra.Command {
 			"The next step begins when every node has the last one, in all regions with a list of installed\n" +
 			"nodes in this directory. --show says which nodes are missing. An apply that comes too early does\n" +
 			"its normal work. Before the step issue, --cancel gives the rotation up, and the next apply takes\n" +
-			"the next CA from the nodes.\n\n" +
+			"the next CA from the nodes. The next CA and its key go to certs/retired/, and are never deleted.\n\n" +
 			"The machines outside the plan have to follow each step too: those of node scaling, and clients that\n" +
 			"somebody joined by hand. An apply names those that are behind. See apply --help for\n" +
 			"--replace-machines and --ca-rotation-confirm.\n\n" +
@@ -87,8 +87,9 @@ func newRotateCACmd() *cobra.Command {
 			}
 			switch {
 			case res.Ended:
-				fmt.Fprintln(out, "[OK] The rotation of the cluster CA is cancelled. No node knew the next CA, and its files are removed.")
+				fmt.Fprintln(out, "[OK] The rotation of the cluster CA is cancelled. No node knew the next CA.")
 				printCA(out, "next CA:", res.Next)
+				printRetired(out, res)
 				return nil
 			case o.Cancel:
 				fmt.Fprintln(out, "[OK] The rotation of the cluster CA is given up. The next apply takes the next CA from the nodes.")
@@ -96,7 +97,9 @@ func newRotateCACmd() *cobra.Command {
 				fmt.Fprintln(out, "[OK] The rotation of the cluster CA is prepared. No node knows about it.")
 			}
 			printCARotation(out, res)
-			if !o.Cancel {
+			if o.Cancel {
+				printRetired(out, res)
+			} else {
 				fmt.Fprintln(out, "  A plan in another directory that names this CA is not in this list of regions, and the rotation does not reach its nodes.")
 				fmt.Fprintln(out, "  Keep a backup of this directory: the next CA and its key are nowhere else.")
 				fmt.Fprintln(out, "  The next apply begins the rotation, and each apply does one step of three. Each step restarts the agents.")
@@ -152,6 +155,14 @@ func printCARotation(out io.Writer, res *engine.CARotationReport) {
 	}
 	for _, w := range res.Warnings {
 		fmt.Fprintf(out, "[WARN] %s\n", w)
+	}
+}
+
+// printRetired says where a cancel put the next CA.
+func printRetired(out io.Writer, res *engine.CARotationReport) {
+	fmt.Fprintln(out, "  The next CA and its key are kept:")
+	for _, f := range res.Retired {
+		fmt.Fprintf(out, "  %s\n", f)
 	}
 }
 
