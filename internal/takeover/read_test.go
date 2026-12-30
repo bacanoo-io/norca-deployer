@@ -1,0 +1,702 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package takeover
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/shelltest"
+	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
+)
+
+func (c *fakeCluster) options() Options {
+	return Options{Servers: []string{c.nodes[0].Host}, Connection: config.ConnectionConfig{Mode: "ssh", SSHUser: "root"}, Token: c.token}
+}
+
+func readCluster(t *testing.T, c *fakeCluster, o Options) *Cluster {
+	t.Helper()
+	res, err := Read(t.Context(), o, c.connect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range c.nodes {
+		if left := h.left(); len(left) > 0 {
+			t.Errorf("%s has files that a run left behind: %v", h.Host, left)
+		}
+		for _, w := range h.writes {
+			if !strings.HasPrefix(w, "/tmp/norca-deployer.") {
+				t.Errorf("%s was changed: %s", h.Host, w)
+			}
+		}
+	}
+	return res
+}
+
+func nodeNamed(t *testing.T, c *Cluster, name string) *Node {
+	t.Helper()
+	for i := range c.Nodes {
+		if c.Nodes[i].Name == name {
+			return &c.Nodes[i]
+		}
+	}
+	t.Fatalf("no node %s", name)
+	return nil
+}
+
+func TestRead_ServerAndClients(t *testing.T) {
+	c := startCluster(t, 1, 2)
+	c.token = "the-token"
+	c.releases = `[{"Namespace":"default","Name":"web","Spec":{"owner":{"kind":"stack","name":"shop"}}},{"Namespace":"ops","Name":"alone","Spec":{}}]`
+	c.vars = `[{"Path":"gitops/prod/status"},{"Path":"gitops/prod/image-updates"}]`
+	got := readCluster(t, c, c.options())
+
+	if got.Region != "eu" || len(got.Nodes) != 3 {
+		t.Fatalf("region %q with %d nodes", got.Region, len(got.Nodes))
+	}
+	s := nodeNamed(t, got, "server-1")
+	if s.Role != RoleServer || s.Address != "127.0.0.11" || s.ClusterAddress != "127.0.0.11" || s.Datacenter != "dc1" ||
+		s.Version != "1.2.3" || s.ServerID != "s-1" || s.Error != "" {
+		t.Errorf("server: %+v", s)
+	}
+	if s.Service.Name != "norca" || s.Service.User != "root" || s.Service.FileLimit != 65536 || s.Service.Program != "/usr/local/bin/norca" ||
+		s.Service.Unit != "/etc/systemd/system/norca.service" || !slices.Equal(s.Service.Env, []string{"NORCA_LICENSE"}) {
+		t.Errorf("service: %+v", s.Service)
+	}
+	if s.Facts == nil || s.Facts.OSID != "debian" {
+		t.Errorf("facts: %v", s.Facts)
+	}
+	n := nodeNamed(t, got, "client-2")
+	if n.Role != RoleClient || n.NodePool != "default" || n.ClientID != "n-0002" || n.CNI != "v1.6.2" || n.Scaled {
+		t.Errorf("client: %+v", n)
+	}
+	if len(n.Config) != 1 || n.Config[0].Path != "/etc/norca.d/norca.hcl" || !strings.Contains(string(n.Config[0].Data), "client-2") {
+		t.Errorf("configuration: %+v", n.Config)
+	}
+	if want := []Release{{"default", "web", "stack shop"}, {"ops", "alone", ""}}; !slices.Equal(got.Releases, want) {
+		t.Errorf("releases: %v", got.Releases)
+	}
+	if !slices.Equal(got.Bindings, []string{"gitops/prod/status"}) {
+		t.Errorf("bindings: %v", got.Bindings)
+	}
+}
+
+// The token is only in a private file. It is in no command line, which others on
+// the machine can see.
+func TestRead_TokenIsInNoCommand(t *testing.T) {
+	c := startCluster(t, 1, 1)
+	c.token = "the-token"
+	readCluster(t, c, c.options())
+	for _, h := range c.nodes {
+		for _, cmd := range h.commands {
+			if strings.Contains(cmd, c.token) {
+				t.Errorf("a command has the token: %s", cmd)
+			}
+		}
+	}
+}
+
+func TestRead_NoToken(t *testing.T) {
+	c := startCluster(t, 1, 1)
+	got := readCluster(t, c, c.options())
+	if len(got.Nodes) != 2 {
+		t.Errorf("%d nodes", len(got.Nodes))
+	}
+	for _, h := range c.nodes {
+		if len(h.writes) > 0 {
+			t.Errorf("files were written: %v", h.writes)
+		}
+	}
+}
+
+func TestRead_WrongToken(t *testing.T) {
+	c := startCluster(t, 1, 0)
+	c.token = "right"
+	for _, tt := range []struct{ token, want string }{
+		{"wrong-one", "the cluster does not accept the token, or the token has no right to read the nodes"},
+		{"", "the cluster wants a token"},
+	} {
+		o := c.options()
+		o.Token = tt.token
+		_, err := Read(t.Context(), o, c.connect)
+		if err == nil || !strings.Contains(err.Error(), tt.want) || tt.token != "" && strings.Contains(err.Error(), tt.token) {
+			t.Errorf("token %q: %v", tt.token, err)
+		}
+		if left := c.nodes[0].left(); len(left) > 0 {
+			t.Errorf("files are left: %v", left)
+		}
+	}
+}
+
+// A node that does not answer is in the result with the reason, and the others are
+// read.
+func TestRead_NodeThatDoesNotAnswer(t *testing.T) {
+	c := startCluster(t, 1, 2)
+	c.nodes[2].Stop()
+	c.more = []map[string]any{{"ID": "n-9999", "Name": "gone", "Address": "127.0.0.99", "Status": "down", "NodePool": "gpu", "Datacenter": "dc2"}}
+	got := readCluster(t, c, c.options())
+	for _, name := range []string{"client-2", "gone"} {
+		if n := nodeNamed(t, got, name); n.Error == "" || n.Address == "" || n.NodePool == "" {
+			t.Errorf("%s: %+v", name, n)
+		}
+	}
+	if n := nodeNamed(t, got, "client-1"); n.Error != "" || len(n.Config) != 1 {
+		t.Errorf("client-1: %+v", n)
+	}
+}
+
+// A machine that takes the connection and is then silent holds nobody up for more
+// than the limit.
+func TestRead_NodeThatStopsToAnswer(t *testing.T) {
+	c := startCluster(t, 1, 1)
+	thaw := c.nodes[1].Freeze()
+	defer thaw()
+	o := c.options()
+	o.Limit = 300 * time.Millisecond
+	got := readCluster(t, c, o)
+	if n := nodeNamed(t, got, "client-1"); n.Error == "" {
+		t.Error("no error for a machine without an answer")
+	}
+}
+
+func TestRead_AnotherService(t *testing.T) {
+	c := startCluster(t, 1, 2)
+	c.nodes[1].cgroup = "0::/system.slice/nomad-ish.service"
+	c.nodes[2].cgroup = "0::/user.slice/user-0.slice/session-3.scope"
+	_, err := Read(t.Context(), c.options(), c.connect)
+	if _, ok := errors.AsType[*RefusedError](err); !ok {
+		t.Fatalf("got %v", err)
+	}
+	for _, want := range []string{"client-1: the service of the agent is nomad-ish and not norca", "client-2: no service runs the agent"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("no %q in: %v", want, err)
+		}
+	}
+}
+
+func TestRead_TwoRegions(t *testing.T) {
+	c := startCluster(t, 1, 0)
+	c.regions = []string{"eu", "us"}
+	_, err := Read(t.Context(), c.options(), c.connect)
+	if _, ok := errors.AsType[*RefusedError](err); !ok || !strings.Contains(err.Error(), "eu, us") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// Two servers that do not know each other are two clusters.
+func TestRead_ServersOfTwoClusters(t *testing.T) {
+	c := startCluster(t, 1, 0)
+	stranger := startNode(t, 60)
+	stranger.api = c.answer
+	stranger.files["/etc/norca.d/norca.hcl"] = "name = \"stranger\"\n" + serverConfig
+	all := &fakeCluster{nodes: []*fakeNode{c.nodes[0], stranger}}
+	o := c.options()
+	o.Servers = append(o.Servers, stranger.Host)
+	_, err := Read(t.Context(), o, all.connect)
+	if _, ok := errors.AsType[*RefusedError](err); !ok || !strings.Contains(err.Error(), stranger.Host) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// The first server that answers gives the lists.
+func TestRead_NextServer(t *testing.T) {
+	c := startCluster(t, 2, 0)
+	o := c.options()
+	o.Servers = []string{"127.0.0.99", c.nodes[1].Host}
+	if got := readCluster(t, c, o); len(got.Nodes) != 2 || got.Nodes[0].Error != "" {
+		t.Errorf("%+v", got.Nodes)
+	}
+	o.Servers = []string{"127.0.0.98", "127.0.0.99"}
+	_, err := Read(t.Context(), o, c.connect)
+	if err == nil || !strings.Contains(err.Error(), "127.0.0.98") || !strings.Contains(err.Error(), "127.0.0.99") {
+		t.Errorf("got %v", err)
+	}
+}
+
+// An address of the operator is where the machine is reached. In the cluster it
+// keeps its own.
+func TestRead_AddressOfTheOperator(t *testing.T) {
+	c := startCluster(t, 1, 1)
+	c.more = []map[string]any{{"ID": "n-0009", "Name": "client-9", "Address": "10.9.9.9", "Status": "ready"}}
+	c.nodes[1].files["/etc/norca.d/norca.hcl"] = "name = \"client-9\"\n" + clientConfig
+	o := c.options()
+	o.Nodes = map[string]string{"client-9": c.nodes[1].Host}
+	got := readCluster(t, c, o)
+	if n := nodeNamed(t, got, "client-9"); n.Error != "" || n.Address != c.nodes[1].Host || n.ClusterAddress != "10.9.9.9" {
+		t.Errorf("%+v", n)
+	}
+	// client-1 has the address of the same machine, which is another node.
+	if n := nodeNamed(t, got, "client-1"); !strings.Contains(n.Error, "client-9") {
+		t.Errorf("the wrong machine was taken: %+v", n)
+	}
+	o.Nodes = map[string]string{"no-such": "10.0.0.1"}
+	if _, err := Read(t.Context(), o, c.connect); err == nil || !strings.Contains(err.Error(), "no-such") {
+		t.Errorf("a name that the cluster does not have: %v", err)
+	}
+}
+
+// A machine of node scaling comes and goes, so nobody connects to it.
+func TestRead_Scaled(t *testing.T) {
+	c := startCluster(t, 1, 0)
+	c.more = []map[string]any{{"ID": "n-0009", "Name": "web-a1", "Address": "127.0.0.99", "Status": "ready", "scaled": true}}
+	if n := nodeNamed(t, readCluster(t, c, c.options()), "web-a1"); !n.Scaled || n.Error != "" {
+		t.Errorf("%+v", n)
+	}
+}
+
+// The list keeps the entry of a node that was made again for a while.
+func TestRead_OldEntryOfANode(t *testing.T) {
+	c := startCluster(t, 1, 1)
+	c.more = []map[string]any{
+		{"ID": "n-0000", "Name": "client-1", "Address": "127.0.0.98", "Status": "down", "ModifyIndex": 90},
+		{"ID": "n-9999", "Name": "client-1", "Address": "127.0.0.99", "Status": "down", "ModifyIndex": 91},
+	}
+	got := readCluster(t, c, c.options())
+	if n := nodeNamed(t, got, "client-1"); len(got.Nodes) != 2 || n.ClientID != "n-0001" || n.Error != "" {
+		t.Errorf("%+v", got.Nodes)
+	}
+}
+
+// When all entries of a name are down, the last one that changed counts.
+func TestRead_EntriesThatAreDown(t *testing.T) {
+	c := startCluster(t, 1, 0)
+	for i, index := range []int{90, 92, 91} {
+		c.more = append(c.more, map[string]any{"ID": fmt.Sprintf("n-%d", i), "Name": "gone", "Address": fmt.Sprintf("127.0.0.%d", 97+i), "Status": "down", "ModifyIndex": index})
+	}
+	if n := nodeNamed(t, readCluster(t, c, c.options()), "gone"); n.ClientID != "n-1" {
+		t.Errorf("%+v", n)
+	}
+}
+
+// A server that left is no part of the cluster, and one that failed is.
+func TestRead_ServerThatLeft(t *testing.T) {
+	c := startCluster(t, 1, 0)
+	for _, status := range []string{"left", "failed"} {
+		c.members = append(c.members, map[string]any{"Name": status + ".eu", "Addr": "127.0.0.99", "Status": status})
+	}
+	got := readCluster(t, c, c.options())
+	if len(got.Nodes) != 2 || nodeNamed(t, got, "failed").Error == "" {
+		t.Errorf("%+v", got.Nodes)
+	}
+}
+
+// Reading changes nothing on a machine: a change does not go through the
+// connection.
+func TestRead_ConnectionChangesNothing(t *testing.T) {
+	c := startCluster(t, 1, 0)
+	r := &run{ctx: t.Context(), options: c.options(), connect: c.connect}
+	r.options.Limit = DefaultLimit
+	m := r.read(c.nodes[0].Host, "")
+	defer m.close()
+	if m.Error != "" {
+		t.Fatal(m.Error)
+	}
+	n := len(c.nodes[0].commands)
+	_, _ = m.conn.ExecuteCommand("touch /x")
+	_ = m.conn.CopyFile(strings.NewReader("x"), "/x", 0o600)
+	if h := c.nodes[0]; len(h.commands) != n || len(h.writes) > 0 {
+		t.Errorf("ran %q, wrote %q", h.commands[n:], h.writes)
+	}
+}
+
+// A server can run a client too. It is one node.
+func TestRead_ServerWithAClient(t *testing.T) {
+	c := startCluster(t, 1, 0)
+	c.more = []map[string]any{{"ID": "n-0001", "Name": "server-1", "Address": c.nodes[0].Host, "Status": "ready", "NodePool": "infra"}}
+	got := readCluster(t, c, c.options())
+	if n := nodeNamed(t, got, "server-1"); len(got.Nodes) != 1 || n.Role != RoleServer || n.ServerID != "s-1" || n.ClientID != "n-0001" || n.NodePool != "infra" {
+		t.Errorf("%+v", got.Nodes)
+	}
+}
+
+func TestRead_ManyNodes(t *testing.T) {
+	c := startCluster(t, 1, 0)
+	for i := range 2*pageOfNodes + 1 {
+		c.more = append(c.more, map[string]any{"ID": fmt.Sprintf("n-%05d", i), "Name": fmt.Sprintf("web-%d", i), "Status": "ready", "scaled": true})
+	}
+	if got := readCluster(t, c, c.options()); len(got.Nodes) != 2*pageOfNodes+2 {
+		t.Errorf("%d nodes", len(got.Nodes))
+	}
+}
+
+// An agent can have several files, and settings among its arguments.
+func TestRead_FilesOfTheAgent(t *testing.T) {
+	c := startCluster(t, 1, 1)
+	h := c.nodes[1]
+	h.args = []string{"/usr/local/bin/norca", "agent", "-config", "/etc/norca.d", "--config=more.hcl", "-node=client-1",
+		"-client", "-meta", "rack=r1", "-servers=10.0.0.1,10.0.0.2", "-log-json=false", "-vault-namespace=x"}
+	h.files = map[string]string{"/etc/norca.d/b.hcl": clientConfig, "/etc/norca.d/a.json": "{}", "/etc/norca.d/readme.txt": "x", "/more.hcl": "log_level = \"WARN\"\n"}
+	n := nodeNamed(t, readCluster(t, c, c.options()), "client-1")
+	if n.Error != "" {
+		t.Fatal(n.Error)
+	}
+	var paths []string
+	for _, f := range n.Config {
+		paths = append(paths, f.Path)
+	}
+	if want := []string{"/etc/norca.d/a.json", "/etc/norca.d/b.hcl", "/more.hcl", argumentsFile}; !slices.Equal(paths, want) {
+		t.Fatalf("files %v, want %v", paths, want)
+	}
+	tree, err := ParseAgentConfig(n.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := at(t, tree, "client", "meta", "rack"); v.Value != "r1" {
+		t.Errorf("meta %q", v.Value)
+	}
+	if v := at(t, tree, "client", "servers"); len(v.Content) != 2 || v.Content[1].Value != "10.0.0.2" {
+		t.Errorf("servers %v", v.Content)
+	}
+	if v := at(t, tree, "the argument -vault-namespace"); v.Value != "x" {
+		t.Errorf("an argument without a key: %q", v.Value)
+	}
+}
+
+func TestRead_BadFile(t *testing.T) {
+	c := startCluster(t, 1, 5)
+	c.nodes[1].files["/etc/norca.d/norca.hcl"] = "region = \n = \"hunter2\""
+	c.nodes[2].files = map[string]string{}
+	c.nodes[3].args = nil
+	c.nodes[4].agents = 2
+	c.nodes[5].probe = strings.Replace(debianProbe, "ID=debian", "ID=plan9", 1)
+	got := readCluster(t, c, c.options())
+	for name, want := range map[string]string{
+		"client-1": "/etc/norca.d/norca.hcl", "client-2": "/etc/norca.d/norca.hcl is not there", "client-3": "no agent of Norca runs",
+		"client-4": "2 agents of Norca run", "client-5": "its operating system is not of a family",
+	} {
+		if n := nodeNamed(t, got, name); !strings.Contains(n.Error, want) || strings.Contains(n.Error, "hunter2") {
+			t.Errorf("%s: %q, want %q", name, n.Error, want)
+		}
+	}
+}
+
+// A list that the token may not read is a note, and not the end.
+func TestRead_ListWithoutRight(t *testing.T) {
+	c := startCluster(t, 1, 0)
+	h := c.nodes[0]
+	h.api = func(p, token string) (int, string) {
+		if strings.HasPrefix(p, "/v1/releases") || strings.HasPrefix(p, "/v1/vars") {
+			if strings.Contains(p, "vars") {
+				return 200, "[{"
+			}
+			return 403, "Permission denied"
+		}
+		return c.answer(p, token)
+	}
+	got := readCluster(t, c, c.options())
+	if len(got.Notes) != 2 || !strings.Contains(got.Notes[0], "the token has no right to read this") || !strings.Contains(got.Notes[1], "cannot be read") {
+		t.Errorf("notes: %q", got.Notes)
+	}
+}
+
+const twoCAs = "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n-----BEGIN CERTIFICATE-----\nAQ==\n-----END CERTIFICATE-----\n"
+
+// Two certificates in the file of the CA are what a rotation of the CA leaves
+// while it is not finished.
+func TestRead_RotationOfTheCA(t *testing.T) {
+	c := startCluster(t, 1, 0)
+	h := c.nodes[0]
+	h.files["/etc/norca.d/norca.hcl"] += "tls {\n http = true\n rpc = true\n ca_file = \"/etc/norca.d/ca.pem\"\n cert_file = \"c\"\n key_file = \"k\"\n}\n"
+	h.files["/etc/norca.d/ca.pem"] = twoCAs
+	got := readCluster(t, c, c.options())
+	if n := got.Nodes[0]; n.CA != twoCAs {
+		t.Errorf("CA %q", n.CA)
+	}
+	if len(got.Notes) != 1 || !strings.Contains(got.Notes[0], "rotation") {
+		t.Errorf("notes: %q", got.Notes)
+	}
+	call := h.commands[slices.IndexFunc(h.commands, func(c string) bool { return strings.Contains(c, "'operator' 'api'") })]
+	for _, want := range []string{"NORCA_ADDR='https://127.0.0.1:4646'", "NORCA_CACERT='/etc/norca.d/ca.pem'", "NORCA_CLIENT_CERT='c'", "NORCA_CLIENT_KEY='k'"} {
+		if !strings.Contains(call, want) {
+			t.Errorf("no %s in %s", want, call)
+		}
+	}
+}
+
+// In the middle of a rotation some machines have the new CA already.
+func TestRead_TwoCAs(t *testing.T) {
+	c := startCluster(t, 1, 2)
+	for i, h := range c.nodes {
+		h.files["/etc/norca.d/norca.hcl"] += "tls {\n ca_file = \"ca.pem\"\n}\n"
+		h.files["/ca.pem"] = fmt.Sprintf("-----BEGIN CERTIFICATE-----\n%d\n-----END CERTIFICATE-----\n", i/2)
+	}
+	if got := readCluster(t, c, c.options()); len(got.Notes) != 1 || !strings.Contains(got.Notes[0], "there are 2") {
+		t.Errorf("notes: %q", got.Notes)
+	}
+}
+
+// The certificate of a cluster that was set up by hand often has no address, only
+// the name of the server.
+func TestRead_CertificateWithoutTheAddress(t *testing.T) {
+	c := startCluster(t, 1, 0)
+	h := c.nodes[0]
+	h.files["/etc/norca.d/norca.hcl"] += "tls {\n http = true\n}\n"
+	was := h.api
+	h.api = func(p, token string) (int, string) {
+		if !strings.Contains(h.commands[len(h.commands)-1], "NORCA_TLS_SERVER_NAME='server.eu.norca'") {
+			return 499, "Error performing request: x509: certificate is valid for server.eu.norca, not 127.0.0.1"
+		}
+		return was(p, token)
+	}
+	if got := readCluster(t, c, c.options()); len(got.Nodes) != 1 {
+		t.Errorf("%+v", got.Nodes)
+	}
+}
+
+// The first machine is one that nobody knows anything of.
+func TestRead_Windows(t *testing.T) {
+	c := startCluster(t, 1, 0)
+	c.token = "the-token"
+	h := c.nodes[0]
+	h.makeWindows(t, "WIN1")
+	h.files = map[string]string{"/C:/ProgramData/Norca/config/norca.hcl": "name = \"server-1\"\r\n" + strings.ReplaceAll(serverConfig, "\n", "\r\n")}
+	got, err := Read(t.Context(), c.options(), c.connect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := nodeNamed(t, got, "server-1")
+	if n.Error != "" || n.Platform != "windows" || n.Facts.Arch != "amd64" || len(n.Config) != 1 || n.Service.Name != "norca" {
+		t.Errorf("%+v", n)
+	}
+	if len(h.files) != 1 || len(h.writes) != 1 || !strings.HasSuffix(h.writes[0], "/token") {
+		t.Fatalf("files %v, written %v", h.files, h.writes)
+	}
+	for _, cmd := range h.commands {
+		if strings.Contains(cmd, c.token) {
+			t.Error("a command has the token")
+		}
+	}
+	dir := strings.ReplaceAll(strings.TrimSuffix(strings.TrimPrefix(h.writes[0], "/"), "/token"), "/", `\`)
+	if !slices.ContainsFunc(h.commands, func(cmd string) bool { return strings.Contains(cmd, "secure_dir '"+dir+"'") }) {
+		t.Error("the directory of the token is not private")
+	}
+}
+
+// Another login than root becomes root for all but the first question.
+func TestRead_Become(t *testing.T) {
+	c := startCluster(t, 1, 0)
+	o := c.options()
+	o.Connection.SSHUser, o.Connection.Become = "ops", true
+	h := c.nodes[0]
+	for _, by := range []string{"sudo", "doas"} {
+		h.commands, h.asRoot = nil, nil
+		h.probe = strings.Replace(strings.Replace(debianProbe, "\n0\n", "\n1000\n", 1), "sudo", by, 1)
+		got := readCluster(t, c, o)
+		wrong := slices.ContainsFunc(h.asRoot, func(s string) bool { return s != by })
+		if got.Nodes[0].Error != "" || len(h.asRoot) != len(h.commands)-1 || wrong {
+			t.Errorf("%s: %d commands, as root %v: %+v", by, len(h.commands), h.asRoot, got.Nodes[0])
+		}
+	}
+}
+
+func TestRead_Abort(t *testing.T) {
+	c := startCluster(t, 1, 0)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := Read(ctx, c.options(), c.connect); !errors.Is(err, context.Canceled) {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestAPIAddress(t *testing.T) {
+	for _, tt := range []struct{ text, want string }{
+		{``, "http://127.0.0.1:4646"},
+		{`tls { http = true }`, "https://127.0.0.1:4646"},
+		{`tls { rpc = true }`, "http://127.0.0.1:4646"},
+		{`ports { http = 14646 }`, "http://127.0.0.1:14646"},
+		{`bind_addr = "0.0.0.0"`, "http://127.0.0.1:4646"},
+		{`bind_addr = "10.0.0.5"`, "http://10.0.0.5:4646"},
+		{"bind_addr = \"10.0.0.5\"\naddresses { http = \"10.0.0.6 127.0.0.1\" }", "http://10.0.0.6:4646"},
+		{`bind_addr = "::"`, "http://127.0.0.1:4646"},
+		{`bind_addr = "fd00::5"`, "http://[fd00::5]:4646"},
+		{`bind_addr = "{{ GetPrivateIP }}"`, "http://192.0.2.7:4646"},
+	} {
+		tree, err := ParseAgentConfig([]ConfigFile{{"a.hcl", []byte(tt.text)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := apiAddress(tree, "192.0.2.7"); got != tt.want {
+			t.Errorf("%s: %s, want %s", tt.text, got, tt.want)
+		}
+	}
+}
+
+// The questions for the agents of a machine run in each shell that a node can
+// have. A directory stands for /proc.
+func TestLinuxAgents_InAShell(t *testing.T) {
+	proc := t.TempDir()
+	write := func(p, text string) { writeFile(t, filepath.Join(proc, p), text) }
+	write("77/comm", "norca\n")
+	write("77/cmdline", "/opt/norca/bin/norca\x00agent\x00-config=/etc/my conf\x00-encrypt=x\x00")
+	write("77/environ", "HOME=/\x00NORCA_TOKEN=hunter2\x00MY_NORCA_X=1\x00NORCA_ADDR=y\x00")
+	write("77/limits", "Limit                     Soft Limit           Hard Limit           Units     \nMax open files            4096                 524288               files     \n")
+	write("77/cgroup", "0::/system.slice/norca.service\n")
+	write("78/comm", "norca\n") // a process that runs a task
+	write("78/cmdline", "/opt/norca/bin/norca\x00logmon\x00")
+	write("79/comm", "sh\n")
+	write("self/comm", "norca\n")
+	bin := shelltest.Commands(t, map[string]string{
+		"readlink": `case "$1" in */exe) echo "/opt/norca/bin/norca (deleted)";; */cwd) echo /;; esac`,
+		"stat":     "echo root", "systemctl": "echo FragmentPath=/lib/systemd/system/norca.service", "uname": "echo machine",
+	})
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		out, err := shelltest.Run(t, shell, bin, strings.ReplaceAll(linuxAgents, "/proc/", shelltest.Path(proc)+"/"))
+		if err != nil {
+			t.Fatal(err, out)
+		}
+		if strings.Contains(out, "hunter2") {
+			t.Error("the value of a variable left the machine")
+		}
+		got, err := parseAgents(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.host != "machine" || len(got.agents) != 1 {
+			t.Fatalf("%+v", got)
+		}
+		s := got.agents[0]
+		if s.Name != "norca" || s.Unit != "/lib/systemd/system/norca.service" || s.User != "root" || s.FileLimit != 4096 ||
+			s.Program != "/opt/norca/bin/norca" || !slices.Equal(s.Env, []string{"NORCA_ADDR", "NORCA_TOKEN"}) ||
+			!slices.Equal(s.Args, []string{"-config=/etc/my conf", "-encrypt=x"}) {
+			t.Errorf("%+v", s)
+		}
+	})
+}
+
+func TestPathKind_InAShell(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "it's", "a.hcl"), "")
+	writeFile(t, filepath.Join(dir, "it's", ".b.hcl"), "")
+	writeFile(t, filepath.Join(dir, "it's", "sub", "c.hcl"), "")
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		for p, want := range map[string]string{
+			"it's": "directory\nin .b.hcl\nin a.hcl\nnorca-end\n", "it's/a.hcl": "file\nnorca-end\n", "no": "norca-end\n",
+		} {
+			out, err := shelltest.Run(t, shell, "", listLinux(shelltest.Path(dir)+"/"+p))
+			lines := strings.SplitAfter(out, "\n")
+			if len(lines) == 5 {
+				slices.Sort(lines[1:3])
+			}
+			if err != nil || strings.Join(lines, "") != want {
+				t.Errorf("%s: %v %q, want %q", p, err, out, want)
+			}
+		}
+	})
+}
+
+// What a service of a machine is called, by the group of its process.
+func TestServiceName(t *testing.T) {
+	for group, want := range map[string]string{
+		"0::/system.slice/norca.service":                       "norca",
+		"1:name=systemd:/system.slice/orchestrator.service":    "orchestrator",
+		"0::/system.slice/system-norca.slice/norca@eu.service": "norca@eu",
+		"0::/openrc.norca":     "norca",
+		"1:name=openrc:/norca": "norca",
+		"0::/user.slice/user-0.slice/user@0.service/app.slice/x": "",
+		"0::/":                                "",
+		"0::/system.slice/norca.service/init": "norca",
+		"4:cpu:/something":                    "",
+		"0::/user.slice/user-0.slice/user@0.service/norca.service": "",
+	} {
+		if got := serviceOf([]string{group}); got != want {
+			t.Errorf("%s: %q, want %q", group, got, want)
+		}
+	}
+}
+
+// OpenRC does not give each service a group of its own.
+func TestParseAgents_OpenRC(t *testing.T) {
+	for unit, want := range map[string]string{"/etc/init.d/norca": "norca", "": ""} {
+		got, err := parseAgents("host a\nprocess 7\ncgroup 0::/\narg /norca\narg agent\nunit " + unit + "\nnorca-end\n")
+		if err != nil || len(got.agents) != 1 || got.agents[0].Name != want || got.agents[0].Unit != unit {
+			t.Errorf("%s: %+v %v", unit, got, err)
+		}
+	}
+}
+
+func TestParseAgents_Windows(t *testing.T) {
+	got, err := parseWindowsAgents("\ufeff" + `{"Host":"WIN1","Env":["NORCA_ADDR"],"Agents":[{"Line":"\"C:\\Program Files\\Norca\\norca.exe\" agent -config \"C:\\ProgramData\\Norca\\config\\norca.hcl\"","Program":"C:\\Program Files\\Norca\\norca.exe","Service":"norca","User":"LocalSystem"},{"Line":"norca.exe logmon","Program":"x","Service":"","User":""}]}` + "\r\nnorca-end\r\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.host != "WIN1" || len(got.agents) != 1 {
+		t.Fatalf("%+v", got)
+	}
+	s := got.agents[0]
+	if s.Name != "norca" || s.User != "LocalSystem" || s.Program != `C:\Program Files\Norca\norca.exe` ||
+		!slices.Equal(s.Args, []string{"-config", `C:\ProgramData\Norca\config\norca.hcl`}) || !slices.Equal(s.Env, []string{"NORCA_ADDR"}) {
+		t.Errorf("%+v", s)
+	}
+}
+
+func TestWindowsWords(t *testing.T) {
+	for line, want := range map[string][]string{
+		`a b  c`:                 {"a", "b", "c"},
+		`"a b" c`:                {"a b", "c"},
+		`"C:\a b\\" -x=\"q\"`:    {`C:\a b\`, `-x="q"`},
+		`C:\dir\ -x "" y`:        {`C:\dir\`, "-x", "", "y"},
+		`-config="C:\a b\n.hcl"`: {`-config=C:\a b\n.hcl`},
+	} {
+		if got := windowsWords(line); !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", line, got, want)
+		}
+	}
+}
+
+// The questions are read by the PowerShell of a Windows machine.
+func TestWindowsAgents_InPowerShell(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("no Windows")
+	}
+	for name, script := range map[string]string{"agents": windowsAgents, "a path": listWindows(t.TempDir())} {
+		out, err := exec.CommandContext(t.Context(), "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference = 'Stop'; "+script).CombinedOutput()
+		if err != nil || !strings.HasSuffix(strings.TrimSpace(string(out)), "norca-end") {
+			t.Fatalf("%s: %v: %s", name, err, out)
+		}
+		if name == "agents" {
+			if _, err := parseWindowsAgents(string(out)); err != nil {
+				t.Error(err)
+			}
+		}
+		if len(connector.PowerShellCommand(script)) > 8000 {
+			t.Errorf("%s is too long for a command line of Windows", name)
+		}
+	}
+}
+
+func TestArguments(t *testing.T) {
+	configs, file, err := arguments([]string{"-config=/a", "-server", "-bootstrap-expect", "3", "-config", "/b", "-consul-ssl=false", "-retry-join=x", "-retry-join=y"}, "/")
+	if err != nil || !slices.Equal(configs, []string{"/a", "/b"}) {
+		t.Fatalf("%v %v", configs, err)
+	}
+	tree, err := ParseAgentConfig([]ConfigFile{*file})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{"server.enabled": "true", "server.bootstrap_expect": "3", "consul.ssl": "false"} {
+		if got := at(t, tree, strings.Split(path, ".")...).Value; got != want {
+			t.Errorf("%s = %q, want %q", path, got, want)
+		}
+	}
+	if got := at(t, tree, "server", "server_join", "retry_join"); len(got.Content) != 2 {
+		t.Errorf("retry_join has %d values", len(got.Content))
+	}
+	if _, file, err := arguments([]string{"-config=/a", "-dev=false"}, "/"); err != nil || file != nil {
+		t.Errorf("arguments with nothing but files: %v %v", file, err)
+	}
+	for _, bad := range [][]string{{"-dev"}, {"-dev-connect"}, {"-server=hunter2"}, {"-bootstrap-expect=hunter2"}, {"-region"}} {
+		if _, _, err := arguments(bad, "/"); err == nil || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%v: %v", bad, err)
+		}
+	}
+}
