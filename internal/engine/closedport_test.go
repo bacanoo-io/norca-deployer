@@ -19,6 +19,7 @@ import (
 const (
 	closedPortFile    = "/var/lib/norca-deployer/closed-port"
 	closedPortWindows = `C:\ProgramData\norca-deployer\closed-port`
+	closedPortText    = "port 4647\nprogram nft\n"
 	portIsOpenAgain   = "firewall: the port that a restore closed is open again"
 )
 
@@ -32,7 +33,7 @@ func closedCluster(t *testing.T) *readCluster {
 	c := newReadCluster(t, readOnlyPlan)
 	c.apply(t)
 	for _, h := range c.hosts {
-		h.files[closedPortFile] = []byte("x")
+		h.files[closedPortFile] = []byte(closedPortText)
 	}
 	return c
 }
@@ -83,7 +84,7 @@ func TestApply_ClosedPortStays(t *testing.T) {
 	}
 	var err error
 	out := captureStdout(t, func() { err = c.runner().Apply(t.Context()) })
-	if err == nil || !strings.Contains(err.Error(), "no agent was restarted") || !strings.Contains(err.Error(), "stays closed") ||
+	if err == nil || !strings.Contains(err.Error(), "no agent was restarted") || !strings.Contains(err.Error(), "may still be closed") ||
 		!strings.Contains(err.Error(), "no lock") {
 		t.Errorf("got %v\n%s", err, out)
 	}
@@ -99,7 +100,7 @@ func TestUninstall_OpensClosedPort(t *testing.T) {
 		d.Platform = platformName
 		conn := connector.NewFakeConnector()
 		conn.Responses["if (Get-Service -Name norca"] = "absent"
-		conn.Files[file] = []byte("x")
+		conn.Files[file] = []byte(closedPortText)
 		n := &decomNode{conn: conn, drivers: &platform.Drivers{Service: service.For(windows)}, paths: storage.ResolveNodePaths(&d.NodeConfig, plan)}
 		if err := NewRunner(plan, nil).removeNorca(n, d); err != nil {
 			t.Errorf("%s: %v", platformName, err)

@@ -6,6 +6,7 @@ package firewall
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -33,9 +34,9 @@ const (
 	closedTable = "inet norca_restore"
 	closedChain = "NORCA-RESTORE"
 
-	// closedPortFile says that a port of the node may be closed. It is there before the rule and
-	// goes after it, so OpenPort finds the rule of a run that died, and asks the other nodes for
-	// one file only.
+	// closedPortFile says that a port of the node may be closed, and by which programs. It is
+	// there before the rule and goes after it, so OpenPort finds the rule of a run that died, and
+	// asks the other nodes for one file only.
 	closedPortFile = "/var/lib/norca-deployer/closed-port"
 
 	// The answers of the scripts: words, as the exit status of a program that refused is also
@@ -56,8 +57,18 @@ func closedFile(windows bool) string {
 // and its one transaction leaves no moment with the port open. iptables gets each part only when
 // it lacks it, for the same reason. A machine with an IPv6 address needs both programs of
 // iptables, as the port would be open there.
+//
+// USED are the programs that an earlier run used. A program is used when it answers a question,
+// and it is in the file before it gets a rule: OpenPort asks those in the file, and each of them
+// must be able to answer.
 const closeScript = `
-if command -v nft >/dev/null 2>&1 && nft 'add table ` + closedTable + `; delete table ` + closedTable + `; add table ` + closedTable + `; ` +
+used='USED'
+uses() {
+  case " $used " in *" $1 "*) return 0 ;; esac
+  echo "program $1" >>` + closedPortFile + ` || exit 1
+  used="$used $1"
+}
+if command -v nft >/dev/null 2>&1 && nft list tables >/dev/null && uses nft && nft 'add table ` + closedTable + `; delete table ` + closedTable + `; add table ` + closedTable + `; ` +
 	`add chain ` + closedTable + ` input { type filter hook input priority -10; policy accept; }; ` +
 	`add rule ` + closedTable + ` input iifname != "lo" tcp dport PORT drop'; then
   echo '` + portClosed + `'
@@ -69,6 +80,7 @@ is_first() {
 }
 close_with() {
   command -v "$1" >/dev/null 2>&1 || { echo "there is no $1"; return 1; }
+  "$1" -w -S INPUT >/dev/null && uses "$1" || return 1
   "$1" -w -S ` + closedChain + ` >/dev/null 2>&1 || "$1" -w -N ` + closedChain + ` || return 1
   "$1" -w -C ` + closedChain + ` $drop 2>/dev/null || "$1" -w -A ` + closedChain + ` $drop || return 1
   is_first "$1" || "$1" -w -I INPUT 1 -j ` + closedChain + `
@@ -90,20 +102,28 @@ fi
 echo '` + portOpen + `'
 `
 
-// openScript removes what closeScript made, whichever program made it.
+// openScript removes the rules of USED, the programs that closed the port. A program that is gone
+// or gives no answer is not one without a rule: the file stays then, for the next run.
 const openScript = `
 removed=
-if command -v nft >/dev/null 2>&1; then
-  case "$(nft list tables 2>/dev/null)" in
-  *'table ` + closedTable + `'*)
-    nft 'delete table ` + closedTable + `' || exit 1
-    removed=1 ;;
-  esac
-fi
-for tool in iptables ip6tables; do
-  command -v $tool >/dev/null 2>&1 && $tool -w -S ` + closedChain + ` >/dev/null 2>&1 || continue
-  while $tool -w -D INPUT -j ` + closedChain + ` 2>/dev/null; do :; done
-  $tool -w -F ` + closedChain + ` && $tool -w -X ` + closedChain + ` || exit 1
+rules() {
+  if [ "$1" = nft ]; then nft list tables; else "$1" -w -S; fi
+}
+take_away() {
+  if [ "$1" = nft ]; then
+    nft 'delete table ` + closedTable + `'
+    return
+  fi
+  while "$1" -w -D INPUT -j ` + closedChain + ` 2>/dev/null; do :; done
+  "$1" -w -F ` + closedChain + ` && "$1" -w -X ` + closedChain + `
+}
+for tool in USED; do
+  command -v $tool >/dev/null 2>&1 || { echo "the rule was made with $tool, which is not on the node any more"; exit 1; }
+  all=$(rules $tool) || exit 1
+  case "$all" in *'table ` + closedTable + `'*|*` + closedChain + `*) ;; *) continue ;; esac
+  take_away $tool || exit 1
+  all=$(rules $tool) || exit 1
+  case "$all" in *'table ` + closedTable + `'*|*` + closedChain + `*) echo "the rule of $tool is still there"; exit 1 ;; esac
   removed=1
 done
 rm -f ` + closedPortFile + ` || exit 1
@@ -140,6 +160,71 @@ try {
 if (Test-Path -LiteralPath FILE) { Remove-Item -Force -LiteralPath FILE }
 `
 
+// Closed is what a node knows about its closed port.
+type Closed struct {
+	Port int
+	// programs made the rule on Linux.
+	programs []string
+}
+
+// closedNote is the first line of the file.
+const closedNote = "# written by norca-deployer: a restore closed this port"
+
+func (c *Closed) text() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\nport %d\n", closedNote, c.Port)
+	for _, p := range c.programs {
+		fmt.Fprintf(&b, "program %s\n", p)
+	}
+	return b.String()
+}
+
+func parseClosed(text string) (*Closed, error) {
+	c := &Closed{}
+	for line := range strings.Lines(text) {
+		key, value, _ := strings.Cut(strings.TrimSpace(line), " ")
+		var err error
+		switch key {
+		case "port":
+			c.Port, err = strconv.Atoi(value)
+		case "program":
+			// The name goes into a script.
+			if !slices.Contains([]string{"nft", "iptables", "ip6tables"}, value) {
+				err = fmt.Errorf("no program %q", value)
+			}
+			c.programs = append(c.programs, value)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	if c.Port == 0 {
+		return nil, errors.New("it names no port")
+	}
+	return c, nil
+}
+
+// ReadClosed asks a node for the port that a restore closed. It is nil when there is none.
+func ReadClosed(conn connector.Connector, windows bool) (*Closed, error) {
+	file := closedFile(windows)
+	there, err := conn.FileExists(file)
+	if err != nil {
+		return nil, fmt.Errorf("the node was asked for a port that a restore closed: %w", err)
+	}
+	if !there {
+		return nil, nil
+	}
+	text, err := conn.ReadFile(file)
+	if err != nil {
+		return nil, fmt.Errorf("the node was asked for a port that a restore closed: %w", err)
+	}
+	c, err := parseClosed(string(text))
+	if err != nil {
+		return nil, fmt.Errorf("a restore closed a port of the node, and its file %s cannot be read: %w", file, err)
+	}
+	return c, nil
+}
+
 // ClosePort closes a TCP port of the node to everybody but the node itself, until OpenPort. A
 // port that is closed already stays closed. When the node has nothing that closes it, the error
 // is ErrPortNotClosed and nothing is left on the node; after another error the port may be
@@ -148,19 +233,27 @@ func ClosePort(conn connector.Connector, windows bool, port int) error {
 	if port < 1 || port > 65535 {
 		return fmt.Errorf("%d is no port", port)
 	}
+	open := func(err error) error { return fmt.Errorf("the port %d is not closed: %w", port, err) }
 	file := closedFile(windows)
+	c := &Closed{Port: port}
+	// The programs of an earlier run can still have a rule.
+	switch before, err := ReadClosed(conn, windows); {
+	case err != nil:
+		return open(err)
+	case before != nil:
+		c.programs = before.programs
+	}
 	if err := conn.MkdirAll(connector.RemoteDir(file), 0o700); err != nil {
-		return fmt.Errorf("the port %d is not closed: %w", port, err)
+		return open(err)
 	}
-	note := fmt.Sprintf("written by norca-deployer: a restore closed the port %d, and the next apply opens it\n", port)
-	if err := conn.CopyFile(strings.NewReader(note), file, 0o600); err != nil {
-		return fmt.Errorf("the port %d is not closed: %w", port, err)
+	if err := conn.CopyFile(strings.NewReader(c.text()), file, 0o600); err != nil {
+		return open(err)
 	}
-	script := closeScript
+	script := strings.ReplaceAll(closeScript, "USED", strings.Join(c.programs, " "))
 	if windows {
 		script = closeScriptWindows
 		if err := windowsdir.SetOwner(conn, file); err != nil {
-			return fmt.Errorf("the port %d is not closed: %w", port, err)
+			return open(err)
 		}
 	}
 	out, err := connector.Change(conn, fmt.Sprintf("firewall: the port %d is closed", port),
@@ -170,7 +263,7 @@ func ClosePort(conn connector.Connector, windows bool, port int) error {
 		return nil
 	case err == nil && strings.Contains(out, portOpen):
 		if _, err := OpenPort(conn, windows); err != nil {
-			return fmt.Errorf("the port %d is not closed, and a part of the rule is left: %w", port, err)
+			return fmt.Errorf("the port %d is not closed, and a part of the rule may be left: %w", port, err)
 		}
 		why := strings.Join(strings.Fields(strings.Replace(out, portOpen, "", 1)), " ")
 		return fmt.Errorf("%w %d: %s", ErrPortNotClosed, port, strings.Trim(why, ": "))
@@ -180,24 +273,21 @@ func ClosePort(conn connector.Connector, windows bool, port int) error {
 	return fmt.Errorf("the port %d may be open: %w (output: %s)", port, err, strings.TrimSpace(out))
 }
 
-// OpenPort takes the rule of ClosePort away. removed is false when the node has none. A preview
-// records it, and does not ask whether a restart of the machine took the rule already.
+// OpenPort takes the rule of ClosePort away. removed is false when the node has none. Without an
+// error, each program that closed the port was asked and has no rule any more. A preview records
+// it, and does not ask whether a restart of the machine took the rule already.
 func OpenPort(conn connector.Connector, windows bool) (removed bool, err error) {
-	file := closedFile(windows)
-	there, err := conn.FileExists(file)
-	if err != nil {
-		return false, fmt.Errorf("the node was asked for a port that a restore closed: %w", err)
+	c, err := ReadClosed(conn, windows)
+	if c == nil {
+		return false, err
 	}
-	if !there {
-		return false, nil
-	}
-	script := openScript
+	script := strings.ReplaceAll(openScript, "USED", strings.Join(c.programs, " "))
 	if windows {
-		script = strings.ReplaceAll(openScriptWindows, "FILE", connector.PSQuote(file))
+		script = strings.ReplaceAll(openScriptWindows, "FILE", connector.PSQuote(closedFile(true)))
 	}
 	out, err := connector.Change(conn, "firewall: the port that a restore closed is open again", script)
 	if err != nil {
-		return false, fmt.Errorf("the port that a restore closed stays closed: %w (output: %s)", err, strings.TrimSpace(out))
+		return false, fmt.Errorf("the port %d that a restore closed may still be closed: %w (output: %s)", c.Port, err, strings.TrimSpace(out))
 	}
 	_, preview := conn.(*connector.PreviewConn)
 	return preview || strings.Contains(out, portRemoved), nil

@@ -27,24 +27,37 @@ type closeNode struct {
 	shell    []string
 }
 
-// nftStub keeps the transaction that made the table. The file "refuse nft" makes it fail.
+// nftStub keeps the transaction that made the table. The file "refuse nft" makes it fail, and
+// "refuse nft delete" one of its commands.
 const nftStub = `
-[ ! -e "$ST/refuse nft" ] || { echo "Error: Could not process rule: Operation not supported" >&2; exit 1; }
+if [ -e "$ST/refuse nft" ] || [ -e "$ST/refuse nft ${1%% *}" ]; then
+  echo "Error: Could not process rule: Operation not supported" >&2; exit 1
+fi
 [ "$#" != 1 ] || echo "$1" >>"$ST/nft.log"
 case "$*" in
 "list tables") echo "table inet norca"; [ ! -e "$ST/nft" ] || echo "table inet norca_restore" ;;
-"delete table inet norca_restore") rm "$ST/nft" ;;
+"delete table inet norca_restore") [ -e "$ST/stays nft" ] || rm "$ST/nft" ;;
 "add table inet norca_restore; "*) echo "$1" >"$ST/nft" ;;
 *) echo "not known: $*" >&2; exit 1 ;;
 esac`
 
 // iptablesStub has the chains as files with a rule per line, and refuses what iptables refuses.
+// The file "refuse iptables" makes it fail, and "refuse iptables -F" one of its commands.
 const iptablesStub = `
 me=${0##*/}
-[ ! -e "$ST/refuse $me" ] || { echo "$me: no table" >&2; exit 3; }
 [ "$1" = -w ] || { echo "$me: the lock is held" >&2; exit 4; }
-op=$2 chain=$3; shift 3
+if [ -e "$ST/refuse $me" ] || [ -e "$ST/refuse $me $2" ]; then echo "$me: no table" >&2; exit 3; fi
+op=$2 chain=${3:-}; shift; [ "$#" = 1 ] || shift; shift
 echo "$op" >>"$ST/$me.log"
+if [ -z "$chain" ]; then
+  [ "$op" = -S ] || exit 2
+  echo "-P INPUT DROP"
+  for f in "$ST/$me".*; do
+    chain=${f#"$ST/$me."}
+    case "$chain" in log|'*') ;; INPUT) while read -r l; do echo "-A INPUT $l"; done <"$f" ;; *) echo "-N $chain" ;; esac
+  done
+  exit 0
+fi
 f="$ST/$me.$chain"
 [ "$chain" != INPUT ] || [ -e "$f" ] || : >"$f"
 [ "$op" = -N ] || [ -e "$f" ] || { echo "$me: No chain/target/match by that name." >&2; exit 1; }
@@ -58,7 +71,8 @@ case "$op" in
 -D) grep -qxF -- "$*" "$f" || exit 1
     awk -v r="$*" '!d && $0 == r { d = 1; next } { print }' "$f" >"$f.new"; mv "$f.new" "$f" ;;
 -F) : >"$f" ;;
--X) [ ! -s "$f" ] && ! grep -q "$chain" "$ST/$me.INPUT" && rm "$f" ;;
+-X) if [ -s "$f" ] || grep -q "$chain" "$ST/$me.INPUT"; then echo "$me: Too many links." >&2; exit 4; fi
+    rm "$f" ;;
 *) exit 2 ;;
 esac`
 
@@ -67,7 +81,8 @@ func newCloseNode(t *testing.T, shell []string, programs ...string) *closeNode {
 	t.Helper()
 	n := &closeNode{FakeConnector: connector.NewFakeConnector(), t: t, dir: t.TempDir(), shell: shell}
 	head := "PATH=/usr/sbin:/usr/bin:/sbin:/bin\nST='" + shelltest.Path(n.dir) + "'\n"
-	bodies := map[string]string{"rm": head + `exec rm "$@"`}
+	bodies := map[string]string{"rm": head + `[ ! -e "$ST/refuse rm" ] || { echo "rm: Read-only file system" >&2; exit 1; }
+exec rm "$@"`}
 	for _, p := range programs {
 		bodies[p] = head + iptablesStub
 		if p == "nft" {
@@ -104,6 +119,17 @@ func (n *closeNode) read(name string) string {
 }
 
 func (n *closeNode) forget(name string) { _ = os.Remove(filepath.Join(n.dir, name)) }
+
+// removeProgram takes a program off the node.
+func (n *closeNode) removeProgram(name string) { _ = os.Remove(filepath.Join(n.bin, name)) }
+
+func (n *closeNode) ReadFile(p string) ([]byte, error) {
+	b, err := os.ReadFile(filepath.Join(n.dir, "marker"))
+	if p != closedPortFile {
+		n.t.Errorf("reads %s", p)
+	}
+	return b, err
+}
 
 func (n *closeNode) CopyFile(src io.Reader, dest string, mode os.FileMode) error {
 	if dest != closedPortFile || mode != 0o600 || n.Dirs[path.Dir(dest)] != 0o700 {
@@ -151,6 +177,9 @@ func TestClosePort_NFTables(t *testing.T) {
 		if got := n.read("nft"); got != nftClosed4647 {
 			t.Errorf("the table:\n%s\nwant\n%s", got, nftClosed4647)
 		}
+		if got := strings.Count(n.read("marker"), "program "); got != 1 {
+			t.Errorf("the file names %d programs:\n%s", got, n.read("marker"))
+		}
 		// One transaction each time, so the port is never open in between.
 		if got := n.read("nft.log"); got != nftClosed4647+nftClosed4647 {
 			t.Errorf("the calls that change something:\n%s", got)
@@ -166,13 +195,128 @@ func TestClosePort_NFTables(t *testing.T) {
 	})
 }
 
-// The machine started again: the rule is gone with it, and only the file is left.
+// The machine started again: the rule is gone with it, and only the file is left. The program
+// that made the rule has to say so.
 func TestOpenPort_AfterReboot(t *testing.T) {
 	shelltest.Each(t, func(t *testing.T, shell []string) {
 		n := newCloseNode(t, shell, "nft", "iptables")
 		n.close(4647)
 		n.forget("nft")
 		n.open(false)
+
+		n = newCloseNode(t, shell, "iptables", "ip6tables")
+		n.close(4647)
+		for _, p := range []string{"iptables", "ip6tables"} {
+			n.forget(p + ".INPUT")
+			n.forget(p + ".NORCA-RESTORE")
+		}
+		n.open(false)
+	})
+}
+
+// The port is open when each program that closed it says that nothing is left. Until then the
+// file stays, so that the next run asks again.
+func TestOpenPort_NobodyKnows(t *testing.T) {
+	tests := []struct {
+		name, by string // nft or iptables closed the port
+		refuse   string
+		gone     string
+		says     string
+	}{
+		{name: "nft does not answer", by: "nft", refuse: "refuse nft", says: "Operation not supported"},
+		{name: "nft keeps the table", by: "nft", refuse: "refuse nft delete", says: "Operation not supported"},
+		{name: "the table is there afterwards", by: "nft", refuse: "stays nft", says: "still there"},
+		{name: "nft is gone", by: "nft", gone: "nft", says: "nft, which is not on the node any more"},
+		{name: "iptables does not answer", by: "iptables", refuse: "refuse iptables", says: "no table"},
+		{name: "ip6tables does not answer", by: "iptables", refuse: "refuse ip6tables", says: "no table"},
+		{name: "iptables keeps the jump", by: "iptables", refuse: "refuse iptables -D", says: "Too many links"},
+		{name: "iptables keeps the rule", by: "iptables", refuse: "refuse iptables -F", says: "no table"},
+		{name: "iptables keeps the chain", by: "iptables", refuse: "refuse iptables -X", says: "no table"},
+		{name: "ip6tables keeps the chain", by: "iptables", refuse: "refuse ip6tables -X", says: "no table"},
+		{name: "ip6tables is gone", by: "iptables", gone: "ip6tables", says: "ip6tables, which is not on the node any more"},
+		{name: "the file stays", by: "nft", refuse: "refuse rm", says: "Read-only"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			shelltest.Each(t, func(t *testing.T, shell []string) {
+				programs := []string{"nft", "iptables", "ip6tables"}
+				if tt.by == "iptables" {
+					programs = programs[1:]
+				}
+				n := newCloseNode(t, shell, programs...)
+				n.close(4647)
+				if tt.refuse != "" {
+					n.write(tt.refuse, "")
+				}
+				n.removeProgram(tt.gone)
+				removed, err := OpenPort(n, false)
+				if err == nil || removed || !strings.Contains(err.Error(), tt.says) {
+					t.Errorf("got %v, %v", removed, err)
+				}
+				// Nothing was tried any more after a program refused.
+				if tt.refuse != "stays nft" && strings.Contains(err.Error(), "still there") {
+					t.Errorf("it goes on after a refusal: %v", err)
+				}
+				if n.read("marker") == "" {
+					t.Error("no later run looks for the rule")
+				}
+				if tt.gone == "" { // the program works again
+					n.forget(tt.refuse)
+					if _, err := OpenPort(n, false); err != nil || n.read("marker") != "" || n.read("nft")+n.read("iptables.INPUT") != "" {
+						t.Errorf("the next run: %v", err)
+					}
+				}
+			})
+		})
+	}
+}
+
+// A program that was not used is not asked, whatever it answers. One that closed the port in an
+// earlier run is asked too, when another one did it since then.
+func TestOpenPort_AsksWhoClosed(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		n := newCloseNode(t, shell, "nft", "iptables", "ip6tables")
+		n.close(4647)
+		n.write("refuse iptables", "")
+		n.removeProgram("ip6tables")
+		n.open(true)
+
+		n = newCloseNode(t, shell, "nft", "iptables", "ip6tables")
+		n.write("refuse nft", "")
+		n.close(4647)
+		n.open(true)
+
+		n = newCloseNode(t, shell, "nft", "iptables", "ip6tables")
+		n.close(4647)
+		n.write("refuse nft", "")
+		n.close(4647)
+		if _, err := OpenPort(n, false); err == nil || n.read("marker") == "" {
+			t.Errorf("the table of nft is still there: %v", err)
+		}
+		n.forget("refuse nft")
+		n.open(true)
+		if n.read("nft") != "" || n.read("iptables.INPUT") != "" {
+			t.Error("a rule is still there")
+		}
+	})
+}
+
+// A run that died before it used a program left the file and no rule. A file that somebody
+// changed says nothing about the rule.
+func TestOpenPort_File(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		n := newCloseNode(t, shell, "nft")
+		n.close(4647)
+		n.write("marker", strings.Replace(n.read("marker"), "program nft\n", "", 1))
+		n.write("refuse nft", "")
+		n.open(false)
+		for _, content := range []string{"x\n", "port 4647\nprogram sh -c\n", "port many\n"} {
+			n.write("marker", content)
+			if removed, err := OpenPort(n, false); err == nil || removed || !strings.Contains(err.Error(), closedPortFile) || n.read("marker") != content {
+				t.Errorf("%q: %v, %v", content, removed, err)
+			}
+		}
 	})
 }
 
@@ -213,7 +357,7 @@ func TestClosePort_IPTables(t *testing.T) {
 				// The second time finds everything in place and changes nothing.
 				n.write("iptables.log", "")
 				n.close(4647)
-				if got := strings.Fields(n.read("iptables.log")); strings.Join(got, " ") != "-S -C -S" {
+				if got := strings.Fields(n.read("iptables.log")); strings.Join(got, " ") != "-S -S -C -S" {
 					t.Errorf("the second time does %v", got)
 				}
 
@@ -326,7 +470,7 @@ func TestOpenPort_NothingClosed(t *testing.T) {
 
 func TestOpenPort_Fails(t *testing.T) {
 	c := connector.NewFakeConnector()
-	c.Files[closedPortFile] = []byte("x")
+	c.Files[closedPortFile] = []byte("port 4647\nprogram nft\n")
 	c.Handler = func(string) (string, error, bool) { return "Error: no lock", errors.New("exit status 1"), true }
 	if _, err := OpenPort(c, false); err == nil || !strings.Contains(err.Error(), "no lock") {
 		t.Errorf("got %v", err)
@@ -341,7 +485,7 @@ func TestOpenPort_Preview(t *testing.T) {
 		if removed, err := OpenPort(p, windows); removed || err != nil || len(p.Changes()) != 0 {
 			t.Errorf("nothing is closed: %v, %v, %v", removed, err, p.Changes())
 		}
-		c.Files[closedFile(windows)] = []byte("x")
+		c.Files[closedFile(windows)] = []byte("port 4647\nprogram nft\n")
 		removed, err := OpenPort(p, windows)
 		if !removed || err != nil || len(c.Commands) != 0 {
 			t.Errorf("%v, %v, commands %v", removed, err, c.Commands)
