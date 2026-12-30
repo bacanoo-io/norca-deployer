@@ -132,7 +132,7 @@ func (r *Runner) groupsOf(q *machineQuery, machines map[string]bool) ([]string, 
 	var res []string
 	left := len(machines)
 	for _, g := range list {
-		nodes, err := q.nodes(createdFilter + ` and Meta["norca.node_group"] == ` + strconv.Quote(g.Name))
+		nodes, err := q.nodes(inGroup(g.Name))
 		if err != nil {
 			return nil, err
 		}

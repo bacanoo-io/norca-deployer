@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -232,15 +233,25 @@ func (r *Runner) followers(ctx context.Context, all []*target, token string, sin
 	joins, scaled, made := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	if !since.IsZero() {
 		// The list has no meta, but the servers can filter by it. So a few lists are enough.
-		later := laterThan(since.Add(clockMargin).UTC().Format(time.RFC3339))
-		for _, l := range []struct {
+		type idList struct {
 			ids    map[string]bool
 			filter string
-		}{
+		}
+		later := laterThan(since.Add(clockMargin).UTC().Format(time.RFC3339))
+		lists := []idList{
 			{joins, joinFilter},
 			{scaled, createdFilter},
 			{made, createdFilter + ` and Meta["norca.created_at"] matches "` + later + `"`},
-		} {
+		}
+		// An apply raises a generation when the servers have the Variable, and the operator reads that
+		// after the node group, for each machine that it makes. So a machine of the new generation has
+		// the CAs of the step, whatever the clocks say.
+		for _, group := range slices.Sorted(maps.Keys(r.caProgress.Replaced)) {
+			if note := r.caProgress.Replaced[group]; note.Step == r.rotation.Step {
+				lists = append(lists, idList{made, inGroup(group) + ` and Meta["norca.node_group_generation"] matches "` + atLeast(note.Generation) + `"`})
+			}
+		}
+		for _, l := range lists {
 			list, err := q.nodes(l.filter)
 			if err != nil {
 				return nil, err
@@ -272,6 +283,24 @@ func (r *Runner) followers(ctx context.Context, all []*target, token string, sin
 		}
 	}
 	return res, nil
+}
+
+// inGroup is the filter of the machines that a node group made.
+func inGroup(name string) string {
+	return createdFilter + ` and Meta["norca.node_group"] == ` + strconv.Quote(name)
+}
+
+// atLeast is a regular expression for the whole numbers from n on, n > 0: they have more digits, or
+// up to some place they are equal and there they have a larger digit.
+func atLeast(n int64) string {
+	num := strconv.FormatInt(n, 10)
+	ways := []string{num, fmt.Sprintf("[1-9][0-9]{%d,}", len(num))}
+	for i, c := range num {
+		if c < '9' {
+			ways = append(ways, fmt.Sprintf("%s[%c-9][0-9]{%d}", num[:i], c+1, len(num)-i-1))
+		}
+	}
+	return "^(" + strings.Join(ways, "|") + ")$"
 }
 
 // readJoins finds out which machines with norca-join got a new certificate, and with it the CAs of

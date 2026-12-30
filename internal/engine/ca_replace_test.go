@@ -6,7 +6,9 @@ package engine
 import (
 	"encoding/json"
 	"errors"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -87,6 +89,56 @@ func TestReplaceMachines(t *testing.T) {
 	since := r.caProgress.VariableAt
 	r.rotation.Step, r.caProgress.VariableStep, r.caProgress.VariableAt = caIssue, caIssue, since.Add(2*time.Hour)
 	contains(t, run(), "The node group web replaces all", "(generation 5)", "The node group db replaces all", "(generation 1)")
+}
+
+// The operator makes the new machine a few seconds after the Variable. Its generation says that it
+// follows, and the clock alone does not.
+func TestReplaceMachines_NewMachineFollows(t *testing.T) {
+	c := scalingCluster(t)
+	delete(c.agents, "scaled")
+	delete(c.agents, "joined")
+	f := c.machines
+	f.groups = map[string]nodeGroup{"web": groupOf(t, `{"rolling": {"generation": 9}}`)}
+	f.groups["web"]["Name"] = "web"
+	old := scaledAt("web-1", f.now.Add(-day))
+	old.meta["norca.node_group_generation"] = "9"
+	f.list = []*fakeMachine{old}
+	c.rotate(RotateCAOptions{})
+	c.flags = func(r *Runner) { r.ReplaceMachines = true }
+	c.applied()
+	if f.groups["web"].generation() != 10 {
+		t.Fatal("the generation is not raised")
+	}
+	made := scaledAt("web-2", f.now.Add(10*time.Second))
+	made.meta["norca.node_group_generation"] = "9" // the operator had not seen the new generation yet
+	f.list = []*fakeMachine{made}
+	f.now = f.now.Add(time.Hour)
+	c.applied()
+	c.want(caTrust)
+	made.meta["norca.node_group_generation"] = "10"
+	c.applied()
+	c.want(caIssue)
+	// The generation of one step says nothing about the next one.
+	if c.applied(); f.groups["web"].generation() != 11 {
+		t.Errorf("the generation is %d", f.groups["web"].generation())
+	}
+	c.want(caIssue)
+}
+
+func TestAtLeast(t *testing.T) {
+	for _, n := range []int64{1, 7, 9, 10, 19, 99, 100, 109, 990, 1234} {
+		re := regexp.MustCompile(atLeast(n))
+		for i := range int64(12500) {
+			if got := re.MatchString(strconv.FormatInt(i, 10)); got != (i >= n) {
+				t.Fatalf("%d at least %d: %t", i, n, got)
+			}
+		}
+		for _, no := range []string{"", "x", "-" + strconv.FormatInt(n, 10), strconv.FormatInt(n, 10) + "x"} {
+			if re.MatchString(no) {
+				t.Errorf("%q is at least %d", no, n)
+			}
+		}
+	}
 }
 
 // A run that stops between the note and the change raises the group once in all.
