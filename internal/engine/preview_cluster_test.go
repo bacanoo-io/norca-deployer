@@ -591,6 +591,7 @@ func TestClusterReads(t *testing.T) {
 		"GET /v1/vars": true, "GET " + autopilotPath: true, "GET " + linkCAStatusPath + "?region=eu": true, "POST /v1/rigger/stack/check": true,
 		"GET /v1/client/gc?node_id=a": false, "GET /v1/secret/a": false, "GET /v1/var/a": false, "PUT /v1/namespace/a": false, "DELETE /v1/namespace/a": false,
 		"POST /v1/regions": false, "PUT /v1/rigger/stack/apply": false, "PUT /v1/rigger/registry/a/sync": false, "GET /v1/namespace/../client/gc": false,
+		"GET /v1/node/a": true, "GET /v1/node/a/drain": false, "POST /v1/node/a": false,
 	} {
 		method, path, _ := strings.Cut(call, " ")
 		if got := clusterReads(false)(method, path); got != want {

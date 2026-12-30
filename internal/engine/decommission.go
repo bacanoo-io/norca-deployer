@@ -118,6 +118,13 @@ func (r *Runner) takeOutNode(cli *remoteCLI, d *config.DecommissionNode) error {
 		return err
 	}
 	defer n.close()
+	servers := func(path string, v any) error { return cli.read(path, rightNodes, v) }
+	if err := r.identify(n, d, cli.token, servers); err != nil {
+		return err
+	}
+	if err := r.keepName(cli, n, d); err != nil {
+		return err
+	}
 	if d.Role == config.RoleClient {
 		err = r.decommissionClient(cli, n, d)
 	} else {
@@ -220,7 +227,7 @@ func leavingOrder(gone, listed []*config.DecommissionNode) []*config.Decommissio
 }
 
 func (r *Runner) decommissionClient(cli *remoteCLI, n *decomNode, d *config.DecommissionNode) error {
-	ids, err := r.drainClient(cli, d)
+	ids, err := r.drainClient(cli, n, d)
 	if err != nil {
 		return err
 	}
@@ -234,11 +241,22 @@ func (r *Runner) decommissionClient(cli *remoteCLI, n *decomNode, d *config.Deco
 // drainClient drains the client of node d and collects its allocations
 // before its agent is stopped. It returns the IDs of the nodes of its name
 // (an earlier registration too), none when it is not registered; the one
-// that is not down is drained.
-func (r *Runner) drainClient(cli *remoteCLI, d *config.DecommissionNode) ([]string, error) {
-	id, ids, err := nodeIDs(cli, d.Hostname)
-	if err != nil || id == "" {
-		return ids, err
+// that is not down is drained. A node whose agent was asked for its ID (identify) is only that one.
+func (r *Runner) drainClient(cli *remoteCLI, n *decomNode, d *config.DecommissionNode) ([]string, error) {
+	var ids []string
+	id := ""
+	if n != nil && n.asked {
+		if id = n.id; id != "" {
+			ids = []string{id}
+		}
+	} else {
+		var err error
+		if id, ids, err = nodeIDs(cli, d.Hostname); err != nil {
+			return nil, err
+		}
+	}
+	if id == "" {
+		return ids, nil
 	}
 	if err := r.drain(cli, id, d); err != nil {
 		return nil, err
@@ -366,7 +384,7 @@ func (r *Runner) decommissionServer(cli *remoteCLI, n *decomNode, d *config.Deco
 	var clientIDs []string
 	if d.ClientSettings != nil {
 		var err error
-		if clientIDs, err = r.drainClient(cli, d); err != nil {
+		if clientIDs, err = r.drainClient(cli, n, d); err != nil {
 			return err
 		}
 	}
@@ -670,6 +688,10 @@ type decomNode struct {
 	dataThere []string
 	// begun: Norca is not on the machine because the apply that began to install it broke off.
 	begun bool
+	// asked: the agent on the machine said which node of the cluster it is, and id is the ID of its
+	// client, "" for none (identify).
+	asked bool
+	id    string
 }
 
 // hasNorca says whether there can be an agent to stop.
@@ -697,7 +719,8 @@ func (r *Runner) openDecommissioned(d *config.DecommissionNode) (*decomNode, err
 	conn, facts, err := r.openNode(&d.NodeConfig)
 	if err != nil {
 		return nil, fmt.Errorf("%s cannot be reached, so Norca cannot be uninstalled from it (nothing was changed for it): %w\n"+
-			"  If the machine is gone for good, set unreachable: true on its inventory.decommission entry", d.Host, err)
+			"  %s", d.Host, err,
+			r.ifGone(d, "If the machine is gone for good, set unreachable: true on its inventory.decommission entry"))
 	}
 	drivers, err := platform.For(facts)
 	if err != nil {

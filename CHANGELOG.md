@@ -496,6 +496,14 @@ GitHub release.
 - A decommission entry with a connection of its own, for a node that is not in the list of installed nodes, has to name
   the `host`. Without it the deployer connected to the machine on which it runs. The error for such an entry without
   `role` now says first that the entry has to go when an earlier `apply` removed the node.
+- A node that was installed without a `hostname` can be decommissioned: its entry has the `host` and, as `hostname`,
+  the name that the machine has in the cluster. Machines that were made from one image often share that name, so
+  before the drain `apply` asks the agent on the machine which node of the cluster it is. If that is another one, or
+  if the machine or its agent does not answer, nothing is changed and the error says what to do. If several nodes of
+  the cluster have the name, only the one of this machine is drained and removed. `unreachable: true` does not work
+  for such a node, and the error names the commands to take it out by hand. `plan` asks the agent too, for which a
+  token of `--token-file` needs `agent:read` and `node:read`. With only a `host` the entry was refused, and with both
+  it counted as decommissioned earlier while the `apply` stopped because the node was missing from the plan.
 - The uninstall of a decommissioned Linux node looks whether the program, the certificates, the directory of the
   deployer and, with `purge_data`, the directories are gone. If something stays, for example behind a mount that is in
   use, the `apply` fails and names it, and the next `apply` tries again. It said that all was removed, and forgot the

@@ -74,6 +74,9 @@ func (c *clusterRead) leavingChanges(answer error) {
 		c.leaving[i].Key = leavingKey(c.installed, t.leaves)
 		name := cmp.Or(t.leaves.Hostname, t.leaves.Host)
 		stops := t.stops
+		if cmp.Or(stops, unread[t]) == nil && !t.lost {
+			stops, unread[t] = c.identified(t, answer)
+		}
 		if certain && c.stopped == "" {
 			stops = noToken // asked before the first node
 		}
@@ -91,19 +94,36 @@ func (c *clusterRead) leavingChanges(answer error) {
 	}
 }
 
+// identified asks the agent of t which node it is, as an apply does before it changes anything for
+// the node (identify). unread is why nobody knows what it would say. answer is the one of connect.
+func (c *clusterRead) identified(t *target, answer error) (stops, unread error) {
+	switch api, ok := c.client.(remoteAPI); {
+	case nameless(c.installed, t.leaves) == "":
+		return nil, nil
+	case answer != nil || !ok:
+		return nil, cmp.Or(answer, errors.New("the servers were not asked"))
+	default:
+		stops = c.identify(t.machine, t.leaves, api.cli.token, func(path string, v any) error { return c.need(path, rightNodes, v) })
+	}
+	if isRightError(stops) {
+		return nil, stops
+	}
+	return stops, nil
+}
+
 // goneTargets are the nodes of the entries byName that the cluster has, as findByName tells an
 // apply. The ones at which it stops are first, as it looks for all of them before the first
 // node goes. unread says why nobody knows whether the cluster has one. answer is why the
 // cluster cannot be asked, if so.
 func (c *clusterRead) goneTargets(byName []*config.DecommissionNode, answer error) (res []*target, unread map[*target]error) {
+	unread = map[*target]error{}
 	if len(byName) == 0 {
-		return nil, nil
+		return nil, unread
 	}
 	var raft raftConfiguration
 	if answer == nil {
 		answer = c.need(raftConfigurationPath, rightOperator, &raft)
 	}
-	unread = map[*target]error{}
 	var stops []*target
 	for _, d := range byName {
 		var nodes []clientNode // of this name: all nodes of a large region would not come in time

@@ -67,7 +67,7 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 		if e != nil {
 			// The validation of the plan compares the names, but it does not know that the node had
 			// this address.
-			if i := slices.IndexFunc(inPlan, func(n planNode) bool { return config.NodeKey(n.NodeConfig) == key }); i >= 0 && d.Hostname == "" {
+			if i := slices.IndexFunc(inPlan, func(n planNode) bool { return config.NodeKey(n.NodeConfig) == key }); i >= 0 && d.Hostname != key {
 				return nil, nil, fmt.Errorf("%s: the installed node %s has this address, and it is in masters or clients of the plan (%s). "+
 					"If another node leaves, set its hostname", entryName(&d, name), key, inPlan[i].Host)
 			}
@@ -76,7 +76,11 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 					entryName(&d, name), other, key, e.Node.Host)
 			}
 			listed[key] = entryName(&d, name)
-			source := d.Source
+			if d.Unreachable && e.Node.Hostname == "" {
+				return nil, nil, fmt.Errorf("%s: the node %s was installed without a hostname, so only the agent on its machine knows its name in the cluster, "+
+					"and unreachable: true does not work for it. If the machine is gone for good, %s", entryName(&d, name), key, byHand(plan, key))
+			}
+			source, hostname := d.Source, d.Hostname
 			if d.Connection.HasConnection() {
 				d.NodeConfig = withEntry(e.Node, d.NodeConfig)
 			} else {
@@ -89,6 +93,7 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 				}
 			}
 			d.Source = source // the place of the entry; the list has none
+			d.Hostname = cmp.Or(d.Hostname, hostname)
 			if d.Role == "" {
 				d.Role = e.Role
 			} else if d.Role != e.Role {

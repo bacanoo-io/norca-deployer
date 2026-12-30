@@ -460,6 +460,10 @@ type fakeAPI struct {
 	// staleNode lists before n2 a node n1 of the same name that is down:
 	// an earlier registration of the node.
 	staleNode bool
+	// twin is staleNode with n1 up: another node of the same name.
+	twin bool
+	// self is what the agent of a node says about itself; an agent without it does not answer.
+	self map[string]string
 	// notInSerf are servers Serf no longer lists: the Raft configuration
 	// names them "(unknown)", with their RPC address.
 	notInSerf map[string]bool
@@ -523,6 +527,12 @@ func (a *fakeAPI) node(name string) *connector.FakeConnector {
 		switch {
 		case strings.HasPrefix(cmd, "for norca_proc in /proc/"):
 			return a.processes[name] + "norca-end\n", nil, true
+		case strings.Contains(cmd, "'/v1/agent/self'"):
+			a.events = append(a.events, "ask "+name)
+			if a.self[name] == "" || a.down[name] {
+				return "connect: connection refused", errors.New("exit status 1"), true
+			}
+			return ok(a.self[name])
 		case strings.Contains(cmd, "systemctl restart norca"):
 			a.events = append(a.events, "restart "+name)
 			a.down[name] = a.slowStart[name]
@@ -573,6 +583,9 @@ func (a *fakeAPI) conn() *connector.FakeConnector {
 		switch {
 		case strings.Contains(cmd, "'/v1/nodes'"):
 			name := cmp.Or(a.clientNode, "w2")
+			if a.twin {
+				return ok(`[{"ID":"n1","Name":"` + name + `","Status":"ready"},{"ID":"n2","Name":"` + name + `","Status":"ready"}]`)
+			}
 			if a.staleNode {
 				return ok(`[{"ID":"n1","Name":"` + name + `","Status":"down"},{"ID":"n2","Name":"` + name + `","Status":"ready"}]`)
 			}
@@ -588,7 +601,7 @@ func (a *fakeAPI) conn() *connector.FakeConnector {
 			return ok(`{}`)
 		case strings.Contains(cmd, "'/v1/node/n2'"):
 			a.events = append(a.events, "drain-status")
-			return ok(`{"ID":"n2","DrainStrategy":null}`)
+			return ok(`{"ID":"n2","Name":"` + cmp.Or(a.clientNode, "w2") + `","DrainStrategy":null}`)
 		case strings.Contains(cmd, "/v1/client/gc"):
 			a.events = append(a.events, "gc")
 			return ok(`{}`)

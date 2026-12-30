@@ -114,6 +114,9 @@ func clusterReads(planStacks bool) func(method, path string) bool {
 			return planStacks
 		}
 		name, ok := strings.CutPrefix(path, "/v1/namespace/")
+		if !ok {
+			name, ok = strings.CutPrefix(path, "/v1/node/")
+		}
 		return ok && method == http.MethodGet && name != "" && !strings.Contains(name, "/")
 	}
 }

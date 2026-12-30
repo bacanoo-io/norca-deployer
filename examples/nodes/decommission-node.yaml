@@ -106,6 +106,12 @@ inventory:
     # - hostname: norca-worker-07
     #   unreachable: true
 
+    # A node that was installed without a hostname: the host, and the name that
+    # its machine has in the cluster (norca node status). The agent on the
+    # machine has to confirm the name, so unreachable: true does not work.
+    # - host: 10.8.0.31
+    #   hostname: worker-image
+
 # An entry can stay after the apply. The deployer remembers the nodes that it
 # removed: a later apply reports the entry as "decommissioned earlier" and does
 # not connect to the machine, which can be a node of another cluster by then. To

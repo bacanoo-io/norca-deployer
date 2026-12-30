@@ -175,9 +175,25 @@ func (inst *Installed) KeepRemoved(entries []config.DecommissionNode) bool {
 }
 
 // KeysOf are the keys of the installed nodes that an entry of inventory.decommission can be about,
-// in order. There is more than one when the entry has only an address that several nodes have.
+// in order. There is more than one when the entry has only an address that several nodes have. When
+// no node has the name of the entry, it can be about one without a hostname at its address.
 func (inst *Installed) KeysOf(entry *config.NodeConfig) []string {
-	return slices.DeleteFunc(inst.Keys(), func(key string) bool { return !config.EntryMeans(entry, key, inst.Nodes[key].Node.Host) })
+	keys := slices.DeleteFunc(inst.Keys(), func(key string) bool { return !config.EntryMeans(entry, key, inst.Nodes[key].Node.Host) })
+	if len(keys) > 0 || entry.Hostname == "" {
+		return keys
+	}
+	return slices.DeleteFunc(inst.Keys(), func(key string) bool {
+		n := inst.Nodes[key].Node
+		return n.Hostname != "" || !config.EntryMeans(&config.NodeConfig{Host: entry.Host}, key, n.Host)
+	})
+}
+
+// Rename gives an installed node its hostname, by which the list has it from then on.
+func (inst *Installed) Rename(key, hostname string) {
+	e := inst.Nodes[key]
+	delete(inst.Nodes, key)
+	e.Node.Hostname = hostname
+	inst.Nodes[hostname] = e
 }
 
 // Keys returns the node keys in order.

@@ -407,3 +407,65 @@ func TestNodeChecker_NodeThatLeaves(t *testing.T) {
 		t.Errorf("asked %q", asked)
 	}
 }
+
+// A plan asks the agent of a node without a hostname too, and says that the apply stops at it.
+func TestPreview_NodeWithoutHostnameLeaves(t *testing.T) {
+	const (
+		self    = answer200 + `{"stats":{"client":{"node_id":"id-5"}}}`
+		cluster = answer200 + `{"ID":"id-5","Name":"c2"}`
+		denied  = "< HTTP/1.1 403 Forbidden\nPermission denied"
+	)
+	for _, tt := range []struct {
+		name, self, cluster, token, hostname string
+		more                                 string
+		want                                 string
+	}{
+		{"the node", self, cluster, "", "c2", "", "delete node c2: the apply decommissions it"},
+		{"another node", self, cluster, "", "c3", "", "refused node c3: an apply stops here: the agent on the machine 10.0.0.5 is the node c2 of the cluster, " +
+			"and the entry has the hostname c3 (nothing was changed for it). If this machine leaves, set hostname: c2 on its inventory.decommission entry. " +
+			"If another one leaves, correct the host; the nodes of the plan are done by then"},
+		{"no agent", "connect: connection refused", cluster, "", "c2", "", "refused node c2: an apply stops here: the agent on the machine 10.0.0.5 has to say whether"},
+		{"a token without agent:read", denied, cluster, "given", "c2", "", "unknown node c2: not compared: the token has no right agent:read"},
+		{"a token without node:read", self, denied, "given", "c2", "", "unknown node c2: not compared: the token has no right node:read"},
+		{"no management token", self, cluster, "", "c3", "no token", "unknown node c3: not compared: decommission needs the ACL management token"},
+		{"no machine", self, cluster, "", "c2", "no machine", "refused node c2: an apply stops here: 10.0.0.5 cannot be reached, so Norca cannot be uninstalled from it (nothing was changed for it): " +
+			"connection error: no route. If the node is gone for good, take it out by hand: "},
+		{"no answer from the servers", self, cluster, "", "c2", "no servers", "unknown node c2: not compared: the servers do not answer"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, f := leavingCluster(t, "    - {host: 10.0.0.5}\n", "{host: 10.0.0.5, hostname: "+tt.hostname+"}")
+			f.answers["GET /v1/node/id-5"] = tt.cluster
+			r := c.runner()
+			switch tt.more {
+			case "no servers":
+				f.answers["GET /v1/regions"] = "connect: connection refused"
+			case "no machine":
+				noRoute(r, "10.0.0.5")
+			case "no token":
+				if err := os.Remove(filepath.Join(c.plan.BaseDir(), config.StateDirName, "management-token-eu")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h := c.hosts["10.0.0.5"]
+			answerFirst(h, func(cmd string) (string, error, bool) {
+				if !strings.Contains(cmd, "'/v1/agent/self'") {
+					return "", nil, false
+				}
+				h.remove(callFile(cmd, "env"))
+				out, err, _ := f.reply(tt.self)
+				return out, err, true
+			})
+			res, err := r.Preview(t.Context(), tt.token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := res.Cluster[0]
+			if line := got.Kind + " " + got.Name + ": " + got.Detail; !strings.HasPrefix(line, tt.want) {
+				t.Errorf("got  %s\nwant %s", line, tt.want)
+			}
+			if got.Leaves == nil || got.Leaves.Key != "10.0.0.5" {
+				t.Errorf("got %+v", got.Leaves)
+			}
+		})
+	}
+}

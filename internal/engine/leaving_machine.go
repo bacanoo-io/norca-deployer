@@ -39,7 +39,7 @@ func (r *Runner) checkMachine(n *decomNode, d *config.DecommissionNode) error {
 		if r.ca != nil {
 			own = "is " + describeCA(r.ca.Certificate)
 		}
-		return otherOwner("the machine %s belongs to another cluster: %s holds %s, and the CA of this plan %s", d.Host, caPath, describeCAs(certs), own)
+		return leftAlone(r.ifGone(d, unreachableIfGone), "the machine %s belongs to another cluster: %s holds %s, and the CA of this plan %s", d.Host, caPath, describeCAs(certs), own)
 	}
 
 	// The clusters of several regions can have one CA.
@@ -57,8 +57,8 @@ func (r *Runner) checkMachine(n *decomNode, d *config.DecommissionNode) error {
 			return fmt.Errorf("cannot tell whether Norca is on the machine %s (nothing was changed for it): %w", d.Host, err)
 		}
 		if len(found) > 0 {
-			return leftAlone("If the node has other directories, set path_overrides on its inventory.decommission entry. If the old node is gone for good, "+
-				"set unreachable: true on it, which only takes it out of this cluster",
+			return leftAlone("If the node has other directories, set path_overrides on its inventory.decommission entry. "+
+				r.ifGone(d, "If the old node is gone for good, set unreachable: true on it, which only takes it out of this cluster"),
 				"the machine %s has Norca, but not in the directories of the node %s: there is %s, and %s does not exist (the program was looked for in %s)",
 				d.Host, d.Hostname, strings.Join(found, " and "), path, n.paths.BinDir)
 		}
@@ -69,10 +69,11 @@ func (r *Runner) checkMachine(n *decomNode, d *config.DecommissionNode) error {
 	default:
 		region, name := textIn(hcl, agentRegionRe), textIn(hcl, agentNameRe)
 		if region != "" && region != r.plan.Metadata.Region || name != "" && name != d.Hostname {
-			return otherOwner("the machine %s is not the node %s of the region %s: %s has the name %q and the region %q",
+			return leftAlone(r.ifGone(d, unreachableIfGone), "the machine %s is not the node %s of the region %s: %s has the name %q and the region %q",
 				d.Host, d.Hostname, r.plan.Metadata.Region, path, name, region)
 		}
-		if region == "" || name == "" {
+		// Without a hostname in the list there is none in the file, and the agent is asked (identify).
+		if region == "" || name == "" && nameless(r.installed, d) == "" {
 			unsure = append(unsure, path+" does not have both its region and its name")
 		}
 	}
@@ -81,12 +82,6 @@ func (r *Runner) checkMachine(n *decomNode, d *config.DecommissionNode) error {
 			d.Host, d.Hostname, r.plan.Metadata.Region, strings.Join(unsure, ", and "))
 	}
 	return nil
-}
-
-// otherOwner is the error for a machine that is another node.
-func otherOwner(format string, args ...any) error {
-	return leftAlone("If the old node is gone for good, set unreachable: true on its inventory.decommission entry, which only takes it out of this cluster",
-		format, args...)
 }
 
 // leftAlone is the error for a machine that has to be left alone, with what the user can do. The
