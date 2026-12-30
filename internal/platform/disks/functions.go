@@ -64,9 +64,12 @@ opened_by() {
   # Programs that only look at a disk, as those of udev, close it at once.
   for o_try in 1 2 3; do
     if [ "$o_try" != 1 ]; then sleep 1; fi
-    o_list=$(printf '%s\n' "$norca_proc"/[0-9]*/fd/* | limited xargs stat -L -c '%F|%t:%T|%n' 2>/dev/null)
-    # xargs gives 123 for the files of programs that end in the meantime.
-    case "$?" in 0 | 123) ;; *) return 1 ;; esac
+    # The limit is around stat itself: the timeout of busybox stops only the program that it
+    # starts, and not the children. stat gives 1 for the files of programs that end in the
+    # meantime, and 255 ends xargs.
+    # shellcheck disable=SC2016 # the other shell expands them
+    o_list=$(printf '%s\n' "$norca_proc"/[0-9]*/fd/* |
+      xargs sh -c 'timeout 60 stat -L -c "%F|%t:%T|%n" "$@"; if [ "$?" -gt 1 ]; then exit 255; fi' sh 2>/dev/null) || return 1
     if [ -z "$o_list" ]; then return 1; fi
     o_found=$(printf '%s\n' "$o_list" | grep -F "block special file|$o_dev|" |
       while read -r o_file; do

@@ -345,7 +345,7 @@ func TestNotEmpty(t *testing.T) {
 		"a virtual machine has it":  {"programs", func(n *fakeNode) { n.open(77, "block special file|8:10", "dev/sdb") }},
 		"it has another name there": {"programs", func(n *fakeNode) { n.open(77, "block special file|8:10", "rootfs") }},
 		"no open files":             {"programs", func(n *fakeNode) { n.sh("rm -r '" + n.posix + "/proc/1/fd'") }},
-		"stat hangs":                {"programs", func(n *fakeNode) { n.write("timeout.rc", "xargs"); n.write("timeout.part", "regular file|0:0|x\n") }},
+		"stat hangs":                {"programs", func(n *fakeNode) { n.write("timeout.rc", "stat"); n.write("timeout.part", "regular file|0:0|x\n") }},
 		"no swaps":                  {"swap", func(n *fakeNode) { n.write("proc/swaps", "") }},
 		"a signature":               {"blkid", func(n *fakeNode) { n.write("fs", uuidB) }},
 		"two signatures":            {"blkid", func(n *fakeNode) { n.write("blkid.out", ""); n.write("blkid.rc", "8") }},
