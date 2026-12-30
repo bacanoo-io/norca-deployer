@@ -85,12 +85,9 @@ func resolveDecommission(plan *config.DeploymentPlan, inst *state.Installed) (re
 				d.NodeConfig = withEntry(e.Node, d.NodeConfig)
 			} else {
 				c := withConnection(e.Node.Connection, d.Connection)
-				paths := d.PathOverrides
+				paths := withPaths(e.Node.PathOverrides, d.PathOverrides)
 				d.NodeConfig = e.Node
-				d.Connection = c
-				if paths != nil {
-					d.PathOverrides = paths
-				}
+				d.Connection, d.PathOverrides = c, paths
 			}
 			d.Source = source // the place of the entry; the list has none
 			d.Hostname = cmp.Or(d.Hostname, hostname)
@@ -254,10 +251,26 @@ func withEntry(installed, entry config.NodeConfig) config.NodeConfig {
 	if entry.Arch != "" {
 		n.Arch = entry.Arch
 	}
-	if entry.PathOverrides != nil {
-		n.PathOverrides = entry.PathOverrides
-	}
+	n.PathOverrides = withPaths(installed.PathOverrides, entry.PathOverrides)
 	return n
+}
+
+// withPaths are the paths of an installed node with those that a decommission entry sets.
+func withPaths(installed, entry *config.PathConfig) *config.PathConfig {
+	if installed == nil || entry == nil {
+		return cmp.Or(entry, installed)
+	}
+	p := *installed
+	set(&p.BinDir, entry.BinDir)
+	set(&p.ConfigDir, entry.ConfigDir)
+	set(&p.DataDir, entry.DataDir)
+	set(&p.LogDir, entry.LogDir)
+	set(&p.TLSDir, entry.TLSDir)
+	set(&p.CNIBinDir, entry.CNIBinDir)
+	set(&p.CNIConfigDir, entry.CNIConfigDir)
+	set(&p.AppsDir, entry.AppsDir)
+	set(&p.ProgramsDir, entry.ProgramsDir)
+	return &p
 }
 
 // withConnection is the connection of an installed node with every key that a

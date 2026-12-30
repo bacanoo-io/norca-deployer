@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -371,6 +372,39 @@ func TestDecommission_AddressOfTwoNodes(t *testing.T) {
 	}
 }
 
+// The entry has only what is not as in the list: purge_data has to find all directories of the node.
+func TestDecommission_PathsKeyByKey(t *testing.T) {
+	keys := reflect.TypeFor[config.PathConfig]()
+	stored := func() (p config.PathConfig) {
+		for i := range keys.NumField() {
+			reflect.ValueOf(&p).Elem().Field(i).SetString("/stored/" + keys.Field(i).Name)
+		}
+		return p
+	}
+	for i := range keys.NumField() {
+		for _, login := range []config.ConnectionConfig{{}, ownLogin} {
+			inst := installedWith(map[string]string{"s1": "master", "w2": "client"})
+			before := stored()
+			inst.Nodes["w2"].Node.PathOverrides = &before
+			var paths config.PathConfig
+			want := stored()
+			for _, p := range []*config.PathConfig{&paths, &want} {
+				reflect.ValueOf(p).Elem().Field(i).SetString("/entry")
+			}
+			res, _, err := resolveDecommission(planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: "w2", Connection: login, PathOverrides: &paths}), inst)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := res[0].PathOverrides; got == nil || *got != want {
+				t.Errorf("%s, with a login %t: got %+v", keys.Field(i).Name, login.HasConnection(), got)
+			}
+			if before != stored() {
+				t.Errorf("%s: the list has %+v now", keys.Field(i).Name, before)
+			}
+		}
+	}
+}
+
 func TestDecommissionedEntryIsSkippedLater(t *testing.T) {
 	inst := installedWith(map[string]string{"s1": "master"})
 	plan := planWith([]string{"s1"}, nil, config.DecommissionNode{Hostname: "w2"})
@@ -535,6 +569,9 @@ func (a *fakeAPI) node(name string) *connector.FakeConnector {
 		}
 		switch {
 		case strings.HasPrefix(cmd, "for norca_proc in /proc/"):
+			if a.processes[name] == "no answer" {
+				return "", nil, true
+			}
 			return a.processes[name] + "norca-end\n", nil, true
 		case strings.Contains(cmd, "systemctl restart norca"):
 			a.events = append(a.events, "restart "+name)

@@ -507,6 +507,9 @@ GitHub release.
   removes it. `unreachable: true` does not work for such a node, and the error names the commands to take it out by
   hand. With only a `host` the entry was refused, and with both it counted as decommissioned earlier while the `apply`
   stopped because the node was missing from the plan.
+- A decommission entry with `path_overrides` keeps the directories that it does not name. One key in the entry dropped
+  all directories that the list of installed nodes had for the node. So `purge_data` deleted the default ones, and the
+  data stayed.
 - The uninstall of a decommissioned Linux node looks whether the program, the certificates, the directory of the
   deployer and, with `purge_data`, the directories are gone. If something stays, for example behind a mount that is in
   use, the `apply` fails and names it, and the next `apply` tries again. It said that all was removed, and forgot the
