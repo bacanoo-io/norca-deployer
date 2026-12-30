@@ -90,6 +90,7 @@ The deployer calls a disk empty only if every one of these checks says so:
 - It has no partitions.
 - Nothing uses it, such as LVM, a RAID or an encrypted volume.
 - It is not mounted, also not in a container, and it is not swap space.
+- No program has it open, such as a virtual machine that uses the raw disk.
 - `blkid` and `wipefs` find no signature on it.
 - Its first MiB and its last MiB have only zeros.
 
@@ -178,9 +179,20 @@ If you do not need the file system of a removed entry any more, unmount it and r
 
 The [decommission](adding-and-removing-nodes.md#removing-a-node) of a node unmounts its file systems and removes their lines from `/etc/fstab`, but it never deletes what is on them. This is also so with `purge_data: true`: if `data_dir` is on such a file system, it stays there. If a program still uses a file system, the decommission stops before it deletes anything.
 
+If such a file system is also mounted at another place, in, above or below a directory that the decommission deletes, it stops too and names the place. Unmount it there by hand, and apply again. The decommission never deletes files on another file system than the one of the directory itself.
+
+> [!IMPORTANT]
+> Decommission the node with this version of the deployer or a newer one. An older version does not know the `storage` block. It does not unmount the file systems, and with `purge_data: true` it deletes what is on them.
+
 To use the disk again, set `adopt: true`, or clean the disk.
 
 ## When an apply refuses a disk
+
+### A disk that a program uses
+
+A virtual machine or a storage server can use the whole disk without a mount. The `apply` names the program and its process number, and does not format or mount the disk. Stop the program, or take another disk.
+
+If another program has the lock of the disk, the format of an `apply` that lost its connection can still run. Wait until it has ended, and apply again.
 
 ### A disk that is not empty
 
@@ -208,6 +220,10 @@ dd if=/dev/zero of="$disk" bs=512 count=2048 seek=$(($(blockdev --getsz "$disk")
 ```
 
 If the disk has partitions, remove the signatures of each partition before those of the disk.
+
+### Two disks with the same UUID
+
+A copy of a disk, for example from a snapshot, has the same UUID as the disk itself. The `apply` does not mount any of them, because nobody can know which one has the newer data. Take the copy out of the node. If the file system is mounted already, it stays so, and `plan`, `apply` and `status` warn.
 
 ### A disk that was replaced
 

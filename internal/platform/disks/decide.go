@@ -4,6 +4,7 @@
 package disks
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -115,11 +116,14 @@ func decide(c *config.StorageConfig, rec *Entry, known Known, f *Facts, e *Entry
 		}
 		return stop("the disk %s (%s) is mounted at %s", c.Device, e.Device, strings.Join(e.MountedAt, ", "))
 	}
+	if e.Locked {
+		return stop("another program has the lock of the disk %s (%s). Perhaps the format of an earlier apply still runs: wait until it has ended, and apply again", c.Device, e.Device)
+	}
 	if err := freeDir(c.Mount, e); err != nil {
 		return Decision{Err: err}
 	}
 	hasData, notEmpty := empty(c, rec, e)
-	if tools := missing(f, "timeout", "awk", "readlink", "ls", "lsblk", "blkid", "flock", "mount", "umount"); len(tools) > 0 {
+	if tools := missing(f, "timeout", "awk", "readlink", "ls", "stat", "xargs", "lsblk", "blkid", "flock", "mount", "umount"); len(tools) > 0 {
 		// With a record or adopt the data can be the right file system, and only
 		// the tools can tell.
 		if hasData && rec == nil && !c.Adopt {
@@ -136,6 +140,12 @@ func decide(c *config.StorageConfig, rec *Entry, known Known, f *Facts, e *Entry
 			return stop("an earlier apply chose the UUID %s for this entry, and the disk %s has it now: a format finished after the apply had stopped, "+
 				"and the plan has the disk %s (%s). Nothing was changed. If %[2]s is the right disk, write its device into the plan. "+
 				"If not, clean it by hand, or give the entry another name", rec.UUID, strings.Join(others, ", "), c.Device, e.Device)
+		}
+	}
+	if ours || c.Adopt {
+		// A virtual machine that has the raw disk and the node must not have the file system at the same time.
+		if r := e.Checks["programs"]; r.State != checkOK {
+			return stop("the disk %s (%s) is not mounted, because nobody can be sure that no program uses it: %s", c.Device, e.Device, cmp.Or(r.Detail, "the check gave no answer"))
 		}
 	}
 	if ours {

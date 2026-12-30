@@ -5,6 +5,7 @@ package disks
 
 import (
 	"cmp"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -83,7 +84,18 @@ if [ -L $dir/mnt ]; then rm $dir/mnt; mkdir $dir/mnt; fi
 exit $rc`,
 	"readlink": `case "$1" in */ns/mnt) cat $dir/ns; exit ;; esac
 for tool in /usr/bin/readlink /bin/readlink; do if [ -x $tool ]; then exec $tool "$@"; fi; done`,
-	"stat": `if [ "$1" = -c ]; then cat $dir/mode; exit; fi
+	"stat": `if [ "$3" = "%F|%t:%T|%n" ]; then # the open files of programs
+  # What the script opened for its lock is open in this one too, if nothing closed it.
+  if (: <&9) 2>/dev/null; then echo "block special file|8:10|$dir/proc/$$/fd/9"; fi
+  rc=0
+  shift 3
+  for file in "$@"; do
+    if number=$(cat "${file%/*}/../rdev" 2>/dev/null); then echo "$number|$file"; else rc=1; fi
+    if [ -e "${file%/*}/../once" ]; then rm "${file%/*}/../rdev"; fi
+  done
+  exit $rc
+fi
+if [ "$1" = -c ]; then cat $dir/mode; exit; fi
 for tool in /usr/bin/stat /bin/stat; do if [ -x $tool ]; then exec $tool "$@"; fi; done`,
 	"lsattr":     `if [ -e $dir/flags ]; then cat $dir/flags; else exit 1; fi`,
 	"systemctl":  `echo "systemctl $*" >>$dir/calls`,
@@ -91,7 +103,7 @@ for tool in /usr/bin/stat /bin/stat; do if [ -x $tool ]; then exec $tool "$@"; f
 	"restorecon": `echo "restorecon $*" >>$dir/calls`,
 	"sleep":      `exit 0`,
 	"timeout": `shift
-if [ -e $dir/timeout.rc ] && [ "$1" = "$(cat $dir/timeout.rc)" ]; then exit 124; fi
+if [ -e $dir/timeout.rc ] && [ "$1" = "$(cat $dir/timeout.rc)" ]; then cat $dir/timeout.part 2>/dev/null; exit 124; fi
 exec "$@"`,
 }
 
@@ -123,6 +135,7 @@ func newFakeNode(t *testing.T, shell []string) *fakeNode {
 	n.write("fs.sda1", "of-the-system")
 	n.write("proc/self/mountinfo", rootMount)
 	n.write("proc/1/mountinfo", "20 1 8:1 / / rw - ext4 /dev/sda1 rw\n")
+	n.open(1, "character special file|1:3", "dev/null")
 	n.write("proc/swaps", "Filename\tType\tSize\tUsed\tPriority\n")
 	n.mkdir("srv")
 	n.mkdir("mnt")
@@ -159,6 +172,16 @@ func (n *fakeNode) stub(name, body string) {
 	}
 	bodies[name] = body
 	n.bin = shelltest.Commands(n.t, bodies)
+}
+
+// open gives a program an open file. rdev is its kind and number, as stat prints them.
+func (n *fakeNode) open(pid int, rdev, name string) {
+	n.t.Helper()
+	dir := fmt.Sprintf("proc/%d/", pid)
+	n.mkdir(dir + "fd")
+	n.write(dir+"comm", "a program\n")
+	n.write(dir+"rdev", rdev+"\n")
+	n.link(name, dir+"fd/7")
 }
 
 func (n *fakeNode) mkdir(name string) {
@@ -259,6 +282,12 @@ func TestProbe(t *testing.T) {
 			t.Errorf("an empty disk: %+v", d)
 		}
 
+		n.write("flock.rc", "1")
+		if d := Decide(c, Known{}, n.probe()); d.Err == nil || !strings.Contains(d.Err.Error(), "Perhaps the format of an earlier apply still runs") {
+			t.Errorf("a disk with a lock: %+v", d)
+		}
+		n.sh("rm '" + n.posix + "/flock.rc'")
+
 		// A logical volume is on the disks of its physical volumes, also over
 		// a partition and over another volume.
 		n.write("sys/class/block/sdb/dm/uuid", "LVM-abc")
@@ -303,23 +332,27 @@ func TestNotEmpty(t *testing.T) {
 			n.write("proc/1/mountinfo", "")
 			n.write("proc/self/mountinfo", "")
 		}},
-		"swap":            {"swap", func(n *fakeNode) { n.write("proc/swaps", "Filename Type\n"+n.posix+"/by-id/disk partition 1 0 -2\n") }},
-		"no swaps":        {"swap", func(n *fakeNode) { n.write("proc/swaps", "") }},
-		"a signature":     {"blkid", func(n *fakeNode) { n.write("fs", uuidB) }},
-		"two signatures":  {"blkid", func(n *fakeNode) { n.write("blkid.out", ""); n.write("blkid.rc", "8") }},
-		"blkid says 0":    {"blkid", func(n *fakeNode) { n.write("blkid.out", ""); n.write("blkid.rc", "0") }},
-		"blkid warns":     {"blkid", func(n *fakeNode) { n.write("blkid.out", "error: cannot open\n"); n.write("blkid.rc", "2") }},
-		"blkid hangs":     {"blkid", func(n *fakeNode) { n.write("timeout.rc", "blkid") }},
-		"wipefs finds":    {"wipefs", func(n *fakeNode) { n.write("wipefs.out", "sdb 0x1fe dos\n"); n.write("wipefs.rc", "0") }},
-		"wipefs fails":    {"wipefs", func(n *fakeNode) { n.write("wipefs.out", ""); n.write("wipefs.rc", "1") }},
-		"wipefs hangs":    {"wipefs", func(n *fakeNode) { n.write("timeout.rc", "wipefs") }},
-		"no flush":        {"first", func(n *fakeNode) { n.write("blockdev.rc", "1") }},
-		"dd hangs":        {"last", func(n *fakeNode) { n.write("timeout.rc", "dd") }},
-		"the first MiB":   {"first", func(n *fakeNode) { n.poke(1<<20 - 1) }},
-		"the last MiB":    {"last", func(n *fakeNode) { n.poke(3 << 20) }},
-		"the last byte":   {"last", func(n *fakeNode) { n.poke(4<<20 - 1) }},
-		"a shorter disk":  {"last", func(n *fakeNode) { n.write("sys/class/block/sdb/size", "8193") }},
-		"a far too short": {"last", func(n *fakeNode) { n.write("sys/class/block/sdb/size", gib) }},
+		"swap":                      {"swap", func(n *fakeNode) { n.write("proc/swaps", "Filename Type\n"+n.posix+"/by-id/disk partition 1 0 -2\n") }},
+		"a virtual machine has it":  {"programs", func(n *fakeNode) { n.open(77, "block special file|8:10", "dev/sdb") }},
+		"it has another name there": {"programs", func(n *fakeNode) { n.open(77, "block special file|8:10", "rootfs") }},
+		"no open files":             {"programs", func(n *fakeNode) { n.sh("rm -r '" + n.posix + "/proc/1/fd'") }},
+		"stat hangs":                {"programs", func(n *fakeNode) { n.write("timeout.rc", "xargs"); n.write("timeout.part", "regular file|0:0|x\n") }},
+		"no swaps":                  {"swap", func(n *fakeNode) { n.write("proc/swaps", "") }},
+		"a signature":               {"blkid", func(n *fakeNode) { n.write("fs", uuidB) }},
+		"two signatures":            {"blkid", func(n *fakeNode) { n.write("blkid.out", ""); n.write("blkid.rc", "8") }},
+		"blkid says 0":              {"blkid", func(n *fakeNode) { n.write("blkid.out", ""); n.write("blkid.rc", "0") }},
+		"blkid warns":               {"blkid", func(n *fakeNode) { n.write("blkid.out", "error: cannot open\n"); n.write("blkid.rc", "2") }},
+		"blkid hangs":               {"blkid", func(n *fakeNode) { n.write("timeout.rc", "blkid") }},
+		"wipefs finds":              {"wipefs", func(n *fakeNode) { n.write("wipefs.out", "sdb 0x1fe dos\n"); n.write("wipefs.rc", "0") }},
+		"wipefs fails":              {"wipefs", func(n *fakeNode) { n.write("wipefs.out", ""); n.write("wipefs.rc", "1") }},
+		"wipefs hangs":              {"wipefs", func(n *fakeNode) { n.write("timeout.rc", "wipefs") }},
+		"no flush":                  {"first", func(n *fakeNode) { n.write("blockdev.rc", "1") }},
+		"dd hangs":                  {"last", func(n *fakeNode) { n.write("timeout.rc", "dd") }},
+		"the first MiB":             {"first", func(n *fakeNode) { n.poke(1<<20 - 1) }},
+		"the last MiB":              {"last", func(n *fakeNode) { n.poke(3 << 20) }},
+		"the last byte":             {"last", func(n *fakeNode) { n.poke(4<<20 - 1) }},
+		"a shorter disk":            {"last", func(n *fakeNode) { n.write("sys/class/block/sdb/size", "8193") }},
+		"a far too short":           {"last", func(n *fakeNode) { n.write("sys/class/block/sdb/size", gib) }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -361,6 +394,10 @@ func (n *fakeNode) poke(at int64) {
 func TestFormatCommand(t *testing.T) {
 	shelltest.Each(t, func(t *testing.T, shell []string) {
 		n := newFakeNode(t, shell)
+		n.open(77, "block special file|8:20", "dev/sdc")     // another disk
+		n.open(78, "character special file|8:10", "dev/sdb") // no disk at all
+		n.open(79, "block special file|8:10", "dev/sdb")     // udev, which only looks at it
+		n.write("proc/79/once", "")
 		out, err := n.format(n.entry())
 		if err != nil || !strings.Contains(out, "log "+n.entry().Device+" formatted as xfs (UUID "+uuidA+")") {
 			t.Fatalf("%v\n%s", err, out)
@@ -377,6 +414,19 @@ func TestFormatCommand(t *testing.T) {
 		e.Filesystem = "ext4"
 		if out, err := n.format(e); err != nil || !strings.Contains(n.read("calls"), "mkfs.ext4 -q -U "+uuidA+" "+n.posix+"/dev/sdb\n") {
 			t.Errorf("ext4: %v\n%s\n%s", err, out, n.read("calls"))
+		}
+	})
+}
+
+// The script has the disk open for its lock, and this does not count.
+func TestFormatCommand_HasTheDiskOpen(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		n := newFakeNode(t, shell)
+		e := n.entry()
+		n.write("state/storage", (&Record{Entries: []Entry{*e}}).Text())
+		n.write("on-lock", `mkdir -p $dir/proc/$PPID/fd; echo "block special file|8:10" >$dir/proc/$PPID/rdev; echo >$dir/proc/$PPID/fd/9; echo >$dir/opened`)
+		if out, err := n.run(formatCommand(n.roots(), n.posix+"/state/storage", e)); err != nil || !n.has("opened") {
+			t.Errorf("%v\n%s", err, out)
 		}
 	})
 }
@@ -533,13 +583,18 @@ func TestBelowMount(t *testing.T) {
 		lock   bool // the lock works
 		none   bool // no mount is made
 	}{
-		"open":                       {state: "open", lock: true},
-		"only the mode":              {change: func(n *fakeNode) { n.write("mode", "0"); n.write("flags", "-------------e--- x\n") }, state: "open", lock: true},
-		"only the flag":              {change: func(n *fakeNode) { n.write("mode", "755"); n.write("flags", "----i--------e--- x\n") }, state: "open", lock: true},
-		"locked":                     {change: func(n *fakeNode) { n.write("mode", "0"); n.write("flags", "----i--------e--- x\n") }, state: "locked", lock: true},
-		"locked, and no flags here":  {change: func(n *fakeNode) { n.write("mode", "0") }, state: "locked", lock: true},
-		"files below":                {change: func(n *fakeNode) { n.write("under/vms/a file", "") }, state: "full a file"},
-		"no directory below":         {change: func(n *fakeNode) { n.sh("rmdir '" + n.posix + "/under/vms'") }, state: "unknown"},
+		"open":                      {state: "open", lock: true},
+		"only the mode":             {change: func(n *fakeNode) { n.write("mode", "0"); n.write("flags", "-------------e--- x\n") }, state: "open", lock: true},
+		"only the flag":             {change: func(n *fakeNode) { n.write("mode", "755"); n.write("flags", "----i--------e--- x\n") }, state: "open", lock: true},
+		"locked":                    {change: func(n *fakeNode) { n.write("mode", "0"); n.write("flags", "----i--------e--- x\n") }, state: "locked", lock: true},
+		"locked, and no flags here": {change: func(n *fakeNode) { n.write("mode", "0") }, state: "locked", lock: true},
+		"files below":               {change: func(n *fakeNode) { n.write("under/vms/a file", "") }, state: "full a file"},
+		"no directory below":        {change: func(n *fakeNode) { n.sh("rmdir '" + n.posix + "/under/vms'") }, state: "unknown"},
+		"a link below": {change: func(n *fakeNode) {
+			n.mkdir("elsewhere")
+			n.sh("rmdir '" + n.posix + "/under/vms'")
+			n.link("elsewhere", "under/vms")
+		}, state: "unknown"},
 		"no namespace":               {change: func(n *fakeNode) { n.write("unshare.rc", "1") }, state: "unknown", none: true},
 		"the same namespace":         {change: func(n *fakeNode) { n.write("unshare.same", "1") }, state: "unknown", none: true},
 		"mounts that are shared":     {change: func(n *fakeNode) { n.write("shared", "1") }, state: "unknown", none: true},
@@ -603,6 +658,8 @@ func TestMountCommand_Refuses(t *testing.T) {
 	}{
 		"another file system":   {func(n *fakeNode) { n.write("fs", uuidB) }, "has the UUID " + uuidB, false},
 		"the directory is full": {func(n *fakeNode) { n.write("srv/vms/a file", "") }, "is not an empty directory: full a file", false},
+		"a program has it":      {func(n *fakeNode) { n.open(77, "block special file|8:10", "dev/sdb") }, "is open in a program (77)", false},
+		"no open files":         {func(n *fakeNode) { n.sh("rm -r '" + n.posix + "/proc/1/fd'") }, "the open files of the node cannot be read", false},
 		"another one is there": {func(n *fakeNode) {
 			n.write("proc/self/mountinfo", rootMount+"31 1 8:32 / "+n.entry().Mount+" rw - xfs /dev/sdc rw\n")
 		}, "something else is mounted at", false},
@@ -984,8 +1041,8 @@ func TestParse_Cut(t *testing.T) {
 }
 
 func TestPackages(t *testing.T) {
-	got, err := Packages([]string{"mkfs.xfs", "wipefs", "lsblk"})
-	if err != nil || !slices.Equal(got, []string{"util-linux", "xfsprogs"}) {
+	got, err := Packages([]string{"mkfs.xfs", "xargs", "wipefs", "lsblk"})
+	if err != nil || !slices.Equal(got, []string{"util-linux", "findutils", "xfsprogs"}) {
 		t.Errorf("%v %v", got, err)
 	}
 	if _, err := Packages([]string{"awk"}); err == nil {

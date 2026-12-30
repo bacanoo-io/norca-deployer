@@ -88,7 +88,8 @@ exec 9<"$disk"
 take_lock 9 || refuse "another program holds the lock of $disk"
 if [ "$(readlink -f "$link")" != "$disk" ]; then refuse "$link leads to another disk now"; fi
 grep -qF "\"$uuid\"" "$record" || refuse "the record $record does not have the UUID $uuid, so nothing is formatted"
-found=$(disk_checks "$disk")
+# This script has the disk open itself, for the lock.
+found=$(exec 9<&-; disk_checks "$disk")
 if [ "$found" != "$empty" ]; then
   refuse "$link ($disk) is not empty now: $(printf '%s\n' "$found" | grep -v ' ok$' | text)"
 fi
@@ -196,6 +197,8 @@ if [ -z "$at" ]; then
 elif [ "${at%% *}" != "$number" ]; then
   refuse "something else is mounted at $dir: $at"
 fi
+if ! who=$(opened_by "$number"); then refuse "the open files of the node cannot be read"; fi
+if [ -n "$who" ]; then refuse "$link ($disk) is open in $who: nothing was mounted"; fi
 if [ -d /run/systemd/system ]; then systemctl daemon-reload || refuse "systemctl daemon-reload failed"; fi
 # The name of the disk by its UUID, for which systemd waits.
 if command -v udevadm >/dev/null 2>&1; then
@@ -259,6 +262,8 @@ func storagePackage(tool string) string {
 	switch tool {
 	case "lsblk", "blkid", "wipefs", "flock", "blockdev", "mount", "umount":
 		return "util-linux"
+	case "xargs":
+		return "findutils"
 	case "mkfs.xfs":
 		return "xfsprogs"
 	case "mkfs.ext4":
@@ -271,7 +276,7 @@ func storagePackage(tool string) string {
 // command that none of them brings.
 func Packages(tools []string) ([]string, error) {
 	var res []string
-	for _, name := range []string{"util-linux", "xfsprogs", "e2fsprogs"} {
+	for _, name := range []string{"util-linux", "findutils", "xfsprogs", "e2fsprogs"} {
 		for _, t := range tools {
 			if storagePackage(t) == name {
 				res = append(res, name)

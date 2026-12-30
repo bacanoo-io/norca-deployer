@@ -8,7 +8,7 @@ import "strings"
 // Checks are the checks of an empty disk, in the order in which disk_checks
 // prints them. A disk is empty only if each of them says ok: one that is
 // missing, that failed or that did not end counts as a disk with data.
-var Checks = []string{"kind", "size", "partitions", "holders", "mounts", "swap", "blkid", "wipefs", "first", "last"}
+var Checks = []string{"kind", "size", "partitions", "holders", "mounts", "swap", "programs", "blkid", "wipefs", "first", "last"}
 
 // allOK is what disk_checks prints for an empty disk, and nothing else.
 func allOK() string {
@@ -53,6 +53,32 @@ result() {
 mounted_at() {
   cat "$norca_proc"/self/mountinfo "$norca_proc"/[0-9]*/mountinfo 2>/dev/null |
     awk -v n="$1" '$5 == "/" { root = 1 } $3 == n && !($5 in seen) { seen[$5] = 1; print $5 } END { exit !root }'
+}
+
+# opened_by NUMBER prints the programs that have a disk (MAJOR:MINOR) open, except
+# this script. A virtual machine or a storage server has a raw disk open, and the kernel
+# shows neither a mount nor a holder for it. The name of the file says nothing: such a
+# program can have its own /dev. It fails if the open files cannot be read.
+opened_by() {
+  o_dev=$(printf '%x:%x' "${1%%:*}" "${1##*:}") || return 1
+  # Programs that only look at a disk, as those of udev, close it at once.
+  for o_try in 1 2 3; do
+    if [ "$o_try" != 1 ]; then sleep 1; fi
+    o_list=$(printf '%s\n' "$norca_proc"/[0-9]*/fd/* | limited xargs stat -L -c '%F|%t:%T|%n' 2>/dev/null)
+    # xargs gives 123 for the files of programs that end in the meantime.
+    case "$?" in 0 | 123) ;; *) return 1 ;; esac
+    if [ -z "$o_list" ]; then return 1; fi
+    o_found=$(printf '%s\n' "$o_list" | grep -F "block special file|$o_dev|" |
+      while IFS='|' read -r o_kind o_num o_file; do
+        o_pid=${o_file%/fd/*}
+        o_pid=${o_pid##*/}
+        if [ "$o_pid" != "$$" ]; then
+          printf '%s (%s) ' "$(cat "$norca_proc/$o_pid/comm" 2>/dev/null)" "$o_pid"
+        fi
+      done)
+    if [ -z "$o_found" ]; then return 0; fi
+  done
+  printf '%s\n' "$o_found"
 }
 
 # mebibyte DEVICE SECTOR says whether the MiB from this sector on is zero.
@@ -145,6 +171,14 @@ disk_checks() {
   swap) result swap found "it is swap space" ;;
   *) result swap failed "the swap space of the node cannot be read" ;;
   esac
+
+  if ! c_found=$(opened_by "$c_num"); then
+    result programs failed "the open files of the node cannot be read"
+  elif [ -n "$c_found" ]; then
+    result programs found "it is open in $c_found"
+  else
+    result programs ok
+  fi
 
   c_found=$(limited blkid -p -o export "$c_dev" 2>&1)
   c_rc=$?

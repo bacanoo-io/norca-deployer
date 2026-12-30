@@ -9,7 +9,7 @@ GitHub release.
 
 - `storage`: the deployer makes a file system (`xfs` or `ext4`) on an empty disk of a Linux node and mounts it before it
   makes the directories of Norca, so `data_dir` can be there. A disk is given by its identity (`/dev/disk/by-id/`), in
-  the entry or in `storage_devices` of a node. The deployer formats a disk only when each of ten checks says that it is
+  the entry or in `storage_devices` of a node. The deployer formats a disk only when each of eleven checks says that it is
   empty, and checks again in the script that formats it. Everything else, also a check that fails or does not answer,
   stops the `apply` before the first change on any node, and there is no option that forces a format. Only the packages
   of the tools for the checks (`util-linux`, `xfsprogs`, `e2fsprogs`) come earlier, if a node lacks them. A disk that two

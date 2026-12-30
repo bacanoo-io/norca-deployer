@@ -125,7 +125,7 @@ func TestDecide_DataWithoutBlkid(t *testing.T) {
 
 // A tool that is missing leads to its package, and never to a format.
 func TestDecide_MissingTool(t *testing.T) {
-	for _, tool := range []string{"timeout", "awk", "readlink", "ls", "lsblk", "blkid", "mount", "umount", "od", "dd", "flock", "wipefs", "blockdev", "mkfs.xfs"} {
+	for _, tool := range []string{"timeout", "awk", "readlink", "ls", "stat", "xargs", "lsblk", "blkid", "mount", "umount", "od", "dd", "flock", "wipefs", "blockdev", "mkfs.xfs"} {
 		f := emptyFacts()
 		f.Missing = []string{tool}
 		if d := Decide(vmsEntry(), Known{}, f); d.Err != nil || d.Action != NeedsTools || len(d.Missing) != 1 || d.Missing[0] != tool {
@@ -183,6 +183,21 @@ func TestDecide(t *testing.T) {
 		"the run before stopped in the format": {
 			facts: emptyFacts(), known: []Entry{record(uuidA, false)}, err: "stopped, perhaps in the middle of the format",
 			change: []func(e *EntryFacts){func(e *EntryFacts) { e.Checks["first"] = CheckResult{"found", "it is not zero"} }},
+		},
+		"a program has it open, and it is of the record": {
+			facts: xfsFacts(uuidA), known: []Entry{record(uuidA, true)}, err: "it is open in qemu (7)",
+			change: []func(e *EntryFacts){func(e *EntryFacts) { e.Checks["programs"] = CheckResult{"found", "it is open in qemu (7)"} }},
+		},
+		"a program has it open, and adopt": {
+			facts: xfsFacts(uuidA), plan: adopt, err: "it is open in qemu (7)",
+			change: []func(e *EntryFacts){func(e *EntryFacts) { e.Checks["programs"] = CheckResult{"found", "it is open in qemu (7)"} }},
+		},
+		"nobody knows who has it open": {
+			facts: xfsFacts(uuidA), plan: adopt, err: "the check gave no answer", change: []func(e *EntryFacts){func(e *EntryFacts) { delete(e.Checks, "programs") }},
+		},
+		"a format still runs": {
+			facts: xfsFacts(uuidA), known: []Entry{record(uuidA, false)}, err: "has the lock of the disk",
+			change: []func(e *EntryFacts){func(e *EntryFacts) { e.Locked = true }},
 		},
 		"formatted and not mounted": {
 			facts: xfsFacts(uuidA), known: []Entry{record(uuidA, true)}, action: Mount, uuid: uuidA,

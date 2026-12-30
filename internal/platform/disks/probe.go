@@ -88,6 +88,8 @@ type EntryFacts struct {
 	// the mounts of the node could not be read.
 	MountedAt     []string
 	MountsUnknown bool
+	// Locked: another program has the lock of the disk.
+	Locked bool
 	// At is what is mounted at the directory of the entry, nil for nothing.
 	At *MountPoint
 	// Dir is the state of the directory (dir_state): absent, empty, full,
@@ -108,7 +110,7 @@ type Request struct {
 
 // probeText is the part of the probe for the node: its tools and its disks.
 const probeText = `
-for p_tool in timeout awk od dd readlink ls flock mount umount; do
+for p_tool in timeout awk od dd readlink ls stat xargs flock mount umount; do
   command -v "$p_tool" >/dev/null 2>&1 || echo "missing $p_tool"
 done
 for p_tool in lsblk blkid wipefs blockdev; do util_linux "$p_tool" || echo "missing $p_tool"; done
@@ -169,6 +171,8 @@ probe() {
     2) ;;
     *) echo "blkid it ended with $p_rc $(printf '%s' "$p_tags" | text)" ;;
     esac
+    # The format has the lock of the disk, also if its apply is gone.
+    if command -v flock >/dev/null 2>&1 && ! (exec 8<"$p_dev" && flock -n -s 8) 2>/dev/null; then echo locked; fi
     if [ "$4" = yes ] && [ -z "$p_mounts" ]; then disk_checks "$p_dev"; fi
   fi
   echo "done $1"
@@ -318,6 +322,8 @@ func (e *EntryFacts) line(key, rest string) {
 		e.MountedAt = append(e.MountedAt, rest)
 	case "mounts":
 		e.MountsUnknown = true
+	case "locked":
+		e.Locked = true
 	case "at":
 		w := strings.SplitN(rest, " ", 4)
 		for len(w) < 4 {
