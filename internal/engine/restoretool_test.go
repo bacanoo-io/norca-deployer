@@ -50,7 +50,7 @@ func fakeNorca(does string) int {
 	case "fail":
 		fmt.Println("a part of the answer", os.Getenv("NORCA_TOKEN"))
 		fmt.Fprintf(os.Stderr, "Error: refused for %s with %s\n", os.Getenv("NORCA_TOKEN"),
-			strings.Join([]string{os.Getenv("AWS_SECRET_ACCESS_KEY"), os.Getenv("AWS_SESSION_TOKEN"), os.Getenv("MINIO_SECRET_KEY")}, " and "))
+			strings.Join(storeLogin(), " and "))
 		return 2
 	case "clean", "deaf", "done":
 		// It goes on for a while after an interrupt, as a copy does that removes its files.
@@ -67,6 +67,15 @@ func fakeNorca(does string) int {
 		}
 	}
 	return 0
+}
+
+// storeLogin are the secrets of the login in the environment.
+func storeLogin() []string {
+	var res []string
+	for _, name := range storeSecrets {
+		res = append(res, os.Getenv(name))
+	}
+	return res
 }
 
 // thisProgram is the test program, as the norca program that does something.
@@ -264,26 +273,35 @@ func TestRunTool_Environment(t *testing.T) {
 }
 
 func TestRunTool_Secrets(t *testing.T) {
-	t.Setenv("AWS_SECRET_ACCESS_KEY", "s3-secret-value")
-	t.Setenv("AWS_SESSION_TOKEN", "session-of-s3")
-	t.Setenv("MINIO_SECRET_KEY", "minio-secret")
+	// The names that the norca program reads its login from.
+	names := []string{"AWS_CONTAINER_AUTHORIZATION_TOKEN", "AWS_SECRET_ACCESS_KEY", "AWS_SECRET_KEY", "AWS_SESSION_TOKEN", "MINIO_ROOT_PASSWORD", "MINIO_SECRET_KEY"}
+	if got := slices.Sorted(slices.Values(storeSecrets)); !slices.Equal(got, names) {
+		t.Errorf("the secrets are %v, want %v", got, names)
+	}
+	values := []string{"our-token-value"}
+	for i, name := range names {
+		values = append(values, fmt.Sprintf("secret-number-%d-of-s3", i))
+		t.Setenv(name, values[i+1])
+	}
 	r := toolRunner(t, "")
 	exe := thisProgram(t, "fail")
 	acc := toolAccess{Token: "our-token-value"}
 	out, err := r.runTool(t.Context(), exe, acc, "operator", "backup", "-from", "s3://bucket")
-	if err == nil || !strings.Contains(err.Error(), "norca operator backup: ") || !strings.Contains(err.Error(), "Error: refused for <not shown> with <not shown> and <not shown> and <not shown>") {
+	if err == nil || !strings.Contains(err.Error(), "norca operator backup: ") || !strings.Contains(err.Error(), "Error: refused for <not shown> with <not shown>"+strings.Repeat(" and <not shown>", len(names)-1)) {
 		t.Errorf("got %v", err)
 	}
 	if !strings.Contains(out, "a part of the answer") || strings.Contains(out, "Error") {
 		t.Errorf("the output is that of the program without its errors: %q", out)
 	}
-	if all := out + err.Error(); strings.Contains(all, "our-token-value") || strings.Contains(all, "s3-secret-value") {
-		t.Errorf("a secret is shown: %s", all)
+	for _, secret := range values {
+		if all := out + err.Error(); strings.Contains(all, secret) {
+			t.Errorf("a secret is shown: %s", all)
+		}
 	}
 
 	// Everybody on the machine sees the arguments of a program.
 	t.Setenv(fakeNorcaEnv, "env")
-	for _, secret := range []string{"our-token-value", "s3-secret-value"} {
+	for _, secret := range values {
 		out, err := r.runTool(t.Context(), exe, acc, "operator", "-token="+secret)
 		if err == nil || out != "" || strings.Contains(err.Error(), secret) {
 			t.Errorf("a secret in an argument: %q, %v", out, err)

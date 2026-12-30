@@ -137,10 +137,15 @@ func (a *toolAccess) env() []string {
 	return res
 }
 
+// storeSecrets are the variables from which the norca program takes a secret of its login to the
+// store of the backups.
+var storeSecrets = []string{"AWS_SECRET_ACCESS_KEY", "AWS_SECRET_KEY", "AWS_SESSION_TOKEN", "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+	"MINIO_SECRET_KEY", "MINIO_ROOT_PASSWORD"}
+
 // secrets are the values that no output, error or argument of a call may have.
 func (a *toolAccess) secrets() []string {
 	res := []string{a.Token}
-	for _, name := range []string{"AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "MINIO_SECRET_KEY"} {
+	for _, name := range storeSecrets {
 		res = append(res, os.Getenv(name))
 	}
 	return res
