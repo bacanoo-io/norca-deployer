@@ -281,15 +281,11 @@ var (
 )
 
 func (s Store) endpoint() (*url.URL, error) {
-	endpoint := cmp.Or(s.Endpoint, "s3.amazonaws.com")
-	if !strings.Contains(endpoint, "://") {
-		endpoint = "https://" + endpoint
+	u, err := ParseEndpoint(s.Endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("the endpoint %w", err)
 	}
-	u, err := url.Parse(endpoint)
-	if err != nil || u.Host == "" {
-		return nil, errors.New("the endpoint is no address")
-	}
-	return &url.URL{Scheme: u.Scheme, Host: u.Host}, nil
+	return u, nil
 }
 
 // shownHost is the host of the store for a message.

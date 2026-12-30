@@ -54,7 +54,7 @@ backup:
 inventory:
   masters:
     - {host: 10.0.0.1, hostname: s1}
-    - {host: 10.0.0.2, hostname: s2, platform: windows}
+    - {host: 10.0.0.2, hostname: s2}
   clients:
     - {host: 10.0.0.4, hostname: c1}
 `
@@ -186,6 +186,7 @@ func TestBackupStoreFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	plan.Inventory.Masters[1].Platform = "windows"
 	for i := range plan.Inventory.Masters {
 		node := &plan.Inventory.Masters[i]
 		paths := storage.ResolveNodePaths(node, plan)

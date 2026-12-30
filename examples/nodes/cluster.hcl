@@ -170,7 +170,7 @@ backup {
   #   path = "/mnt/backup"             # Shared storage of all servers.
   # }
 
-  encryption {
+  encryption {                         # validate refuses this one: write your own public key there.
     recipients = ["age1examplerecipientreplacewithyourownpublickeyxxxxxxxxxxxxxxxxxxxxxxxxxx"]
   }
 

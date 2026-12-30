@@ -125,10 +125,10 @@ func TestPlanWriter_Destinations(t *testing.T) {
 	want := &config.BackupConfig{
 		Enabled: true, Interval: "1h",
 		Destinations: []config.BackupDestinationConfig{
-			{Name: "far", Type: "s3", Bucket: "b", Region: "eu-1", Prune: new(false)},
+			{Name: "far", Type: "s3", Bucket: "bkt", Region: "eu-1", Prune: new(false)},
 			{Name: "nas", Type: "directory", Path: "/mnt"},
 		},
-		Encryption: config.BackupEncryptionConfig{Recipients: []string{"age1a"}},
+		Encryption: config.BackupEncryptionConfig{Recipients: []string{"age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"}},
 		Retention:  &config.BackupRetentionConfig{MinKeep: new(0)},
 	}
 	w := &planWriter{}

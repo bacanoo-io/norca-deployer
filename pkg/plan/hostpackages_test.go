@@ -54,7 +54,7 @@ func TestValidateHostPackagesAndScripts(t *testing.T) {
 		"script env":      {func(p *DeploymentPlan) { p.Scripts[0].Env = map[string]string{"A-B": "1"} }, "environment variable name"},
 		"missing file":    {func(p *DeploymentPlan) { p.Scripts[0].Inline = ""; p.Scripts[0].Path = "missing.sh" }, "failed to read"},
 		"backup recipient": {func(p *DeploymentPlan) {
-			p.Backup = &BackupConfig{Enabled: true, Destination: BackupDestinationConfig{Name: "s3", Bucket: "b"}}
+			p.Backup = &BackupConfig{Enabled: true, Destination: BackupDestinationConfig{Name: "s3", Bucket: "bkt"}}
 		}, "age recipient"},
 		"auth over http": {func(p *DeploymentPlan) {
 			r := &p.HostPackages.Apt.Repositories[0]

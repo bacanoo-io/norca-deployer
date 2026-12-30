@@ -366,21 +366,24 @@ This section sets the built-in snapshots of the state of the servers. The deploy
 | `destination` | Where the servers write the backups. See [Several destinations](#several-destinations) for more than one |
 | `destination.name` | Name of the destination. It is required. With a login or a `ca_file` it has only letters, digits, `_`, `.` and `-` |
 | `destination.type` | Kind of the destination: `s3` (default) or `directory` |
-| `destination.endpoint`, `bucket`, `prefix`, `force_path_style` | The S3 destination. `bucket` is required for `s3`, and nobody makes it: it must be there |
+| `destination.endpoint` | The address of the store: `<host>[:<port>]`, which has https, or a URL with `https://` or `http://`. Without it, the store is Amazon S3. It has no path, and not the bucket |
+| `destination.bucket`, `prefix`, `force_path_style` | `bucket` is required for `s3`, and nobody makes it: it must be there |
 | `destination.region` | The region of the bucket |
 | `destination.ca_file` | Local PEM file (relative to the plan) with the CAs of the `endpoint`. `apply` uploads it to the servers. Without it, the servers trust the CAs of their system |
 | `destination.auth` | The login of the store. See [The login of a destination](#the-login-of-a-destination) |
 | `destination.sse`, `kms_key` | The encryption that the store does itself: `AES256`, or `aws:kms` with the key `kms_key` |
 | `destination.prune` | `false` keeps the retention from deleting backups in this destination |
 | `destination.encryption.recipients` | The recipients for this destination, in place of `encryption.recipients` |
-| `destination.path` | Absolute path of a directory on the servers, for `directory`. If the region has more than one server, the path must be the same shared storage on every server, because the leader takes the backups and the leader can change. The deployer refuses the key for `s3` |
-| `encryption.recipients` | The age recipients of the backups. At least one is required, because Norca encrypts every backup |
+| `destination.path` | Absolute path of a directory on the servers, for `directory`: `/mnt/backup` on Linux, and `D:\backup` or `\\server\share` on Windows. If the region has more than one server, the path must be the same shared storage on every server, because the leader takes the backups and the leader can change. The deployer refuses the key for `s3` |
+| `encryption.recipients` | The age recipients of the backups: public keys that begin with `age1`. At least one is required, because Norca encrypts every backup |
 | `signing.key_file` | Local PEM file (relative to the plan) of the private key that signs every backup. The file can be encrypted with the master key (`!enc:`). See [Signed backups](#signed-backups) |
 | `signing.trusted_keys` | Local PEM files (relative to the plan) with public keys. If the servers have no record of a backup, they restore it only when one of these keys signed it |
 | `retention.keep_hourly`, `keep_daily`, `keep_weekly`, `keep_monthly` | How many snapshots to keep: hourly, daily, weekly and monthly ones |
 | `retention.min_keep`, `keep_failed` | How many of the newest backups are never deleted, and how many records of failed backups stay |
 
 The deployer writes a key only if the plan has it. For the others, the servers use the [defaults of Norca](https://bacanoo-io.github.io/norca-doc/docs/configuration/backup/).
+
+`validate` refuses the values with which Norca does not start or cannot take a backup. One wrong destination is enough for that: the servers then take no backup to the other destinations either.
 
 ### Several destinations
 

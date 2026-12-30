@@ -430,7 +430,7 @@ backup:
   enabled: true
   schedule: "@daily"
   destination: {name: nas, type: directory, path: /mnt/backup}
-  encryption: {recipients: [age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq]}
+  encryption: {recipients: [age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p]}
   retention: {keep_daily: 7}
 autoscaler:
   enabled: true
@@ -969,8 +969,8 @@ server {
     enabled = true
     schedule = "@daily"
     new_setting = true
-    destination "s3" { type = "s3", bucket = "b", access_key = "hunter2", secret_key = "hunter2", kms_key = "k" }
-    encryption { recipients = ["age1"] }
+    destination "s3" { type = "s3", bucket = "bkt", access_key = "hunter2", secret_key = "hunter2", kms_key = "k" }
+    encryption { recipients = ["age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"] }
     signing { trusted_keys = ["public"] }
   }
 }
@@ -1097,7 +1097,7 @@ func TestMap_SecretIsNotInThePlan(t *testing.T) {
   backup {
     enabled = true
     schedule = "@daily"
-    destination "s3" { type = "s3", bucket = "b", secret_key = "hunter2" }
+    destination "s3" { type = "s3", bucket = "bkt", secret_key = "hunter2" }
   }
   admission { webhook "w" { url = "https://u:hunter2@h", timeout = "3s" } }
   autoscaler {
@@ -1153,7 +1153,7 @@ func TestMap_FilesOfTheOperator(t *testing.T) {
     enabled = true
     schedule = "@daily"
     destination "nas" { type = "directory", path = "/mnt" }
-    encryption { recipients = ["age1"] }
+    encryption { recipients = ["age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"] }
     signing { key_file = "/etc/norca.d/tls/backup-signing-key.pem" }
   }
 }
@@ -1659,7 +1659,7 @@ func TestMappings(t *testing.T) {
 
 // The operator has to know where a secret can be, and that some have no place at all.
 func TestMap_PlaceOfASecret(t *testing.T) {
-	const s3 = "server {\n enabled = true\n bootstrap_expect = 1\n backup {\n  enabled = true\n  schedule = \"@daily\"\n%s  destination \"far\" {\n   type = \"s3\"\n   bucket = \"b\"\n   access_key = \"hunter2\"\n   secret_key = \"hunter2\"\n   session_token = \"hunter2\"\n  }\n  encryption {\n   recipients = [\"age1\"]\n  }\n }\n}\n"
+	const s3 = "server {\n enabled = true\n bootstrap_expect = 1\n backup {\n  enabled = true\n  schedule = \"@daily\"\n%s  destination \"far\" {\n   type = \"s3\"\n   bucket = \"bkt\"\n   access_key = \"hunter2\"\n   secret_key = \"hunter2\"\n   session_token = \"hunter2\"\n  }\n  encryption {\n   recipients = [\"age1\"]\n  }\n }\n}\n"
 	node := func(role, text string) Node { return aNode("n1", role, "10.0.0.11", text) }
 	for name, test := range map[string]struct {
 		nodes []Node

@@ -68,7 +68,8 @@ GitHub release.
   `destination`), `region`, `ca_file`, `sse`, `kms_key`, `prune` and recipients of its own for a destination,
   `interval`, `jitter`, `timeout`, `retry_interval`, `part_size`, `upload_concurrency`, `include_keyring`,
   `verify_checksum`, `browse_cache_ttl`, `approval_ttl`, `retention.min_keep` and `retention.keep_failed`. `validate`
-  checks them as Norca does. See [backup](doc/configuration.md#backup).
+  checks them as Norca does, with the recipients, the addresses of the stores and the names of the buckets, because one
+  wrong destination ends the backups to all of them. See [backup](doc/configuration.md#backup).
 - `variables`: values that a plan needs in many places, such as the network of the nodes, are written once and used as
   `"${var.name}"`, in HCL, YAML and JSON. A variable is a text, a number, `true`, `false`, or a list of these. The
   files of `inventory.dir` use the variables of the plan, so a file that all regions share can have a value of each

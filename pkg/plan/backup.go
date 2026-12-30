@@ -7,14 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/url"
 	"reflect"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/hashicorp/cronexpr"
 
+	"github.com/bacanoo-io/norca-deployer/internal/backupstore"
 	"github.com/bacanoo-io/norca-deployer/internal/crypto"
 )
 
@@ -274,11 +275,30 @@ func (p *DeploymentPlan) validateBackup() error {
 				files[name] = true
 			}
 		}
-		if len(b.Encryption.Recipients) == 0 && d.Encryption == nil {
-			return fmt.Errorf("backup.encryption.recipients: at least one age recipient is required (Norca encrypts every backup)")
+		if d.Encryption == nil || len(b.Encryption.Recipients) > 0 {
+			if err := b.Encryption.validateRecipients("backup.encryption.recipients"); err != nil {
+				return err
+			}
+		}
+		if d.Type != BackupTypeDirectory {
+			continue
+		}
+		for i := range p.Inventory.Masters {
+			m := &p.Inventory.Masters[i]
+			if windows := m.Platform == "windows"; !isAbsOn(d.Path, windows) {
+				return fmt.Errorf("%s.path must be an absolute path on each server, and it is none on %s (%s)", at, NodeKey(m), m.Platform)
+			}
 		}
 	}
 	return b.Signing.validate()
+}
+
+// isAbsOn says whether a path is absolute for the agent of a platform.
+func isAbsOn(path string, windows bool) bool {
+	if windows {
+		return windowsAbsRe.MatchString(path) || strings.HasPrefix(path, `\\`) || strings.HasPrefix(path, "//")
+	}
+	return strings.HasPrefix(path, "/")
 }
 
 // validateSettings checks what is not about a destination.
@@ -317,7 +337,8 @@ func (b *BackupConfig) validateSettings() error {
 		}
 	}
 	if b.PartSize != "" {
-		if n, err := ParseByteSize(b.PartSize); err != nil || n < minPartSize || n > maxPartSize {
+		n, err := ParseByteSize(b.PartSize)
+		if err != nil || strings.TrimSpace(b.PartSize) != b.PartSize || n < minPartSize || n > maxPartSize {
 			return fmt.Errorf("backup.part_size %q must be a size between 5MiB and 5GiB", b.PartSize)
 		}
 	}
@@ -346,11 +367,32 @@ func (b *BackupConfig) validateSettings() error {
 	return nil
 }
 
+// bucketRe is what the S3 client of Norca takes, which is more than Amazon does.
+var (
+	bucketRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{1,61}[A-Za-z0-9]$`)
+	fourPartRe = regexp.MustCompile(`^([0-9]+\.){3}[0-9]+$`)
+)
+
+func isBucketName(s string) bool {
+	return bucketRe.MatchString(s) && !fourPartRe.MatchString(s) &&
+		!strings.Contains(s, "..") && !strings.Contains(s, ".-") && !strings.Contains(s, "-.")
+}
+
 func (d *BackupDestinationConfig) validate(at string) error {
+	for _, k := range []struct{ key, value string }{
+		{"name", d.Name}, {"bucket", d.Bucket}, {"region", d.Region}, {"path", d.Path}, {"kms_key", d.KMSKey},
+	} {
+		if strings.Contains(k.value, "${") {
+			return fmt.Errorf(`%s.%s must not have "${" in it, with which a variable begins for Norca`, at, k.key)
+		}
+	}
 	switch d.Type {
 	case "", BackupTypeS3:
 		if d.Bucket == "" {
 			return fmt.Errorf("%s.bucket is required for an s3 destination", at)
+		}
+		if !isBucketName(d.Bucket) {
+			return fmt.Errorf("%s.bucket is no name of a bucket: it must have 3 to 63 letters, digits, '.', '-' or '_', and begin and end with a letter or a digit", at)
 		}
 		if d.Path != "" {
 			return fmt.Errorf("%s.path is for a directory destination; an s3 destination takes bucket and prefix", at)
@@ -359,7 +401,7 @@ func (d *BackupDestinationConfig) validate(at string) error {
 			return err
 		}
 	case BackupTypeDirectory:
-		if !strings.HasPrefix(d.Path, "/") && !strings.HasPrefix(d.Path, `\\`) && !windowsAbsRe.MatchString(d.Path) {
+		if !isAbsOn(d.Path, false) && !isAbsOn(d.Path, true) {
 			return fmt.Errorf("%s.path must be an absolute path for a directory destination", at)
 		}
 		for _, k := range []struct {
@@ -385,20 +427,15 @@ func (d *BackupDestinationConfig) validate(at string) error {
 	if strings.Contains(strings.ReplaceAll(d.Prefix, "${region}", ""), "${") {
 		return fmt.Errorf("%s.prefix can have only ${region} in it", at)
 	}
-	if d.Encryption != nil && len(d.Encryption.Recipients) == 0 {
-		return fmt.Errorf("%s.encryption.recipients: at least one age recipient is required", at)
+	if d.Encryption != nil {
+		return d.Encryption.validateRecipients(at + ".encryption.recipients")
 	}
 	return nil
 }
 
 func (d *BackupDestinationConfig) validateS3(at string) error {
-	if strings.Contains(d.Endpoint, "@") {
-		return fmt.Errorf("%s.endpoint must not have a login: it is for auth", at)
-	}
-	if strings.Contains(d.Endpoint, "://") {
-		if u, err := url.Parse(d.Endpoint); err != nil || u.Scheme != "https" && u.Scheme != "http" || u.Host == "" {
-			return fmt.Errorf("%s.endpoint must be <host>[:<port>], or a URL with http or https", at)
-		}
+	if _, err := backupstore.ParseEndpoint(d.Endpoint); err != nil {
+		return fmt.Errorf("%s.endpoint %w", at, err)
 	}
 	switch d.SSE {
 	case "", "AES256", "aws:kms":

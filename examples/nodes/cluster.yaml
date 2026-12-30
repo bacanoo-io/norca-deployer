@@ -171,6 +171,7 @@ backup:
                                     # observer); the leader when none can.
   encryption:
     recipients:                     # Every backup is encrypted with age; at least one recipient.
+                                    # validate refuses this one: write your own public key there.
       - age1examplerecipientreplacewithyourownpublickeyxxxxxxxxxxxxxxxxxxxxxxxxxx
   # signing:                        # Local files, relative to the plan.
   #   key_file: keys/backup-signing.pem.enc   # Signs every backup; uploaded to the servers.

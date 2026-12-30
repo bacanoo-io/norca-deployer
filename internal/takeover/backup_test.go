@@ -25,7 +25,7 @@ func backupServer(name string, destinations map[string]string) Node {
 	var b strings.Builder
 	b.WriteString("server {\n enabled = true\n bootstrap_expect = 1\n backup {\n  enabled = true\n  schedule = \"@daily\"\n  require_approval = true\n")
 	for _, d := range slices.Sorted(maps.Keys(destinations)) {
-		fmt.Fprintf(&b, "  destination %q {\n   type = \"s3\"\n   bucket = \"b\"\n%s\n  }\n", d, destinations[d])
+		fmt.Fprintf(&b, "  destination %q {\n   type = \"s3\"\n   bucket = \"bkt\"\n%s\n  }\n", d, destinations[d])
 	}
 	b.WriteString("  encryption { recipients = [\"age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p\"] }\n }\n}\n")
 	return aNode(name, RoleServer, "10.0.0.1"+name[1:], b.String())
@@ -371,7 +371,7 @@ func TestWrite_BackupLogin(t *testing.T) {
 // server and from a file on the other. No path of a command has it.
 func TestRead_BackupLogin(t *testing.T) {
 	c := startCluster(t, 2, 0)
-	const backup = "bootstrap_expect = 2\n backup {\n enabled = true\n destination \"far\" {\n type = \"s3\"\n bucket = \"b\"\n %s\n }\n encryption { recipients = [\"age1\"] }\n }\n"
+	const backup = "bootstrap_expect = 2\n backup {\n enabled = true\n destination \"far\" {\n type = \"s3\"\n bucket = \"bkt\"\n %s\n }\n encryption { recipients = [\"age1\"] }\n }\n"
 	add := func(h *fakeNode, line string) {
 		const file = "/etc/norca.d/norca.hcl"
 		h.files[file] = strings.Replace(h.files[file], "bootstrap_expect = 1", fmt.Sprintf(backup, line), 1)
