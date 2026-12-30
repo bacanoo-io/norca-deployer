@@ -231,13 +231,19 @@ func (f *raftServers) answer(host string, h *previewHost, cmd string) (string, e
 		}
 		out, _ := json.Marshal(map[string]any{"Members": members})
 		return answer200 + string(out), nil, true
-	case strings.Contains(cmd, "/v1/status/leader"):
+	case strings.Contains(cmd, "/v1/agent/health"), strings.Contains(cmd, "/v1/status/leader"):
 		if f.starting[host] > 0 {
 			f.starting[host]--
 			sees = false
 		}
-		if !sees {
-			return answer200 + `""`, nil, true
+		health := strings.Contains(cmd, "health")
+		switch { // a server of Norca without a leader answers both with an error
+		case !sees && health:
+			return refused("< HTTP/1.1 500 Internal Server Error\n" + `{"server":{"ok":false,"message":"No cluster leader"}}`)
+		case !sees:
+			return refused("< HTTP/1.1 500 Internal Server Error\nNo cluster leader")
+		case health:
+			return answer200 + `{"server":{"ok":true,"message":"ok"}}`, nil, true
 		}
 		return answer200 + `"10.8.0.1:4647"`, nil, true
 	case strings.Contains(cmd, "/v1/status/peers"):

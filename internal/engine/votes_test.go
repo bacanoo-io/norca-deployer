@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -357,20 +356,15 @@ func TestApply_AllServersMoved(t *testing.T) {
 				t.Errorf("err = %v\nwant  %s\nevents %q", run.err, want, f.events)
 			}
 			for host := range c.hosts {
-				// The private directory of a call is there already.
-				changes := slices.DeleteFunc(run.logs[host].changes(), func(line string) bool { return line == "> /var/lib/norca-deployer/ 0700" })
-				if len(changes) > 0 {
+				if changes := run.logs[host].changesBesideCalls(); len(changes) > 0 {
 					t.Errorf("%s was changed: %q", host, changes)
 				}
 			}
 			c.noLongerNew()
 			r := c.runner()
-			var nodes []NodePlan
-			var err error
-			files := filesOf(c.hosts["10.0.0.1"])
-			out := captureStdout(t, func() { nodes, err = r.previewNodes(t.Context()) })
-			if err != nil || out != "" || !maps.EqualFunc(files, filesOf(c.hosts["10.0.0.1"]), slices.Equal[[]byte]) {
-				t.Fatalf("err = %v, printed %q, or it wrote to a node", err, out)
+			nodes, err := c.previewWith(t, r)
+			if err != nil {
+				t.Fatal(err)
 			}
 			if got := r.Notes().Refusals; !slices.Equal(got, []Refusal{{want}}) {
 				t.Errorf("the plan refuses with\n%v\nwant\n%s", got, want)
