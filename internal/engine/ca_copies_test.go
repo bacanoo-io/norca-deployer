@@ -232,6 +232,22 @@ func TestSendCA(t *testing.T) {
 }
 
 // What a machine has at each step of a rotation is what the nodes have.
+// Somebody changes a file while the machines before it get theirs. What was added stays.
+func TestSendCA_ChangedMeanwhile(t *testing.T) {
+	c := newCACluster(t)
+	first, second := c.copyTo("a", "10.0.0.50"), c.copyTo("b", "10.0.0.51")
+	other := newTestCA(t, "other")
+	answer := first.previewHost.answer
+	first.previewHost.answer = func(cmd string) (string, error, bool) {
+		if strings.Contains(cmd, "norca_up=") {
+			second.put(copiedCA, other)
+		}
+		return answer(cmd)
+	}
+	c.mustSend("new new")
+	second.wantCAs(t, copiedCA, c.now(), other)
+}
+
 func TestSendCA_Rotation(t *testing.T) {
 	c := newCACluster(t)
 	m := c.copyTo("monitoring", "10.0.0.50")

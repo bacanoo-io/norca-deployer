@@ -222,6 +222,9 @@ func TestSendCA_ClientDoesNotComeBack(t *testing.T) {
 		t.Fatalf("got %s, %v\n%s", states(res), err, out)
 	}
 	contains(t, err.Error(), "2 of 3 machines", "edge-7", "edge-8")
+	if strings.Index(out, "monitoring (10.0.0.50") > strings.Index(out, "edge-7 (10.0.0.77") {
+		t.Errorf("a client came before a file:\n%s", out)
+	}
 	contains(t, res.Machines[0].Detail, "did not come back", "no heartbeat", "To go back, copy "+nodeCAFile+keptSuffix)
 	after.wantCAs(t, copiedCA, c.now())
 	if c.restarted("10.0.0.88") != 0 || second.files[nodeCAFile+keptSuffix] != nil {
@@ -241,6 +244,33 @@ func TestSendCA_ClientDoesNotComeBack(t *testing.T) {
 		t.Error("the kept certificate is not the one that the agent ran with")
 	}
 	c.mustSend("has has has")
+}
+
+// The first restart after a change of the CA file alone fails too. A later change does not take the
+// place of the files that the agent ran with last.
+func TestSendCA_ClientKeepsTheLastGoodFiles(t *testing.T) {
+	old := healthPollInterval
+	healthPollInterval = time.Millisecond
+	t.Cleanup(func() { healthPollInterval = old })
+	c := newCACluster(t)
+	h := c.joins("edge-7", "10.0.0.77", edge7)
+	c.mustSend("new")
+	c.plan.Upgrade.HealthTimeout = 0
+	good := h.files[nodeCAFile]
+	c.to(caTrust)
+	h.sick = true
+	if _, _, err := c.send(); err == nil {
+		t.Fatal("no error")
+	}
+	if res, err := c.show(); err != nil || !strings.Contains(res.Machines[0].Detail, "did not come back yet") {
+		t.Errorf("got %+v, %v", res, err)
+	}
+	h.put(nodeCAFile, newTestCA(t, "other")) // somebody writes over the file meanwhile
+	h.sick = false
+	c.mustSend("new")
+	if !bytes.Equal(h.files[nodeCAFile+keptSuffix], good) {
+		t.Error("the kept file is not the one that the agent ran with")
+	}
 }
 
 func TestSendCA_ClientRefuses(t *testing.T) {
