@@ -184,7 +184,7 @@ func checkRange(value string) error {
 		return bad("has every address. Write the range of the cluster network, such as 10.8.0.0/16")
 	case network != network.Masked():
 		return bad("has bits set behind the prefix. The range is %s", network.Masked())
-	case network.Bits() >= 8 && network.Addr().IsLoopback() || network.Bits() >= 16 && network.Addr().IsLinkLocalUnicast():
+	case network.Addr().IsLoopback() || network.Bits() >= 16 && network.Addr().IsLinkLocalUnicast():
 		return bad("has only addresses that no other machine can use")
 	}
 	return nil
@@ -208,12 +208,11 @@ func checkOneCard(defaults *yaml.Node) error {
 }
 
 // mergeNodes merges the keys of nodes, the later ones on top. cluster_interface and cluster_network
-// replace each other, as each of them tells the address.
+// replace each other, as each of them tells the address. res is a copy at each step (mergeDocuments).
 func mergeNodes(docs ...*yaml.Node) *yaml.Node {
 	var res *yaml.Node
 	for _, doc := range docs {
 		if res != nil && (!isNull(childOf(doc, clusterInterfaceKey)) || !isNull(childOf(doc, clusterNetworkKey))) {
-			res = cloneNode(res)
 			for _, key := range []string{clusterInterfaceKey, clusterNetworkKey} {
 				if i := keyIndex(res, key); i >= 0 {
 					res.Content = slices.Delete(res.Content, i, i+2)

@@ -152,7 +152,7 @@ func TestCard_MatchesNetwork(t *testing.T) {
 func TestClusterNetwork_Values(t *testing.T) {
 	const form = `must be the IPv4 range of the cluster network, such as 10.8.0.0/16`
 	for value, want := range map[string]string{
-		"10.8.0.0/16": "", "192.168.0.0/16": "", "10.8.0.11/32": "", "0.0.0.0/1": "", "168.0.0.0/5": "", "126.0.0.0/7": "",
+		"10.8.0.0/16": "", "192.168.0.0/16": "", "10.8.0.11/32": "", "0.0.0.0/1": "", "168.0.0.0/5": "", "126.0.0.0/7": "", "169.254.0.0/15": "",
 		"10.8.0.0": form, "wg0": form, "10.8.0/16": form, "10.8.0.0/33": form, "10.8.0.0/016": form, "' 10.8.0.0/16'": form, "10.8.0.0-10.8.0.9": form, "'/'": form,
 		"'fd00::/8'": "is an IPv6 range, and the nodes of a cluster_network have IPv4 addresses", "'::ffff:10.8.0.0/112'": "is an IPv6 range",
 		"10.8.0.11/16": "has bits set behind the prefix. The range is 10.8.0.0/16", "10.8.0.0/8": "The range is 10.0.0.0/8",

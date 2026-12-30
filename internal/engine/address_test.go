@@ -564,8 +564,8 @@ func TestApply_CardRefused(t *testing.T) {
 		{name: "two cards in the range", plan: byRange, cards: map[string][]string{"10.0.0.4": {"10.0.0.4 eth0", "10.8.0.4 eth1", "10.8.0.14 eth1", "10.8.9.1 docker0"}},
 			want: "c1: it has addresses in 10.8.0.0/16 on more than one network card: eth1 (10.8.0.4, 10.8.0.14), docker0 (10.8.9.1). " +
 				"Set cluster_network to a smaller range, cluster_interface to the right card, or cluster_address"},
-		{name: "the same address in the range", plan: byRange, cards: map[string][]string{"10.0.0.5": {"10.8.0.4 enp7s0"}},
-			want: "c1 (wg0) and c2 (enp7s0) have the same address 10.8.0.4. Set cluster_interface to the card of the cluster, cluster_network to its range, or cluster_address"},
+		{name: "the same address in the range", plan: byRange, cards: map[string][]string{"10.0.0.5": {"10.8.0.4 enp7s\x1b0"}},
+			want: "c1 (wg0) and c2 (enp7s\\x1b0) have the same address 10.8.0.4. Set cluster_interface to the card of the cluster, cluster_network to its range, or cluster_address"},
 		// The names of the servers need an IP address, and host is a name.
 		{name: "a card of network that has to be there", cards: map[string][]string{"10.0.0.1": {"10.0.0.1 eth0"}},
 			plan: strings.NewReplacer("network: {interface_prefix: wg}", "network: {interface_prefix: wg}\nhosts: {servers: true}", "host: 10.0.0.1", "host: server-1").Replace(withKeys),
