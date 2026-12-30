@@ -580,19 +580,47 @@ func TestStatus_TheFollowedTag(t *testing.T) {
 
 // The resume of a Binding says what runs it next, as gitops resume does.
 func TestGitOpsResume_ObjectSaysWhenTheNextRunComes(t *testing.T) {
+	tags := map[string]any{"repository": map[string]any{"url": "https://git.example/o/r.git"}, "webhook": map[string]any{"secret": "x", "filter_tags": []any{"v*"}}}
+	refused := func(followed string) map[string]any {
+		return map[string]any{"rejectedCommit": "0123456789abcdef", "rejectedReason": "Rejected", "rejectedSpec": "a1", "followedRef": followed}
+	}
+	const only = "a deployment of the commit 0123456789ab was rejected, so it runs only when there is another one"
 	for name, tc := range map[string]struct {
-		spec map[string]any
-		want string
+		spec, status map[string]any
+		want         string
 	}{
-		"polls":    {map[string]any{"webhook": map[string]any{"secret": "x"}}, "its next poll runs it"},
-		"no polls": {map[string]any{"webhook": map[string]any{"secret": "x"}, "policy": map[string]any{"poll_interval": "off"}}, "its next push runs it, because its polls are off"},
+		"polls":    {map[string]any{"webhook": map[string]any{"secret": "x"}}, nil, "its next poll runs it"},
+		"no polls": {map[string]any{"webhook": map[string]any{"secret": "x"}, "policy": map[string]any{"poll_interval": "off"}}, nil, "its next push runs it, because its polls are off"},
+		"rejected": {tags, refused(""), only + "; gitops sync --object runs this one again"},
+		"rejected, a published stack": {map[string]any{"published": map[string]any{"source": "norca/web"}}, refused(""),
+			"a deployment of the version 0123456789ab was rejected, so it runs only when there is another one; gitops sync --object runs this one again"},
+		"rejected, of a tag": {tags, refused("refs/tags/v2"), only},
+		"a tag that the filters do not let in": {tags, map[string]any{"followedRef": "refs/tags/old-1"},
+			"nothing runs it by itself: it follows the tag old-1, which its webhook filters no longer let in; a push that its webhook filters let in, or gitops sync, ends that"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, server := newObjectCluster(t, tc.spec, nil)
+			_, server := newObjectCluster(t, tc.spec, tc.status)
 			code, stdout, stderr := execute(t, "gitops", "resume", "--object", "apps/shop", "--server", server)
 			if want := "Binding object apps/shop resumed: " + tc.want + "\n"; code != exitOK || stdout != want {
 				t.Fatalf("code %d\nstdout %s\nstderr %s\nwant %s", code, stdout, stderr, want)
 			}
 		})
+	}
+}
+
+// The resume of a workbook watch says it too, by the status that the watcher answers.
+func TestWorkbookResume_OfAWatchWithARejectedCommit(t *testing.T) {
+	var st gitops.BindingStatus
+	watch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _ = json.NewEncoder(w).Encode(st) }))
+	defer watch.Close()
+	for _, tc := range []struct{ rejected, want string }{
+		{"", "its next poll runs it, or its next push if its polls are off"},
+		{"0123456789abcdef", "a deployment of the commit 0123456789ab was rejected, so it runs only when there is another one"},
+	} {
+		st = gitops.BindingStatus{Binding: "acme", RejectedCommit: tc.rejected, RejectedReason: "Rejected"}
+		code, stdout, stderr := execute(t, "workbook", "resume", "--addr", watch.URL)
+		if want := "workbook watch acme resumed: " + tc.want + " (workbook sync runs its branch or ref now)\n"; code != exitOK || stdout != want {
+			t.Errorf("code %d\nstdout %s\nstderr %s\nwant %s", code, stdout, stderr, want)
+		}
 	}
 }

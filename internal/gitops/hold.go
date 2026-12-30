@@ -95,6 +95,22 @@ func RunsAgain(b *config.GitOpsBinding, st *BindingStatus) string {
 	return commands + " runs this one again"
 }
 
+// Refused says that a person rejected the last version of a binding, or that a newer one
+// replaced it, so that the binding does not run it by itself; "" when that does not count
+// for what the binding deploys now.
+func Refused(b *config.GitOpsBinding, st *BindingStatus) string {
+	st = st.countsFor(b)
+	if st.RejectedCommit == "" {
+		return ""
+	}
+	what := "commit"
+	if b.IsSource() {
+		what = "version"
+	}
+
+	return "a deployment of the " + what + " " + shortCommit(st.RejectedCommit) + " was " + st.RejectedText()
+}
+
 // held is Held, and reports whether a rejected version is the only reason.
 func (st *BindingStatus) held(b *config.GitOpsBinding, now time.Time, named bool, head func() (string, error)) (why string, rejected bool, err error) {
 	st = st.countsFor(b)

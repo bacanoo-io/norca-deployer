@@ -643,14 +643,46 @@ func TestGitOpsResume_SaysWhenTheNextRunComes(t *testing.T) {
 		off     = "        policy:\n          poll_interval: 'off'\n"
 		webhook = "        webhook:\n          secret_key: s\n"
 	)
-	for name, tc := range map[string]struct{ policy, want string }{
-		"polls":                 {webhook, "its next poll runs it"},
-		"no polls":              {webhook + off, "its next push runs it, because its polls are off"},
-		"neither poll nor push": {off, "nothing runs it by itself, because its polls are off and it has no webhook"},
+	refuse := func(reason string) func(*gitops.BindingStatus) {
+		return func(st *gitops.BindingStatus) { rejected(st, repo.first, reason) }
+	}
+	follow := func(ref string) func(*gitops.BindingStatus) {
+		return func(st *gitops.BindingStatus) {
+			st.FollowedRef = ref
+			rejected(st, repo.first, "Rejected")
+		}
+	}
+	filter := webhook + "          filter_tags: ['v*']\n"
+	refused := "a deployment of the commit " + repo.first[:12] + " was rejected, so it runs only when there is another one"
+	const again = "; gitops sync or gitops run --force runs this one again"
+	for name, tc := range map[string]struct {
+		policy, want string
+		set          func(*gitops.BindingStatus)
+	}{
+		"polls":                 {policy: webhook, want: "its next poll runs it"},
+		"no polls":              {policy: webhook + off, want: "its next push runs it, because its polls are off"},
+		"neither poll nor push": {policy: off, want: "nothing runs it by itself, because its polls are off and it has no webhook"},
+		"rejected":              {policy: webhook, set: refuse("Rejected"), want: refused + again},
+		"rejected, no polls":    {policy: webhook + off, set: refuse("Rejected"), want: refused + again},
+		"rejected, neither poll nor push": {policy: off, set: refuse("Rejected"),
+			want: "nothing runs it by itself, because its polls are off and it has no webhook" + again},
+		"replaced":           {policy: webhook, set: refuse("Superseded"), want: strings.Replace(refused, "rejected", "replaced by a newer version", 1) + again},
+		"rejected, of a tag": {policy: filter, set: follow("refs/tags/v2"), want: refused + "; gitops run --force runs this one again"},
+		"rejected, then another value": {policy: webhook, set: func(st *gitops.BindingStatus) {
+			st.ApprovalSpec = "of-other-values"
+			rejected(st, repo.first, "Rejected")
+		}, want: "its next poll runs it"},
+		"a tag that the filters do not let in": {policy: filter, set: follow("refs/tags/old-1"),
+			want: "nothing runs it by itself: it follows the tag old-1, which its webhook filters no longer let in; a push that its webhook filters let in, or gitops sync, ends that"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, server := newBindingCluster(t)
-			c.has(t, func(st *gitops.BindingStatus) { st.Pause("incident") })
+			c.has(t, func(st *gitops.BindingStatus) {
+				st.Pause("incident")
+				if tc.set != nil {
+					tc.set(st)
+				}
+			})
 			code, stdout, stderr := execute(t, "gitops", "resume", "platform", "-c", repo.plan(t, "", tc.policy), "--server", server)
 			if want := "binding platform resumed: " + tc.want + " (gitops sync runs its branch or ref now)\n"; code != exitOK || stdout != want {
 				t.Fatalf("code %d\nstdout %s\nstderr %s\nwant %s", code, stdout, stderr, want)

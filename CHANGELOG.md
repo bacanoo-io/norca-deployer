@@ -485,6 +485,9 @@ GitHub release.
 
 ### Fixed
 
+- `gitops resume` and `workbook resume` say what is true for a binding that waits: a rejected version runs only after
+  `gitops sync` or `gitops run --force`, and a binding whose followed tag the webhook filters no longer let in runs
+  nothing by itself. They said that the next poll runs it.
 - `apply`, its plan and `gitops run` ask the servers whether the deployment of the last submitted version of a GitOps
   binding was rejected. Until the daemon had looked, they submitted a rejected version again. When the servers do not
   say it, there is a warning, and the status of the binding decides.

@@ -1245,19 +1245,20 @@ func newGitOpsPauseCmd(pause bool) *cobra.Command {
 				return err
 			}
 			store := &gitops.VariableStore{Client: client}
-			if _, err := gitops.UpdateStatus(cmd.Context(), store, binding, func(st *gitops.BindingStatus) {
+			st, err := gitops.UpdateStatus(cmd.Context(), store, binding, func(st *gitops.BindingStatus) {
 				if pause {
 					st.Pause(why)
 				} else {
 					st.Resume()
 				}
-			}); err != nil {
+			})
+			if err != nil {
 				return err
 			}
 			if pause {
 				fmt.Fprintf(cmd.OutOrStdout(), "binding %s paused\n", binding.Name)
 			} else {
-				fmt.Fprintf(cmd.OutOrStdout(), "binding %s resumed: %s (gitops sync runs its branch or ref now)\n", binding.Name, nextRun(binding))
+				fmt.Fprintf(cmd.OutOrStdout(), "binding %s resumed: %s (gitops sync runs its branch or ref now)\n", binding.Name, nextRun(binding, st, gitops.RunsAgain(binding, st)))
 			}
 			return nil
 		},
@@ -1270,15 +1271,39 @@ func newGitOpsPauseCmd(pause bool) *cobra.Command {
 	return cmd
 }
 
-// nextRun says what runs a binding by itself after a resume, which starts no run.
-func nextRun(b *config.GitOpsBinding) string {
-	switch {
+// nextRun says what runs a binding by itself after a resume, which starts no run and
+// ends neither a rejection nor the wait for a push. again says what runs a rejected
+// version again, "" when nothing does.
+func nextRun(b *config.GitOpsBinding, st *gitops.BindingStatus, again string) string {
+	refused := gitops.Refused(b, st)
+	if refused != "" {
+		refused += ", so it runs only when there is another one"
+		if again != "" {
+			again = "; " + again
+		}
+	} else {
+		again = ""
+	}
+	switch waits := gitops.Waits(b, st); {
+	case waits != "":
+		return "nothing runs it by itself: " + waits
+	case b.PollInterval() <= 0 && b.Webhook == nil:
+		return "nothing runs it by itself, because its polls are off and it has no webhook" + again
+	case refused != "":
+		return refused + again
 	case b.PollInterval() > 0:
 		return "its next poll runs it"
-	case b.Webhook != nil:
-		return "its next push runs it, because its polls are off"
 	}
-	return "nothing runs it by itself, because its polls are off and it has no webhook"
+	return "its next push runs it, because its polls are off"
+}
+
+// syncsAgain says that the sync command named runs a rejected version again: it runs
+// the branch or ref of the binding, so not when the binding follows what a push chose.
+func syncsAgain(command string, b *config.GitOpsBinding, st *gitops.BindingStatus) string {
+	if gitops.Following(b, st) != "" {
+		return ""
+	}
+	return command + " runs this one again"
 }
 
 // newGitOpsSyncCmd is gitops sync: a run of a binding now, by the daemon.

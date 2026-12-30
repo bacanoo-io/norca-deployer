@@ -177,16 +177,38 @@ func (o *bindingObject) binding(ref objectRef) *config.GitOpsBinding {
 	return b
 }
 
-// objectBinding is the binding of a spec as far as nextRun needs it.
+// objectBinding is the binding of a spec as far as nextRun needs it: what it polls, and
+// which pushes it takes.
 func objectBinding(spec map[string]any) *config.GitOpsBinding {
-	b := &config.GitOpsBinding{Policy: &config.GitOpsPolicy{}}
+	b := &config.GitOpsBinding{Policy: &config.GitOpsPolicy{}, Forgejo: &config.RepoConfig{}}
+	if repo, ok := spec["repository"].(map[string]any); ok {
+		b.Forgejo.URL, _ = repo["url"].(string)
+		b.Forgejo.Branch, _ = repo["branch"].(string)
+		b.Forgejo.Ref, _ = repo["ref"].(string)
+	}
+	if published, ok := spec["published"].(map[string]any); ok {
+		b.Source, _ = published["source"].(string)
+	}
 	if policy, ok := spec["policy"].(map[string]any); ok {
 		b.Policy.PollInterval, _ = policy["poll_interval"].(string)
 	}
 	if spec["webhook"] != nil {
-		b.Webhook = &config.WebhookConfig{}
+		webhook, _ := spec["webhook"].(map[string]any)
+		b.Webhook = &config.WebhookConfig{FilterTags: textsOf(webhook["filter_tags"]), FilterBranches: textsOf(webhook["filter_branches"])}
 	}
 	return b
+}
+
+// textsOf are the texts of a list in a spec.
+func textsOf(list any) []string {
+	var texts []string
+	values, _ := list.([]any)
+	for _, v := range values {
+		if text, ok := v.(string); ok {
+			texts = append(texts, text)
+		}
+	}
+	return texts
 }
 
 // statusFields are the fields of a binding's status under their JSON names.
@@ -377,9 +399,21 @@ func (f *objectFlag) pause(cmd *cobra.Command, newClient clusterClient, pause bo
 	if err != nil {
 		return err
 	}
+	obj, err := api.get(cmd.Context(), ref)
+	if err != nil {
+		return err
+	}
+	st, err := obj.bindingStatus(ref)
+	if err != nil {
+		return err
+	}
+	// The operator runs a changed Binding by itself, so a rejection that its status has is
+	// one of the present spec. The binding here is too small to compare.
+	st.RejectedSpec = ""
 	next := ""
 	err = api.update(cmd.Context(), ref, func(spec map[string]any) {
-		next = nextRun(objectBinding(spec))
+		b := objectBinding(spec)
+		next = nextRun(b, &st, syncsAgain(cmd.Parent().Name()+" sync --object", b, &st))
 		if pause {
 			spec["paused"] = true
 			if why != "" {

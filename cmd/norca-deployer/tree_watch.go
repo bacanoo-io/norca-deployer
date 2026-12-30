@@ -447,12 +447,15 @@ func newTreePauseCmd(pause bool) *cobra.Command {
 				if err := json.Unmarshal(body, &st); err != nil {
 					return fmt.Errorf("the answer of the watcher: %w", err)
 				}
+				if st.RejectedCommit != "" {
+					next = "a deployment of the commit " + shortSHA(st.RejectedCommit) + " was " + st.RejectedText() + ", so it runs only when there is another one"
+				}
 			} else {
 				b, err := pauseInCluster(cmd, &conn, pause, why, &st)
 				if err != nil {
 					return err
 				}
-				next = nextRun(b)
+				next = nextRun(b, &st, syncsAgain("workbook sync", b, &st))
 			}
 			if pause {
 				fmt.Fprintf(cmd.OutOrStdout(), "workbook watch %s paused: it keeps watching and reporting\n", st.Binding)
