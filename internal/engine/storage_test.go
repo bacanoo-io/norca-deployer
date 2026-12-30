@@ -943,6 +943,97 @@ func TestApply_StorageStillMounted(t *testing.T) {
 	}
 }
 
+// The record on the node and the list beside the plan can name different file systems. The one
+// that is mounted can be in either of them, and neither goes as long as that is so.
+func TestApply_StorageStillMountedTwoRecords(t *testing.T) {
+	const other = "11111111-1111-4111-8111-111111111111"
+	for name, inList := range map[string]bool{"in the list": true, "on the node": false} {
+		t.Run(name, func(t *testing.T) {
+			c, nodes := newStorageCluster(t)
+			c.apply(t)
+			f := nodes[storageClient]
+			mounted := f.disks[1].uuid
+			if inList {
+				record, _ := f.h.file(disks.RecordPath)
+				f.setFile(disks.RecordPath, strings.ReplaceAll(string(record), mounted, other))
+			} else {
+				c.changeInstalled(t, func(in *state.Installed) { disks.Find(in.Nodes["c1"].Storage, "vms").UUID = other })
+			}
+			// The run writes both records, because it makes another file system.
+			more := c.plan.Storage[1]
+			more.Name, more.Mount, more.Device = "more", "/srv/more", f.disks[0].link
+			c.plan.Storage = append(c.plan.Storage[:1:1], more)
+			c.plan.Inventory.Clients[0].StorageDevices = nil
+			f.setFile(disks.FstabPath, "UUID=1 / ext4 defaults 0 1\n")
+			knows := func() bool {
+				r := c.runner()
+				r.installed = c.installed(t)
+				entries, err := r.leavingStorage(c.hosts[storageClient], &config.DecommissionNode{Hostname: "c1"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return slices.ContainsFunc(entries, func(e disks.Entry) bool { return e.Name == "vms" && e.UUID == mounted })
+			}
+			for range 2 {
+				out := c.applyKeep(t)
+				if want := "the file system " + mounted + " is still mounted at /srv/vms"; !strings.Contains(out, want) || !knows() {
+					t.Errorf("a decommission knows it: %t, and the apply says\n%s", knows(), out)
+				}
+				if strings.Contains(f.fstab(), " /srv/vms ") {
+					t.Errorf("fstab\n%s", f.fstab())
+				}
+			}
+			f.fail = "mounts"
+			if out := c.applyKeep(t); !strings.Contains(out, "nobody can say whether") || !knows() {
+				t.Errorf("a decommission knows it: %t, and the apply says\n%s", knows(), out)
+			}
+			f.fail = ""
+			delete(f.mounts, "/srv/vms")
+			if out := c.applyKeep(t); strings.Contains(out, "storage[vms]") || knows() {
+				t.Errorf("a decommission knows it: %t, and the apply says\n%s", knows(), out)
+			}
+		})
+	}
+}
+
+// Another name takes over the file system of an entry with two records.
+func TestSaveStorage_EntryTakenOver(t *testing.T) {
+	c, nodes := newStorageCluster(t)
+	c.apply(t)
+	f := nodes[storageClient]
+	c.changeInstalled(t, func(in *state.Installed) { disks.Find(in.Nodes["c1"].Storage, "vms").UUID = "u-2" })
+	f.setFile(disks.FstabPath, "UUID=1 / ext4 defaults 0 1\n")
+	delete(f.mounts, "/srv/vms")
+	f.fail = "mounts"
+	more := c.plan.Storage[1]
+	more.Name, more.Mount, more.Device, more.Adopt = "more", "/srv/more", f.disks[1].link, true
+	c.plan.Storage = append(c.plan.Storage[:1:1], more)
+	c.plan.Inventory.Clients[0].StorageDevices = nil
+	c.applyKeep(t)
+	if rec := c.storageRecord(t, storageClient, "c1"); len(rec) != 1 || rec[0].Name != "more" {
+		t.Errorf("the record is %+v", rec)
+	}
+}
+
+// If only one of the two has a line in fstab, the entry is this one, and the line stays.
+func TestForget_LineOfTheList(t *testing.T) {
+	node := disks.Entry{Name: "one", UUID: "u-1", Mount: "/srv/one", Filesystem: "xfs", Formatted: true}
+	list := node
+	list.UUID = "u-2"
+	text, err := disks.Fstab("", []disks.Entry{list}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &nodeStorage{fstab: text, facts: &disks.Facts{Systemd: true}}
+	s.known.Entries, s.known.Conflicts = disks.Merge([]disks.Entry{node}, []disks.Entry{list})
+	s.forget(&config.DeploymentPlan{}, &target{node: &config.NodeConfig{Host: "10.0.0.1"}}, func([]string) (map[string][]string, error) {
+		return nil, errors.New("nobody has to ask")
+	})
+	if got, err := s.fstabWith(s.known.Entries); err != nil || got != text || len(s.held) > 0 || s.forgets {
+		t.Errorf("%v %+v, fstab\n%s", err, s, got)
+	}
+}
+
 // Only the entry whose line is gone is forgotten.
 func TestForget(t *testing.T) {
 	one := disks.Entry{Name: "one", UUID: "u-1", Mount: "/srv/one", Filesystem: "xfs", Formatted: true}

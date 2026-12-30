@@ -102,14 +102,26 @@ func readFstab(conn connector.Connector) (string, error) {
 // took out of /etc/fstab, and that are not mounted: so a user ends the care of the
 // deployer. One that is still mounted, or of which places cannot say where it is
 // mounted, stays in the records. Without them a decommission with purge_data would take
-// what is on the disk for the data of the node.
+// what is on the disk for the data of the node. The two records can name different file
+// systems for an entry: then this is so for each of them.
 func (s *nodeStorage) forget(plan *config.DeploymentPlan, t *target, places func(uuids []string) (map[string][]string, error)) {
 	lines := disks.FstabEntries(s.fstab)
 	var gone []disks.Entry
 	var uuids []string
+	hasLine := func(uuid string) bool {
+		return slices.ContainsFunc(lines, func(l disks.Entry) bool { return l.UUID == uuid })
+	}
 	for _, e := range s.released(plan, t) {
-		if !slices.ContainsFunc(lines, func(l disks.Entry) bool { return l.UUID == e.UUID }) {
+		two, conflict := s.known.Conflicts[e.Name]
+		switch {
+		case hasLine(e.UUID):
+		case conflict && hasLine(two[1].UUID):
+			*disks.Find(s.known.Entries, e.Name) = two[1]
+		default:
 			gone, uuids = append(gone, e), append(uuids, e.UUID)
+			if conflict {
+				uuids = append(uuids, two[1].UUID)
+			}
 		}
 	}
 	if len(gone) == 0 {
@@ -118,6 +130,9 @@ func (s *nodeStorage) forget(plan *config.DeploymentPlan, t *target, places func
 	s.held = map[string]string{}
 	at, err := places(uuids)
 	for _, e := range gone {
+		if two, ok := s.known.Conflicts[e.Name]; ok && len(at[e.UUID]) == 0 {
+			e.UUID = two[1].UUID
+		}
 		switch {
 		case err != nil:
 			s.held[e.Name] = fmt.Sprintf("its line is gone from %s, but nobody can say whether the file system %s is still mounted (%v), so the deployer keeps its record. "+
@@ -640,7 +655,17 @@ func (r *Runner) recordStorage(t *target, e disks.Entry) error {
 
 func (r *Runner) saveStorage(t *target) error {
 	entries := t.storage.known.Entries
-	if err := r.noteStorage(t, entries); err != nil {
+	noted := slices.Clone(entries)
+	for name := range t.storage.held {
+		// Nobody can say yet which of the two records is right, so each one keeps what it has.
+		// The entry is gone if another one took its file system over.
+		if two, ok := t.storage.known.Conflicts[name]; ok {
+			if e := disks.Find(noted, name); e != nil {
+				*e = two[1]
+			}
+		}
+	}
+	if err := r.noteStorage(t, noted); err != nil {
 		return err
 	}
 	if t.preview() != nil {
