@@ -359,7 +359,7 @@ Do this procedure once before you need it, and again after larger changes. Use m
 
 1. **Copy the plan into an empty directory.** Do not copy `certs/` and `.norca-deployer/`. The drill then has a CA of its own, so no node of production can join it.
 
-2. **Change the copy.** Put the machines of the drill into the inventory. Keep `metadata.region`, because the backup belongs to this region. Give `backup.destination` another bucket or prefix. Otherwise, the servers of the drill write their backups among those of production.
+2. **Change the copy.** Put the machines of the drill into the inventory. Keep `metadata.region`, because the backup belongs to this region. Give `backup.destination` another bucket or prefix. Otherwise, the servers of the drill write their backups among those of production. If the plan has `security.pki.ca_copies`, take this list out. It names machines of production, and `pki send-ca` would give them the CA of the drill.
 
 3. **Restore.** `--from` names the backups of production, and `--token-file` the management token.
 
