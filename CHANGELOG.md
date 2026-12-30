@@ -7,6 +7,17 @@ GitHub release.
 
 ### Added
 
+- `storage`: the deployer makes a file system (`xfs` or `ext4`) on an empty disk of a Linux node and mounts it before it
+  makes the directories of Norca, so `data_dir` can be there. A disk is given by its identity (`/dev/disk/by-id/`), in
+  the entry or in `storage_devices` of a node. The deployer formats a disk only when each of ten checks says that it is
+  empty, and checks again in the script that formats it. Everything else, also a check that fails or does not answer,
+  stops the `apply` before the first change on any node, and there is no option that forces a format. Only the packages
+  of the tools for the checks (`util-linux`, `xfsprogs`, `e2fsprogs`) come earlier, if a node lacks them. A disk that two
+  nodes see is refused too. `adopt: true` takes over a file system that is there already. `plan` shows each format as
+  `FORMATS`, with the model, the size and the serial number of the disk, and `status` shows what is mounted. A
+  decommission unmounts the file systems and never deletes what is on them, also with `purge_data`. See
+  [File systems on disks](doc/storage.md). The example script `prepare-data-disk.sh` is gone, because it formatted a
+  disk also when `blkid` could not read it.
 - `doc/commands.md`: every command of `norca-deployer` with its parameters and flags, the global flags and the exit
   codes. The page comes from the help texts of the program, and a test fails when they differ. The README names the
   commands and links to it.

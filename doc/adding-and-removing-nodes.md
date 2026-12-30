@@ -12,6 +12,7 @@ To add nodes to a cluster or to remove them, change the inventory of the plan, w
 - The addresses that other nodes need of it.
 - The address with which its agent last started, if the deployer found it by a network card or a range.
 - Its ID in the cluster: `client_id` for its client and `server_id` for its server. At each `apply`, the deployer reads the IDs from the machine when it is done with the node.
+- Its disks and its file systems, if the plan has a [`storage` block](storage.md).
 - The time of the installation and of the last update.
 
 The file also has the nodes that `apply` removed (see [An entry that stays in the plan](#an-entry-that-stays-in-the-plan)). The file has mode 0600, and it is encrypted when a master key exists. Each region has its own file, so plans of several regions can share the state directory.
@@ -24,7 +25,7 @@ If a cluster was installed before the deployer had this list, the cluster gets i
 
 A node in the list has the state `installing` or `installed`. Both count as installed for the checks below.
 
-- `apply` records a new node as `installing` before it writes the first file of Norca to the node (the binary). So the node is in the list even if the `apply` fails or is interrupted before the agent of the node is healthy.
+- `apply` records a new node as `installing` before it writes the first file of Norca to the node (the binary), or before it formats a disk there. So the node is in the list even if the `apply` fails or is interrupted before the agent of the node is healthy.
 - The node becomes `installed`, with the release of the plan, when its agent was restarted (or found running unchanged) and is healthy.
 - If the restart of a node did not come, because an earlier server or batch of clients failed, the node keeps its entry and its release.
 
@@ -273,6 +274,8 @@ The service goes before the files of the agent, and the CA (`ca.pem`) and `norca
 If a file or a directory is still there at the end, the uninstall fails, and the error names it. The next `apply` tries again. On Windows, a task or a program that still runs can hold a file.
 
 With `purge_data`, the uninstall also deletes the data directory, the log directory and the application directory. On Linux, it unmounts the allocation mounts before it deletes the data directory.
+
+The file systems of the [`storage` block](storage.md#a-node-that-leaves) are unmounted, and their lines in `/etc/fstab` go. What is on them stays, also with `purge_data` and also when `data_dir` is there.
 
 On Linux, the uninstall also kills what the agent leaves running when it stops, because the service keeps the task executors and log plugins over a restart of the agent. With cgroup v2, it also kills what still runs in the cgroups of the tasks of the agent.
 

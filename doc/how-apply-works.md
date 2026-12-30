@@ -26,6 +26,7 @@ On the machine of the operator, the deployer does the following:
 - It connects to every node and finds out what the node is: the family of its operating system, its package manager, its init system, and how commands get root (`sudo` or `doas`). For each node it prints a `Host:` line. If a server cannot be reached, or if the deployer cannot work with it, the run stops before anything changes. If it is a client, the deployer reports it and goes on without it, and the run ends with an error.
 - If the plan names a network card or a range for the address of a node in the cluster, it reads the address from the machine. The run stops here if the card of `cluster_interface` is not there or has no IPv4 address, or if the machine does not have exactly one address in the range of `cluster_network`. It also stops here if two nodes have the same address (see [The address of a node](networking-and-tuning.md#the-address-of-a-node)).
 - It checks the plan against the nodes: the block of `host_packages` for the package manager of each node, the package of `release.source: host-package`, and the interpreter of the scripts. If the plan does not fit a node, the run stops before anything changes.
+- It reads the disks of the nodes for the [`storage` block](storage.md). If a disk is not empty, or if nobody can say so, the run stops before anything changes. If a command for this is missing on a node, the deployer first installs its package there.
 - It compares the CA of the nodes with its own (see "Lost state" under [Local state](#local-state)).
 - It looks whether the servers of an installed cluster all stopped. If so, the run stops here (see [A cluster whose servers all stopped](#a-cluster-whose-servers-all-stopped)).
 - It gets the artifacts for the platforms of the nodes, that is, for their operating system, architecture and C library. It downloads the Norca binary and the CNI archive once, compares them with their SHA-256 and keeps them in `.norca-deployer/cache/`. It does the same with the files of [`programs`](host-packages-and-scripts.md#programs). If `release.version` is wrong, if a checksum does not match or if a file that is not in the cache cannot be downloaded, the run stops before anything changes on a node.
@@ -35,24 +36,25 @@ On the machine of the operator, the deployer does the following:
 
 The deployer prepares all servers in parallel. On every server, it does these steps in this order:
 
-1. On Linux, it writes the names of the `hosts` section into `/etc/hosts` (see [Names in /etc/hosts](networking-and-tuning.md#names-in-etchosts)).
-2. It runs the `pre_install` scripts.
-3. It sets up the repositories and the packages of the package manager of the node (`host_packages.apt`, `dnf` or `apk`).
-4. On OpenRC (Alpine), it reads the dependencies of the services again and mounts the cgroups, so that a `post_packages` script can start a service of the packages (see [Host packages and scripts](host-packages-and-scripts.md)).
-5. On a VM host, it sets up libvirt (see [libvirt on the hosts](libvirt.md#what-apply-does)).
-6. It copies the programs (`programs`), but only those whose SHA-256 differs, and it removes the programs that the node no longer gets.
-7. It runs the `post_packages` scripts.
-8. It applies the kernel tuning (sysctl and modules, with `tuning.apply_sysctl`) or the Windows tuning (with `tuning.windows_long_paths`).
-9. On Linux, it sets up the DNS of the node for the Consul domain (`consul.dns_forwarding`).
-10. It makes the directories for the binary, the configuration, the data, the logs and the TLS files. On a node that runs a client, it also makes those for CNI and for the app volumes. Then it makes the directories of `custom_host_volumes`.
-11. It copies the Norca binary, but only if its SHA-256 differs.
-12. It installs the CNI plugins on a Linux node that runs a client.
-13. It writes the TLS certificates. It keeps a certificate that is still valid for the node.
-14. On a server, it writes the files of the admission webhooks and the key that signs the backups. On a node that runs a client, it writes the credentials of the docker driver.
-15. It writes `norca.hcl`.
-16. On Linux, it sets the firewall rules (`tuning.apply_firewall_rules`).
-17. It installs the service unit for systemd or OpenRC, or the Windows service.
-18. On RHEL with SELinux, it restores the labels of what was written.
+1. On Linux, it makes and mounts the file systems of the [`storage` block](storage.md#what-apply-does).
+2. On Linux, it writes the names of the `hosts` section into `/etc/hosts` (see [Names in /etc/hosts](networking-and-tuning.md#names-in-etchosts)).
+3. It runs the `pre_install` scripts.
+4. It sets up the repositories and the packages of the package manager of the node (`host_packages.apt`, `dnf` or `apk`).
+5. On OpenRC (Alpine), it reads the dependencies of the services again and mounts the cgroups, so that a `post_packages` script can start a service of the packages (see [Host packages and scripts](host-packages-and-scripts.md)).
+6. On a VM host, it sets up libvirt (see [libvirt on the hosts](libvirt.md#what-apply-does)).
+7. It copies the programs (`programs`), but only those whose SHA-256 differs, and it removes the programs that the node no longer gets.
+8. It runs the `post_packages` scripts.
+9. It applies the kernel tuning (sysctl and modules, with `tuning.apply_sysctl`) or the Windows tuning (with `tuning.windows_long_paths`).
+10. On Linux, it sets up the DNS of the node for the Consul domain (`consul.dns_forwarding`).
+11. It makes the directories for the binary, the configuration, the data, the logs and the TLS files. On a node that runs a client, it also makes those for CNI and for the app volumes. Then it makes the directories of `custom_host_volumes`.
+12. It copies the Norca binary, but only if its SHA-256 differs.
+13. It installs the CNI plugins on a Linux node that runs a client.
+14. It writes the TLS certificates. It keeps a certificate that is still valid for the node.
+15. On a server, it writes the files of the admission webhooks and the key that signs the backups. On a node that runs a client, it writes the credentials of the docker driver.
+16. It writes `norca.hcl`.
+17. On Linux, it sets the firewall rules (`tuning.apply_firewall_rules`).
+18. It installs the service unit for systemd or OpenRC, or the Windows service.
+19. On RHEL with SELinux, it restores the labels of what was written.
 
 If any server fails in this stage, the run stops before any agent is restarted.
 
@@ -535,7 +537,7 @@ If a first installation stopped, the next `apply` goes on with it. Its standbys 
 | `certs/libvirt-ca-<region>.pem`, `certs/libvirt-ca-<region>-key.pem` | The CA of the VM hosts and its key, with `libvirt.migration` (see [The libvirt CA](libvirt.md#the-libvirt-ca)) |
 | `.norca-deployer/cache/` | The downloaded Norca and CNI artifacts, and the programs of `programs` |
 
-On the nodes, the deployer uses `/var/lib/norca-deployer/` for the markers of the scripts, the restart marker, the records of the programs and of libvirt, copied `.deb` files and temporary files of the CLI. On a Windows node, this directory is `C:\ProgramData\norca-deployer`, and the temporary files of the CLI are in the directory `deployer` of `data_dir`.
+On the nodes, the deployer uses `/var/lib/norca-deployer/` for the markers of the scripts, the restart marker, the records of the programs, of libvirt and of the file systems, copied `.deb` files and temporary files of the CLI. On a Windows node, this directory is `C:\ProgramData\norca-deployer`, and the temporary files of the CLI are in the directory `deployer` of `data_dir`.
 
 ### Lost state
 

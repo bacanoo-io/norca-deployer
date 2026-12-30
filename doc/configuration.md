@@ -84,6 +84,7 @@ For such a block, the whole plan must have HCL2 syntax. HCL v1 accepts a few thi
 | `consul` | | The connection of the agents to the Consul agent of their node, which the deployer does not install. Without this section, the agents do not use Consul |
 | `host_packages` | | Packages of the Linux nodes, with one block for each package manager (`apt`, `dnf`, `apk`) |
 | `libvirt` | | libvirt, QEMU and KVM on the VM hosts, and live migration between them over TLS |
+| `storage` | | File systems that the deployer makes on empty disks of the Linux nodes and mounts |
 | `hosts` | | Names in `/etc/hosts` of the Linux nodes: the servers, and other machines of your own |
 | `programs` | | Programs that are one file, which the deployer places on the nodes. It downloads them or takes local files |
 | `scripts` | | Scripts that the deployer runs on the nodes (bash or sh on Linux, PowerShell on Windows) |
@@ -774,6 +775,19 @@ If this section is in the plan, the nodes that it selects become VM hosts. See [
 | `migration.cidrs` | the other VM hosts | Sources that can reach port 16514 and the migration ports |
 | `migration.ca_cert_path`, `migration.ca_key_path` | the CA of the region | Certificate and key of a libvirt CA of your own. Set both or neither |
 
+## storage[]
+
+Each entry is a file system on a disk of its own, for Linux nodes. The deployer formats only a disk that is empty, and no key changes that. See [File systems on disks](storage.md). In HCL, an entry is a `storage "name" { ... }` block.
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `name` | | Name of the entry, which must be unique |
+| `hosts` | all nodes | The nodes that the entry selects: `host` or `hostname` entries of the inventory. An entry without `hosts` does not go with `node_scaling` |
+| `device` | | The disk, as a link in `/dev/disk/by-id/`. `storage_devices` of a node counts before it, and one of the two is required for each node |
+| `filesystem` | `xfs` | `xfs` or `ext4` |
+| `mount` | | Absolute path of the directory where the file system is mounted. It must be empty or missing on the node |
+| `adopt` | `false` | Take over a file system that is on the disk already. The deployer mounts it and never formats it |
+
 ## scripts[]
 
 | Key | Default | Description |
@@ -1073,6 +1087,7 @@ Each entry of a server or a client has these keys:
 | `path_overrides` | | Paths for this node |
 | `host_facts` | detected | Values in place of what the deployer detects on a Linux node, see below |
 | `libvirt` | | `migration_interface` or `migration_address` (one of them) of a VM host that the `libvirt` block selects. See [libvirt on the hosts](libvirt.md#the-libvirt-block-on-a-node) |
+| `storage_devices` | | The disks of this node for entries of `storage`, by the name of the entry: `vms: /dev/disk/by-id/...`. See [File systems on disks](storage.md#the-disk) |
 
 ### host_facts
 
