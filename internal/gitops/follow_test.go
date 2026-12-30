@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -96,7 +97,8 @@ func (r *releaseRepo) name(commit string) string {
 type faultyStore struct {
 	MemoryStore
 	failLoad, failSave atomic.Bool
-	tries              atomic.Int64 // of Change
+	followed           func(ref string) // called with what each write follows
+	tries              atomic.Int64     // of Change
 }
 
 var errNoStore = errors.New("the store does not answer")
@@ -113,7 +115,11 @@ func (s *faultyStore) Change(ctx context.Context, b *config.GitOpsBinding, chang
 	if s.failLoad.Load() || s.failSave.Load() {
 		return nil, errNoStore
 	}
-	return s.MemoryStore.Change(ctx, b, change)
+	st, err := s.MemoryStore.Change(ctx, b, change)
+	if s.followed != nil && err == nil {
+		s.followed(st.FollowedRef)
+	}
+	return st, err
 }
 
 // follower is a reconciler of the binding b, which filter_tags lets run the
@@ -132,7 +138,11 @@ type follower struct {
 
 func newFollower(t *testing.T) *follower {
 	t.Helper()
-	repo := newReleaseRepo(t)
+	return newFollowerOf(t, newReleaseRepo(t))
+}
+
+func newFollowerOf(t *testing.T, repo *releaseRepo) *follower {
+	t.Helper()
 	f := &follower{repo: repo, norca: &fakeNorca{}, store: &faultyStore{},
 		// A Wednesday, inside the change window that some tests set.
 		clock: time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC),
@@ -151,6 +161,7 @@ func (f *follower) start(t *testing.T) {
 	f.Reconciler = NewReconciler(NewRingLogger(200), f.norca, time.Millisecond)
 	t.Cleanup(f.Close)
 	f.SetStore(f.store)
+	f.errOut = io.Discard
 	f.now = func() time.Time { f.mu.Lock(); defer f.mu.Unlock(); return f.clock }
 	f.afterFunc = func(_ time.Duration, run func()) *time.Timer {
 		f.mu.Lock()
@@ -1066,6 +1077,7 @@ func TestFollow_EventsWithinTheDebounceTime(t *testing.T) {
 		return map[string]func(){
 			"sync":     func() { f.ScheduleTrigger("b", TriggerManual, nil) },
 			"push":     func() { f.Schedule("b", &WebhookEvent{Event: "push", Tag: "v2", CommitSHA: f.repo.v1}) },
+			"main":     func() { f.Schedule("b", &WebhookEvent{Event: "push", Branch: f.repo.branch, CommitSHA: f.repo.v1}) },
 			"followed": func() { f.ScheduleFollowed("b") },
 			"window":   func() { f.ScheduleTrigger("b", triggerWindow, nil) },
 			"poll": func() {
@@ -1098,6 +1110,9 @@ func TestFollow_EventsWithinTheDebounceTime(t *testing.T) {
 		{[]string{"poll", "window"}, []string{triggerWindow}, []string{"v1"}},
 		{[]string{"sync", "push", "followed", "window", "poll"}, []string{TriggerManual, triggerWebhook}, []string{branch, "v2"}},
 		{[]string{"sync", "push", "sync"}, []string{TriggerManual}, []string{branch}},
+		// A push to the branch of the plan needs no run after the sync.
+		{[]string{"sync", "main"}, []string{TriggerManual}, []string{branch}},
+		{[]string{"sync", "push", "main"}, []string{TriggerManual}, []string{branch}},
 		{[]string{"push", "sync", "push"}, []string{TriggerManual, triggerWebhook}, []string{branch, "v2"}},
 	} {
 		t.Run(strings.Join(tc.events, ", "), func(t *testing.T) {
@@ -1436,4 +1451,23 @@ func TestFollow_AWindowAfterARejection(t *testing.T) {
 			}
 		})
 	}
+}
+
+// While a sync runs, the status keeps the tag of the push that waits for it: a daemon
+// that is killed then has not lost the push.
+func TestFollow_ASyncKeepsThePushThatWaits(t *testing.T) {
+	f := newFollower(t)
+	f.push(t, "v1")
+	var mu sync.Mutex
+	var refs []string
+	f.within(t,
+		func() { f.ScheduleTrigger("b", TriggerManual, nil) },
+		func() { waitTried(t, f.Schedule("b", &WebhookEvent{Event: "push", Tag: "v2"})) },
+		func() { f.store.followed = func(ref string) { mu.Lock(); defer mu.Unlock(); refs = append(refs, ref) } })
+	mu.Lock()
+	defer mu.Unlock()
+	if len(refs) == 0 || slices.ContainsFunc(refs, func(ref string) bool { return ref != "refs/tags/v2" }) {
+		t.Fatalf("the writes follow %q", refs)
+	}
+	f.wantApplied(t, "both", "v1", "the head of the branch", "v2")
 }
