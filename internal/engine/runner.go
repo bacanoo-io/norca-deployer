@@ -483,7 +483,7 @@ func (r *Runner) applyOnce(ctx context.Context) error {
 			return postClusterFailed(err, clientErr)
 		}
 	}
-	if err := r.endRotation(ctx, all); err != nil {
+	if err := r.endRotation(ctx, all, clientErr != nil); err != nil {
 		return withClientFailure(err, clientErr)
 	}
 

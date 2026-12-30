@@ -777,3 +777,35 @@ func TestHurry_CAOfTheUser(t *testing.T) {
 	contains(t, asked, `only from the step "issue" on`, "security.pki")
 	contains(t, res.OldAfter, "the file of the old CA")
 }
+
+// Every node finished the step, and a client that is away ends the apply with an error. So this apply
+// does not go on, and does not say so.
+func TestImmediately_ClientAwayAfterTheStep(t *testing.T) {
+	quickPolls(t)
+	c := newCACluster(t)
+	c.to(caIssue)
+	files := newCARotationFiles(c.plan, state.New(c.plan, nil), false)
+	rot, err := files.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	region, err := files.readRegion(rot, "eu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(region.Nodes, "c1") // it finishes the step in this apply
+	if err := files.writeRegion("eu", region); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.hurry(RotateCAOptions{}, true); err != nil {
+		t.Fatal(err)
+	}
+	c.down["10.0.0.12"] = true
+	out, err := c.run()
+	if err == nil || strings.Contains(out, "This apply goes on") || !strings.Contains(out, `finished the step "issue" of the rotation of the cluster CA. The next apply of the whole plan does the next one`) {
+		t.Errorf("%v\n%s", err, out)
+	}
+	c.down["10.0.0.12"] = false
+	c.applied()
+	c.want("")
+}

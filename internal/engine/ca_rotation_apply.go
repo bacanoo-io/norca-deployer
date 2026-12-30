@@ -353,8 +353,8 @@ func (r *Runner) recordRotation(ts []*target) error {
 }
 
 // endRotation ends the rotation after its last step, if every node of every region has it. Else it
-// says for what the next step waits.
-func (r *Runner) endRotation(ctx context.Context, all []*target) error {
+// says for what the next step waits. failed says that this apply ends with an error of a client.
+func (r *Runner) endRotation(ctx context.Context, all []*target, failed bool) error {
 	if r.caSet == nil {
 		return r.leaveRotation()
 	}
@@ -402,7 +402,7 @@ func (r *Runner) endRotation(ctx context.Context, all []*target) error {
 		switch {
 		case err != nil:
 			r.printf("    [WARN] Every node finished the step %q of the rotation of the cluster CA. The step %q waits: %v\n", step, next, err)
-		case !r.rotation.hurries():
+		case !r.rotation.hurries() || failed:
 			r.printf("    Every node finished the step %q of the rotation of the cluster CA. The next apply of the whole plan does the next one\n", step)
 		case r.caBusy:
 			r.printf("    [WARN] Every node finished the step %q of the rotation of the cluster CA. Wait for the end of the other apply, and apply again\n", step)
