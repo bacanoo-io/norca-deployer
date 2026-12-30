@@ -146,6 +146,41 @@ func TestAlpine_QEMUUserOfTheOperator(t *testing.T) {
 	}
 }
 
+// The package has the two keys only as comments, so an active root is the choice of the
+// operator too. The text says what it means and what to do.
+func TestAlpine_QEMUUserRootOfTheOperator(t *testing.T) {
+	const cure = "take the active lines of user and group out of the file, and the deployer sets both to \"qemu\""
+	for conf, want := range map[string]string{
+		"user = \"root\"\ngroup = \"root\"\n": `user is set to "root": a guest that breaks out of its VM is then root on this node; ` + cure,
+		"group = 'root'\n":                    `group is set to 'root': a guest that breaks out of its VM then has the rights of the group root on this node; ` + cure,
+		"user = \"+0\"\n":                     `user is set to "+0": a guest that breaks out of its VM is then root on this node; ` + cure,
+	} {
+		for _, migration := range []bool{false, true} {
+			r, tg, h := alpineHost(t)
+			r.plan.Libvirt.Migration.Enabled = migration
+			h.Files[qemuConfPath] = []byte(conf)
+			preflight := errors.Join(r.checkLibvirtFacts(tg)...)
+			// The step alone: the file can change after the preflight.
+			var step error
+			captureStdout(t, func() { step = r.libvirtStep(tg) })
+			for _, err := range []error{preflight, step} {
+				if err == nil || err.Error() != "libvirt: "+qemuConfPath+": "+want {
+					t.Errorf("%q, migration %t: error %v", conf, migration, err)
+				}
+			}
+			if string(h.Files[qemuConfPath]) != conf || len(h.writes) != 0 || countCommands(h, " restart") != 0 {
+				t.Errorf("%q, migration %t: writes %q, qemu.conf:\n%s", conf, migration, h.writes, h.Files[qemuConfPath])
+			}
+			// Without the lines the deployer sets its own.
+			h.Files[qemuConfPath] = []byte(alpineQEMUConf)
+			mustApplyLibvirt(t, r, tg)
+			if !hasQEMUUser(h) {
+				t.Errorf("qemu.conf:\n%s", h.Files[qemuConfPath])
+			}
+		}
+	}
+}
+
 // The value of the deployer that the operator set is the operator's: nothing is written, no
 // record names it, and it stays when the block goes.
 func TestAlpine_QEMUUserSetAlready(t *testing.T) {
@@ -209,9 +244,6 @@ func TestAlpine_QEMUUserRemoved(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, tg, h := alpineHost(t)
-			// The shipped value, active: it comes back as it was.
-			orig := strings.Replace(alpineQEMUConf, "#user", "user", 1)
-			h.Files[qemuConfPath] = []byte(orig)
 			mustApplyLibvirt(t, r, tg)
 			if !hasQEMUUser(h) {
 				t.Fatalf("qemu.conf:\n%s", h.Files[qemuConfPath])
@@ -219,8 +251,8 @@ func TestAlpine_QEMUUserRemoved(t *testing.T) {
 			r.plan.Libvirt = change(r.plan.Libvirt)
 			h.Commands = nil
 			out := mustApplyLibvirt(t, r, tg)
-			if string(h.Files[qemuConfPath]) != orig {
-				t.Errorf("qemu.conf:\n%s\nwant:\n%s", h.Files[qemuConfPath], orig)
+			if string(h.Files[qemuConfPath]) != alpineQEMUConf {
+				t.Errorf("qemu.conf:\n%s\nwant:\n%s", h.Files[qemuConfPath], alpineQEMUConf)
 			}
 			if n := countCommands(h, "rc-service --ifstarted 'libvirtd' restart"); n != 1 || countCommands(h, "systemctl") != 0 {
 				t.Errorf("%d restarts: %q", n, h.Commands)

@@ -285,8 +285,5 @@ func ShippedDefaults(p *Profile) []Default {
 			Default{p.ServerConf, "listen_tcp", "0", false},
 			Default{"/etc/conf.d/libvirtd", "LIBVIRTD_OPTS", "", false})
 	}
-	if p.QEMUUser != "" {
-		d = append(d, Default{qemuConf, "user", "root", false}, Default{qemuConf, "group", "root", false})
-	}
 	return d
 }

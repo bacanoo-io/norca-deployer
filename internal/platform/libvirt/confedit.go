@@ -32,6 +32,10 @@ type ConflictError struct {
 }
 
 func (e *ConflictError) Error() string {
+	if risk := e.qemuAsRoot(); risk != "" {
+		return fmt.Sprintf("%s: %s is set to %s: %s; take the active lines of user and group out of the file, and the deployer sets both to %s",
+			e.File, e.Key, e.Value, risk, e.Wanted)
+	}
 	if len(e.Lines) > 1 {
 		nums := make([]string, len(e.Lines))
 		for i, n := range e.Lines {

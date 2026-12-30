@@ -27,6 +27,21 @@ func QEMUUserKeys(p *Profile) map[string][]Key {
 	}}
 }
 
+// qemuAsRoot says what a conflict of QEMUUserKeys means when the operator gave QEMU the user
+// or the group root, "" for any other conflict.
+func (e *ConflictError) qemuAsRoot() string {
+	if v := strings.TrimPrefix(unquote(e.Value), "+"); e.File != qemuConf || v != "root" && v != "0" {
+		return ""
+	}
+	switch e.Key {
+	case "user":
+		return "a guest that breaks out of its VM is then root on this node"
+	case "group":
+		return "a guest that breaks out of its VM then has the rights of the group root on this node"
+	}
+	return ""
+}
+
 // SplitQEMUUser returns the lines of the record that give QEMU its user, and the record
 // without them, which is the migration setup. The two go at different times: the user stays
 // as long as the deployer sets the daemon up.

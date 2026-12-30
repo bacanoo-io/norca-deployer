@@ -25,20 +25,15 @@ func TestQEMUUserKeys(t *testing.T) {
 	if got := QEMUUserKeys(alpine); !maps.EqualFunc(got, want, slices.Equal) {
 		t.Errorf("alpine: %v", got)
 	}
-	// root is what QEMU has there without the keys, so an active line with it is the default.
-	for _, k := range []string{"user", "group"} {
-		if !isShipped(ShippedDefaults(alpine), "/etc/libvirt/qemu.conf", k, `"root"`) {
-			t.Errorf("no shipped default of %s", k)
-		}
-	}
-	for _, f := range [][2]string{{"debian", "12"}, {"ubuntu", "24.04"}, {"rocky", "9.9"}} {
+	for _, f := range [][2]string{{"alpine", "3.22"}, {"debian", "12"}, {"ubuntu", "24.04"}, {"rocky", "9.9"}} {
 		p, err := ProfileFor(facts(f[0], f[1]))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := QEMUUserKeys(p); len(got) != 0 {
+		if got := QEMUUserKeys(p); len(got) != 0 && f[0] != "alpine" {
 			t.Errorf("%s: %v", f[0], got)
 		}
+		// No value of the user is a default: each active line is the operator's.
 		if slices.ContainsFunc(ShippedDefaults(p), func(d Default) bool { return d.Key == "user" || d.Key == "group" }) {
 			t.Errorf("%s: a default of the user", f[0])
 		}
