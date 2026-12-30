@@ -1061,6 +1061,10 @@ func TestLeaveOldAddress(t *testing.T) {
 		{name: "unread, and an earlier apply stopped it", bind: "0.0.0.0", address: "10.8.0.72", unread: true, stopped: true, stands: true, change: func(c *readCluster, _ *raftServers) {
 			c.hosts["10.0.0.2"].files["/var/lib/norca-deployer/restart-pending"] = nil
 		}},
+		{name: "unread, and it has this address since an apply before", bind: "0.0.0.0", address: "10.8.0.2", unread: true, change: func(c *readCluster, _ *raftServers) {
+			c.changeList(t, func(nodes map[string]*state.InstalledNode) { nodes["s2"].Moved = true })
+			c.hosts["10.0.0.2"].files["/var/lib/norca-deployer/restart-pending"] = nil
+		}},
 		{name: "unread, and another server had the new address", bind: "0.0.0.0", address: "10.8.0.3", unread: true, stands: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

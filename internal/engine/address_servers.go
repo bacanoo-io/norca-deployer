@@ -188,7 +188,7 @@ func (r *Runner) hasNewAddress(t *target, others []*target, old string) bool {
 				return ok && at == want
 			})
 		}
-		return has(now) && !has(before)
+		return has(now) && (before == now || !has(before)) // an earlier apply can have brought it
 	}
 	return false
 }
