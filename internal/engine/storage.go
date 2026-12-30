@@ -535,12 +535,22 @@ func (r *Runner) applyStorage(t *target, c *config.StorageConfig, d disks.Decisi
 		}
 	}
 	mounted := facts.At != nil
+	if !mounted && t.preview() == nil {
+		if err := r.runDisk(t, "locks the directory "+c.Mount, disks.LockCommand(c.Mount)); err != nil {
+			return err
+		}
+	}
 	if err := r.writeFstab(t, mounted); err != nil {
 		return err
 	}
 	if mounted {
 		if d.Action == disks.Adopt && t.preview() != nil {
-			return r.runDisk(t, what, "") // only for the plan
+			if err := r.runDisk(t, what, ""); err != nil { // only for the plan
+				return err
+			}
+		}
+		if d.Locks {
+			return r.runDisk(t, fmt.Sprintf("storage[%s]: locks the directory below the mount %s", c.Name, c.Mount), disks.LockBelowCommand(c.Mount))
 		}
 		return nil
 	}

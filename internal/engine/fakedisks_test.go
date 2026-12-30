@@ -33,6 +33,7 @@ type fakeDisks struct {
 	mu      sync.Mutex
 	disks   []*fakeDisk
 	mounts  map[string]*fakeDisk
+	locked  map[string]bool
 	full    map[string]string // directories that have something in them
 	missing []string          // commands
 	// formats are the disks that were formatted, in order.
@@ -41,13 +42,15 @@ type fakeDisks struct {
 	fail string
 	// records counts how often the record was written.
 	records int
-	log     []string // the first lines of the scripts that change something
+	// onRecord is called before that.
+	onRecord func()
+	log      []string // the first lines of the scripts that change something
 }
 
 const byID = "/dev/disk/by-id/"
 
 func newFakeDisks(h *equivHost, links ...string) *fakeDisks {
-	f := &fakeDisks{h: h, wrote: func() {}, mounts: map[string]*fakeDisk{}, full: map[string]string{}}
+	f := &fakeDisks{h: h, wrote: func() {}, mounts: map[string]*fakeDisk{}, locked: map[string]bool{}, full: map[string]string{}}
 	for i, link := range links {
 		f.disks = append(f.disks, &fakeDisk{link: byID + link, name: "sd" + string(rune('b'+i)), number: fmt.Sprintf("8:%d", 16*(i+1)), serial: link})
 	}
@@ -107,6 +110,9 @@ func (f *fakeDisks) answer(cmd string) (string, error, bool) {
 		case strings.TrimSpace(string(now)) != m[1]:
 			return refuse("another apply changed the record")
 		default:
+			if f.onRecord != nil {
+				f.onRecord()
+			}
 			f.records++
 			f.setFile(disks.RecordPath, m[2]+"\n")
 		}
@@ -135,6 +141,17 @@ func (f *fakeDisks) answer(cmd string) (string, error, bool) {
 		}
 		f.formats = append(f.formats, d.link)
 		return "log " + d.link + " formatted\n", nil, true
+	case header == "# storage: lock the directory", header == "# storage: lock the directory below a mount":
+		f.wrote()
+		below, dir := strings.HasSuffix(header, "mount"), vars["dir"]
+		switch {
+		case (f.mounts[dir] != nil) != below:
+			return refuse("something was mounted or unmounted")
+		case f.full[dir] != "":
+			return refuse("the directory is not empty")
+		}
+		f.locked[dir] = true
+		return "", nil, true
 	case header == "# storage: mount":
 		f.changes("mount")
 		d, dir := f.disk(vars["link"]), vars["dir"]
@@ -151,7 +168,7 @@ func (f *fakeDisks) answer(cmd string) (string, error, bool) {
 		case !strings.Contains(string(fstab), "UUID="+d.uuid+" "+dir+" "+d.fs+" "):
 			return refuse("mount: " + dir + " is not in fstab")
 		}
-		f.mounts[dir] = d
+		f.mounts[dir], f.locked[dir] = d, true
 		return "log " + d.link + " mounted at " + dir + "\n", nil, true
 	case leavesRe.MatchString(cmd):
 		for _, m := range leavesRe.FindAllStringSubmatch(cmd, -1) {
@@ -223,6 +240,17 @@ func (f *fakeDisks) read(cmd string) string {
 		} else {
 			line("device /dev/%s", d.name)
 			line("number %s", d.number)
+			switch at := f.mounts[dir]; {
+			case at != d:
+			case f.full[dir] != "":
+				line("under full %s", f.full[dir])
+			case f.fail == "unshare":
+				line("under unknown")
+			case f.locked[dir]:
+				line("under locked")
+			default:
+				line("under open")
+			}
 			line("below %s", d.name)
 			line(`shown SIZE="2000398934016" MODEL="ACME Disk" SERIAL="%s"`, d.serial)
 			at := f.mountOf(d)

@@ -20,15 +20,15 @@ func allOK() string {
 }
 
 // roots are the directories that the functions read. Tests have their own.
-type roots struct{ sys, proc string }
+type roots struct{ sys, proc, mnt string }
 
-var nodeRoots = roots{sys: "/sys", proc: "/proc"}
+var nodeRoots = roots{sys: "/sys", proc: "/proc", mnt: "/mnt"}
 
 // vars are the variables of the functions. A login without the directories of
 // the system programs on its PATH must not look like a node without tools.
 func (r roots) vars() string {
 	return "PATH=$PATH:/usr/sbin:/sbin\n" +
-		"norca_sys='" + r.sys + "'\nnorca_proc='" + r.proc + "'\nLC_ALL=C\nexport LC_ALL\n"
+		"norca_sys='" + r.sys + "'\nnorca_proc='" + r.proc + "'\nnorca_mnt='" + r.mnt + "'\nLC_ALL=C\nexport LC_ALL\n"
 }
 
 // functions are the POSIX sh functions of the probe and of the scripts that
@@ -263,6 +263,32 @@ twins() {
     case "$t_own" in *" $t_name "*) continue ;; esac
     if [ "$t_uuid" = "$2" ]; then echo "$t_name"; fi
   done
+}
+
+# below_mount DIR look|lock looks at the directory that a mount at DIR hides, or
+# locks it. It does so with mounts of its own (a mount namespace), so no other
+# program notices anything: there it binds the directory above to another place,
+# where the mounts in it do not show. look prints locked, open or full NAME. It fails if
+# the node cannot do this.
+below_mount() {
+  h_own=$(readlink "$norca_proc/self/ns/mnt") || return 1
+  if [ -z "$h_own" ] || [ ! -d "$norca_mnt" ]; then return 1; fi
+  unshare -m sh -c '
+    # A mount must never reach the node: these are not the mounts of the node, and none is shared with it.
+    own=$(readlink "$3/self/ns/mnt") && [ -n "$own" ] && [ "$own" != "$2" ] || exit 1
+    mount --make-rprivate / && mount --bind "${1%/*}/" "$4" || exit 1
+    dir=$4/${1##*/}
+    if [ ! -d "$dir" ] || [ -L "$dir" ]; then exit 1; fi
+    list=$(ls -A "$dir") || exit 1
+    if [ "$5" = lock ]; then
+      [ -z "$list" ] && chmod 0000 "$dir" && chattr +i "$dir"
+      exit
+    fi
+    if [ -n "$list" ]; then echo "full $(printf %s "$list" | tr "\n" " " | cut -c 1-200)"; exit 0; fi
+    # Not each file system knows the flag.
+    flags=$(lsattr -d "$dir" 2>/dev/null)
+    case "$(stat -c %a "$dir") ${flags%% *}" in "0 " | "0 "*i*) echo locked ;; *) echo open ;; esac
+  ' sh "$1" "$h_own" "$norca_proc" "$norca_mnt" "$2" 2>/dev/null
 }
 
 # util_linux COMMAND says whether a command is the one of util-linux: that of

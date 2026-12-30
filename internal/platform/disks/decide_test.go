@@ -335,6 +335,7 @@ func TestDecide_OneUUIDOneDisk(t *testing.T) {
 	const other = "/dev/disk/by-id/scsi-1"
 	adopt := func(c *config.StorageConfig) { c.Adopt = true }
 	mounted := func(f *Facts) {
+		f.Entries["vms"].Under = "locked"
 		f.Entries["vms"].At = &MountPoint{Number: "8:16", Root: "/", Type: "xfs", Source: "/dev/sdb"}
 	}
 	elsewhere := record(uuidA, false)
@@ -384,6 +385,30 @@ func TestDecide_OneUUIDOneDisk(t *testing.T) {
 				t.Fatalf("got %+v", d)
 			}
 		})
+	}
+}
+
+// A file system that is mounted already hides a directory that nobody locked.
+func TestDecide_DirectoryBelow(t *testing.T) {
+	for state, tc := range map[string]struct {
+		locks bool
+		warns string
+	}{
+		"locked": {}, "open": {locks: true}, "full": {warns: "has files below the mount (a file)"},
+		"unknown": {warns: "nobody can say whether"}, "": {warns: "nobody can say whether"},
+	} {
+		for _, adopt := range []bool{false, true} {
+			f, c, known := xfsFacts(uuidA), vmsEntry(), Known{Entries: []Entry{record(uuidA, true)}}
+			if c.Adopt = adopt; adopt {
+				known = Known{}
+			}
+			e := f.Entries["vms"]
+			e.At, e.Under, e.UnderDetail = &MountPoint{Number: "8:16", Root: "/", Type: "xfs", Source: "/dev/sdb"}, state, "a file"
+			d := Decide(c, known, f)
+			if d.Err != nil || d.Locks != tc.locks || (len(d.Warnings) > 0) != (tc.warns != "") || !strings.Contains(strings.Join(d.Warnings, ""), tc.warns) {
+				t.Errorf("%q, adopt %t: %+v", state, adopt, d)
+			}
+		}
 	}
 }
 

@@ -39,6 +39,8 @@ type Decision struct {
 	// Leaves is the directory of the entry that a change of mount leaves, "" for
 	// none.
 	Leaves string
+	// Locks: the file system is mounted, and the directory below is not locked yet.
+	Locks bool
 	// Warnings are what a user has to know although the run goes on.
 	Warnings []string
 }
@@ -261,6 +263,17 @@ func mounted(c *config.StorageConfig, rec *Entry, f *Facts, e *EntryFacts, ours 
 	}
 	d := Decision{Action: Keep, Entry: entryOf(c, rec, uuid)}
 	d.Entry.Formatted = true
+	switch e.Under {
+	case "locked":
+	case "open":
+		d.Locks = true
+	case "full":
+		d.Warnings = append(d.Warnings, fmt.Sprintf("the directory %s has files below the mount (%s), which the mount hides. "+
+			"If the disk is missing one day, programs work with these files. Unmount the file system, move them away, and apply again", c.Mount, e.UnderDetail))
+	default:
+		d.Warnings = append(d.Warnings, fmt.Sprintf("nobody can say whether the directory %s below the mount is locked. "+
+			"If the disk is missing one day, programs can write into the directory, and fill the disk of the system", c.Mount))
+	}
 	twice := f.onlyOne(e, uuid)
 	switch {
 	case ours && e.Tags["TYPE"] != c.Filesystem:

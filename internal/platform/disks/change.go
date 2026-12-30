@@ -105,6 +105,17 @@ log "$link formatted as ` + e.Filesystem + ` (UUID $uuid)"
 // lockDir makes a directory in which nobody can write while nothing is mounted
 // there: also root cannot, if the file system knows the immutable flag.
 const lockDir = `
+# lock_dir DIR makes a directory and locks it. It must be empty.
+lock_dir() {
+  (umask 022 && mkdir -p "$1") || refuse "$1 cannot be made"
+  d_state=$(dir_state "$1")
+  if [ "$d_state" != empty ]; then refuse "$1 is not an empty directory: $d_state"; fi
+  unlock_dir "$1"
+  chmod 0000 "$1" || refuse "the mode of $1 cannot be changed"
+  chattr +i "$1" 2>/dev/null ||
+    warn "$1 cannot get the immutable flag (chattr): if the disk is missing one day, root can write into the directory on the system disk"
+}
+
 # unlock_dir DIR takes the lock from a directory.
 unlock_dir() { chattr -i "$1" 2>/dev/null; chmod 0755 "$1"; }
 
@@ -120,6 +131,34 @@ leave_dir() {
   return 0
 }
 `
+
+// LockCommand makes and locks the directory of an entry that is not mounted yet. It
+// comes before the line in /etc/fstab: a node that starts between the two steps
+// mounts the file system by itself, and then nobody would lock what is below.
+func LockCommand(dir string) string { return lockCommand(nodeRoots, dir) }
+
+func lockCommand(at roots, dir string) string {
+	body := "dir=" + connector.ShellQuote(dir) + `
+at=$(mount_point "$dir") || refuse "the mounts of the node cannot be read"
+if [ -n "$at" ]; then refuse "something was mounted at $dir since the checks: $at"; fi
+lock_dir "$dir"
+`
+	return "# storage: lock the directory\n" + changeHead + at.vars() + step.UsedFunctions(functions+lockDir, body) + body
+}
+
+// LockBelowCommand locks the directory below a file system that is mounted.
+func LockBelowCommand(dir string) string { return lockBelowCommand(nodeRoots, dir) }
+
+func lockBelowCommand(at roots, dir string) string {
+	body := "dir=" + connector.ShellQuote(dir) + `
+if below_mount "$dir" lock; then
+  log "the directory below the mount $dir is locked"
+else
+  warn "the directory below the mount $dir cannot be locked: if the disk is missing one day, programs can write into it, and fill the disk of the system"
+fi
+`
+	return "# storage: lock the directory below a mount\n" + changeHead + at.vars() + step.UsedFunctions(functions, body) + body
+}
 
 // MountCommand mounts an entry whose line is in /etc/fstab. leaves is the
 // directory where it was mounted before, "" for none. With selinux the root of
@@ -149,14 +188,14 @@ if [ "$now" != "$uuid" ]; then refuse "$link ($disk) has the UUID $now, not $uui
 # /etc/fstab names the file system by its UUID: with two of them nobody can say which one is mounted.
 others=$(twins "${disk##*/}" "$uuid" | text)
 if [ -n "$others" ]; then refuse "the node has the file system $uuid on $disk and also on $others: nothing was mounted"; fi
-umask 022
-mkdir -p "$dir" || refuse "$dir cannot be made"
-state=$(dir_state "$dir")
-if [ "$state" != empty ]; then refuse "$dir is not an empty directory: $state"; fi
-unlock_dir "$dir"
-chmod 0000 "$dir" || refuse "the mode of $dir cannot be changed"
-chattr +i "$dir" 2>/dev/null ||
-  warn "$dir cannot get the immutable flag (chattr): if the disk is missing one day, root can write into the directory on the system disk"
+at=$(mount_point "$dir") || refuse "the mounts of the node cannot be read"
+number=$(cat "$norca_sys/class/block/${disk##*/}/dev")
+# Once it is mounted, the directory is the root of the file system.
+if [ -z "$at" ]; then
+  lock_dir "$dir"
+elif [ "${at%% *}" != "$number" ]; then
+  refuse "something else is mounted at $dir: $at"
+fi
 if [ -d /run/systemd/system ]; then systemctl daemon-reload || refuse "systemctl daemon-reload failed"; fi
 # The name of the disk by its UUID, for which systemd waits.
 if command -v udevadm >/dev/null 2>&1; then
@@ -165,7 +204,6 @@ if command -v udevadm >/dev/null 2>&1; then
 fi
 out=$(mount "$dir" 2>&1)
 rc=$?
-number=$(cat "$norca_sys/class/block/${disk##*/}/dev")
 at=$(mount_point "$dir")
 # systemd can have mounted it in the meantime. Then mount fails, and all is well.
 if [ "$rc" != 0 ] && [ "${at%% *}" != "$number" ]; then

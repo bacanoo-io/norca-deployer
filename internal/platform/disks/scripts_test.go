@@ -56,6 +56,11 @@ for a in "$@"; do case "$a" in uuid=*) echo "${a#uuid=}" >$dir/fs ;; esac; done`
 	"mkfs.ext4": `echo "mkfs.ext4 $*" >>$dir/calls
 echo "$3" >$dir/fs`,
 	"mount": `echo "mount $*" >>$dir/calls
+case "$1" in
+--make-rprivate) if [ -e $dir/shared ]; then exit 1; fi; exit 0 ;;
+--bind) # what is below the mounts of a directory is in the directory under
+  rmdir "$3"; MSYS=winsymlinks:sys exec ln -s "$dir/under" "$3" ;;
+esac
 if [ -e $dir/mount.rc ]; then echo "mount: bad superblock"; exit 32; fi
 echo "31 1 $(cat $dir/mount.number 2>/dev/null || echo 8:16) / $1 rw - xfs /dev/sdb rw" >>$dir/proc/self/mountinfo
 if [ -e $dir/mount.twice ]; then echo "mount: already mounted"; exit 32; fi`,
@@ -65,8 +70,22 @@ if [ "$1" = -l ]; then shift; fi
 if [ "$1" = "$(cat $dir/umount.fails 2>/dev/null)" ]; then exit 32; fi
 awk -v d="$1" '{ line[NR] = $0 } $5 == d { last = NR } END { for (i = 1; i <= NR; i++) if (i != last) print line[i] }' $dir/proc/self/mountinfo >$dir/mounts.new
 cat $dir/mounts.new >$dir/proc/self/mountinfo`,
-	"chattr":     `echo "chattr $*" >>$dir/calls; if [ -e $dir/chattr.rc ]; then exit 1; fi`,
-	"chmod":      `echo "chmod $*" >>$dir/calls`,
+	"chattr": `echo "chattr $*" >>$dir/calls; if [ -e $dir/chattr.rc ]; then exit 1; fi`,
+	"chmod":  `echo "chmod $*" >>$dir/calls`,
+	// The mounts of a new namespace end with it.
+	"unshare": `if [ -e $dir/unshare.rc ]; then exit 1; fi
+shift
+if [ ! -e $dir/unshare.same ]; then echo "mnt:[2]" >$dir/ns; fi
+"$@"
+rc=$?
+echo "mnt:[1]" >$dir/ns
+if [ -L $dir/mnt ]; then rm $dir/mnt; mkdir $dir/mnt; fi
+exit $rc`,
+	"readlink": `case "$1" in */ns/mnt) cat $dir/ns; exit ;; esac
+for tool in /usr/bin/readlink /bin/readlink; do if [ -x $tool ]; then exec $tool "$@"; fi; done`,
+	"stat": `if [ "$1" = -c ]; then cat $dir/mode; exit; fi
+for tool in /usr/bin/stat /bin/stat; do if [ -x $tool ]; then exec $tool "$@"; fi; done`,
+	"lsattr":     `if [ -e $dir/flags ]; then cat $dir/flags; else exit 1; fi`,
 	"systemctl":  `echo "systemctl $*" >>$dir/calls`,
 	"udevadm":    `exit 0`,
 	"restorecon": `echo "restorecon $*" >>$dir/calls`,
@@ -106,6 +125,8 @@ func newFakeNode(t *testing.T, shell []string) *fakeNode {
 	n.write("proc/1/mountinfo", "20 1 8:1 / / rw - ext4 /dev/sda1 rw\n")
 	n.write("proc/swaps", "Filename\tType\tSize\tUsed\tPriority\n")
 	n.mkdir("srv")
+	n.mkdir("mnt")
+	n.write("ns", "mnt:[1]\n")
 	n.mkdir("by-id")
 	n.link("dev/sdb", "by-id/disk")
 	return n
@@ -117,6 +138,11 @@ func (n *fakeNode) write(name, text string) {
 	if err := os.WriteFile(filepath.Join(n.dir, name), []byte(text), 0o600); err != nil {
 		n.t.Fatal(err)
 	}
+}
+
+// changesDirs says whether a tool changed the mode or the flag of a directory.
+func changesDirs(calls string) bool {
+	return strings.Contains(calls, "chmod ") || strings.Contains(calls, "chattr ")
 }
 
 func (n *fakeNode) has(name string) bool {
@@ -173,7 +199,9 @@ func (n *fakeNode) sh(script string) {
 	}
 }
 
-func (n *fakeNode) roots() roots { return roots{sys: n.posix + "/sys", proc: n.posix + "/proc"} }
+func (n *fakeNode) roots() roots {
+	return roots{sys: n.posix + "/sys", proc: n.posix + "/proc", mnt: n.posix + "/mnt"}
+}
 
 func (n *fakeNode) entry() *Entry {
 	return &Entry{Name: "vms", Device: n.posix + "/by-id/disk", UUID: uuidA, Filesystem: "xfs", Mount: n.posix + "/srv/vms"}
@@ -496,14 +524,88 @@ func TestMountCommand(t *testing.T) {
 	})
 }
 
+// The directory below a mount is looked at and locked in a namespace of its own. Without
+// one nothing is mounted at all.
+func TestBelowMount(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(n *fakeNode)
+		state  string
+		lock   bool // the lock works
+		none   bool // no mount is made
+	}{
+		"open":                       {state: "open", lock: true},
+		"only the mode":              {change: func(n *fakeNode) { n.write("mode", "0"); n.write("flags", "-------------e--- x\n") }, state: "open", lock: true},
+		"only the flag":              {change: func(n *fakeNode) { n.write("mode", "755"); n.write("flags", "----i--------e--- x\n") }, state: "open", lock: true},
+		"locked":                     {change: func(n *fakeNode) { n.write("mode", "0"); n.write("flags", "----i--------e--- x\n") }, state: "locked", lock: true},
+		"locked, and no flags here":  {change: func(n *fakeNode) { n.write("mode", "0") }, state: "locked", lock: true},
+		"files below":                {change: func(n *fakeNode) { n.write("under/vms/a file", "") }, state: "full a file"},
+		"no directory below":         {change: func(n *fakeNode) { n.sh("rmdir '" + n.posix + "/under/vms'") }, state: "unknown"},
+		"no namespace":               {change: func(n *fakeNode) { n.write("unshare.rc", "1") }, state: "unknown", none: true},
+		"the same namespace":         {change: func(n *fakeNode) { n.write("unshare.same", "1") }, state: "unknown", none: true},
+		"mounts that are shared":     {change: func(n *fakeNode) { n.write("shared", "1") }, state: "unknown", none: true},
+		"nobody names the namespace": {change: func(n *fakeNode) { n.write("ns", "") }, state: "unknown", none: true},
+		"no place for the mount":     {change: func(n *fakeNode) { n.sh("rmdir '" + n.posix + "/mnt'") }, state: "unknown", none: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			shelltest.Each(t, func(t *testing.T, shell []string) {
+				t.Parallel()
+				n := newFakeNode(t, shell)
+				n.write("fs", uuidA)
+				n.write("mode", "755")
+				n.mkdir("srv/vms")
+				n.mkdir("under/vms")
+				n.write("proc/self/mountinfo", rootMount+"31 1 8:16 / "+n.entry().Mount+" rw - xfs /dev/sdb rw\n")
+				if tc.change != nil {
+					tc.change(n)
+				}
+				e := n.probe().Entries["vms"]
+				if got := strings.TrimSpace(e.Under + " " + e.UnderDetail); got != tc.state {
+					t.Errorf("the probe says %q", got)
+				}
+				if calls := n.read("calls"); changesDirs(calls) || strings.Contains(calls, "--bind") == tc.none {
+					t.Errorf("the calls of the probe:\n%s", calls)
+				}
+				n.write("calls", "")
+				out, err := n.run(lockBelowCommand(n.roots(), n.entry().Mount))
+				calls := n.read("calls")
+				if err != nil || strings.Contains(out, "log the directory below") != tc.lock || strings.Contains(out, "warn ") == tc.lock {
+					t.Errorf("%v\n%s", err, out)
+				}
+				if tc.lock && !strings.HasSuffix(calls, "chmod 0000 "+n.posix+"/mnt/vms\nchattr +i "+n.posix+"/mnt/vms\n") || !tc.lock && changesDirs(calls) {
+					t.Errorf("the calls of the lock:\n%s", calls)
+				}
+			})
+		})
+	}
+}
+
+func TestLockCommand(t *testing.T) {
+	shelltest.Each(t, func(t *testing.T, shell []string) {
+		n := newFakeNode(t, shell)
+		dir := n.entry().Mount
+		if out, err := n.run(lockCommand(n.roots(), dir)); err != nil || !strings.HasSuffix(n.read("calls"), "chmod 0000 "+dir+"\nchattr +i "+dir+"\n") {
+			t.Errorf("%v\n%s\n%s", err, out, n.read("calls"))
+		}
+		n.write("proc/self/mountinfo", rootMount+"31 1 8:32 / "+dir+" rw - xfs /dev/sdc rw\n")
+		n.write("calls", "")
+		if out, err := n.run(lockCommand(n.roots(), dir)); err == nil || !strings.Contains(out, "something was mounted at") || n.read("calls") != "" {
+			t.Errorf("a mount: %v\n%s", err, out)
+		}
+	})
+}
+
 func TestMountCommand_Refuses(t *testing.T) {
 	for name, tc := range map[string]struct {
 		change  func(n *fakeNode)
 		want    string
 		mounted bool // mount is called
 	}{
-		"another file system":    {func(n *fakeNode) { n.write("fs", uuidB) }, "has the UUID " + uuidB, false},
-		"the directory is full":  {func(n *fakeNode) { n.write("srv/vms/a file", "") }, "is not an empty directory: full a file", false},
+		"another file system":   {func(n *fakeNode) { n.write("fs", uuidB) }, "has the UUID " + uuidB, false},
+		"the directory is full": {func(n *fakeNode) { n.write("srv/vms/a file", "") }, "is not an empty directory: full a file", false},
+		"another one is there": {func(n *fakeNode) {
+			n.write("proc/self/mountinfo", rootMount+"31 1 8:32 / "+n.entry().Mount+" rw - xfs /dev/sdc rw\n")
+		}, "something else is mounted at", false},
 		"mount fails":            {func(n *fakeNode) { n.write("mount.rc", "1") }, "mount: bad superblock", true},
 		"another one is mounted": {func(n *fakeNode) { n.write("mount.number", "8:32") }, "something else", true},
 	} {
@@ -536,6 +638,11 @@ func TestMountCommand_Refuses(t *testing.T) {
 		n.write("mount.twice", "1")
 		if out, err := n.run(mountCommand(n.roots(), n.entry(), "", false)); err != nil || !strings.Contains(out, " mounted at ") {
 			t.Errorf("mounted by systemd: %v\n%s", err, out)
+		}
+		// Now the directory is the root of the file system, and must not get the lock.
+		n.write("calls", "")
+		if out, err := n.run(mountCommand(n.roots(), n.entry(), "", false)); err != nil || !strings.Contains(out, " mounted at ") || changesDirs(n.read("calls")) {
+			t.Errorf("mounted before the script: %v\n%s\n%s", err, out, n.read("calls"))
 		}
 	})
 
@@ -771,7 +878,7 @@ func TestUninstall_KeepsTheData(t *testing.T) {
 					}
 				}
 				// Nothing is touched below a mount that nobody can see.
-				if calls := n.read("calls"); strings.HasPrefix(tc.err, "the mounts") && strings.Contains(calls, "ch") {
+				if calls := n.read("calls"); strings.HasPrefix(tc.err, "the mounts") && changesDirs(calls) {
 					t.Errorf("the calls:\n%s", calls)
 				}
 				if left := n.read("proc/self/mountinfo"); tc.err == "" && strings.Contains(left, " 8:16 ") {

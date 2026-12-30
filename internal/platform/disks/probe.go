@@ -93,7 +93,10 @@ type EntryFacts struct {
 	// Dir is the state of the directory (dir_state): absent, empty, full,
 	// file, link or failed. DirDetail says more.
 	Dir, DirDetail string
-	done           bool
+	// Under is the state of the directory below the mount of the entry (below_mount): locked,
+	// open, full, or unknown.
+	Under, UnderDetail string
+	done               bool
 }
 
 // Request is an entry to ask a node for. Empty asks for the checks of an
@@ -148,6 +151,9 @@ probe() {
     p_num=$(cat "$norca_sys/class/block/$p_name/dev" 2>/dev/null)
     echo "device $p_dev"
     echo "number $p_num"
+    if [ -n "$p_num" ] && [ "${p_point%% *}" = "$p_num" ]; then
+      if p_under=$(below_mount "$3" look) && [ -n "$p_under" ]; then echo "under $p_under"; else echo "under unknown"; fi
+    fi
     p_below=$(all_below "$p_name")
     for p_one in ${p_below:-$p_name}; do echo "below $p_one"; done
     limited lsblk -d -n -b -P -o SIZE,MODEL,SERIAL "$p_dev" 2>/dev/null | sed 's/^/shown /'
@@ -320,6 +326,8 @@ func (e *EntryFacts) line(key, rest string) {
 		e.At = &MountPoint{Number: w[0], Root: w[1], Type: w[2], Source: w[3]}
 	case "dir":
 		e.Dir, e.DirDetail, _ = strings.Cut(rest, " ")
+	case "under":
+		e.Under, e.UnderDetail, _ = strings.Cut(rest, " ")
 	}
 }
 

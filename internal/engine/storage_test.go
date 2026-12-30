@@ -235,6 +235,10 @@ func TestApply_StorageStopsAtEveryPoint(t *testing.T) {
 					continued++
 				}
 				uuid, last := f.disks[1].uuid, f.mounts["/srv/vms"] != nil
+				// A node that starts now mounts it by itself.
+				if strings.Contains(f.fstab(), " /srv/vms ") && !f.locked["/srv/vms"] {
+					t.Errorf("stop %d: the line in fstab came before the lock of the directory", at)
+				}
 				if err := c.brokenApply(t, &breaker{at: 1 << 30}); err != nil {
 					t.Fatalf("stop %d (%s), and again: %v", at, b.last, err)
 				}
@@ -531,6 +535,45 @@ func TestApply_StorageLimited(t *testing.T) {
 	}
 }
 
+// A file system that is mounted already has a directory below that nobody locked. The
+// apply locks it, and a plan and a status say so, or why it cannot.
+func TestStorage_LocksBelowAMount(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(f *fakeDisks)
+		locks  bool
+		warns  string
+	}{
+		"open":           {locks: true},
+		"files below it": {change: func(f *fakeDisks) { f.full["/srv/vms"] = "old" }, warns: "has files below the mount (old)"},
+		"nobody can say": {change: func(f *fakeDisks) { f.fail = "unshare" }, warns: "nobody can say whether the directory /srv/vms below the mount is locked"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, nodes := newStorageCluster(t)
+			c.apply(t)
+			f := nodes[storageClient]
+			delete(f.locked, "/srv/vms")
+			if tc.change != nil {
+				tc.change(f)
+			}
+			const lock = "storage[vms]: locks the directory below the mount /srv/vms"
+			r := c.runner()
+			ps, err := c.previewWith(t, r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			locks := slices.ContainsFunc(ps, func(n NodePlan) bool { return slices.Contains(changedNames(n), lock) })
+			warns := slices.ContainsFunc(r.Notes().Warnings, func(w string) bool { return strings.Contains(w, "storage[vms]") })
+			if locks != tc.locks || warns != (tc.warns != "") || !strings.Contains(strings.Join(r.Notes().Warnings, "\n"), tc.warns) {
+				t.Errorf("a plan locks: %t, and warns %q", locks, r.Notes().Warnings)
+			}
+			out := c.applyKeep(t)
+			if f.locked["/srv/vms"] != tc.locks || strings.Contains(out, "[WARN] [10.0.0.4] storage[vms]") != (tc.warns != "") || !strings.Contains(out, tc.warns) {
+				t.Errorf("locked %v\n%s", f.locked, out)
+			}
+		})
+	}
+}
+
 // The disks of all nodes that a run read are in the list before the first change, also
 // those of nodes without storage and of a run that fails: a later limited run
 // compares with them.
@@ -610,12 +653,23 @@ func TestApply_StorageTwoOperators(t *testing.T) {
 // node is lost right after a format.
 func TestApply_StorageListComesFirst(t *testing.T) {
 	c, nodes := newStorageCluster(t)
+	f, formatted := nodes[storageClient], []bool{}
+	f.onRecord = func() {
+		list := c.installed(t).Nodes["c1"]
+		if list == nil || len(list.Storage) != 1 || list.Storage[0].UUID == "" {
+			t.Errorf("the list has %+v", list)
+			return
+		}
+		formatted = append(formatted, list.Storage[0].Formatted)
+	}
+	c.apply(t)
+	if !slices.Equal(formatted, []bool{false, true}) {
+		t.Errorf("before the record of the node the list said %v", formatted)
+	}
+
+	c, nodes = newStorageCluster(t)
 	nodes[storageClient].fail = "record"
 	c.applyFails(t, "the record cannot be written")
-	list := c.installed(t).Nodes["c1"]
-	if list == nil || len(list.Storage) != 1 || list.Storage[0].UUID == "" || list.Storage[0].Formatted {
-		t.Errorf("the list has %+v", list)
-	}
 	if len(nodes[storageClient].log) > 0 {
 		t.Errorf("without a record the client did %v", nodes[storageClient].log)
 	}

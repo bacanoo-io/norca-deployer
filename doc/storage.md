@@ -123,8 +123,8 @@ Then `apply` does this on each node, before all other changes of the node:
 
 1. It chooses the UUID of the file system and writes it into its two records. One is in the [list of installed nodes](adding-and-removing-nodes.md#the-list-of-installed-nodes), and the other is `/var/lib/norca-deployer/storage` on the node. If another `apply` changed the record on the node since this one read it, this one stops and does not touch the disk. Apply again then.
 2. It formats the disk.
-3. It writes a line for the file system into a marked part of `/etc/fstab`. The line has the UUID and the option `nofail`, so the node also starts without the disk.
-4. It locks the directory below the mount with the mode 0000 and the immutable flag (`chattr +i`), so nobody can fill the disk of the system by mistake while the file system is not mounted.
+3. It locks the directory below the mount with the mode 0000 and the immutable flag (`chattr +i`), so nobody can fill the disk of the system by mistake while the file system is not mounted.
+4. It writes a line for the file system into a marked part of `/etc/fstab`. The line has the UUID and the option `nofail`, so the node also starts without the disk.
 5. It mounts the file system. With SELinux, it restores the label of the mounted directory.
 
 After a restart of the node, the system mounts the file system before it starts the agent.
@@ -132,6 +132,8 @@ After a restart of the node, the system mounts the file system before it starts 
 If an `apply` stops at any of these steps, the next one finds by the records and by the UUID on the disk what is done, and goes on. If it stops in the middle of the format itself, the disk is not empty and does not have the whole file system. The next `apply` then refuses the disk, and [you clean it by hand](#clean-a-disk).
 
 A second `apply` changes nothing. If somebody unmounted the file system, `apply` mounts it again.
+
+If the file system is mounted already, for example one that you mounted by hand, `apply` looks at the directory below the mount too. It uses mounts of its own for this, which no other program sees. If the directory is empty, `apply` locks it. If it has files, or if the node cannot do this, `plan`, `apply` and `status` warn: when the disk is missing one day, programs can write into this directory, and fill the disk of the system.
 
 ## What plan and status show
 

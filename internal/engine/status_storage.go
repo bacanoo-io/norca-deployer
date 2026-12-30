@@ -49,6 +49,9 @@ func (s *statusRun) sayStorage(d *lineDraft, n *nodeState) {
 			d.say(LevelError, "storage[%s]: an apply refuses it: %v", c.Name, agentDir(n.target, dec.Err))
 		case dec.Action == disks.Keep:
 			d.say(LevelOK, "storage[%s] mounted at %s", c.Name, c.Mount)
+			if dec.Locks {
+				d.say(LevelWarn, "storage[%s]: the directory below the mount %s is not locked: the next apply locks it", c.Name, c.Mount)
+			}
 			for _, w := range dec.Warnings {
 				d.say(LevelWarn, "storage[%s]: %s", c.Name, w)
 			}
