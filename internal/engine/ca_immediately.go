@@ -195,6 +195,19 @@ func (r *Runner) agreeToHurry(ctx context.Context, files caRotationFiles, rot *c
 	return nil
 }
 
+// hurryText says that an apply goes on to the end of an immediate rotation, "" when no step follows.
+func (r *Runner) hurryText() string {
+	if r.caSet == nil || !r.rotation.hurries() {
+		return ""
+	}
+	steps := r.rotation.stepsLeft()
+	if len(steps) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("The rotation of the cluster CA is an immediate one (--immediately) and is at the step %q. One apply does all steps that are "+
+		"left (%s), unless one of them has to wait, and restarts all agents for each", r.rotation.Step, strings.Join(steps, ", "))
+}
+
 // machinesNow asks the cluster for the machines outside the plan, before an apply runs.
 func (r *Runner) machinesNow(ctx context.Context, rot *caRotation, progress *caRegion) *caMachines {
 	r.rotation, r.caProgress = rot, progress

@@ -719,6 +719,7 @@ func TestNodeDifferences(t *testing.T) {
 func TestNodeCheckResult_Notes(t *testing.T) {
 	res := nodeCheckResult(&engine.NodeCheck{
 		Stopped:           true,
+		Rotation:          "One apply does all steps",
 		CertificateFaults: []string{"open certs/cli.pem: access is denied"},
 		Notes: engine.Notes{
 			Refusals:    []engine.Refusal{{Reason: "the server s1 has another CA"}},
@@ -728,6 +729,7 @@ func TestNodeCheckResult_Notes(t *testing.T) {
 	})
 	want := []string{
 		"the check took too long and was stopped, so the nodes that were left are not compared",
+		"One apply does all steps",
 		"a certificate on this machine has no metric: open certs/cli.pem: access is denied",
 		"an apply would stop: the server s1 has another CA",
 		"the host key of 10.0.0.1:22 is new and was not recorded: SHA256:a",

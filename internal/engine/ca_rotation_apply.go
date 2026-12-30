@@ -93,6 +93,9 @@ func (r *Runner) previewRotation(ctx context.Context, all []*target) error {
 	}
 	was := r.caSet.Step
 	if r.Selection == nil {
+		if text := r.hurryText(); text != "" {
+			r.printf("    [WARN] %s. The changes shown here end with the first of these restarts\n", text)
+		}
 		if err := r.previewStep(ctx, all); err != nil {
 			return err
 		}

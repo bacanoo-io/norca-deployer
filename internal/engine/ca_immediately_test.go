@@ -448,6 +448,42 @@ func TestImmediately_AnotherApplyRuns(t *testing.T) {
 	c.want("")
 }
 
+// The plan and the check of the daemon say that one apply does all steps that are left.
+func TestImmediately_PlanSaysAllSteps(t *testing.T) {
+	c := newCACluster(t)
+	texts := func() (plan, check string) {
+		t.Helper()
+		for _, h := range c.hosts {
+			h.writes = 0
+		}
+		r, _ := c.newRun()
+		if _, err := c.previewWith(t, r); err != nil {
+			t.Fatal(err)
+		}
+		checker := NewNodeChecker(c.plan, c.vault)
+		checker.connect = r.connect
+		res, err := checker.Check(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(r.Notes().Warnings, "\n"), res.Rotation
+	}
+	c.rotate(RotateCAOptions{})
+	if plan, check := texts(); strings.Contains(plan, "One apply does") || check != "" {
+		t.Errorf("a slow rotation: %q, %q", plan, check)
+	}
+	c.hurries()
+	const want = `is at the step "prepared". One apply does all steps that are left (trust, issue, drop)`
+	plan, check := texts()
+	contains(t, plan, want, "end with the first of these restarts")
+	contains(t, check, want)
+	c.applied()
+	c.want("")
+	if plan, check := texts(); strings.Contains(plan, "One apply does") || check != "" {
+		t.Errorf("after the end: %q, %q", plan, check)
+	}
+}
+
 // The plan can name the next CA of a user only when that signs, so it takes a second apply.
 func TestImmediately_CAOfTheUser(t *testing.T) {
 	c := caClusterOf(t, loadPlan(t, caPlanEU))

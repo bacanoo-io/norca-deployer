@@ -85,6 +85,9 @@ func nodeCheckResult(found *engine.NodeCheck) gitops.NodeCheckResult {
 	if found.Stopped {
 		res.Notes = append(res.Notes, "the check took too long and was stopped, so the nodes that were left are not compared")
 	}
+	if found.Rotation != "" {
+		res.Notes = append(res.Notes, found.Rotation)
+	}
 	for _, f := range found.CertificateFaults {
 		res.Notes = append(res.Notes, "a certificate on this machine has no metric: "+f)
 	}
