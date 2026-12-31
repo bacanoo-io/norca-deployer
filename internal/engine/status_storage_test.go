@@ -49,10 +49,10 @@ func TestStatus_Storage(t *testing.T) {
 			n[storageClient].disks, n[storageOther].disks = append(n[storageClient].disks, d), append(n[storageOther].disks, d)
 			c.plan.Storage = append(c.plan.Storage, config.StorageConfig{Name: "more", Hosts: []string{"c1"}, Device: d.link, Filesystem: "xfs", Mount: "/srv/more"})
 		}, "error c1: an apply refuses it: storage[more]: the node c2 sees the disk "},
-		"not in the plan": {func(c *readCluster, _ map[string]*fakeDisks) { c.plan.Storage = c.plan.Storage[:1] },
-			"warn c1: storage[vms] is not in the plan any more, and the deployer does not care for its file system at /srv/vms; " + well},
+		"no entry for it": {func(c *readCluster, _ map[string]*fakeDisks) { c.plan.Storage = c.plan.Storage[:1] },
+			"warn c1: " + storageLeft + ". The deployer leaves the file system as it is and does not care for it; " + well},
 		"no storage in the plan": {func(c *readCluster, _ map[string]*fakeDisks) { c.plan.Storage = nil },
-			"warn c1: storage[vms] is not in the plan any more"},
+			"warn c1: " + storageLeft},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var nodes map[string]*fakeDisks

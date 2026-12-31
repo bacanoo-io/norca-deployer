@@ -185,9 +185,9 @@ If the file system is mounted at the directory of `mount` already, the deployer 
 | Another `filesystem` | The `apply` stops, because the deployer never makes a file system again |
 | Another `device` for the same disk | Nothing changes, because the UUID of the file system counts |
 | Another `name` | The `apply` stops. Give the entry its old name again, or set `adopt: true` |
-| The entry is gone | The file system stays mounted, also after a restart. Each `plan` and `apply` warns that the deployer does not care for it any more |
+| The entry is gone, or it does not select the node any more | The file system stays mounted, also after a restart. Each `plan` and `apply` warns that no entry selects it on this node any more, and that the deployer does not care for it |
 
-If you do not need the file system of a removed entry any more, unmount it and remove its line from `/etc/fstab`. The next `apply` then forgets it. The data stays on the disk.
+If you do not need such a file system any more, unmount it and remove its line from `/etc/fstab`. The next `apply` then forgets it. The data stays on the disk.
 
 As long as the file system is still mounted, or if nobody can say whether it is, the `apply` keeps the entry in its records and warns. A later decommission then still knows that it must not delete what is on it.
 

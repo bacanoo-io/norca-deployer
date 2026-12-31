@@ -543,7 +543,7 @@ These steps are for a pool that has to be on the disk of the system from now on,
 The deployer never deletes a pool, an image or a disk of a VM. This is also true for a [decommission](adding-and-removing-nodes.md#removing-a-node) with `purge_data`, which names the directories that stay. If a pool is in a directory that `purge_data` deletes, the decommission refuses, and nothing is changed for the node.
 
 - If a pool gets smaller settings (more `reserved`, less `overcommit`) while VMs have disks in it, `apply` and `plan` warn. The disks stay. New VMs get no disk there until the pool has space again.
-- If a pool leaves the plan while VMs have disks in it, `apply` stops before any change. The driver would not find these disks any more. The same is true for another `path`, for a node that the block does not select any more, and for a plan without the block.
+- If a pool leaves the plan while VMs have disks in it, `apply` stops before any change. The driver would not find these disks any more. The same is true for another `path`, for a node that the block does not select any more (for example because its `node_pool` changed), and for a plan without the block.
 - If a pool without disks leaves the plan, its directory stays with the images in it, and `apply` says so once. Delete it by hand if you do not need it.
 - If VMs still run on a node after the drain of a decommission, the output names them. The deployer does not end them, and no agent looks after them any more.
 - If the disk or the file server of a pool does not answer, `apply` waits about a minute and then stops at this node. Repair it, or unmount the file system with `umount -l`.
@@ -554,7 +554,7 @@ To remove a pool that has disks:
 
 1. Drain the node, and wait until its VMs are gone.
 2. Look into the directory `vms` of the pool. Delete what you do not need there.
-3. Take the pool out of the plan, and run `apply`.
+3. Take the pool out of the plan, or let the block not select the node any more. Then run `apply`.
 
 ### The time to stop a VM
 

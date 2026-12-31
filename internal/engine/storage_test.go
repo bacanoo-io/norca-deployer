@@ -452,6 +452,9 @@ func TestPreview_Storage(t *testing.T) {
 	}
 }
 
+// storageLeft is what is true for a removed entry and for one that does not select the node.
+const storageLeft = "storage[vms]: no entry of storage selects /srv/vms on this node any more"
+
 // A client that changes its node pool leaves an entry as one that hosts does not name any
 // more: the file system stays mounted, and nothing on the disk is touched.
 func TestApply_StorageNodeChangesPool(t *testing.T) {
@@ -467,7 +470,7 @@ func TestApply_StorageNodeChangesPool(t *testing.T) {
 	fstab := f.fstab()
 	c.plan.Inventory.Clients[0].ClientSettings.NodePool = "web"
 	c.plan.Inventory.Clients[0].StorageDevices = nil
-	if out := c.applyKeep(t); strings.Count(out, "storage[vms] is not in the plan any more") != 1 {
+	if out := c.applyKeep(t); strings.Count(out, storageLeft+". The deployer leaves the file system ") != 1 || strings.Contains(out, "not in the plan") {
 		t.Errorf("the apply says\n%s", out)
 	}
 	if len(f.log) > 0 || f.mounts["/srv/vms"] == nil || f.fstab() != fstab {
@@ -488,7 +491,7 @@ func TestApply_StorageReleased(t *testing.T) {
 	if _, err := c.previewWith(t, r); err != nil {
 		t.Fatal(err)
 	}
-	const want = "storage[vms] is not in the plan any more"
+	const want = storageLeft
 	if !slices.ContainsFunc(r.Notes().Warnings, func(w string) bool { return strings.Contains(w, want) }) {
 		t.Errorf("a plan warns %q", r.Notes().Warnings)
 	}
@@ -933,7 +936,7 @@ func TestApply_StorageStillMounted(t *testing.T) {
 			held := func(want string) {
 				t.Helper()
 				out := c.applyKeep(t)
-				if strings.Count(out, want) != 1 || !strings.Contains(out, "[WARN] [10.0.0.4] storage[vms] is not in the plan any more") {
+				if strings.Count(out, want) != 1 || !strings.Contains(out, "[WARN] [10.0.0.4] "+storageLeft+", and its line is gone from /etc/fstab, but ") {
 					t.Errorf("an apply says\n%s", out)
 				}
 				// The user took the line out, and it stays out.
@@ -1126,7 +1129,7 @@ func TestPreview_StorageRenamed(t *testing.T) {
 	if _, err := c.previewWith(t, r); err != nil {
 		t.Fatal(err)
 	}
-	if w := strings.Join(r.Notes().Warnings, "\n"); strings.Contains(w, "not in the plan") {
+	if w := strings.Join(r.Notes().Warnings, "\n"); strings.Contains(w, "no entry of storage selects") {
 		t.Errorf("a plan warns\n%s", w)
 	}
 	c.applyKeep(t)
