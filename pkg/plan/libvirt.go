@@ -36,10 +36,12 @@ var libvirtPlanNameRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9 ._-]{0,62}[A
 // and the TLS listener, certificates and firewall rules of live migration.
 // Its presence turns it on.
 type LibvirtConfig struct {
-	// Roles and Hosts select the nodes as in host_packages; the default
-	// role is client.
-	Roles []string `yaml:"roles,omitempty" json:"roles,omitempty"`
-	Hosts []string `yaml:"hosts,omitempty" json:"hosts,omitempty"`
+	// Roles, Hosts and NodePools select the nodes: those of the roles that are in
+	// hosts or in one of the node pools, or all of the roles without the two.
+	// The default role is client.
+	Roles     []string `yaml:"roles,omitempty" json:"roles,omitempty"`
+	Hosts     []string `yaml:"hosts,omitempty" json:"hosts,omitempty"`
+	NodePools []string `yaml:"node_pools,omitempty" json:"node_pools,omitempty"`
 	// Daemon installs and starts the libvirt daemon and QEMU; default true.
 	Daemon *bool `yaml:"daemon,omitempty" json:"daemon,omitempty"`
 	// RBD adds the RBD storage backend of libvirt and the RBD block driver
@@ -121,20 +123,28 @@ func (c *LibvirtConfig) MigrationPorts() (lo, hi int) {
 // the firewall. A Windows node is never selected.
 func (p *DeploymentPlan) LibvirtSelects(node *NodeConfig, isMaster bool) bool {
 	c := p.Libvirt
-	if c == nil || node.Platform == "windows" {
-		return false
-	}
+	return c != nil && c.selection().selects(node, isMaster)
+}
+
+func (c *LibvirtConfig) selection() *selection {
+	return &selection{block: "libvirt", hosts: c.Hosts, pools: c.NodePools, unfit: c.unfit, all: true}
+}
+
+// unfit says why the block cannot take a node, "" if it can.
+func (c *LibvirtConfig) unfit(node *NodeConfig, isMaster bool) string {
 	roles := c.Roles
 	if len(roles) == 0 {
 		roles = []string{RoleClient}
 	}
 	switch {
+	case node.Platform == "windows":
+		return isWindows
 	case slices.Contains(roles, RoleClient) && (!isMaster || node.ClientSettings != nil):
 	case isMaster && slices.Contains(roles, RoleMaster):
 	default:
-		return false
+		return "not in roles"
 	}
-	return AppliesTo(nil, c.Hosts, node, isMaster)
+	return ""
 }
 
 // LibvirtNodes returns the nodes the libvirt block selects, masters first,
@@ -172,20 +182,19 @@ func (p *DeploymentPlan) validateLibvirtBlock(c *LibvirtConfig) []error {
 			errs = append(errs, fmt.Errorf("libvirt.roles: %s must be master or client", r))
 		}
 	}
+	known := p.nodesByName()
 	for _, h := range c.Hosts {
-		known := false
-		for _, n := range p.libvirtInventory() {
-			if h != n.Node.Host && (n.Node.Hostname == "" || h != n.Node.Hostname) {
-				continue
-			}
-			known = true
-			if n.Node.Platform == "windows" {
+		for _, n := range known[h] {
+			if n.Platform == "windows" {
 				errs = append(errs, fmt.Errorf("libvirt.hosts: %s is a Windows node", h))
 			}
 		}
-		if !known {
+		if len(known[h]) == 0 {
 			errs = append(errs, fmt.Errorf("libvirt.hosts: %s is not a host or hostname of the inventory", h))
 		}
+	}
+	if err := p.validatePools(c.selection()); err != nil {
+		errs = append(errs, err)
 	}
 	if !c.DaemonOn() && c.RBD {
 		errs = append(errs, errors.New("libvirt.rbd needs libvirt.daemon"))

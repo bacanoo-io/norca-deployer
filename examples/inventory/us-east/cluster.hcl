@@ -18,6 +18,11 @@ security {
   gossip_encryption_key = "AUTO_GENERATE"
 }
 
+storage "data" {
+  node_pools = ["storage"]             # All nodes of this node pool; a new one gets it too.
+  mount      = "/srv/data"             # The disk of each node is in storage_devices of the node.
+}
+
 inventory {
   dir = "../inventory"                 # Relative to this file.
 }

@@ -36,8 +36,10 @@ const DeployerDir = "/var/lib/norca-deployer"
 type StorageConfig struct {
 	// Name names the file system in the records of the deployer.
 	Name string `yaml:"name" json:"name"`
-	// Hosts select the nodes, as in host_packages; empty: all nodes.
-	Hosts []string `yaml:"hosts,omitempty" json:"hosts,omitempty"`
+	// Hosts and NodePools select the nodes: those in hosts and those in one of the
+	// node pools. With neither of them it is all nodes.
+	Hosts     []string `yaml:"hosts,omitempty" json:"hosts,omitempty"`
+	NodePools []string `yaml:"node_pools,omitempty" json:"node_pools,omitempty"`
 	// Device is the disk, by its identity (ByIDDir). A node can have its own
 	// (NodeConfig.StorageDevices).
 	Device string `yaml:"device,omitempty" json:"device,omitempty"`
@@ -67,6 +69,10 @@ func (c *StorageConfig) UnmarshalYAML(node *yaml.Node) error {
 
 func (c *StorageConfig) what() string { return "storage[" + c.Name + "]" }
 
+func (c *StorageConfig) selection() *selection {
+	return &selection{block: c.what(), hosts: c.Hosts, pools: c.NodePools, unfit: linuxOnly}
+}
+
 func (p *DeploymentPlan) setStorageDefaults() {
 	for i := range p.Storage {
 		if p.Storage[i].Filesystem == "" {
@@ -80,7 +86,7 @@ func (p *DeploymentPlan) setStorageDefaults() {
 func (p *DeploymentPlan) StorageOf(n *NodeConfig, isMaster bool) []StorageConfig {
 	var res []StorageConfig
 	for _, c := range p.Storage {
-		if !AppliesTo(nil, c.Hosts, n, isMaster) {
+		if !c.selection().selects(n, isMaster) {
 			continue
 		}
 		if own := n.StorageDevices[c.Name]; own != "" {
@@ -214,12 +220,16 @@ func (p *DeploymentPlan) validateStorageHosts(c *StorageConfig) error {
 	if err := p.validateHosts(c.what(), c.Hosts); err != nil {
 		return fmt.Errorf("%w (the machines of node scaling cannot have storage)", err)
 	}
-	if len(c.Hosts) == 0 && p.NodeScaling != nil && p.NodeScaling.Enabled {
-		return fmt.Errorf("%s: without hosts the entry is for all nodes, and the machines of node scaling cannot have storage. Name the nodes in hosts", c.what())
+	s := c.selection()
+	if err := p.validatePools(s); err != nil {
+		return err
 	}
-	for _, n := range p.programNodes(nil, c.Hosts) {
-		if n.Platform == "windows" {
-			return fmt.Errorf("%s: %s is a Windows node, and storage is for Linux nodes only. Name the Linux nodes in hosts", c.what(), placeOf(n.NodeConfig, NodeKey(n.NodeConfig)))
+	if len(s.hosts) == 0 && len(s.pools) == 0 && p.NodeScaling != nil && p.NodeScaling.Enabled {
+		return fmt.Errorf("%s: without hosts and node_pools the entry is for all nodes, and the machines of node scaling cannot have storage. Name the nodes in hosts, or their pools in node_pools", c.what())
+	}
+	for _, n := range p.libvirtInventory() {
+		if n.Node.Platform == "windows" && s.selects(n.Node, n.IsMaster) {
+			return fmt.Errorf("%s: %s is a Windows node, and storage is for Linux nodes only. Name the Linux nodes in hosts, or their pools in node_pools", c.what(), placeOf(n.Node, NodeKey(n.Node)))
 		}
 	}
 	return nil
@@ -234,7 +244,7 @@ func (p *DeploymentPlan) validateNodeStorage(role string, n *NodeConfig) error {
 			return fmt.Errorf("%s: storage_devices: storage has no entry %s", what, shownKey(name, n.StorageDevices[name]))
 		}
 		if !slices.ContainsFunc(entries, func(c StorageConfig) bool { return c.Name == name }) {
-			return fmt.Errorf("%s: storage_devices.%s: the entry does not select this node (hosts)", what, name)
+			return fmt.Errorf("%s: storage_devices.%s: the entry does not select this node (hosts, node_pools)", what, name)
 		}
 		if err := checkStorageDevice(n.StorageDevices[name]); err != nil {
 			return fmt.Errorf("%s: storage_devices.%s: %w", what, name, err)

@@ -326,6 +326,7 @@ host_packages {
 
 storage "norca-data" {                 # A file system on an empty disk of its own (Linux nodes).
   hosts      = ["norca-server-01", "norca-server-02", "norca-server-03"]
+  # node_pools = ["storage"]           # Also the nodes of these node pools, for many machines.
   filesystem = "xfs"                   # xfs (default) or ext4.
   mount      = "/srv/norca"            # data_dir (paths above) is in it.
   # adopt    = true                    # Mount a file system that is on the disk already. A disk that
@@ -334,6 +335,7 @@ storage "norca-data" {                 # A file system on an empty disk of its o
 
 # libvirt {                            # VM hosts: libvirt, QEMU and KVM on these clients.
 #   hosts = ["norca-worker-01"]
+#   # node_pools = ["kvm"]             # Also the clients of these node pools (vm and storage too).
 # }
 #
 # vm {                                 # The VM driver of Norca on them.

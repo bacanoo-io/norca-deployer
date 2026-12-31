@@ -85,9 +85,9 @@ func (s *statusRun) sayStorage(d *lineDraft, n *nodeState) {
 	}
 	for _, e := range st.released(s.plan, n.target) {
 		if why := st.held[e.Name]; why != "" {
-			d.say(LevelWarn, "storage[%s] is not in the plan any more: %s", e.Name, why)
+			d.say(LevelWarn, "%s, and %s", releasedText(&e), why)
 			continue
 		}
-		d.say(LevelWarn, "storage[%s] is not in the plan any more, and the deployer does not care for its file system at %s", e.Name, e.Mount)
+		d.say(LevelWarn, "%s. The deployer leaves the file system as it is and does not care for it", releasedText(&e))
 	}
 }

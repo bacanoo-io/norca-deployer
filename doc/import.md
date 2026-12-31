@@ -168,7 +168,7 @@ The data cannot go to another directory in this way, because the agent would sta
 
 ### File systems of the deployer
 
-If an earlier plan had the [`storage`](storage.md) block, its file systems are still on the nodes. `import` reads three things on each node: the record of the deployer, its lines in `/etc/fstab`, and what is mounted. If all of them say the same, the plan gets the entry, with the names of its nodes in `hosts`. If the disks of these nodes have different names, each node has its own in `storage_devices`. So the first `apply` finds the file systems as its own and changes nothing on the disks.
+If an earlier plan had the [`storage`](storage.md) block, its file systems are still on the nodes. `import` reads three things on each node: the record of the deployer, its lines in `/etc/fstab`, and what is mounted. If all of them say the same, the plan gets the entry, with the names of its nodes in `hosts`. If the earlier plan selected them with `node_pools`, write that key again in place of the names. If the disks of these nodes have different names, each node has its own in `storage_devices`. So the first `apply` finds the file systems as its own and changes nothing on the disks.
 
 If they do not say the same, for example because a file system is not mounted, `import` does not guess. The node is not taken over, and the message says what does not fit and what you can do. If the node is a server, the import ends.
 

@@ -315,6 +315,7 @@ host_packages:
 storage:                            # File systems on empty disks of their own (Linux nodes).
   - name: norca-data
     hosts: [norca-server-01, norca-server-02, norca-server-03]
+    # node_pools: [storage]         # Also the nodes of these node pools, for many machines.
     # device: /dev/disk/by-id/...   # Here for one node; storage_devices of a node wins over it.
     filesystem: xfs                 # xfs (default) or ext4.
     mount: /srv/norca               # data_dir (paths above) is in it.
@@ -323,6 +324,7 @@ storage:                            # File systems on empty disks of their own (
 
 # libvirt:                          # VM hosts: libvirt, QEMU and KVM on these clients.
 #   hosts: [norca-worker-01]
+#   # node_pools: [kvm]             # Also the clients of these node pools (vm and storage too).
 # vm:                               # The VM driver of Norca on them.
 #   pools:
 #     - name: local

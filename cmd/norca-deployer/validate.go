@@ -17,8 +17,9 @@ func newValidateCmd() *cobra.Command {
 	validateCmd := &cobra.Command{
 		Use:   "validate",
 		Short: "Validate configuration syntax and logical constraints",
-		Long: `Checks the syntax and the logical constraints of the plan, and prints warnings. It connects to
-nothing. What only a node can tell, such as its operating system, is checked by plan and apply.`,
+		Long: `Checks the syntax and the logical constraints of the plan, and prints warnings. It also shows
+which nodes the blocks libvirt, vm and storage select. It connects to nothing. What only a node can
+tell, such as its operating system, is checked by plan and apply.`,
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := checkFormat(*format); err != nil {
@@ -38,7 +39,7 @@ nothing. What only a node can tell, such as its operating system, is checked by 
 				return writeJSON(out, validateResult{
 					Valid: true, Cluster: plan.Metadata.Name, Region: plan.Metadata.Region,
 					Masters: len(plan.Inventory.Masters), Clients: len(plan.Inventory.Clients),
-					Warnings: warnings, Addresses: cardNodes(plan),
+					Warnings: warnings, Addresses: cardNodes(plan), Selected: selectedOf(plan),
 				})
 			}
 			for _, w := range warnings {
@@ -46,6 +47,7 @@ nothing. What only a node can tell, such as its operating system, is checked by 
 			}
 			fmt.Fprintf(out, "[OK] Configuration is valid! (cluster: %s, masters: %d, clients: %d)\n",
 				plan.Metadata.Name, len(plan.Inventory.Masters), len(plan.Inventory.Clients))
+			printSelected(out, plan, asItIs)
 			return nil
 		},
 	}

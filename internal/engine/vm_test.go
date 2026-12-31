@@ -546,6 +546,10 @@ func TestApply_VMStorageComes(t *testing.T) {
 	}
 }
 
+// vmLeft is what is true for a removed pool, for another path, and for a node that the block
+// does not select.
+const vmLeft = "vm.pools[local]: the plan has no pool at /srv/vms on this node any more"
+
 // A pool that leaves the plan stays on the node. With disks in it the apply stops: the
 // driver would lose the VMs and the images that they need.
 func TestApply_VMPoolLeaves(t *testing.T) {
@@ -561,10 +565,10 @@ func TestApply_VMPoolLeaves(t *testing.T) {
 			c.apply(t)
 			f.dirs[vmDir].Pool, f.dirs[vmDir].VMs = true, 2
 			change(c.plan)
-			c.refuses(t, "2 VMs have disks in it (/srv/vms/vms)", "vm.pools[local]", "drain the node")
+			c.refuses(t, vmLeft, "2 VMs have disks in it (/srv/vms/vms)", "vm.pools[local]", "drain the node")
 
 			f.dirs[vmDir].VMs = 0
-			const stays = "The directory /srv/vms stays"
+			const stays = vmLeft + ". The directory /srv/vms stays"
 			if says := c.says(t); strings.Count(says, stays) != 1 {
 				t.Errorf("the plan: %s", says)
 			}
@@ -581,6 +585,50 @@ func TestApply_VMPoolLeaves(t *testing.T) {
 				t.Errorf("the record: %+v %v", rec, err)
 			}
 		})
+	}
+}
+
+// The blocks select by the node pool, and the two clients change their pools: the pool of the
+// VMs leaves the one as if a list of hosts had changed, and the other gets it.
+func TestApply_VMNodeChangesPool(t *testing.T) {
+	fastHealthPolls(t)
+	c := newReadCluster(t, vmPlan)
+	for _, h := range c.hosts {
+		agreeHost(h)
+	}
+	f, second := withPools(c.hosts[vmHost]), withPools(c.hosts[vmOther])
+	pools := func(first, second string) {
+		c.plan.Inventory.Clients[0].ClientSettings = &config.ClientSettings{NodePool: first}
+		c.plan.Inventory.Clients[1].ClientSettings = &config.ClientSettings{NodePool: second}
+	}
+	pools("kvm", "web")
+	c.plan.Libvirt.Hosts, c.plan.Libvirt.NodePools, c.plan.VM.NodePools = nil, []string{"kvm"}, []string{"kvm"}
+	c.apply(t)
+	if len(second.made) > 0 || !slices.Contains(f.made, vmDir) {
+		t.Fatalf("the clients got %v and %v", f.made, second.made)
+	}
+
+	f.dirs[vmDir].Pool, f.dirs[vmDir].VMs = true, 2
+	pools("web", "kvm")
+	c.refuses(t, vmLeft+", but 2 VMs have disks in it (/srv/vms/vms)", "Take the change of the plan back", "node_pool", "drain the node")
+
+	f.dirs[vmDir].VMs = 0
+	if out := c.applyKeep(t); strings.Count(out, vmLeft+". The directory /srv/vms stays") != 1 || strings.Contains(out, "not in the plan") || f.dirs[vmDir] == nil {
+		t.Errorf("the apply:\n%s", out)
+	}
+	for host, want := range map[string]int{vmHost: 0, vmOther: 1} {
+		if rec, err := vmpool.ReadRecord(c.hosts[host]); err != nil || len(rec.Pools) != want {
+			t.Errorf("%s: the record is %+v %v", host, rec, err)
+		}
+	}
+	for _, h := range c.hosts {
+		h.cmds = nil
+	}
+	c.applyKeep(t)
+	for host, h := range c.hosts {
+		if slices.ContainsFunc(h.cmds, func(cmd string) bool { return strings.Contains(cmd, "systemctl restart norca") }) {
+			t.Errorf("%s: a second apply restarts the agent", host)
+		}
 	}
 }
 

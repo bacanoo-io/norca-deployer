@@ -7,6 +7,11 @@ GitHub release.
 
 ### Added
 
+- `node_pools` in `libvirt`, `vm` and the entries of `storage`: these blocks select nodes by their node pool, beside the
+  names in `hosts`. A plan with many machines needs no long list of names any more. A pool without a node of the
+  inventory is an error. A Windows node of a pool is left out, and so is an arm64 node for `vm`. `plan` and `validate`
+  show how many nodes each of these blocks selects, with the first names, and `selected_nodes` of `-o json` has all of
+  them. See [Select nodes by their pool](doc/node-labels-and-pools.md#select-nodes-by-their-pool).
 - `storage`: the deployer makes a file system (`xfs` or `ext4`) on an empty disk of a Linux node and mounts it before it
   makes the directories of Norca, so `data_dir` can be there. A disk is given by its identity (`/dev/disk/by-id/`), in
   the entry or in `storage_devices` of a node. The deployer formats a disk only when each of eleven checks says that it

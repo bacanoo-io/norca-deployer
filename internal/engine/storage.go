@@ -755,7 +755,13 @@ func (r *Runner) writeFstab(t *target, reload bool) error {
 	return r.runDisk(t, "systemd reads "+disks.FstabPath, disks.ReloadCommand)
 }
 
-// warnReleased names the file systems that the plan does not have any more.
+// releasedText begins what is said about a file system that no entry gives the node any
+// more. The entry can be gone from the plan, or it does not select the node.
+func releasedText(e *disks.Entry) string {
+	return fmt.Sprintf("storage[%s]: no entry of storage selects %s on this node any more", e.Name, e.Mount)
+}
+
+// warnReleased names the file systems that the plan does not give the node any more.
 // They stay as they are.
 func (r *Runner) warnReleased(t *target) {
 	for _, e := range t.storage.released(r.plan, t) {
@@ -763,11 +769,11 @@ func (r *Runner) warnReleased(t *target) {
 			continue
 		}
 		if why := t.storage.held[e.Name]; why != "" {
-			r.printf("    [WARN] [%s] storage[%s] is not in the plan any more: %s\n", t.node.Host, e.Name, why)
+			r.printf("    [WARN] [%s] %s, and %s\n", t.node.Host, releasedText(&e), why)
 		} else {
-			r.printf("    [WARN] [%s] storage[%s] is not in the plan any more: the file system %s stays mounted at %s, and the deployer does not care for it. "+
+			r.printf("    [WARN] [%s] %s. The deployer leaves the file system %s as it is and does not care for it. "+
 				"If you do not need it any more, unmount it and remove its line from %s\n",
-				t.node.Host, e.Name, e.UUID, e.Mount, disks.FstabPath)
+				t.node.Host, releasedText(&e), e.UUID, disks.FstabPath)
 		}
 	}
 }

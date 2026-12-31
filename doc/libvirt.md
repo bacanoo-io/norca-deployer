@@ -29,6 +29,7 @@ The `libvirt` block is a top-level block beside `host_packages`, `consul` and `t
 libvirt:
   roles: [client]                 # master | client; default [client]
   hosts: [vm-01, vm-02, vm-03]    # host or hostname; empty = all nodes of the roles
+  node_pools: []                  # and the nodes of these node pools
   daemon: true                    # libvirt daemon, QEMU/KVM (default true)
   rbd: true                       # libvirt RBD storage backend + QEMU RBD block driver
   development: false              # libvirt headers (libvirt-dev / libvirt-devel)
@@ -48,6 +49,7 @@ libvirt:
 | --- | --- | --- |
 | `roles` | `[client]` | The roles of the nodes that the block selects: `master` or `client`. `client` also selects a server that runs a client too (it has `client_settings`) |
 | `hosts` | all nodes of the roles | Entries of the inventory, by `host` or `hostname`. Every entry must exist |
+| `node_pools` | | Node pools. The block selects the nodes of the roles that are in `hosts` or in one of these pools. See [Select nodes by their pool](node-labels-and-pools.md#select-nodes-by-their-pool) |
 | `daemon` | `true` | The libvirt daemon, QEMU and the UEFI firmware (amd64). `false` with `development: true` makes a build machine |
 | `rbd` | `false` | The RBD storage backend of libvirt and the RBD block driver of QEMU. Needs `daemon` |
 | `development` | `false` | The libvirt headers |
@@ -120,7 +122,7 @@ The deployer refuses these nodes before anything changes:
 - A system with an older version than the ones above, for example Debian 11 and Ubuntu 20.04 (`Debian 11 is not supported for libvirt: it needs Debian 12 or newer`, `Ubuntu 20.04 is not supported for libvirt: it needs Ubuntu 22.04 or newer`).
 - A family or init system other than Debian or RHEL with systemd and Alpine with OpenRC (`libvirt: <family>/<init> is not supported`).
 - An architecture other than amd64 and arm64.
-- An arm64 node that the [`vm` block](#the-vm-driver) selects, because the VM driver of Norca takes VMs only on amd64 (`vm: the VM driver of Norca takes VMs only on amd64, and this node is arm64. Name only amd64 nodes in vm.hosts`).
+- An arm64 node that the [`vm` block](#the-vm-driver) selects, because the VM driver of Norca takes VMs only on amd64 (`vm: the VM driver of Norca takes VMs only on amd64, and this node is arm64. Name only amd64 nodes in vm.hosts, or set arch: arm64 on this node, so that vm.node_pools leaves it out`).
 - A node without a package manager.
 
 It accepts these with a warning:
@@ -128,7 +130,7 @@ It accepts these with a warning:
 - arm64 without the `vm` block (`libvirt on arm64 is not tested`).
 - Fedora and CentOS Stream (`libvirt: Fedora/CentOS Stream are not tested`). Fedora has no CRB, so `enable_crb` does nothing there.
 
-Windows is not supported. If `libvirt.hosts` names a Windows node, that is an error of `validate` (`libvirt.hosts: <host> is a Windows node`). `roles` never selects a Windows node.
+Windows is not supported. If `libvirt.hosts` names a Windows node, that is an error of `validate` (`libvirt.hosts: <host> is a Windows node`). `roles` and `node_pools` never select a Windows node.
 
 ### The packages of the block
 
@@ -440,6 +442,7 @@ libvirt:
   hosts: [vm-01, vm-02]
 vm:
   hosts: [vm-01, vm-02]           # default: all clients that the libvirt block selects
+  # node_pools: [kvm]             # and the clients of these node pools
   pools:
     - name: local
       path: /var/lib/norca-vms    # the directory for the disks of the VMs
@@ -451,6 +454,7 @@ vm:
 | Key | Default | Description |
 | --- | --- | --- |
 | `hosts` | all clients that the `libvirt` block selects | The nodes with the VM driver: `host` or `hostname` entries of the inventory. The `libvirt` block must select each of them |
+| `node_pools` | | Node pools. The block selects the clients that are in `hosts` or in one of these pools. A node whose `arch` is not `amd64` is left out. The `libvirt` block must select all others. See [Select nodes by their pool](node-labels-and-pools.md#select-nodes-by-their-pool) |
 | `pools[].name` | | The name of the pool, with up to 128 letters, digits, `.`, `_` and `-`. It begins and ends with a letter or a digit, because a job cannot name another one. In HCL, a pool is a `pools "local" { ... }` block |
 | `pools[].path` | | The directory of the pool, an absolute path. See [The directory of a pool](#the-directory-of-a-pool) |
 | `pools[].reserved` | `10%` | What stays free in the pool: a part, such as `10%`, or a size, such as `20GiB` |
@@ -539,7 +543,7 @@ These steps are for a pool that has to be on the disk of the system from now on,
 The deployer never deletes a pool, an image or a disk of a VM. This is also true for a [decommission](adding-and-removing-nodes.md#removing-a-node) with `purge_data`, which names the directories that stay. If a pool is in a directory that `purge_data` deletes, the decommission refuses, and nothing is changed for the node.
 
 - If a pool gets smaller settings (more `reserved`, less `overcommit`) while VMs have disks in it, `apply` and `plan` warn. The disks stay. New VMs get no disk there until the pool has space again.
-- If a pool leaves the plan while VMs have disks in it, `apply` stops before any change. The driver would not find these disks any more. The same is true for another `path`, for a node that the block does not select any more, and for a plan without the block.
+- If a pool leaves the plan while VMs have disks in it, `apply` stops before any change. The driver would not find these disks any more. The same is true for another `path`, for a node that the block does not select any more (for example because its `node_pool` changed), and for a plan without the block.
 - If a pool without disks leaves the plan, its directory stays with the images in it, and `apply` says so once. Delete it by hand if you do not need it.
 - If VMs still run on a node after the drain of a decommission, the output names them. The deployer does not end them, and no agent looks after them any more.
 - If the disk or the file server of a pool does not answer, `apply` waits about a minute and then stops at this node. Repair it, or unmount the file system with `umount -l`.
@@ -550,7 +554,7 @@ To remove a pool that has disks:
 
 1. Drain the node, and wait until its VMs are gone.
 2. Look into the directory `vms` of the pool. Delete what you do not need there.
-3. Take the pool out of the plan, and run `apply`.
+3. Take the pool out of the plan, or let the block not select the node any more. Then run `apply`.
 
 ### The time to stop a VM
 
@@ -574,6 +578,7 @@ The deployer does not change these programs. If a VM host runs a DHCP client suc
   - An unknown key.
   - A `roles` value other than `master` or `client` (`libvirt.roles: <role> must be master or client`).
   - A `hosts` entry that is no host or hostname of the inventory (`libvirt.hosts: <host> is not a host or hostname of the inventory`), or that is a Windows node.
+  - A `node_pools` entry without a node of the inventory (`libvirt: node_pools[0]: no node of the inventory is in the pool "kvm"`), or with no node that the block can take.
 - Dependencies between keys: `libvirt.rbd needs libvirt.daemon`, `libvirt.migration needs libvirt.daemon`, `libvirt.enable_crb needs libvirt.development`.
 - Migration:
   - A `metadata.name` that breaks the rules above.
@@ -592,6 +597,7 @@ The deployer does not change these programs. If a VM host runs a DHCP client suc
   - A block without a pool, a name or a path that two pools have, and a path that breaks [the rules](#the-directory-of-a-pool).
   - A value of `reserved`, `overcommit` or `max_size` that is no part, number or size, and an `image_cache.pool` that does not exist.
   - A `hosts` entry that is no node of the inventory, a Windows node, a server that runs no client, or a node that the `libvirt` block does not select. A machine of node scaling cannot be a VM host.
+  - A `node_pools` entry without a node of the inventory, or with no node that the block can take, or with a node that the `libvirt` block does not select.
 
 `validate` also prints warnings. The plan then stays valid, and with `-o json` they are in `warnings`:
 

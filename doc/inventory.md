@@ -140,6 +140,67 @@ The deployer then fills what is still empty with its built-in defaults.
 
 Defaults do not reach the entries of `decommission`. Such an entry takes what it leaves out from the [list of installed nodes](adding-and-removing-nodes.md#the-list-of-installed-nodes).
 
+## One block for many machines
+
+The blocks `libvirt`, `vm` and `storage` of a plan can select their nodes by the node pool. So a region with 1000 machines needs no list of names in the plan. In this example, most machines of the region are VM hosts, and their pool is in the defaults:
+
+```text
+inventory/
+  eu-west/
+    defaults.hcl        # node_pool = "kvm" for the clients
+    servers.hcl
+    kvm-rack-01.yaml    # 40 machines
+    kvm-rack-02.yaml    # 40 machines
+    web.yaml            # the clients that are in another pool
+```
+
+```hcl
+# inventory/eu-west/defaults.hcl
+clients {
+  client_settings {
+    node_pool = "kvm"
+  }
+}
+```
+
+```yaml
+# inventory/eu-west/kvm-rack-01.yaml
+clients:
+  - {host: 10.2.1.1, hostname: kvm-01-01, storage_devices: {vms: /dev/disk/by-id/nvme-Example_SSD_2TB_A101}}
+  - {host: 10.2.1.2, hostname: kvm-01-02, storage_devices: {vms: /dev/disk/by-id/nvme-Example_SSD_2TB_A102}}
+```
+
+```yaml
+# inventory/eu-west/web.yaml
+clients:
+  - {host: 10.2.9.1, hostname: web-01, client_settings: {node_pool: web}}
+```
+
+```hcl
+# eu-west/cluster.hcl
+libvirt {
+  node_pools = ["kvm"]
+}
+
+vm {
+  node_pools = ["kvm"]
+  pools "local" {
+    path = "/srv/vms"
+  }
+}
+
+storage "vms" {
+  node_pools = ["kvm"]
+  mount      = "/srv/vms"
+}
+
+inventory {
+  dir = "../inventory"
+}
+```
+
+To add a rack, add its file. The plan does not change. The rules are in [Select nodes by their pool](node-labels-and-pools.md#select-nodes-by-their-pool).
+
 ## Variables
 
 The files of the directory can use the [variables](configuration.md#variables) of the plan. So a file that all regions share can have a value that is different in each region:

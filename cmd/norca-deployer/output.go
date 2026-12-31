@@ -59,6 +59,8 @@ type validateResult struct {
 	Warnings []string `json:"warnings,omitempty"`
 	// Addresses are the nodes whose address is on a network card, which only an apply reads.
 	Addresses []cardNode `json:"addresses,omitempty"`
+	// Selected are the nodes that libvirt, vm and the entries of storage select.
+	Selected []selectedNodes `json:"selected_nodes,omitempty"`
 }
 
 // cardNode is a node whose address in the cluster is on a network card.
@@ -99,6 +101,8 @@ type planResult struct {
 	Masters    []nodeInfo   `json:"masters"`
 	Clients    []nodeInfo   `json:"clients"`
 	Nodes      []nodeStatus `json:"nodes"`
+	// Selected are the nodes that libvirt, vm and the entries of storage select.
+	Selected []selectedNodes `json:"selected_nodes,omitempty"`
 }
 
 type releaseInfo struct {
@@ -149,6 +153,7 @@ func buildPlanResult(plan *config.DeploymentPlan, report []engine.NodeStatus) pl
 		Masters:    nodeInfos(plan.Inventory.Masters),
 		Clients:    nodeInfos(plan.Inventory.Clients),
 		Nodes:      make([]nodeStatus, 0, len(report)),
+		Selected:   selectedOf(plan),
 	}
 	from := map[string]string{}
 	for _, n := range cardNodes(plan) {

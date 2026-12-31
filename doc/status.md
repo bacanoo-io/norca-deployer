@@ -98,7 +98,7 @@ These things are a `warn`:
 - An `apply` left a restart open.
 - The clock of the node and the clock of the machine on which `status` runs differ by more than 5 minutes.
 - No `apply` installed Norca there yet.
-- The next `apply` formats a disk or takes over a file system, or a file system is not in the plan any more.
+- The next `apply` formats a disk or takes over a file system, or no entry of `storage` selects a file system of the deployer on this node any more.
 
 If the deployer does not download the release (`release.source` is neither `official` nor `custom-url`), `status` does not compare the version with the plan, because a local file or a package can have any version.
 

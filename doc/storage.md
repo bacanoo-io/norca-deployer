@@ -52,12 +52,24 @@ storage "vms" {
 | --- | --- | --- |
 | `name` | | Name of the entry. The records of the deployer know the file system by this name. It must be unique |
 | `hosts` | all nodes | The nodes that the entry selects, by `host` or `hostname`. All of them must be Linux nodes |
+| `node_pools` | | Node pools. The entry selects the nodes that are in `hosts` or in one of these pools, without the Windows nodes of the pools. See [Select nodes by their pool](node-labels-and-pools.md#select-nodes-by-their-pool) |
 | `device` | | The disk, as a link in `/dev/disk/by-id/`. `storage_devices` of a node counts before it |
 | `filesystem` | `xfs` | `xfs` or `ext4` |
 | `mount` | | The directory where the file system is mounted |
 | `adopt` | `false` | Take over a file system that is on the disk already, see [Take over a file system](#take-over-a-file-system) |
 
 A key that is not in this table is an error.
+
+With many machines, select them by their node pool. This entry is for all Linux nodes of the pool `kvm`:
+
+```yaml
+storage:
+  - name: vms
+    node_pools: [kvm]
+    mount: /srv/vms
+```
+
+A machine that you add to the pool later gets the file system with the next `apply`, if its disk is empty. If a node leaves the pool, its file system stays mounted, as it does when you take a node out of `hosts`.
 
 ### The disk
 
@@ -173,9 +185,9 @@ If the file system is mounted at the directory of `mount` already, the deployer 
 | Another `filesystem` | The `apply` stops, because the deployer never makes a file system again |
 | Another `device` for the same disk | Nothing changes, because the UUID of the file system counts |
 | Another `name` | The `apply` stops. Give the entry its old name again, or set `adopt: true` |
-| The entry is gone | The file system stays mounted, also after a restart. Each `plan` and `apply` warns that the deployer does not care for it any more |
+| The entry is gone, or it does not select the node any more | The file system stays mounted, also after a restart. Each `plan` and `apply` warns that no entry selects it on this node any more, and that the deployer does not care for it |
 
-If you do not need the file system of a removed entry any more, unmount it and remove its line from `/etc/fstab`. The next `apply` then forgets it. The data stays on the disk.
+If you do not need such a file system any more, unmount it and remove its line from `/etc/fstab`. The next `apply` then forgets it. The data stays on the disk.
 
 As long as the file system is still mounted, or if nobody can say whether it is, the `apply` keeps the entry in its records and warns. A later decommission then still knows that it must not delete what is on it.
 

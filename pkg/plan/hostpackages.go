@@ -680,12 +680,12 @@ func (p *DeploymentPlan) validatePackageList(list []HostPackage, rules packageRu
 // validateHosts refuses a hosts entry that is no host or hostname of a node
 // of the plan: it would select no node without a word.
 func (p *DeploymentPlan) validateHosts(what string, hosts []string) error {
+	if len(hosts) == 0 {
+		return nil
+	}
+	known := p.nodesByName()
 	for i, h := range hosts {
-		known := false
-		for _, n := range slices.Concat(p.Inventory.Masters, p.Inventory.Clients) {
-			known = known || h == n.Host || h == n.Hostname && h != ""
-		}
-		if !known {
+		if len(known[h]) == 0 {
 			return fmt.Errorf("%s: hosts[%d]: %s is no host or hostname of a node of the plan", what, i, shownName(h))
 		}
 	}

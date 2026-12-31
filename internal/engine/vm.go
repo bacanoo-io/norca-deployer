@@ -213,26 +213,30 @@ func (r *Runner) leavingPools(t *target) []error {
 			}
 			continue
 		}
+		// The pool can be gone from the plan or have another path, or the block does not
+		// select the node.
+		left := fmt.Sprintf("the plan has no pool at %s on this node any more", e.Path)
 		if m := r.waitsForMount(t, e.Path); m != "" {
 			// prepareVMPools comes back when it is mounted.
 			if t.preview() != nil {
-				warn(e, "the pool is not in the plan any more. Only when %s is mounted, the apply can see whether VMs have disks in it. If they do, it stops at this node", m)
+				warn(e, "%s. Only when %s is mounted, the apply can see whether VMs have disks in it. If they do, it stops at this node", left, m)
 			}
 			continue
 		}
 		switch {
 		case d.Mount != e.Mount && vmpool.Under(e.Mount, d.Mount):
-			warn(e, "the pool is not in the plan any more, and its file system (%s) is not mounted. So nobody can say whether VMs have disks in it", e.Mount)
+			warn(e, "%s, and the file system of the pool (%s) is not mounted. So nobody can say whether VMs have disks in it", left, e.Mount)
 		case d.Mount != e.Mount:
-			warn(e, "the pool is not in the plan any more, and another file system (%s) hides it. So nobody can say whether VMs have disks in it", d.Mount)
+			warn(e, "%s, and another file system (%s) hides it. So nobody can say whether VMs have disks in it", left, d.Mount)
 		case d.VMs > 0:
-			errs = append(errs, fmt.Errorf("vm.pools[%s]: the pool is not in the plan any more, but %s in it (%s/vms). The VM driver would lose them. "+
-				"Put the pool back into the plan. Then drain the node, take the pool out when the VMs are gone, and apply again. "+
-				"Delete by hand what then is left in %s/vms", e.Name, disksOf(d.VMs), e.Path, e.Path))
+			errs = append(errs, fmt.Errorf("vm.pools[%s]: %s, but %s in it (%s/vms). The VM driver would lose them. "+
+				"Take the change of the plan back: the pool, or what selects the node (hosts and node_pools of vm and libvirt, and the node_pool of the node). "+
+				"Then drain the node, make the change again when the VMs are gone, and apply again. "+
+				"Delete by hand what then is left in %s/vms", e.Name, left, disksOf(d.VMs), e.Path, e.Path))
 		case e.Used && !d.Pool:
-			warn(e, "the pool is not in the plan any more. The VM driver used it at %s, and nothing of it is there now. If the wrong file system is mounted, nobody can say whether VMs have disks in it", e.Path)
+			warn(e, "%s. The VM driver used the pool, and nothing of it is there now. If the wrong file system is mounted, nobody can say whether VMs have disks in it", left)
 		case d.Exists:
-			warn(e, "the pool is not in the plan any more. The directory %s stays, with the images in it. Delete it by hand if you do not need it", e.Path)
+			warn(e, "%s. The directory %s stays, with the images in it. Delete it by hand if you do not need it", left, e.Path)
 		}
 	}
 	return errs
