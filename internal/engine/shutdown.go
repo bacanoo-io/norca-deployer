@@ -8,10 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/hclsyntax"
-	"github.com/zclconf/go-cty/cty"
-
 	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -110,36 +106,8 @@ func clientMaxKillTimeout(cs *config.ClientSettings) time.Duration {
 	if cs == nil {
 		return defaultMaxKillTimeout
 	}
-	if cs.MaxKillTimeout != "" {
-		// validate refuses a max_kill_timeout that is no duration.
-		d, err := time.ParseDuration(cs.MaxKillTimeout)
-		if err != nil || d < 0 {
-			return defaultMaxKillTimeout
-		}
+	if d, ok := cs.KillLimit(); ok && d >= 0 {
 		return d
 	}
-	if cs.Extra == "" {
-		return defaultMaxKillTimeout
-	}
-	file, diags := hclsyntax.ParseConfig([]byte(cs.Extra), "extra", hcl.InitialPos)
-	if diags.HasErrors() {
-		return defaultMaxKillTimeout
-	}
-	body, ok := file.Body.(*hclsyntax.Body)
-	if !ok {
-		return defaultMaxKillTimeout
-	}
-	attr, ok := body.Attributes["max_kill_timeout"]
-	if !ok {
-		return defaultMaxKillTimeout
-	}
-	v, diags := attr.Expr.Value(nil)
-	if diags.HasErrors() || v.IsNull() || !v.IsKnown() || v.Type() != cty.String {
-		return defaultMaxKillTimeout
-	}
-	d, err := time.ParseDuration(v.AsString())
-	if err != nil || d < 0 {
-		return defaultMaxKillTimeout
-	}
-	return d
+	return defaultMaxKillTimeout
 }

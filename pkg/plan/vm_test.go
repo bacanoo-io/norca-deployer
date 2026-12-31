@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -88,11 +89,14 @@ func TestVM_Refused(t *testing.T) {
 			p.Libvirt.Roles, p.VM.Hosts = []string{RoleMaster, RoleClient}, []string{"m-01"}
 		}, []string{"vm.hosts", "m-01", "client"}},
 
-		"no name":             {func(p *DeploymentPlan) { p.VM.Pools[0].Name = "" }, []string{"vm.pools[0]", "name"}},
-		"a name with a quote": {func(p *DeploymentPlan) { p.VM.Pools[0].Name = `a"b` }, []string{"vm.pools[0]", "name"}},
-		"a name twice":        {second("local", "/srv/other"), []string{"local", "twice"}},
-		"a path twice":        {second("other", "/var/lib/norca-vms"), []string{"other", "local", "/var/lib/norca-vms"}},
-		"a pool in a pool":    {second("other", "/var/lib/norca-vms/other"), []string{"other", "local", "is inside"}},
+		"no name":                     {func(p *DeploymentPlan) { p.VM.Pools[0].Name = "" }, []string{"vm.pools[0]", "name"}},
+		"a name with a quote":         {func(p *DeploymentPlan) { p.VM.Pools[0].Name = `a"b` }, []string{"vm.pools[0]", "name"}},
+		"a name that begins with a -": {func(p *DeploymentPlan) { p.VM.Pools[0].Name = "-fast" }, []string{"vm.pools[0]", `"-fast"`, "at the start and at the end"}},
+		"a name that ends with a _":   {func(p *DeploymentPlan) { p.VM.Pools[0].Name = "fast_" }, []string{"vm.pools[0]", `"fast_"`}},
+		"a long name":                 {func(p *DeploymentPlan) { p.VM.Pools[0].Name = strings.Repeat("a", 129) }, []string{"vm.pools[0]", "128"}},
+		"a name twice":                {second("local", "/srv/other"), []string{"local", "twice"}},
+		"a path twice":                {second("other", "/var/lib/norca-vms"), []string{"other", "local", "/var/lib/norca-vms"}},
+		"a pool in a pool":            {second("other", "/var/lib/norca-vms/other"), []string{"other", "local", "is inside"}},
 		"a pool above one": {func(p *DeploymentPlan) {
 			path("/srv/a/b")(p)
 			second("other", "/srv/a")(p)
@@ -167,6 +171,12 @@ func TestVM_Accepted(t *testing.T) {
 			p.VM.Pools = append(p.VM.Pools, VMPool{Name: "fast", Path: "/srv/fast", Reserved: "20GiB", Overcommit: new(1.5)})
 			p.VM.ImageCache = &VMImageCache{Pool: "fast", MaxSize: "100GiB"}
 		},
+		"names of all forms": func(p *DeploymentPlan) {
+			for i, name := range []string{"a", "7", "a.b-c_D", strings.Repeat("a", 128)} {
+				p.VM.Pools = append(p.VM.Pools, VMPool{Name: name, Path: "/srv/" + strconv.Itoa(i)})
+			}
+			p.VM.ImageCache = &VMImageCache{Pool: "a.b-c_D"}
+		},
 		"nothing reserved":          func(p *DeploymentPlan) { p.VM.Pools[0].Reserved = "0%" },
 		"a part of a percent":       func(p *DeploymentPlan) { p.VM.Pools[0].Reserved = "2.5%" },
 		"a cache in the only pool":  func(p *DeploymentPlan) { p.VM.ImageCache = &VMImageCache{MaxSize: "100GiB"} },
@@ -207,6 +217,27 @@ func TestVM_Warnings(t *testing.T) {
 	p.Inventory.Clients = p.Inventory.Clients[2:]
 	if !has(p, "vm selects no node") {
 		t.Errorf("no VM host: %q", p.Warnings())
+	}
+	for _, tc := range []struct {
+		cs    ClientSettings
+		warns string
+	}{
+		{ClientSettings{}, ""},
+		{ClientSettings{MaxKillTimeout: "1m"}, ""},
+		{ClientSettings{MaxKillTimeout: "59s"}, "max_kill_timeout of vm-01 is 59s"},
+		{ClientSettings{Extra: `max_kill_timeout = "30s"`}, "max_kill_timeout of vm-01 is 30s"},
+		{ClientSettings{Extra: `max_kill_timeout = "2m"`}, ""},
+		{ClientSettings{Extra: "max_kill_timeout = \"30s\"\n\"key\" = 1"}, ""}, // nobody can read it here
+	} {
+		p = vmPlan()
+		p.Inventory.Clients[0].ClientSettings = &tc.cs
+		if got := has(p, "max_kill_timeout"); got != (tc.warns != "") || !has(p, tc.warns) && got {
+			t.Errorf("%+v: %q", tc.cs, p.Warnings())
+		}
+		p.VM.Hosts = []string{"vm-02"}
+		if has(p, "max_kill_timeout") {
+			t.Errorf("%+v on no VM host: %q", tc.cs, p.Warnings())
+		}
 	}
 	p = vmPlan()
 	p.Libvirt.DisableGuestsService = new(false)

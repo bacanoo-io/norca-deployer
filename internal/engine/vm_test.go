@@ -128,8 +128,9 @@ func TestApply_VM(t *testing.T) {
 	if says := c.says(t); strings.Contains(says, "vm") {
 		t.Errorf("a plan after the apply says %q", says)
 	}
+	c.apply(t) // it notes that the pool is in use
 	out := c.applyKeep(t)
-	if len(f.made) != 1 || c.hosts[vmHost].writes > 0 && strings.Contains(strings.Join(c.hosts[vmHost].events, "\n"), "> write "+vmpool.RecordPath) || strings.Contains(out, "vm.pools") {
+	if len(f.made) != 1 || strings.Contains(strings.Join(c.hosts[vmHost].events, "\n"), "> write "+vmpool.RecordPath) || strings.Contains(out, "vm.pools") {
 		t.Errorf("the second apply made %v:\n%s", f.made, out)
 	}
 	for _, cmd := range c.hosts[vmHost].cmds {
@@ -195,10 +196,16 @@ func TestApply_VMMountedOver(t *testing.T) {
 			f.taken(vmDir, 3)
 			before := f.dirs[vmDir]
 			f.mounts[vmDir], f.dirs[vmDir] = true, &dir
-			c.refuses(t, "another file system is there now, the one of /srv/vms, and the pool was on that of /", "hides", "Stop the agent, unmount it", emptyMarker)
+			c.refuses(t, "another file system is there now, the one of /srv/vms, and the pool was on that of /", "hides",
+				"Stop the agent, unmount it, make an empty file /srv/vms/norca-pool, in place of one that is there, and apply again",
+				"If the pool has to be on the file system that is there now, do the same without the unmount")
 
+			before.Empty = true
 			f.mounts[vmDir], f.dirs[vmDir] = false, before
-			c.applyKeep(t)
+			if out := c.applyKeep(t); strings.Contains(out, "vm.pools") {
+				t.Errorf("the pool is where it was, and the apply says:\n%s", out)
+			}
+			f.taken(vmDir, 3)
 			c.nothingLeft(t)
 
 			dir.Pool, dir.Empty, dir.Has = true, true, ""
@@ -214,6 +221,73 @@ func TestApply_VMMountedOver(t *testing.T) {
 			c.nothingLeft(t)
 		})
 	}
+}
+
+// Nothing of a pool is left at its place, but the place looks right: another disk is there,
+// or somebody made the directory again. The apply goes on, and says it once.
+func TestApply_VMPoolIsGone(t *testing.T) {
+	const text = "the VM driver used the pool here, and nothing of it is there now"
+	for name, dir := range map[string]*vmpool.Dir{
+		"empty":   {Mode: 0o755, Owner: "0:0"},
+		"missing": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, f := newVMCluster(t, "")
+			f.mounts["/srv"] = true
+			c.apply(t)
+			c.apply(t)
+			c.nothingLeft(t) // no agent used it yet, so nothing is gone
+			gone := func() {
+				delete(f.dirs, vmDir)
+				if dir != nil {
+					d := *dir
+					f.dirs[vmDir] = &d
+				}
+			}
+			f.dirs[vmDir].Pool, f.dirs[vmDir].Empty = true, true
+			c.apply(t)
+			gone()
+			if says := c.says(t); strings.Contains(says, text) {
+				t.Errorf("only an operator was there, and the plan says %s", says)
+			}
+			c.apply(t)
+			f.taken(vmDir, 2)
+			c.apply(t)
+			gone()
+			for range 2 {
+				if says := c.says(t); strings.Count(says, text) != 1 {
+					t.Errorf("the plan: %s", says)
+				}
+			}
+			if out := c.applyKeep(t); strings.Count(out, text) != 1 {
+				t.Errorf("the apply:\n%s", out)
+			}
+			c.nothingLeft(t)
+
+			// The pool leaves the plan, and its disks can be on the disk that is missing.
+			f.taken(vmDir, 0)
+			c.apply(t)
+			gone()
+			c.plan.VM = nil
+			const leaves = "nothing of it is there now. If the wrong file system is mounted, nobody can say whether VMs have disks in it"
+			if out := c.applyKeep(t); strings.Count(out, leaves) != 1 || strings.Contains(out, "with the images in it") {
+				t.Errorf("the apply without the pool:\n%s", out)
+			}
+		})
+	}
+}
+
+// The place looks right, and it has files of somebody else, or the marker is deleted.
+func TestApply_VMPoolHasOtherFiles(t *testing.T) {
+	c, f := newVMCluster(t, "")
+	c.apply(t)
+	f.taken(vmDir, 1)
+	c.apply(t)
+	f.dirs[vmDir].Pool, f.dirs[vmDir].Has = false, "images"
+	c.refuses(t, "the VM driver used the pool here, and now the directory /srv/vms has other files (images) and no norca-pool",
+		"Stop the agent. If the wrong file system is mounted there, unmount it, mount the right one, and apply again", "If this is the pool, make an empty file /srv/vms/norca-pool")
+	f.dirs[vmDir].Pool, f.dirs[vmDir].Empty, f.dirs[vmDir].Has = true, true, ""
+	c.apply(t)
 }
 
 // A link leads the pool into a directory that validate cannot see.

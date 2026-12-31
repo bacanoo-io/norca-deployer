@@ -143,20 +143,26 @@ func (v *nodeVM) check(p *config.VMPool) error {
 		return nil
 	}
 	// The VM driver asks for the same file, with the same words.
-	here := fmt.Sprintf("If the pool has to be in the directory itself from now on, stop the agent, make an empty file %s/%s, in place of one that is there, "+
-		"and apply again, which starts the agent",
+	marker := fmt.Sprintf("make an empty file %s/%s, in place of one that is there, and apply again, which starts the agent",
 		strings.TrimSuffix(p.Path, "/"), vmpool.Marker)
+	here := "If the pool has to be in the directory itself from now on, stop the agent, " + marker
 	switch {
 	case d.Lost != "" && (before == nil || d.Mount != before.Mount):
 		return fail("%s is in /etc/fstab, but it is not mounted. %s. Mount it, and apply again. %s", d.Lost, fills, here)
 	case before != nil && d.Mount != before.Mount && vmpool.Under(before.Mount, d.Mount):
 		return fail("the pool was on the file system that was mounted at %s, and it is not mounted now. %s. Mount it, and apply again. %s", before.Mount, fills, here)
 	case before != nil && d.Mount != before.Mount:
+		// An agent that saw the pool on this file system asks for the file after the
+		// unmount too: for the agent, it is the file system of the pool that is missing then.
 		return fail("another file system is there now, the one of %s, and the pool was on that of %s. It hides what is in the pool, also the disks of VMs. "+
-			"Stop the agent, unmount it, and apply again. %s", d.Mount, before.Mount, here)
+			"Stop the agent, unmount it, %s. If the pool has to be on the file system that is there now, do the same without the unmount", d.Mount, before.Mount, marker)
 	case d.Exists && d.Mode == 0:
 		return fail("the directory %s has the mode 0000, as the storage block leaves it below a mount. %s. "+
 			"Mount the file system, and apply again. %s. Unlock the directory for that (chattr -i)", p.Path, fills, here)
+	case d.Has != "" && !d.Pool && before != nil && before.Used:
+		return fail("the VM driver used the pool here, and now the directory %s has other files (%s) and no %s. "+
+			"Stop the agent. If the wrong file system is mounted there, unmount it, mount the right one, and apply again. If this is the pool, %s",
+			p.Path, d.Has, vmpool.Marker, marker)
 	case d.Has != "" && !d.Pool:
 		return fail("the directory %s is no pool of Norca, and it has other files (%s). Take a directory of its own, for example %s/norca-vms",
 			p.Path, d.Has, strings.TrimSuffix(p.Path, "/"))
@@ -221,6 +227,8 @@ func (r *Runner) leavingPools(t *target) []error {
 			errs = append(errs, fmt.Errorf("vm.pools[%s]: the pool is not in the plan any more, but %s in it (%s/vms). The VM driver would lose them. "+
 				"Put the pool back into the plan. Then drain the node, take the pool out when the VMs are gone, and apply again. "+
 				"Delete by hand what then is left in %s/vms", e.Name, disksOf(d.VMs), e.Path, e.Path))
+		case e.Used && !d.Pool:
+			warn(e, "the pool is not in the plan any more. The VM driver used it at %s, and nothing of it is there now. If the wrong file system is mounted, nobody can say whether VMs have disks in it", e.Path)
 		case d.Exists:
 			warn(e, "the pool is not in the plan any more. The directory %s stays, with the images in it. Delete it by hand if you do not need it", e.Path)
 		}
@@ -277,6 +285,9 @@ func (r *Runner) prepareVMPools(t *target) error {
 	}
 
 	known.dirs, known.real = v.dirs, v.real
+	said := func(p *config.VMPool, about string) bool {
+		return !r.firstWarning("vm\x00" + config.NodeKey(t.node) + "\x00" + about + " " + p.Path)
+	}
 	rec = &vmpool.Record{}
 	for i := range v.want {
 		p := &v.want[i]
@@ -290,16 +301,22 @@ func (r *Runner) prepareVMPools(t *target) error {
 				return err
 			}
 			mount = d.Mount
-			if e := known.rec.At(p.Path); e != nil && e.Mount != mount && r.firstWarning("vm\x00"+config.NodeKey(t.node)+"\x00at "+p.Path) {
+			e := known.rec.At(p.Path)
+			if e != nil && e.Used && !d.Pool && !said(p, "gone") {
+				r.printf("    [WARN] [%s] vm.pools[%s]: the VM driver used the pool here, and nothing of it is there now. If you did not do this on purpose, the wrong file system is mounted at %s. "+
+					"Then stop the agent, mount the right one, and apply again. The deployer deletes nothing, and the pool begins new\n",
+					t.node.Host, p.Name, mount)
+			}
+			if e != nil && e.Mount != mount && !said(p, "at") {
 				r.printf("    [WARN] [%s] vm.pools[%s]: the file %s says that the pool is on the file system of %s from now on. It was on that of %s. What is there stays, and this pool does not have it\n",
 					t.node.Host, p.Name, vmpool.Marker, mount, e.Mount)
 			}
-			if d.Closed != "" && r.firstWarning("vm\x00"+config.NodeKey(t.node)+"\x00"+p.Path) {
+			if d.Closed != "" && !said(p, "closed") {
 				r.printf("    [WARN] [%s] vm.pools[%s]: only the owner or the group of %s can pass it, so QEMU cannot reach %s. A directory above a pool needs the mode 0711 or 0755\n",
 					t.node.Host, p.Name, d.Closed, p.Path)
 			}
 		}
-		rec.Pools = append(rec.Pools, vmpool.Entry{VMPool: *p, Mount: mount})
+		rec.Pools = append(rec.Pools, vmpool.Entry{VMPool: *p, Mount: mount, Used: waits[p.Path] == "" && d.Pool && !d.Empty})
 	}
 	// The record comes first. It says only where the pool is, so it does no harm if the
 	// apply stops here.

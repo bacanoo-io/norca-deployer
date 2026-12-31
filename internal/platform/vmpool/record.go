@@ -22,6 +22,8 @@ type Entry struct {
 	config.VMPool
 	// Mount is the place of the file system of the pool.
 	Mount string `json:"mount"`
+	// Used: the driver had the pool at the last apply.
+	Used bool `json:"used,omitempty"`
 }
 
 // Record is the record on a node.

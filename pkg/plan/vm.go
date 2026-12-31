@@ -7,12 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
 )
 
 // vmDriver is the name of the VM driver of Norca.
@@ -28,6 +31,14 @@ const (
 // cuts each kill_timeout at 30 seconds without the key, and a guest can need longer to
 // shut down.
 const vmMaxKillTimeout = "5m"
+
+// vmSlowShutdown is how long a healthy guest can wait for the request to shut down while a
+// storage hangs. A VM that gets less time can be turned off before it knows.
+const vmSlowShutdown = time.Minute
+
+// vmPoolNameRe is the rule of the servers for config.pool of a job. No job could name
+// another pool.
+var vmPoolNameRe = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9._-]{0,126}[a-zA-Z0-9])?$`)
 
 // VMConfig turns the VM driver of Norca on, on nodes that the libvirt block
 // prepares.
@@ -84,6 +95,29 @@ func (p *DeploymentPlan) MaxKillTimeout(node *NodeConfig, isMaster bool) string 
 		return cs.MaxKillTimeout
 	}
 	return vmMaxKillTimeout
+}
+
+// KillLimit is the max_kill_timeout that the settings have, in their key or as a text in
+// their extra. It is not ok without one, and for one that nobody can read here.
+func (c *ClientSettings) KillLimit() (limit time.Duration, ok bool) {
+	text := c.MaxKillTimeout
+	if text == "" && c.Extra != "" {
+		file, diags := hclsyntax.ParseConfig([]byte(c.Extra), "extra", hcl.InitialPos)
+		if diags.HasErrors() {
+			return 0, false
+		}
+		body, isBody := file.Body.(*hclsyntax.Body)
+		if !isBody || body.Attributes["max_kill_timeout"] == nil {
+			return 0, false
+		}
+		v, diags := body.Attributes["max_kill_timeout"].Expr.Value(nil)
+		if diags.HasErrors() || v.IsNull() || !v.IsKnown() || v.Type() != cty.String {
+			return 0, false
+		}
+		text = v.AsString()
+	}
+	limit, err := time.ParseDuration(text)
+	return limit, err == nil
 }
 
 // extraNames is extraSetsAttribute for a key that must not come twice: an extra that
@@ -160,8 +194,8 @@ func (p *DeploymentPlan) validateVM() error {
 	names := map[string]bool{}
 	for i := range c.Pools {
 		pool := &c.Pools[i]
-		if !nodeLabelRe.MatchString(pool.Name) {
-			errs = append(errs, fmt.Errorf("vm.pools[%d]: name %q must be letters, digits, '_' or '-'", i, pool.Name))
+		if !vmPoolNameRe.MatchString(pool.Name) {
+			errs = append(errs, fmt.Errorf("vm.pools[%d]: name %q must have 1 to 128 letters, digits, '.', '_' or '-', with a letter or a digit at the start and at the end", i, pool.Name))
 			continue
 		}
 		if names[pool.Name] {
@@ -287,6 +321,14 @@ func (p *DeploymentPlan) vmWarnings() []string {
 		switch selected := p.VMSelects(n.Node, n.IsMaster); {
 		case selected:
 			hosts++
+			cs := ClientSettings{}
+			if n.Node.ClientSettings != nil {
+				cs = *n.Node.ClientSettings
+			}
+			if limit, ok := cs.KillLimit(); ok && limit < vmSlowShutdown {
+				res = append(res, fmt.Sprintf("the max_kill_timeout of %s is %s, and the node is a VM host. If a storage hangs, a guest can need up to a minute until it knows that it has to shut down, and Norca turns the VM off before that. Take a minute or more, or no value, for %s",
+					NodeKey(n.Node), limit, vmMaxKillTimeout))
+			}
 		case n.Node.ClientSettings != nil && slices.Contains(n.Node.ClientSettings.Drivers, vmDriver):
 			off = append(off, NodeKey(n.Node))
 		}

@@ -443,7 +443,7 @@ vm:
 | Key | Default | Description |
 | --- | --- | --- |
 | `hosts` | all clients that the `libvirt` block selects | The nodes with the VM driver: `host` or `hostname` entries of the inventory. The `libvirt` block must select each of them |
-| `pools[].name` | | The name of the pool, with letters, digits, `_` and `-`. In HCL, a pool is a `pools "local" { ... }` block |
+| `pools[].name` | | The name of the pool, with up to 128 letters, digits, `.`, `_` and `-`. It begins and ends with a letter or a digit, because a job cannot name another one. In HCL, a pool is a `pools "local" { ... }` block |
 | `pools[].path` | | The directory of the pool, an absolute path. See [The directory of a pool](#the-directory-of-a-pool) |
 | `pools[].reserved` | `10%` | What stays free in the pool: a part, such as `10%`, or a size, such as `20GiB` |
 | `pools[].overcommit` | `1.0` | How often Norca promises the rest to disks. With `1.0`, a VM can fill its disk at any time. With `2.0`, the pool can get full before the disks are |
@@ -484,19 +484,46 @@ While such a file system is not mounted, the path is a directory on the disk of 
 - The pool was on another file system at the last `apply`. The deployer has a record of it on the node: `/var/lib/norca-deployer/vm-pools`.
 - The directory has the mode `0000`, which the `storage` block gives to a directory below a mount.
 
-Mount the right file system, and run `apply` again.
+If the file system is only not mounted, mount it, and run `apply` again. The pool comes back without a restart of the agent.
 
-If the wrong one is mounted over the pool, stop the agent on this node before you unmount it, because the agent holds a lock in the pool.
+In the other cases, an empty file `norca-pool` in the directory says that the pool has to be there from now on. The VM driver and the deployer look at the same file. It deletes nothing: the disks in the directory `vms` beside it stay, and the pool has them.
 
-If the pool has to be in the directory itself from now on, on the disk of the system or on another file system, say so with an empty file `norca-pool` in the directory:
+The disks do not move with the pool. What was in the former place stays there.
 
-1. Stop the agent on this node, for example with `systemctl stop norca`. An agent that runs writes into the file at once, and then it is not empty any more. The VMs go on, but with `drain_on_shutdown` the stop drains the node.
-2. Make the empty file, in place of one that is there: `rm -f /srv/vms/norca-pool && : > /srv/vms/norca-pool`. If the directory is missing, make it first.
-3. Run `apply`. It starts the agent.
+#### Before you change the place
 
-The VM driver looks at the same file, so you do this only once.
+Stop the agent on the node first, for example with `systemctl stop norca`:
 
-The disks of the VMs do not move with the pool. What was in the former place stays there.
+- An agent that runs writes into the empty file at its next look, and then the file is not empty any more.
+- An agent that runs has a lock on this file, so `umount` says that the target is busy. A VM with a disk in the file system also keeps it busy. Stop such VMs before you unmount it.
+- With `drain_on_shutdown`, the stop of the agent drains the node. Without it, the VMs go on.
+
+#### The pool has to be in the directory itself
+
+These steps are for a pool that has to be on the disk of the system from now on, or on the file system that is there now:
+
+1. Stop the agent.
+2. If the directory was below a mount of the `storage` block, unlock it: `chattr -i /srv/vms`.
+3. Make the empty file, in place of one that is there: `mkdir -p /srv/vms && rm -f /srv/vms/norca-pool && : > /srv/vms/norca-pool`.
+4. Run `apply`. It starts the agent.
+
+#### A wrong file system is mounted over the pool
+
+1. Stop the agent.
+2. Unmount the wrong file system: `umount /srv/vms`.
+3. Look what is there now: `findmnt /srv/vms`.
+   - If the pool is a file system of its own, `findmnt` shows it. If it shows nothing, mount the right one.
+   - If the pool was in the directory itself, make the empty file as in the steps above. If the agent ran in the meantime, it took the wrong file system for the one of the pool, and without the file it waits for that one. `apply` does not see this.
+4. Run `apply`. It starts the agent.
+
+#### The pool moves to another file system at the same path
+
+1. Drain the node, and wait until its VMs are gone.
+2. Stop the agent.
+3. Unmount the old file system, mount the new one at `/srv/vms`, and correct `/etc/fstab` or the `storage` block. If the pool was in the directory itself, the `storage` block refuses the directory, because it has files. Then move the directory away first, for example to `/srv/vms-old`.
+4. Run `apply`. If it asks for the empty file, make the file as in the steps above, and run `apply` again. This is also true if you copied all files of the old pool: the pool keeps the disks beside the file.
+
+`apply` and `plan` warn if the driver used a pool at the last `apply` and nothing of it is left at its place, for example because an empty disk is mounted there now. The pool begins new then. If you did not change the disk on purpose, stop the agent, mount the right one, and run `apply` again. If the agent began the new pool before the `apply`, only the log of the agent says it.
 
 ### Change and remove a pool
 
@@ -520,7 +547,7 @@ When Norca stops a VM, it asks the guest to shut down and waits for the `kill_ti
 
 If a storage hangs, the requests of many VMs wait for each other. So a healthy guest can need up to a minute more until it gets its request. With a `kill_timeout` below one minute, Norca can turn it off before that. Set `kill_timeout` in the job to more than one minute.
 
-The agent of a VM host allows a `kill_timeout` of up to 5 minutes, because the deployer writes `max_kill_timeout = "5m"` there. This limit is for all tasks of the node, and a longer `kill_timeout` is cut to it. If you want another limit, set [`client_settings.max_kill_timeout`](configuration.md#client_settings). Do not set it below one minute on a VM host.
+The agent of a VM host allows a `kill_timeout` of up to 5 minutes, because the deployer writes `max_kill_timeout = "5m"` there. This limit is for all tasks of the node, and a longer `kill_timeout` is cut to it. If you want another limit, set [`client_settings.max_kill_timeout`](configuration.md#client_settings). If it is below one minute on a VM host, `validate` warns.
 
 ### Network programs of the host
 
