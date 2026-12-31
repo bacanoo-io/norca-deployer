@@ -101,6 +101,9 @@ func (r *Runner) checkLibvirtFacts(t *target) []error {
 	if f.PackageManager == "" || f.PackageManager == config.PackageManagerNone {
 		return []error{errors.New("libvirt: the node has no package manager (host_facts.package_manager none): libvirt is installed with the package manager of the node")}
 	}
+	if r.plan.VMSelects(t.node, t.isMaster) && f.Arch != "amd64" {
+		return []error{fmt.Errorf("vm: the VM driver of Norca takes VMs only on amd64, and this node is %s. Name only amd64 nodes in vm.hosts", f.Arch)}
+	}
 	if t.conn != nil {
 		if err := r.libvirtUserPreflight(t); err != nil {
 			return []error{err}
@@ -669,7 +672,7 @@ func (r *Runner) libvirtStep(t *target) error {
 			EveryTime: true, DependsOn: on})
 		return nil
 	}
-	if w := libvirt.KVMWarning(t.conn); w != "" {
+	if w := libvirt.KVMWarning(t.conn, r.plan.VMSelects(t.node, t.isMaster)); w != "" {
 		r.printf("    [WARN] [%s] libvirt: %s\n", t.node.Host, w)
 	}
 	if w := libvirt.KVMGroupWarning(t.conn, daemon); w != "" {

@@ -25,8 +25,11 @@ GitHub release.
   VMs would fill the disk of the system. It also stops when another file system is mounted over a pool, and when a
   pool leaves the plan and VMs have disks in it. It warns if nothing is left of a pool. An empty file `norca-pool`
   says that a pool has a new place. On the nodes of the block, `max_kill_timeout` is 5 minutes if the plan does not
-  set it, because the 30 seconds of the agent can be too short to shut down a guest. The block needs a Norca release
-  with the VM driver. See [The VM driver](doc/libvirt.md#the-vm-driver).
+  set it, because the 30 seconds of the agent can be too short to shut down a guest. The kernel module `tun` is loaded
+  before the agent starts, and `/etc/modules-load.d/norca-vm.conf` loads it at each boot: the driver takes no VMs
+  without `/dev/net/tun`, which Alpine does not make by itself. An arm64 node is an error before any change, and
+  without `/dev/kvm` a warning says that the driver takes no VMs there. The block needs a Norca release with the VM
+  driver. See [The VM driver](doc/libvirt.md#the-vm-driver).
 - `norca-deployer import` takes over a running cluster that has no plan, or whose plan or local state is lost. It logs in
   to a server and to each node, reads the configuration of the agents, and writes a new directory: the plan with its
   inventory, the CA, the gossip key, the token, the host keys and the list of installed nodes. It changes nothing on the
@@ -476,6 +479,9 @@ GitHub release.
   and the deployer sets its own. A node without the user or the group `qemu` fails before the file is changed.
   `migration: {enabled: false}` leaves the two lines, and without the block or the daemon they go. See
   [The user of QEMU](doc/libvirt.md#the-user-of-qemu).
+- On Alpine, `libvirt.disable_guests_service` (the default) takes the service `libvirt-guests` out of the runlevels, if
+  somebody added it. Until now the key did nothing there, and the service could start VMs together with the host. The
+  deployer never stops the service, because its stop shuts down the VMs.
 - `apply` reads the status of the workbook of the plan before it applies it, and leaves the workbook out while it is
   paused. `gitops pause --workbook` and `gitops resume --workbook` pause it and end the pause. `plan` says it before. A
   GitOps binding with the name `workbook` is another thing and has a pause of its own.

@@ -7,6 +7,8 @@
 package tuning
 
 import (
+	"strings"
+
 	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
 )
 
@@ -16,6 +18,8 @@ const (
 	// ModulesConfigPath persists the kernel modules: systemd-modules-load,
 	// or the modules service of OpenRC (Alpine), loads them at boot.
 	ModulesConfigPath = "/etc/modules-load.d/norca-bridge.conf"
+	// VMModulesConfigPath is the same for a node with the VM driver of Norca.
+	VMModulesConfigPath = "/etc/modules-load.d/norca-vm.conf"
 )
 
 // RecommendedSysctl are the sysctl settings of a Linux node.
@@ -44,6 +48,15 @@ bridge
 br_netfilter
 `
 
+// vmModules is the one module of the VM driver that nobody loads. The driver wants
+// /dev/net/tun before it takes a VM. systemd makes this device at boot, and the first
+// use of it loads the module. Alpine makes it only together with the module. The kernel
+// loads the others for the first card of a VM, and the driver only asks if it has them.
+// kvm_intel and kvm_amd come at boot with the processor.
+const vmModules = `# Norca: the network cards of VMs (the vm block of norca-deployer)
+tun
+`
+
 // Tuner is the driver of the tuning of a node.
 type Tuner interface {
 	// Steps tune the host (tuning.apply_sysctl, tuning.windows_long_paths).
@@ -52,6 +65,15 @@ type Tuner interface {
 	// host packages. They run on every apply, after the host packages and
 	// before the post_packages scripts, which may start such a service.
 	InitSteps() []step.Step
+	// VMSteps load the kernel module of the VM driver, now and at each boot. They do
+	// not depend on tuning.apply_sysctl.
+	VMSteps() []step.Step
+}
+
+// VMOffStep takes the file of VMSteps away. The module stays loaded until the next
+// boot, because others can use it.
+func VMOffStep() step.Step {
+	return step.Step{Name: "kernel module tun at boot", Remove: []string{VMModulesConfigPath}}
 }
 
 // Linux tunes a Linux node with systemd-modules-load and sysctl.
@@ -92,6 +114,22 @@ func (Linux) Steps() []step.Step {
 // InitSteps implements Tuner: systemd needs none (the packages reload its
 // units, and it mounts the cgroups itself).
 func (Linux) InitSteps() []step.Step { return nil }
+
+// VMSteps implements Tuner. A module that cannot be loaded is a warning, as with the
+// others: after an upgrade of the kernel it needs a restart of the machine.
+func (Linux) VMSteps() []step.Step {
+	return []step.Step{{
+		Name:  "kernel module tun",
+		Dirs:  []step.Dir{{Path: "/etc/modules-load.d", Mode: 0o755}},
+		Files: []step.File{{Path: VMModulesConfigPath, Mode: 0o644, Content: []byte(vmModules)}},
+		Check: "[ -c /dev/net/tun ]",
+		Apply: "if modprobe tun >/dev/null 2>&1; then\n" +
+			"  log \"the module tun is loaded, for the network cards of VMs\"\n" +
+			"else\n" +
+			"  warn \"the module tun could not be loaded, and without it the VM driver takes no VMs on this node. " +
+			"If the kernel was upgraded, restart the machine: the module is loaded at boot\"\nfi",
+	}}
+}
 
 // OpenRC tunes a Linux node whose init system is OpenRC (Alpine). The
 // files are those of Linux: the modules and sysctl services of OpenRC read
@@ -147,19 +185,31 @@ func (OpenRC) Steps() []step.Step {
 		"    die \"sysctl -p " + SysctlConfigPath + " failed: $(printf '%s\\n' \"${sysctl_bad:-$sysctl_out}\" | tail -n 3 | tr '\\n' ' ')\"\n" +
 		"  fi\n" +
 		"  warn \"sysctl -p failed: the settings apply at the next boot\"\nfi"
-	services := step.Step{
-		Name:      "openrc services",
+	return []step.Step{modules, sysctl, openrcServices("openrc services", "modules", "sysctl")}
+}
+
+// VMSteps implements Tuner. Only the modules service reads the file at boot.
+func (OpenRC) VMSteps() []step.Step {
+	return append(Linux{}.VMSteps(), openrcServices("openrc service modules", "modules"))
+}
+
+// openrcServices puts services into the boot runlevel when they are in none.
+func openrcServices(name string, services ...string) step.Step {
+	checks := make([]string, len(services))
+	for i, s := range services {
+		checks[i] = "{ [ ! -e /etc/init.d/" + s + " ] || openrc_enabled " + s + "; }"
+	}
+	return step.Step{
+		Name:      name,
 		Functions: openrcFunctions,
-		Check: "{ [ ! -e /etc/init.d/modules ] || openrc_enabled modules; } &&\n" +
-			"  { [ ! -e /etc/init.d/sysctl ] || openrc_enabled sysctl; }",
-		Apply: "for openrc_svc in modules sysctl; do\n" +
+		Check:     strings.Join(checks, " &&\n  "),
+		Apply: "for openrc_svc in " + strings.Join(services, " ") + "; do\n" +
 			"  if [ -e \"/etc/init.d/$openrc_svc\" ] && ! openrc_enabled \"$openrc_svc\"; then\n" +
 			"    rc-update add \"$openrc_svc\" boot >/dev/null\n" +
 			"    log \"$openrc_svc added to the boot runlevel\"\n" +
 			"  fi\n" +
 			"done",
 	}
-	return []step.Step{modules, sysctl, services}
 }
 
 // InitSteps implements Tuner. First the dependencies of the services are
@@ -235,3 +285,6 @@ func (Windows) Steps() []step.Step {
 
 // InitSteps implements Tuner: a Windows node takes no host packages.
 func (Windows) InitSteps() []step.Step { return nil }
+
+// VMSteps implements Tuner: Windows has no VM driver.
+func (Windows) VMSteps() []step.Step { return nil }

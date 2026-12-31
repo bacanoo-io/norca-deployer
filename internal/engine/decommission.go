@@ -25,6 +25,7 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/tuning"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/vmpool"
 	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
@@ -964,7 +965,7 @@ func BackupCAFile(destination string) string { return backupCAFileName(destinati
 // words of the shell, without its CA and its configuration.
 func linuxAgentFiles(p *storage.ResolvedPaths) string {
 	q := connector.ShellQuote
-	words := []string{q(p.BinDir + "/norca")}
+	words := []string{q(p.BinDir + "/norca"), tuning.VMModulesConfigPath}
 	for _, f := range tlsFiles {
 		words = append(words, q(p.TLSDir+"/"+f))
 	}

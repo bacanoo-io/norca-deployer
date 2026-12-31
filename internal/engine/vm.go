@@ -11,6 +11,8 @@ import (
 
 	"github.com/bacanoo-io/norca-deployer/internal/connector"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/libvirt"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/tuning"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/vmpool"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -244,7 +246,8 @@ func disksOf(vms int) string {
 }
 
 // prepareVMPools makes the directories of the pools and writes their record. It comes
-// after the file systems of the storage block.
+// after the file systems of the storage block. It also loads the kernel module that the
+// driver needs, before the agent starts.
 func (r *Runner) prepareVMPools(t *target) error {
 	v := t.vm
 	if v == nil {
@@ -318,10 +321,21 @@ func (r *Runner) prepareVMPools(t *target) error {
 		}
 		rec.Pools = append(rec.Pools, vmpool.Entry{VMPool: *p, Mount: mount, Used: waits[p.Path] == "" && d.Pool && !d.Empty})
 	}
+	if len(v.want) == 0 && len(v.rec.Pools) > 0 {
+		// Before the record goes: without it, no later apply would look for the file.
+		if err := r.runSteps(t, "vm", []step.Step{tuning.VMOffStep()}); err != nil {
+			return err
+		}
+	}
 	// The record comes first. It says only where the pool is, so it does no harm if the
 	// apply stops here.
 	if err := r.recordPools(t, rec); err != nil {
 		return err
+	}
+	if len(v.want) > 0 {
+		if err := r.runSteps(t, "vm", t.drivers.Tuning.VMSteps()); err != nil {
+			return err
+		}
 	}
 	for i := range rec.Pools {
 		e := &rec.Pools[i]

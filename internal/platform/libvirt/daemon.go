@@ -45,7 +45,7 @@ func quoteAll(names []string) string {
 // start inside the guarded restart (InactiveSockets, SocketsStartCommand).
 func DaemonSteps(p *Profile, c *config.LibvirtConfig) []step.Step {
 	if p.OpenRC {
-		return openRCDaemonSteps(p)
+		return openRCDaemonSteps(p, c)
 	}
 	var steps []step.Step
 	if len(p.Sockets) > 0 {
@@ -96,11 +96,23 @@ func DaemonSteps(p *Profile, c *config.LibvirtConfig) []step.Step {
 	return steps
 }
 
+// guestsFunctions name the runlevels with libvirt-guests. A link that leads nowhere
+// counts, as it does for the VM driver of Norca.
+const guestsFunctions = `guests_runlevels() {
+  for guests_l in /etc/runlevels/*/libvirt-guests; do
+    if [ -e "$guests_l" ] || [ -L "$guests_l" ]; then
+      guests_l=${guests_l%/*}
+      echo "${guests_l##*/}"
+    fi
+  done
+}
+`
+
 // openRCDaemonSteps add the services of an OpenRC profile to the default
-// runlevel and start them. libvirt-guests is not added by the packages
-// there, so there is nothing to disable.
-func openRCDaemonSteps(p *Profile) []step.Step {
-	steps := make([]step.Step, 0, len(p.Services))
+// runlevel and start them. The packages leave libvirt-guests in no runlevel. If
+// somebody added it, it goes out of them, and it is never stopped, as with systemd.
+func openRCDaemonSteps(p *Profile, c *config.LibvirtConfig) []step.Step {
+	steps := make([]step.Step, 0, len(p.Services)+1)
 	for _, s := range p.Services {
 		q := connector.ShellQuote(s)
 		inRunlevel := "[ -e " + connector.ShellQuote("/etc/runlevels/default/"+s) + " ]"
@@ -111,6 +123,17 @@ func openRCDaemonSteps(p *Profile) []step.Step {
 			Apply: inRunlevel + " || rc-update add " + q + " default >/dev/null\n" +
 				started + " || rc-service " + q + " start >/dev/null\n" +
 				"log " + connector.ShellQuote(s+" in the default runlevel and started"),
+		})
+	}
+	if c.GuestsOff() {
+		steps = append(steps, step.Step{
+			Name:      "libvirt-guests disabled",
+			Functions: guestsFunctions,
+			Check:     `[ -z "$(guests_runlevels)" ]`,
+			Apply: "for guests_r in $(guests_runlevels); do\n" +
+				"  rc-update del " + connector.ShellQuote(p.GuestsUnit) + " \"$guests_r\" >/dev/null\n" +
+				"done\n" +
+				"log " + connector.ShellQuote(p.GuestsUnit+" taken out of the runlevels (libvirt.disable_guests_service)"),
 		})
 	}
 	return steps

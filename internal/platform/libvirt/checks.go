@@ -22,8 +22,9 @@ const probe = "timeout 20 "
 // a CPU with them asks to load the kvm module; a /dev/kvm that is not 0660
 // or 0666 of the group kvm is reported with its mode and group. A probe
 // that does not run (the connection, a timeout) tells nothing and warns
-// about nothing.
-func KVMWarning(conn connector.Connector) string {
+// about nothing. The VM driver of Norca takes no VMs without /dev/kvm, so vmDriver,
+// a node with it, gets another text.
+func KVMWarning(conn connector.Connector, vmDriver bool) string {
 	dev, ok := probeTrue(conn, "test -c /dev/kvm")
 	if !ok {
 		return ""
@@ -33,11 +34,17 @@ func KVMWarning(conn connector.Connector) string {
 		switch {
 		case !ok:
 			return ""
+		case !cpu && vmDriver:
+			return "no /dev/kvm: the VM driver of Norca takes no VMs on this node. Turn on virtualization in the firmware of the host. " +
+				"If the host is a VM itself, turn on nested virtualization for it"
 		case !cpu:
 			return "no /dev/kvm: VMs run with QEMU's emulation (TCG), much slower"
 		}
-		return "no /dev/kvm although the CPU has virtualization extensions: load the kvm module (kvm_intel or kvm_amd); " +
-			"until then VMs run with QEMU's emulation (TCG), much slower"
+		until := "VMs run with QEMU's emulation (TCG), much slower"
+		if vmDriver {
+			until = "the VM driver of Norca takes no VMs on this node"
+		}
+		return "no /dev/kvm although the CPU has virtualization extensions: load the kvm module (kvm_intel or kvm_amd); until then " + until
 	}
 	mode, group, ok := kvmDevice(conn)
 	// 0666 root:kvm is what the udev rules of RHEL ship.

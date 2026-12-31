@@ -286,5 +286,8 @@ func (r *Runner) restoreSELinuxLabels(t *target) error {
 			paths.Recursive = append(paths.Recursive, libvirt.SELinuxPaths(p)...)
 		}
 	}
+	if r.plan.VMSelects(t.node, t.isMaster) {
+		paths.Recursive = append(paths.Recursive, tuning.VMModulesConfigPath)
+	}
 	return r.runSteps(t, "SELinux labels", []step.Step{selinux.RestoreStep(paths, false)})
 }

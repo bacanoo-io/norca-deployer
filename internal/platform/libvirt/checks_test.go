@@ -46,21 +46,30 @@ func TestKVMWarningProbeFails(t *testing.T) {
 			}
 			return answer(cmd)
 		}
-		if got := KVMWarning(c); got != "" {
+		if got := KVMWarning(c, false); got != "" {
 			t.Errorf("%s fails: %q", probe, got)
 		}
 	}
 }
 
 func TestKVMWarningMissing(t *testing.T) {
-	got := KVMWarning(kvmConn(false, false, ""))
+	got := KVMWarning(kvmConn(false, false, ""), false)
 	if want := "no /dev/kvm: VMs run with QEMU's emulation (TCG), much slower"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 	// A CPU with the extension but no device: the module is not loaded.
-	got = KVMWarning(kvmConn(false, true, ""))
+	got = KVMWarning(kvmConn(false, true, ""), false)
 	if want := "no /dev/kvm although the CPU has virtualization extensions: load the kvm module (kvm_intel or kvm_amd); until then VMs run with QEMU's emulation (TCG), much slower"; got != want {
 		t.Fatalf("cpu has vmx: got %q, want %q", got, want)
+	}
+	// The VM driver takes no VMs with emulation.
+	for cpu, want := range map[bool]string{
+		false: "no /dev/kvm: the VM driver of Norca takes no VMs on this node. Turn on virtualization in the firmware of the host. If the host is a VM itself, turn on nested virtualization for it",
+		true:  "no /dev/kvm although the CPU has virtualization extensions: load the kvm module (kvm_intel or kvm_amd); until then the VM driver of Norca takes no VMs on this node",
+	} {
+		if got := KVMWarning(kvmConn(false, cpu, ""), true); got != want {
+			t.Errorf("a node of the vm block, extensions %t: got %q, want %q", cpu, got, want)
+		}
 	}
 }
 
@@ -71,7 +80,7 @@ func TestKVMWarningWrongMode(t *testing.T) {
 		"664 kvm\n":  "/dev/kvm is 0664 kvm, expected 0660 kvm",
 		"600 kvm\n":  "/dev/kvm is 0600 kvm, expected 0660 kvm",
 	} {
-		if got := KVMWarning(kvmConn(true, true, stat)); got != want {
+		if got := KVMWarning(kvmConn(true, true, stat), false); got != want {
 			t.Errorf("stat %q: got %q, want %q", stat, got, want)
 		}
 	}
@@ -80,12 +89,12 @@ func TestKVMWarningWrongMode(t *testing.T) {
 func TestKVMWarningOK(t *testing.T) {
 	// 0666 root:kvm is what the udev rules of RHEL ship.
 	for _, stat := range []string{"660 kvm\n", "666 kvm\n"} {
-		if got := KVMWarning(kvmConn(true, true, stat)); got != "" {
+		if got := KVMWarning(kvmConn(true, true, stat), false); got != "" {
 			t.Fatalf("stat %q: %q", stat, got)
 		}
 	}
 	// An unreadable stat is no warning.
-	if got := KVMWarning(kvmConn(true, true, "garbage")); got != "" {
+	if got := KVMWarning(kvmConn(true, true, "garbage"), false); got != "" {
 		t.Fatalf("got %q", got)
 	}
 }
@@ -128,12 +137,12 @@ func TestProbes_NoiseOfSudo(t *testing.T) {
 	const noise = "sudo: unable to resolve host vm-1.2: Name or service not known"
 	c := kvmConn(true, true, "600 root\n")
 	c.Stderr = noise
-	if got := KVMWarning(c); !strings.HasPrefix(got, "/dev/kvm is 0600 root") {
+	if got := KVMWarning(c, false); !strings.HasPrefix(got, "/dev/kvm is 0600 root") {
 		t.Errorf("the mode: %q", got)
 	}
 	c = kvmConn(false, false, "")
 	c.Stderr = noise
-	if got := KVMWarning(c); !strings.HasPrefix(got, "no /dev/kvm") {
+	if got := KVMWarning(c, false); !strings.HasPrefix(got, "no /dev/kvm") {
 		t.Errorf("no device: %q", got)
 	}
 	c = connector.NewFakeConnector()

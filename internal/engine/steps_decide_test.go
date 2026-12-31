@@ -67,9 +67,11 @@ func TestSteps_EveryStepDecides(t *testing.T) {
 		add(name, d.m.RemoveSteps(d.paths), nil)
 	}
 	for name, steps := range map[string][]step.Step{
-		"tuning linux":   append(tuning.Linux{}.Steps(), tuning.Linux{}.InitSteps()...),
-		"tuning openrc":  append(tuning.OpenRC{}.Steps(), tuning.OpenRC{}.InitSteps()...),
-		"tuning windows": append(tuning.Windows{}.Steps(), tuning.Windows{}.InitSteps()...),
+		"tuning linux":     append(tuning.Linux{}.Steps(), tuning.Linux{}.InitSteps()...),
+		"tuning openrc":    append(tuning.OpenRC{}.Steps(), tuning.OpenRC{}.InitSteps()...),
+		"tuning vm linux":  append(tuning.Linux{}.VMSteps(), tuning.VMOffStep()),
+		"tuning vm openrc": tuning.OpenRC{}.VMSteps(),
+		"tuning windows":   append(tuning.Windows{}.Steps(), tuning.Windows{}.InitSteps()...),
 		"selinux": {selinux.RestoreStep(selinux.Paths{Recursive: []string{"/a"}, Self: []string{"/b"}}, true),
 			selinux.RestoreStep(selinux.Paths{Recursive: []string{"/a"}}, false)},
 		"hosts":        {hosts.Step(nil), hosts.Step([]string{"10.0.0.1 a"})},

@@ -8,7 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bacanoo-io/norca-deployer/internal/connector"
+	"github.com/bacanoo-io/norca-deployer/internal/host"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/vmpool"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -138,6 +141,76 @@ func TestApply_VM(t *testing.T) {
 			t.Error("the second apply restarted the agent")
 		}
 	}
+}
+
+// The module tun is there before the agent starts, and at each boot. Without the block, its
+// file goes. The module itself stays loaded, because others can use it.
+func TestApply_VMModule(t *testing.T) {
+	const file, step = "/etc/modules-load.d/norca-vm.conf", "# apply: kernel module tun\n"
+	c, _ := newVMCluster(t, "")
+	h := c.hosts[vmHost]
+	libvirtHost(h) // it finds and deletes files
+	if got := counted(planOf(t, c)[vmHost]); !slices.Contains(got, "create "+file) || !slices.Contains(got, "run kernel module tun") {
+		t.Errorf("the plan: %q", got)
+	}
+	c.applyKeep(t)
+	if data, ok := h.file(file); !ok || !strings.Contains(string(data), "\ntun\n") {
+		t.Errorf("%s: %q", file, data)
+	}
+	loaded := slices.IndexFunc(h.cmds, func(cmd string) bool { return strings.HasPrefix(cmd, step) })
+	started := slices.IndexFunc(h.cmds, func(cmd string) bool { return strings.Contains(cmd, "systemctl restart norca") })
+	if loaded < 0 || started < loaded {
+		t.Errorf("the module is loaded by the command %d, and the agent starts with %d", loaded, started)
+	}
+	if _, ok := c.hosts[vmOther].file(file); ok {
+		t.Error("the client without VMs has the file")
+	}
+	c.apply(t)
+	c.nothingLeft(t)
+
+	c.plan.VM = nil
+	if got := counted(planOf(t, c)[vmHost]); !slices.Contains(got, "delete "+file) {
+		t.Errorf("the plan without the block: %q", got)
+	}
+	out := c.applyKeep(t)
+	if _, ok := h.file(file); ok || !strings.Contains(out, file+" removed") {
+		t.Errorf("the file is there %t:\n%s", ok, out)
+	}
+	if strings.Contains(strings.Join(h.cmds, "\n"), "modprobe -r") {
+		t.Error("the module is unloaded")
+	}
+	h.cmds = nil
+	c.nothingLeft(t)
+	c.applyKeep(t)
+	if strings.Contains(strings.Join(h.cmds, "\n"), "kernel module tun") {
+		t.Error("the next apply looks for the file again")
+	}
+}
+
+// On the RHEL family the file of the module gets its label, or systemd may not read it at boot.
+func TestVMModule_SELinuxLabel(t *testing.T) {
+	plan := loadPlan(t, vmPlan)
+	r := NewRunner(plan, nil)
+	f := libvirtFacts("rocky", "9.6", "amd64")
+	f.SELinux = host.SELinuxEnforcing
+	for i, want := range []bool{true, false} {
+		conn := connector.NewFakeConnector()
+		n := &plan.Inventory.Clients[i]
+		tg := &target{node: n, facts: f, conn: conn, paths: storage.ResolveNodePaths(n, plan), wrote: true}
+		if err := r.restoreSELinuxLabels(tg); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(strings.Join(conn.Commands, "\n"), "/etc/modules-load.d/norca-vm.conf"); got != want {
+			t.Errorf("%s: the label is restored %t, want %t", n.Hostname, got, want)
+		}
+	}
+}
+
+// An arm64 node is refused before any change on any node.
+func TestApply_VMArm64(t *testing.T) {
+	c, _ := newVMCluster(t, "")
+	c.hosts[vmHost].probe = strings.Replace(debianProbe, "x86_64", "aarch64", 1)
+	c.refuses(t, "the VM driver of Norca takes VMs only on amd64, and this node is arm64", vmHost, "vm.hosts")
 }
 
 // A change of the block restarts the agent of the VM hosts only, and a plan names them.
@@ -606,6 +679,9 @@ func TestDecommission_VMPool(t *testing.T) {
 	}
 	if !strings.Contains(out, "these VMs of Norca still run, and no agent looks after them any more: norca-0b0b-web.") {
 		t.Errorf("the VMs that run are not named:\n%s", out)
+	}
+	if all := strings.Join(scripts, "\n"); !strings.Contains(all, "rm -f '/usr/local/bin/norca' /etc/modules-load.d/norca-vm.conf ") {
+		t.Errorf("the decommission leaves the module file:\n%s", all)
 	}
 	if all := strings.Join(scripts, "\n"); !strings.Contains(all, "# apply: norca files removed\n") || strings.Contains(all, vmDir) {
 		t.Errorf("the scripts of the decommission:\n%s", all)

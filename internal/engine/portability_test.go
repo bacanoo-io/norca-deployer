@@ -22,6 +22,7 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/platform/service"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/tuning"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/vmpool"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -80,6 +81,10 @@ func portableScripts(t *testing.T) map[string]string {
 	res["vm-probe"] = vmpool.ProbeCommand([]string{"/srv/vms", "/srv/fast"}, []string{"/var/lib/norca"})
 	res["vm-probe-inner"] = vmpool.ProbeScript([]string{"/srv/vms", "/srv/fast"}, []string{"/var/lib/norca"})
 	res["vm-make"] = vmpool.MakeCommand("/srv/vms", "/srv")
+	for i, s := range (tuning.OpenRC{}).VMSteps() {
+		res[fmt.Sprintf("vm-module-%d", i)] = step.ApplyCommand(&s)
+		res[fmt.Sprintf("vm-module-check-%d", i)] = step.CheckCommand(&s)
+	}
 	steps, err := dns.Steps(loadPlan(t, consulDNSMachinePlan()).Consul.DNSForwarding, config.InitSystemd)
 	if err != nil {
 		t.Fatal(err)
