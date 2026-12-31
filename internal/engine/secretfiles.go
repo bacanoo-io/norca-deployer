@@ -48,7 +48,7 @@ const (
 var wordFiles = []string{
 	service.UnitPath, service.InitScriptPath,
 	firewall.NFTRulesetPath, firewall.NFTUnitPath, firewall.NFTInitScriptPath,
-	tuning.SysctlConfigPath, tuning.ModulesConfigPath,
+	tuning.SysctlConfigPath, tuning.ModulesConfigPath, tuning.VMModulesConfigPath,
 	packages.SourcesDir + "/norca-*.sources", packages.PreferencesDir + "/norca-*.pref",
 	packages.RepoDir + "/norca-*.repo", packages.ApkRepositoriesFile,
 }

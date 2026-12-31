@@ -158,6 +158,7 @@ The first `apply` with migration on makes `certs/libvirt-ca-<region>.pem` and `c
 - A VM host trusts only the VM hosts of its own region. Its certificates have `OU=libvirt-<region>` and `O=<metadata.name>`, and `tls_allowed_dn_list` accepts only that. There is no migration across regions or plans.
 - If the local state is lost (the `certs/` directory is gone, and the VM hosts still trust the old CA), `apply` refuses before it changes anything and says how to go on. It does not give some of the VM hosts a new CA.
 - On the VM hosts, the CA is in `/etc/pki/CA/cacert.pem` and `/etc/pki/qemu/ca-cert.pem`. The keys of the VM hosts are in `/etc/pki/libvirt/private` (root only) and `/etc/pki/qemu` (root and the group of the QEMU user). So a QEMU process can read the key of its VM host, and that is why the CA is separate.
+- On Alpine, QEMU runs as root unless its configuration names a user. The `libvirt` block sets the user `qemu` there, which is all that stands between a guest and its VM host (see [The user of QEMU](libvirt.md#the-user-of-qemu)).
 
 See [libvirt on the hosts](libvirt.md#the-libvirt-ca).
 

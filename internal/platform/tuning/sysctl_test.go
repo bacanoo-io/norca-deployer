@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
+	"github.com/bacanoo-io/norca-deployer/internal/shelltest"
 )
 
 // The OpenRC tuning writes the files of Linux (the modules and sysctl
@@ -184,7 +185,7 @@ func (n *openrcNode) run(t *testing.T, argv []string, s step.Step, env ...string
 	t.Helper()
 	fix := strings.NewReplacer("/etc/", n.root+"/etc/", "/run/openrc", n.root+"/run/openrc", "/proc/mounts", n.root+"/proc/mounts").Replace
 	stubs := "log() { printf 'log %s\\n' \"$*\"; }\nwarn() { printf 'warn %s\\n' \"$*\"; }\n"
-	prog := stubs + "set -eu\nexec 3>&2\n" + fix(s.Functions) + "\n"
+	prog := stubs + shelltest.Functions(t, n.bin) + "set -eu\nexec 3>&2\n" + fix(s.Functions) + "\n"
 	if s.Check != "" {
 		prog += "if {\n" + fix(s.Check) + "\n}; then\n  echo done\n  exit 0\nfi\n"
 	}
@@ -238,6 +239,50 @@ func TestOpenRCInitSteps(t *testing.T) {
 		if strings.Contains(s.Check+s.Apply, "cgroups") {
 			t.Errorf("the tuning step %q handles the cgroups", s.Name)
 		}
+	}
+}
+
+// Nothing on Alpine makes /dev/net/tun, and the VM driver needs it. The file is for the next
+// boot, and on OpenRC only the service modules reads it.
+func TestVMSteps(t *testing.T) {
+	linux, openrc := Linux{}.VMSteps(), OpenRC{}.VMSteps()
+	if len(linux) != 1 || len(openrc) != 2 || openrc[0].Apply != linux[0].Apply {
+		t.Fatalf("steps %+v and %+v", linux, openrc)
+	}
+	f := linux[0].Files[0]
+	if f.Path != "/etc/modules-load.d/norca-vm.conf" || !strings.HasSuffix(string(f.Content), "\ntun\n") {
+		t.Errorf("the file %+v", f)
+	}
+	if s := (Windows{}).VMSteps(); len(s) != 0 {
+		t.Errorf("Windows has %+v", s)
+	}
+	for shell, argv := range testShells(t) {
+		t.Run(shell, func(t *testing.T) {
+			n := newOpenRCNode(t, "etc/init.d/modules", "etc/init.d/sysctl")
+			const added = "rc-update add modules boot\nlog modules added to the boot runlevel"
+			if out := n.run(t, argv, openrc[1]); out != added {
+				t.Errorf("the services: %s", out)
+			}
+			n.add(t, "etc/runlevels/boot/modules")
+			if out := n.run(t, argv, openrc[1]); out != "done" {
+				t.Errorf("the services again: %s", out)
+			}
+			s := linux[0]
+			s.Check = "" // the device is that of this machine
+			modprobe := filepath.Join(n.bin, "modprobe")
+			for exit, want := range map[string]string{
+				"exit 0": "modprobe tun\nlog the module tun is loaded, for the network cards of VMs",
+				"exit 1": "modprobe tun\nwarn the module tun could not be loaded, and without it the VM driver takes no VMs on this node. " +
+					"If the kernel was upgraded, restart the machine: the module is loaded at boot",
+			} {
+				if err := os.WriteFile(modprobe, []byte("#!/bin/sh\nprintf 'modprobe %s\\n' \"$*\" >&3\necho noise >&2\n"+exit+"\n"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if out := n.run(t, argv, s); out != want {
+					t.Errorf("%s: got:\n%s\nwant:\n%s", exit, out, want)
+				}
+			}
+		})
 	}
 }
 

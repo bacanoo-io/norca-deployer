@@ -130,8 +130,11 @@ const federationKey = "federation"
 var errFederationBlock = errors.New("federation is no longer supported: every region is its own cluster; " +
 	"remove the federation block")
 
-// libvirtKey is the key of the libvirt block of a plan.
-const libvirtKey = "libvirt"
+// libvirtKey and vmKey are the keys of the libvirt and the vm block of a plan.
+const (
+	libvirtKey = "libvirt"
+	vmKey      = "vm"
+)
 
 // UnmarshalYAML reads a plan, refuses a key it does not have and notes the
 // packs and federation keys, with or without a value: a plan whose packs or
@@ -151,6 +154,9 @@ func (p *DeploymentPlan) UnmarshalYAML(node *yaml.Node) error {
 			// (its keys commented out) as "no libvirt", which removes it
 			// from hosts set up before.
 			return fmt.Errorf("libvirt (line %d): empty; write libvirt: {} for libvirt with its defaults, or leave the key out", kv.key.Line)
+		case kv.key.Value == vmKey && resolveNode(kv.value).ShortTag() == "!!null":
+			// "No vm" would turn the driver off.
+			return fmt.Errorf("vm (line %d): empty; write its pools, or leave the key out", kv.key.Line)
 		}
 	}
 
@@ -569,6 +575,7 @@ func (p *DeploymentPlan) Warnings() []string {
 	res = append(res, p.backupWarnings()...)
 	res = append(res, p.windowsVolumeWarnings()...)
 	res = append(res, p.libvirtWarnings()...)
+	res = append(res, p.vmWarnings()...)
 	res = append(res, p.autopilotWarnings()...)
 	if w := p.cliCopyWarning(); w != "" {
 		res = append(res, w)
@@ -679,6 +686,9 @@ func (p *DeploymentPlan) Validate() error {
 		return err
 	}
 	if err := p.validateLibvirt(); err != nil {
+		return err
+	}
+	if err := p.validateVM(); err != nil {
 		return err
 	}
 	if err := p.validateStorage(); err != nil {

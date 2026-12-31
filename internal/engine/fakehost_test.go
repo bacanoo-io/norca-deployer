@@ -193,6 +193,8 @@ func (h *equivHost) ExecuteCommand(cmd string) (string, error) {
 		return "norca-step yes\n", nil
 	case strings.HasPrefix(cmd, "# when:"):
 		return "norca-step no\n", nil
+	case strings.Contains(cmd, "/etc/group") && strings.Contains(cmd, "echo user yes"):
+		return "user yes\ngroup yes\n", nil // the accounts of QEMU
 	case h.probe != "" && strings.Contains(cmd, "/etc/os-release"):
 		return h.probe, nil
 	case strings.HasPrefix(cmd, "[ -d /run/systemd/system ]") && strings.Contains(h.probe, "\n/run/openrc\n"):

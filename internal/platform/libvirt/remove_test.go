@@ -175,10 +175,10 @@ func TestRecordConfPathsAndRest(t *testing.T) {
 		t.Fatalf("after DropFiles: %+v", rec)
 	}
 	rec.DropTLS()
-	if !rec.OnlyCRB() || rec.Removable() || rec.ListenerPending() || rec.Address != "" || rec.Ports != nil {
+	if rec.Empty() || rec.Removable() || rec.ListenerPending() || rec.Address != "" || rec.Ports != nil {
 		t.Fatalf("after DropTLS: %+v", rec)
 	}
-	if (&Record{}).OnlyCRB() || (&Record{}).Removable() || !(&Record{Adopted: []string{"b"}}).Removable() {
+	if !(&Record{}).Empty() || (&Record{Adopted: []string{"b"}}).Empty() || (&Record{}).Removable() || !(&Record{Adopted: []string{"b"}}).Removable() {
 		t.Fatal("empty or adopted-only record")
 	}
 }

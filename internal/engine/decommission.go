@@ -25,6 +25,8 @@ import (
 	"github.com/bacanoo-io/norca-deployer/internal/platform/scripts"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
 	"github.com/bacanoo-io/norca-deployer/internal/platform/storage"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/tuning"
+	"github.com/bacanoo-io/norca-deployer/internal/platform/vmpool"
 	"github.com/bacanoo-io/norca-deployer/internal/state"
 	config "github.com/bacanoo-io/norca-deployer/pkg/plan"
 )
@@ -760,6 +762,10 @@ func (r *Runner) openDecommissioned(d *config.DecommissionNode) (*decomNode, err
 		n.close()
 		return nil, err
 	}
+	if err := checkPurgedPools(n, d); err != nil {
+		n.close()
+		return nil, fmt.Errorf("%s: %w (nothing was changed for it)", d.Host, err)
+	}
 	switch c, ours, err := r.askClosedPort(conn, strings.EqualFold(d.Platform, "windows")); {
 	case err != nil:
 		n.close()
@@ -834,8 +840,18 @@ func (r *Runner) removeNorca(n *decomNode, d *config.DecommissionNode) error {
 		if err != nil {
 			return err
 		}
+		pools, err := vmpool.ReadRecord(conn)
+		if err != nil {
+			return err
+		}
+		if r.reading == nil {
+			r.nameVMs(conn, d.Host, pools)
+			for _, e := range pools.Pools {
+				r.printf("    -> [%s] %s\n", d.Host, poolStays(&e))
+			}
+		}
 		steps = append(steps, step.Step{Name: "norca files removed", Apply: linuxUninstallScript(paths, d.PurgeData, frag, mounted),
-			Preview: linuxUninstallPreview(paths, d.PurgeData, frag != "", mounted)})
+			Preview: linuxUninstallPreview(paths, d.PurgeData, frag != "", mounted, pools.Pools...)})
 	}
 	_, _, err := ex.RunAll(r.abortCtx(), steps)
 	return err
@@ -949,7 +965,7 @@ func BackupCAFile(destination string) string { return backupCAFileName(destinati
 // words of the shell, without its CA and its configuration.
 func linuxAgentFiles(p *storage.ResolvedPaths) string {
 	q := connector.ShellQuote
-	words := []string{q(p.BinDir + "/norca")}
+	words := []string{q(p.BinDir + "/norca"), tuning.VMModulesConfigPath}
 	for _, f := range tlsFiles {
 		words = append(words, q(p.TLSDir+"/"+f))
 	}
@@ -957,8 +973,9 @@ func linuxAgentFiles(p *storage.ResolvedPaths) string {
 }
 
 // linuxUninstallPreview tells what linuxUninstallScript removes: the files and
-// the directories that the node has, and the containers and tasks of the agent.
-func linuxUninstallPreview(p *storage.ResolvedPaths, purge, libvirt bool, mounted []disks.Entry) string {
+// the directories that the node has, and the containers and tasks of the agent. pools
+// are the pools of VMs, which stay.
+func linuxUninstallPreview(p *storage.ResolvedPaths, purge, libvirt bool, mounted []disks.Entry, pools ...vmpool.Entry) string {
 	q := connector.ShellQuote
 	words := []string{linuxAgentFiles(p), "$own"}
 	if purge {
@@ -984,7 +1001,22 @@ func linuxUninstallPreview(p *storage.ResolvedPaths, purge, libvirt bool, mounte
 	if libvirt {
 		res += "log 'what the deployer added for libvirt is removed'\n"
 	}
+	res += poolLogs(pools)
 	return res + "true"
+}
+
+// poolStays says that a decommission leaves a pool of VMs alone, also with purge_data.
+func poolStays(e *vmpool.Entry) string {
+	return fmt.Sprintf("the directory %s stays, with the images and the disks of VMs in it", e.Path)
+}
+
+// poolLogs are lines of a preview, one for each pool.
+func poolLogs(pools []vmpool.Entry) string {
+	var sb strings.Builder
+	for i := range pools {
+		sb.WriteString("log " + connector.ShellQuote(poolStays(&pools[i])) + "\n")
+	}
+	return sb.String()
 }
 
 // windowsAgentFiles are the files of the agent that the uninstall removes,

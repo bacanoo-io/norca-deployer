@@ -383,7 +383,7 @@ func TestCorruptRecordProbe(t *testing.T) {
 	conn.Files[libvirt.RecordPath] = []byte("{not json")
 	tg := &target{node: &config.NodeConfig{Host: "10.0.0.5", Platform: "linux"}, conn: conn}
 	err := probeLibvirtRecord(tg)
-	if err == nil || !strings.Contains(err.Error(), "fix it, or remove "+libvirt.RecordPath+" after removing the libvirt migration setup by hand") {
+	if err == nil || !strings.Contains(err.Error(), "fix it, or remove "+libvirt.RecordPath+" after removing by hand what the deployer set up for libvirt") {
 		t.Fatalf("error %v", err)
 	}
 }

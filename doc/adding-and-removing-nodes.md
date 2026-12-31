@@ -269,6 +269,8 @@ The uninstall removes these things from a node:
 - On Linux, the service, `norca.hcl`, the TLS files, the binary, what the deployer added for [libvirt](libvirt.md), and `/var/lib/norca-deployer`.
 - On Windows, the service, the binary, the configuration, the TLS files and `C:\ProgramData\norca-deployer`.
 
+The directories of [VM pools](libvirt.md#change-and-remove-a-pool) stay, also with `purge_data`, and the output names them.
+
 The service goes before the files of the agent, and the CA (`ca.pem`) and `norca.hcl` go last. So if an uninstall breaks off, the next `apply` finds these files and goes on.
 
 If a file or a directory is still there at the end, the uninstall fails, and the error names it. The next `apply` tries again. On Windows, a task or a program that still runs can hold a file.

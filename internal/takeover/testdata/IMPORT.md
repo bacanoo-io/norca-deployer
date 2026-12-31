@@ -76,7 +76,7 @@ Node scaling made 7 machines: web-a, web-b, web-c, web-d, web-e and 2 more. They
 
 ## What nobody looked at
 
-- libvirt on the hosts: the section `libvirt` of a plan
+- libvirt on the hosts and the VM driver of Norca: the sections `libvirt` and `vm` of a plan
 - programs that are no part of Norca: `programs`
 - the rights on the directories of Windows nodes, which an apply sets
 - certificates that are on no agent, for example those of the operators and of monitoring: `security.pki`

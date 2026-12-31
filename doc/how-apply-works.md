@@ -27,6 +27,7 @@ On the machine of the operator, the deployer does the following:
 - If the plan names a network card or a range for the address of a node in the cluster, it reads the address from the machine. The run stops here if the card of `cluster_interface` is not there or has no IPv4 address, or if the machine does not have exactly one address in the range of `cluster_network`. It also stops here if two nodes have the same address (see [The address of a node](networking-and-tuning.md#the-address-of-a-node)).
 - It checks the plan against the nodes: the block of `host_packages` for the package manager of each node, the package of `release.source: host-package`, and the interpreter of the scripts. If the plan does not fit a node, the run stops before anything changes.
 - It reads the disks of the nodes for the [`storage` block](storage.md). If a disk is not empty, or if nobody can say so, the run stops before anything changes. If a command for this is missing on a node, the deployer first installs its package there.
+- It looks at the directories of the [VM pools](libvirt.md#the-directory-of-a-pool). If the file system of a pool is not mounted, or if a pool leaves the plan while VMs have disks in it, the run stops before anything changes.
 - It compares the CA of the nodes with its own (see "Lost state" under [Local state](#local-state)).
 - It looks whether the servers of an installed cluster all stopped. If so, the run stops here (see [A cluster whose servers all stopped](#a-cluster-whose-servers-all-stopped)).
 - It asks the stores of the backups from each server, with a request that only reads (see [The check of a destination](configuration.md#the-check-of-a-destination)). If a store of a new destination is not reached or refuses the login, the run stops before anything changes.
@@ -47,7 +48,7 @@ The deployer prepares all servers in parallel. On every server, it does these st
 8. It runs the `post_packages` scripts.
 9. It applies the kernel tuning (sysctl and modules, with `tuning.apply_sysctl`) or the Windows tuning (with `tuning.windows_long_paths`).
 10. On Linux, it sets up the DNS of the node for the Consul domain (`consul.dns_forwarding`).
-11. It makes the directories for the binary, the configuration, the data, the logs and the TLS files. On a node that runs a client, it also makes those for CNI and for the app volumes. Then it makes the directories of `custom_host_volumes`.
+11. It makes the directories for the binary, the configuration, the data, the logs and the TLS files. On a node that runs a client, it also makes those for CNI and for the app volumes. Then it makes the directories of `custom_host_volumes` and, on a VM host, those of the [VM pools](libvirt.md#the-directory-of-a-pool).
 12. It copies the Norca binary, but only if its SHA-256 differs.
 13. It installs the CNI plugins on a Linux node that runs a client.
 14. It writes the TLS certificates. It keeps a certificate that is still valid for the node.
@@ -540,7 +541,7 @@ If a first installation stopped, the next `apply` goes on with it. Its standbys 
 | `certs/libvirt-ca-<region>.pem`, `certs/libvirt-ca-<region>-key.pem` | The CA of the VM hosts and its key, with `libvirt.migration` (see [The libvirt CA](libvirt.md#the-libvirt-ca)) |
 | `.norca-deployer/cache/` | The downloaded Norca and CNI artifacts, and the programs of `programs` |
 
-On the nodes, the deployer uses `/var/lib/norca-deployer/` for the markers of the scripts, the restart marker, the records of the programs, of libvirt and of the file systems, copied `.deb` files and temporary files of the CLI. On a Windows node, this directory is `C:\ProgramData\norca-deployer`, and the temporary files of the CLI are in the directory `deployer` of `data_dir`.
+On the nodes, the deployer uses `/var/lib/norca-deployer/` for the markers of the scripts, the restart marker, the records of the programs, of libvirt, of the VM pools and of the file systems, copied `.deb` files and temporary files of the CLI. On a Windows node, this directory is `C:\ProgramData\norca-deployer`, and the temporary files of the CLI are in the directory `deployer` of `data_dir`.
 
 ### Lost state
 

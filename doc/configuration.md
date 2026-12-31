@@ -84,6 +84,7 @@ For such a block, the whole plan must have HCL2 syntax. HCL v1 accepts a few thi
 | `consul` | | The connection of the agents to the Consul agent of their node, which the deployer does not install. Without this section, the agents do not use Consul |
 | `host_packages` | | Packages of the Linux nodes, with one block for each package manager (`apt`, `dnf`, `apk`) |
 | `libvirt` | | libvirt, QEMU and KVM on the VM hosts, and live migration between them over TLS |
+| `vm` | | The VM driver of Norca on VM hosts, its pools for disks and the cache of images |
 | `storage` | | File systems that the deployer makes on empty disks of the Linux nodes and mounts |
 | `hosts` | | Names in `/etc/hosts` of the Linux nodes: the servers, and other machines of your own |
 | `programs` | | Programs that are one file, which the deployer places on the nodes. It downloads them or takes local files |
@@ -975,6 +976,20 @@ If this section is in the plan, the nodes that it selects become VM hosts. See [
 | `migration.cidrs` | the other VM hosts | Sources that can reach port 16514 and the migration ports |
 | `migration.ca_cert_path`, `migration.ca_key_path` | the CA of the region | Certificate and key of a libvirt CA of your own. Set both or neither |
 
+## vm
+
+If this section is in the plan, the nodes that it selects run the VM driver of Norca. The section needs [`libvirt`](#libvirt). See [The VM driver](libvirt.md#the-vm-driver).
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `hosts` | all clients that `libvirt` selects | The nodes that the section selects: `host` or `hostname` entries of the inventory. `libvirt` must select them too |
+| `pools[].name` | | Name of the pool, which must be unique. In HCL, a pool is a `pools "name" { ... }` block |
+| `pools[].path` | | Directory for the disks of the VMs. The deployer makes it and never deletes it |
+| `pools[].reserved` | `10%` | What stays free in the pool: a part (`10%`) or a size (`20GiB`) |
+| `pools[].overcommit` | `1.0` | How often Norca promises the rest to disks |
+| `image_cache.pool` | the only pool | Pool for the images. With several pools, the key is required |
+| `image_cache.max_size` | `50GiB` | How much space the images take |
+
 ## storage[]
 
 Each entry is a file system on a disk of its own, for Linux nodes. The deployer formats only a disk that is empty, and no key changes that. See [File systems on disks](storage.md). In HCL, an entry is a `storage "name" { ... }` block.
@@ -1520,7 +1535,7 @@ The deployer checks the [host keys](security.md#host-keys-behind-a-bastion) in b
 | `driver_options` | | What jobs can ask of the drivers `docker`, `exec`, `java`, `qemu` and `exec2`, such as privileged containers or devices of the node. See [Driver options](#driver-options) |
 | `network_interface` | | Network card for the addresses of the allocations |
 | `gc_disk_usage_threshold` | | Threshold of the garbage collection of allocations: the disk usage in percent that the client tries to keep |
-| `max_kill_timeout` | `30s` (the agent default) | The longest `kill_timeout` that a task of the client gets: a Go duration such as `45s`. The deployer refuses a value that is no duration. It writes the key as `max_kill_timeout` of the client block. If you set it in `extra` as well, this is an error, because the agent refuses a key that the client block has twice. The stop timeout of the service with `drain_on_shutdown.force` uses this key |
+| `max_kill_timeout` | `30s` (the agent default), `5m` on a node that the [`vm`](#vm) block selects | The longest `kill_timeout` that a task of the client gets: a Go duration such as `45s`. The deployer refuses a value that is no duration. It writes the key as `max_kill_timeout` of the client block. If you set it in `extra` as well, this is an error, because the agent refuses a key that the client block has twice. The stop timeout of the service with `drain_on_shutdown.force` uses this key |
 | `native_app_volumes.enable_defaults` | `false` | Set up host volumes for native applications under `apps_dir` |
 | `custom_host_volumes[]` | | Host volumes of your own. An entry has the keys `name`, `path` (absolute), `read_only`, `owner` and `mode` |
 | `node_class` | | Class of the node, which jobs read as `${node.class}` |

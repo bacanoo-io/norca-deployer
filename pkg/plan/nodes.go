@@ -41,7 +41,7 @@ var (
 
 // builtinDrivers are the task drivers Norca has; another name may be a
 // plugin, which validate warns about.
-var builtinDrivers = []string{"docker", "exec", "exec2", "java", "qemu", "raw_exec"}
+var builtinDrivers = []string{"docker", "exec", "exec2", "java", "qemu", "raw_exec", "vm"}
 
 // masterDrainWarning names the masters that run a client and do not take
 // client_defaults.drain_on_shutdown: the drain needs leave_on_interrupt,

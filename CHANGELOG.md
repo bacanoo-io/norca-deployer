@@ -18,6 +18,18 @@ GitHub release.
   mounted. A decommission unmounts the file systems and never deletes what is on them, also with `purge_data`. See
   [File systems on disks](doc/storage.md). The example script `prepare-data-disk.sh` is gone, because it formatted a
   disk also when `blkid` could not read it.
+- `vm`: the plan turns the VM driver of Norca on, on nodes that the `libvirt` block prepares. The block names the
+  pools (`pools`: directories for the disks of the VMs) and the place and size of the images (`image_cache`). `apply`
+  makes the directories for root with the mode 0711 and writes the settings into `norca.hcl`. It never deletes a pool,
+  also not with `purge_data`. While the file system of a pool is not mounted, `apply` stops before any change, because
+  VMs would fill the disk of the system. It also stops when another file system is mounted over a pool, and when a
+  pool leaves the plan and VMs have disks in it. It warns if nothing is left of a pool. An empty file `norca-pool`
+  says that a pool has a new place. On the nodes of the block, `max_kill_timeout` is 5 minutes if the plan does not
+  set it, because the 30 seconds of the agent can be too short to shut down a guest. The kernel module `tun` is loaded
+  before the agent starts, and `/etc/modules-load.d/norca-vm.conf` loads it at each boot: the driver takes no VMs
+  without `/dev/net/tun`, which Alpine does not make by itself. An arm64 node is an error before any change, and
+  without `/dev/kvm` a warning says that the driver takes no VMs there. The block needs a Norca release with the VM
+  driver. See [The VM driver](doc/libvirt.md#the-vm-driver).
 - `norca-deployer import` takes over a running cluster that has no plan, or whose plan or local state is lost. It logs in
   to a server and to each node, reads the configuration of the agents, and writes a new directory: the plan with its
   inventory, the CA, the gossip key, the token, the host keys and the list of installed nodes. It changes nothing on the
@@ -326,8 +338,8 @@ GitHub release.
   restarted operator. It is served (`syncRequestServed`) when a run succeeded or failed without a retry; a pause ends
   it. A request that cannot be recorded starts no run, and a pending request removed from the spec, or set back to
   the served value, is dropped and not served.
-- The `libvirt` block prepares the VM hosts: the libvirt library, the daemon with QEMU and KVM (and the UEFI
-  firmware), `rbd` (libvirt's RBD backend and QEMU's RBD block driver), `development` (the headers, with
+- The `libvirt` block prepares the VM hosts: the libvirt daemon with QEMU and KVM (and the UEFI firmware),
+  `rbd` (libvirt's RBD backend and QEMU's RBD block driver), `development` (the headers, with
   `enable_crb` for the RHEL family), and `disable_guests_service`, for Debian 12+, Ubuntu 22.04+, RHEL 9+ and
   Alpine 3.22+ (amd64). The packages join the install transaction of `host_packages`, each checked for a candidate
   before it (a missing one names the repository to enable), are installed only when missing and never upgraded by
@@ -459,6 +471,17 @@ GitHub release.
 
 ### Changed
 
+- On Alpine, QEMU does not run as root any more on the nodes of the `libvirt` block: the deployer sets `user = "qemu"`
+  and `group = "qemu"` in `/etc/libvirt/qemu.conf`, also without `migration`, and restarts `libvirtd` once. A VM that
+  runs keeps its user until it is stopped and started again, and `apply` and `plan` warn while there is one. They also
+  warn if the user `qemu` is not in the group `kvm`, because VMs that use KVM do not start then. Another
+  user or group that the operator set is an error before any change, also `"root"`: take the two lines out of the file,
+  and the deployer sets its own. A node without the user or the group `qemu` fails before the file is changed.
+  `migration: {enabled: false}` leaves the two lines, and without the block or the daemon they go. See
+  [The user of QEMU](doc/libvirt.md#the-user-of-qemu).
+- On Alpine, `libvirt.disable_guests_service` (the default) takes the service `libvirt-guests` out of the runlevels, if
+  somebody added it. Until now the key did nothing there, and the service could start VMs together with the host. The
+  deployer never stops the service, because its stop shuts down the VMs.
 - `apply` reads the status of the workbook of the plan before it applies it, and leaves the workbook out while it is
   paused. `gitops pause --workbook` and `gitops resume --workbook` pause it and end the pause. `plan` says it before. A
   GitOps binding with the name `workbook` is another thing and has a pause of its own.
@@ -655,6 +678,13 @@ GitHub release.
 
 ### Fixed
 
+- On a VM host that writes to standard error on every command (`sudo: unable to resolve host x`), the words of that line
+  were taken for VMs with a running migration, so the restart of the libvirt daemons waited forever. Port 16514 counted
+  as used, an enabled `libvirtd` on the RHEL family was not seen, and the warnings about `/dev/kvm` did not come. The
+  `libvirt` block now reads the standard output of its questions alone.
+- An `apply` that is cut off after it changed the settings, the certificates or the listener of a live migration, and
+  before it restarted the libvirt daemons, leaves the restart to the next `apply`. Until now that restart was lost, and
+  the daemons went on with the old files.
 - A plan is refused when `config_dir`, `tls_dir`, `data_dir` or `log_dir` of a Linux node is the root or a directory of
   the system, such as `/etc`, `/etc/ssl/certs` or `/var/log`. An `apply` closed such a directory for all users but root.
   `bin_dir` and the CNI directories cannot be `/root`, `/home`, `/tmp`, `/boot` or a directory of private keys. If a

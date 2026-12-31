@@ -127,19 +127,19 @@ var (
 	closedVarDirs = []string{"/var/run", "/var/lock", "/var/tmp"}
 )
 
-// checkStorageMount refuses a directory that is no place for a file system of
-// its own. What the node has there is checked on the node.
-func checkStorageMount(mount string) error {
-	parts, err := pathParts(mount, false)
+// checkOwnPlace refuses a directory that is no place for files of their own: a file
+// system or a pool of VMs. What the node has there is checked on the node.
+func checkOwnPlace(dir string) error {
+	parts, err := pathParts(dir, false)
 	switch {
 	case err != nil:
-		return fmt.Errorf("mount: %q %w", mount, err)
+		return fmt.Errorf("%q %w", dir, err)
 	case len(parts) == 0:
-		return errors.New("mount: / is the file system of the system")
-	case path.Clean(mount) != mount:
-		return fmt.Errorf("mount: write %q as %s", mount, path.Clean(mount))
-	case !storageMountRe.MatchString(mount):
-		return fmt.Errorf("mount: the names in %q can have only letters, digits, '.', '_', '-', '+' and '@'", mount)
+		return errors.New("/ is the file system of the system")
+	case path.Clean(dir) != dir:
+		return fmt.Errorf("write %q as %s", dir, path.Clean(dir))
+	case !storageMountRe.MatchString(dir):
+		return fmt.Errorf("the names in %q can have only letters, digits, '.', '_', '-', '+' and '@'", dir)
 	}
 	for _, d := range slices.Concat(SystemDirs(false), varDirs, closedVarDirs) {
 		other, err := pathParts(d, false)
@@ -150,14 +150,14 @@ func checkStorageMount(mount string) error {
 		if rel == "" || rel == relInside && (d == "/var" || slices.Contains(varDirs, d)) {
 			continue
 		}
-		return fmt.Errorf("mount: %s %s %s, a directory of the system", mount, rel, d)
+		return fmt.Errorf("%s %s %s, a directory of the system", dir, rel, d)
 	}
 	own, err := pathParts(DeployerDir, false)
 	if err != nil {
 		return err
 	}
 	if rel := relation(parts, own); rel != "" {
-		return fmt.Errorf("mount: %s %s %s, the directory of the deployer", mount, rel, DeployerDir)
+		return fmt.Errorf("%s %s %s, the directory of the deployer", dir, rel, DeployerDir)
 	}
 	return nil
 }
@@ -187,8 +187,8 @@ func (p *DeploymentPlan) validateStorage() error {
 		if c.Filesystem != FilesystemXFS && c.Filesystem != FilesystemExt4 {
 			return fmt.Errorf("%s: filesystem %q must be %s or %s", c.what(), c.Filesystem, FilesystemXFS, FilesystemExt4)
 		}
-		if err := checkStorageMount(c.Mount); err != nil {
-			return fmt.Errorf("%s: %w", c.what(), err)
+		if err := checkOwnPlace(c.Mount); err != nil {
+			return fmt.Errorf("%s: mount: %w", c.what(), err)
 		}
 		if c.Device != "" {
 			if err := checkStorageDevice(c.Device); err != nil {

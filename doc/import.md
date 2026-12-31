@@ -204,7 +204,7 @@ Some secrets are on no node, or only as copies that the deployer cannot use. An 
 
 ### What import does not look at
 
-`import` does not look at libvirt on the hosts, at programs that are no part of Norca, or at the rights on the directories of Windows nodes. It also reads no packages, scripts, kernel settings, firewall rules or `/etc/hosts`. If the deployer has to manage them, add them to the plan.
+`import` does not look at libvirt on the hosts, at the VM driver, at programs that are no part of Norca, or at the rights on the directories of Windows nodes. It also reads no packages, scripts, kernel settings, firewall rules or `/etc/hosts`. If the deployer has to manage them, add them to the plan.
 
 It reads only the names of the drop-ins of systemd and of their variables, and no certificates that are not on an agent, such as those of the operators and of monitoring. Before you replace the CA, make a list of them.
 

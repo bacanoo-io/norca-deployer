@@ -368,6 +368,8 @@ firewalld has no comments, so the deployer records the ports and rich rules that
 
 With `tuning.apply_sysctl: true`, the deployer writes `/etc/modules-load.d/norca-bridge.conf` (`bridge`, `br_netfilter`) and `/etc/sysctl.d/99-norca-production.conf`, and then runs `sysctl --system`. On Alpine, it runs `sysctl -p` with the file instead. There, the `modules` and `sysctl` services of OpenRC read both files at boot. If these services are in no runlevel, the deployer puts them into the boot runlevel.
 
+The nodes of the [`vm` block](libvirt.md#the-vm-driver) also get `/etc/modules-load.d/norca-vm.conf` (`tun`), also when `tuning.apply_sysctl` is `false`.
+
 The deployer sets these values:
 
 ```text

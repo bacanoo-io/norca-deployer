@@ -102,6 +102,9 @@ func (r *Runner) probeAll(ctx context.Context, ts []*target) {
 			t.storageErr = r.readStorage(t)
 			t.err = t.storageErr
 		}
+		if t.err == nil {
+			t.err = r.readVM(t)
+		}
 	})
 }
 
@@ -130,7 +133,7 @@ func probeLibvirtRecord(t *target) error {
 	}
 	rec, ok, err := libvirt.ReadRecord(t.conn)
 	if err != nil {
-		return fmt.Errorf("%w; fix it, or remove %s after removing the libvirt migration setup by hand (nothing was changed)",
+		return fmt.Errorf("%w; fix it, or remove %s after removing by hand what the deployer set up for libvirt (nothing was changed)",
 			err, libvirt.RecordPath)
 	}
 	t.libvirtRecord = nil

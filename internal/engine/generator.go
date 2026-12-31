@@ -28,6 +28,9 @@ type GenOptions struct {
 	// its own, looks for no other server, takes no backup, which would replace the newest one with
 	// an empty state, and runs no job.
 	RestoreFirstServer bool
+	// MigrationAddress is the address of a VM host for live migration
+	// (libvirt.migration), which can be that of a network card.
+	MigrationAddress string
 }
 
 // retryJoin writes a server_join block with the servers of the plan, its
@@ -222,8 +225,8 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 		if cs.GCDiskUsageThreshold > 0 {
 			sb.WriteString(fmt.Sprintf("  gc_disk_usage_threshold = %d\n", cs.GCDiskUsageThreshold))
 		}
-		if cs.MaxKillTimeout != "" {
-			sb.WriteString(fmt.Sprintf("  max_kill_timeout = %q\n", cs.MaxKillTimeout))
+		if limit := plan.MaxKillTimeout(node, isMaster); limit != "" {
+			sb.WriteString(fmt.Sprintf("  max_kill_timeout = %q\n", limit))
 		}
 		if cs.NodeClass != "" {
 			sb.WriteString(fmt.Sprintf("  node_class = %q\n", cs.NodeClass))
@@ -244,7 +247,8 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 		retryJoin(&sb, plan, plan.Network.Ports.RPC)
 		writeClientLabels(&sb, cs)
 
-		writeClientOptions(&sb, cs)
+		vm := plan.VMSelects(node, isMaster)
+		writeClientOptions(&sb, cs, vm)
 
 		// Host volumes including native application directories
 		sb.WriteString(paths.GenerateHostVolumeBlocks(node.ClientSettings))
@@ -255,6 +259,9 @@ func GenerateNorcaConfig(node *config.NodeConfig, plan *config.DeploymentPlan, p
 		sb.WriteString("}\n")
 
 		writePlugins(&sb, cs, isWindowsNode(node), joinPath(paths, paths.TLSDir, dockerAuthFile))
+		if vm {
+			writeVMPlugin(&sb, plan, opts.MigrationAddress)
+		}
 	}
 
 	return sb.String()
@@ -294,8 +301,9 @@ func writeConsul(sb *strings.Builder, c *config.ConsulConfig, token string) {
 }
 
 // clientDrivers returns the driver allowlist. raw_exec is only listed when it
-// is enabled.
-func clientDrivers(cs *config.ClientSettings) []string {
+// is enabled. On a VM host (vm), a list gets the VM driver too. Without a list the
+// agent looks at all drivers.
+func clientDrivers(cs *config.ClientSettings, vm bool) []string {
 	var res []string
 	for _, d := range cs.Drivers {
 		if d == "raw_exec" && !cs.EnableRawExec {
@@ -305,6 +313,9 @@ func clientDrivers(cs *config.ClientSettings) []string {
 	}
 	if cs.EnableRawExec && !containsString(res, "raw_exec") {
 		res = append(res, "raw_exec")
+	}
+	if vm && len(res) > 0 && !containsString(res, "vm") {
+		res = append(res, "vm")
 	}
 	return res
 }

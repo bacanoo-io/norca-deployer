@@ -276,6 +276,9 @@ func (r *Runner) askAhead(t *target) {
 		_, _ = r.migrationAddress(t)
 		_, _, _ = libvirt.ReadRecord(t.conn)
 	}
+	if t.facts != nil && r.libvirtSelects(t) {
+		_ = r.libvirtUserPreflight(t)
+	}
 	if r.hasCA() {
 		_, _ = nodeCA(t.conn, joinPath(t.paths, t.paths.TLSDir, "ca.pem"))
 	}

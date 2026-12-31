@@ -13,7 +13,7 @@ The plan has one block of packages per package manager, and a node takes only th
 1. On Linux, it writes the names of the [`hosts` section](networking-and-tuning.md#names-in-etchosts) into `/etc/hosts`. Then it runs the `pre_install` scripts.
 2. It adds the repositories and installs the packages in one install transaction. There are two exceptions: a held apt package without a version, and local `.apk` files. Each of them has an install of its own after that. If the plan has a [`libvirt` block](libvirt.md), the packages of that block are in the same transaction, and `apply` first checks that each of them has a candidate. If `enable_crb` of that block asks for it, `apply` enables the CRB repository before the transaction.
 3. On OpenRC (Alpine), it makes the init system ready to start the services of the packages (see below).
-4. On the VM hosts, it runs the [`libvirt` step](libvirt.md): the units of the daemon, the TLS files and settings of live migration, and the restart.
+4. On the VM hosts, it runs the [`libvirt` step](libvirt.md): the units of the daemon, the user of QEMU on Alpine, the TLS files and settings of live migration, and the restart.
 5. It places the [programs](#programs).
 6. It runs the `post_packages` scripts.
 7. It sets up the tuning, the DNS of the host for the consul domain, the directories, the Norca binary, CNI, the certificates, `norca.hcl`, the firewall (with the libvirt rules) and the service. On RHEL, it then restores the [SELinux labels](#selinux).

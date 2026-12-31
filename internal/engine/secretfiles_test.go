@@ -183,6 +183,7 @@ func TestSecretKind(t *testing.T) {
 		{"/etc/yum.repos.d/norca-docker.repo", 0o644, 0o600, secretWhole},
 		{"/etc/yum.repos.d/other.repo", 0o644, 0o644, secretWhole},
 		{"/etc/sysctl.d/99-norca-production.conf", 0o644, 0o644, secretWords},
+		{"/etc/modules-load.d/norca-vm.conf", 0o644, 0o644, secretWords},
 	} {
 		if got := tg.secretKind(connector.NodeChange{What: tt.path, BeforeMode: tt.before, AfterMode: tt.after}); got != tt.want {
 			t.Errorf("%s (%04o to %04o): got %d, want %d", tt.path, tt.before, tt.after, got, tt.want)

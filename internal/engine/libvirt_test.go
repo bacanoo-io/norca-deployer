@@ -121,6 +121,18 @@ func TestCheckLibvirtFacts(t *testing.T) {
 			}
 		})
 	}
+	// The VM driver takes no VMs on arm64, so nothing after this could help. A node that the
+	// vm block does not select stays possible.
+	plan.VM = &config.VMConfig{Hosts: []string{"10.0.0.5"}}
+	arm := node(libvirtFacts("debian", "12", "arm64"))
+	if errs := r.checkLibvirtFacts(arm); len(errs) != 1 || !strings.Contains(errs[0].Error(), "vm: the VM driver of Norca takes VMs only on amd64, and this node is arm64") {
+		t.Errorf("arm64 with the vm block: %v", errs)
+	}
+	plan.VM.Hosts = []string{"10.0.0.6"}
+	if errs := r.checkLibvirtFacts(arm); len(errs) > 0 {
+		t.Errorf("arm64 beside the vm block: %v", errs)
+	}
+	plan.VM = nil
 	// checkNodeFacts carries the refusal, before anything is changed.
 	if err := r.checkFacts([]*target{node(libvirtFacts("debian", "11", "amd64"))}); err == nil ||
 		!strings.Contains(err.Error(), "node [10.0.0.5]: Debian 11 is not supported for libvirt") {
@@ -207,7 +219,7 @@ func TestLibvirtStepNeverRestartsAgent(t *testing.T) {
 	r := NewRunner(plan, nil)
 	for _, f := range []*host.Facts{libvirtFacts("debian", "12", "amd64"), libvirtFacts("rocky", "9.6", "amd64"), libvirtFacts("alpine", "3.22", "amd64")} {
 		t.Run(f.OSID, func(t *testing.T) {
-			h := &equivHost{files: map[string][]byte{}, modes: map[string]os.FileMode{}, fresh: true}
+			h := &equivHost{files: map[string][]byte{"/etc/libvirt/qemu.conf": nil}, modes: map[string]os.FileMode{}, fresh: true}
 			tg := &target{node: &config.NodeConfig{Host: "10.0.0.5", Platform: "linux"}, facts: f, conn: h}
 			captureStdout(t, func() {
 				if err := r.libvirtStep(tg); err != nil {
@@ -346,8 +358,17 @@ func TestLibvirtStepKVMWarning(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	if !strings.Contains(out, "[WARN] [10.0.0.5] libvirt: no /dev/kvm") {
+	if !strings.Contains(out, "[WARN] [10.0.0.5] libvirt: no /dev/kvm: VMs run with") {
 		t.Fatalf("no kvm warning in:\n%s", out)
+	}
+	r.plan.VM = &config.VMConfig{}
+	out = captureStdout(t, func() {
+		if err := r.libvirtStep(tg); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(out, "[WARN] [10.0.0.5] libvirt: no /dev/kvm: the VM driver of Norca takes no VMs on this node") {
+		t.Fatalf("no kvm warning for the vm block in:\n%s", out)
 	}
 }
 

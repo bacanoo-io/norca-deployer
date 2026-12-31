@@ -6,6 +6,8 @@ package libvirt
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -218,9 +220,61 @@ func TestDaemonStepsOpenRC(t *testing.T) {
 			t.Errorf("no %q in:\n%s", w, all)
 		}
 	}
-	// Alpine does not add libvirt-guests: nothing to disable.
-	if strings.Contains(all, "libvirt-guests") || strings.Contains(all, "systemctl") {
+	// The packages do not add libvirt-guests, but somebody can. Its stop shuts down the VMs.
+	if !strings.Contains(all, "rc-update del 'libvirt-guests'") || strings.Contains(all, "libvirt-guests' stop") || strings.Contains(all, "systemctl") {
 		t.Errorf("libvirt-guests or systemctl on OpenRC:\n%s", all)
+	}
+	off := false
+	if all := applies(DaemonSteps(p, &config.LibvirtConfig{DisableGuestsService: &off})); strings.Contains(all, "libvirt-guests") {
+		t.Errorf("libvirt-guests has to stay:\n%s", all)
+	}
+}
+
+// The script finds the service in each runlevel, also as a link that leads nowhere: the VM
+// driver counts that too.
+func TestDaemonStepsOpenRC_GuestsScript(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the steps run in a POSIX shell")
+	}
+	steps := DaemonSteps(profile(t, "alpine", "3.22.1"), &config.LibvirtConfig{})
+	s := &steps[len(steps)-1]
+	root := t.TempDir()
+	for _, d := range []string{"boot", "default", "sysinit"} {
+		if err := os.MkdirAll(filepath.Join(root, "etc/runlevels", d), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stub := "#!/bin/sh\necho \"rc-update $*\" >&2\nrm " + root + "/etc/runlevels/\"$3/$2\"\n"
+	if err := os.WriteFile(filepath.Join(root, "rc-update"), []byte(stub), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	run := func(cmd string) string {
+		t.Helper()
+		c := exec.Command("sh", "-c", strings.ReplaceAll(cmd, "/etc/", root+"/etc/"))
+		c.Env = []string{"PATH=" + root + ":/usr/bin:/bin"}
+		out, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v:\n%s", err, out)
+		}
+		return string(out)
+	}
+	if out := run(step.CheckCommand(s)); out != "norca-step yes\n" {
+		t.Errorf("without the service: %q", out)
+	}
+	for _, d := range []string{"boot", "default"} {
+		if err := os.Symlink("/nowhere/libvirt-guests", filepath.Join(root, "etc/runlevels", d, "libvirt-guests")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out := run(step.CheckCommand(s)); out != "norca-step no\n" {
+		t.Errorf("with the service: %q", out)
+	}
+	want := "rc-update del libvirt-guests boot\nrc-update del libvirt-guests default\nlog libvirt-guests taken out of the runlevels (libvirt.disable_guests_service)\n"
+	if out := run(step.ApplyCommand(s)); out != want {
+		t.Errorf("got:\n%s\nwant:\n%s", out, want)
+	}
+	if out := run(step.CheckCommand(s)); out != "norca-step yes\n" {
+		t.Errorf("after the step: %q", out)
 	}
 }
 

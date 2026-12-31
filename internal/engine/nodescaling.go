@@ -167,7 +167,7 @@ func GenerateNodeTemplate(plan *config.DeploymentPlan) string {
 	labels.Meta = nil
 	writeClientLabels(&sb, &labels)
 
-	writeClientOptions(&sb, cs)
+	writeClientOptions(&sb, cs, false)
 	// The host volumes, as on an inventory client; the install script of
 	// the machine creates their directories.
 	sb.WriteString(paths.GenerateHostVolumeBlocks(cs))

@@ -34,7 +34,7 @@ func TestQueriesOverAPreview(t *testing.T) {
 		return "", nil, true
 	}
 	c := connector.Preview(n)
-	if w := KVMWarning(c); !strings.Contains(w, "0600 root") {
+	if w := KVMWarning(c, false); !strings.Contains(w, "0600 root") {
 		t.Errorf("KVM warning %q", w)
 	}
 	p, err := ProfileFor(&host.Facts{Family: host.FamilyRHEL, OSID: "rocky", OSVersion: "9.4", Init: host.InitSystemd, PackageManager: "dnf", Arch: "amd64"})

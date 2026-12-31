@@ -22,8 +22,9 @@ const probe = "timeout 20 "
 // a CPU with them asks to load the kvm module; a /dev/kvm that is not 0660
 // or 0666 of the group kvm is reported with its mode and group. A probe
 // that does not run (the connection, a timeout) tells nothing and warns
-// about nothing.
-func KVMWarning(conn connector.Connector) string {
+// about nothing. The VM driver of Norca takes no VMs without /dev/kvm, so vmDriver,
+// a node with it, gets another text.
+func KVMWarning(conn connector.Connector, vmDriver bool) string {
 	dev, ok := probeTrue(conn, "test -c /dev/kvm")
 	if !ok {
 		return ""
@@ -33,32 +34,41 @@ func KVMWarning(conn connector.Connector) string {
 		switch {
 		case !ok:
 			return ""
+		case !cpu && vmDriver:
+			return "no /dev/kvm: the VM driver of Norca takes no VMs on this node. Turn on virtualization in the firmware of the host. " +
+				"If the host is a VM itself, turn on nested virtualization for it"
 		case !cpu:
 			return "no /dev/kvm: VMs run with QEMU's emulation (TCG), much slower"
 		}
-		return "no /dev/kvm although the CPU has virtualization extensions: load the kvm module (kvm_intel or kvm_amd); " +
-			"until then VMs run with QEMU's emulation (TCG), much slower"
+		until := "VMs run with QEMU's emulation (TCG), much slower"
+		if vmDriver {
+			until = "the VM driver of Norca takes no VMs on this node"
+		}
+		return "no /dev/kvm although the CPU has virtualization extensions: load the kvm module (kvm_intel or kvm_amd); until then " + until
 	}
-	out, err := connector.Query(conn, probe+"stat -c '%a %G' /dev/kvm")
-	if err != nil {
-		return ""
-	}
-	f := strings.Fields(out)
-	if len(f) != 2 {
-		return ""
-	}
+	mode, group, ok := kvmDevice(conn)
 	// 0666 root:kvm is what the udev rules of RHEL ship.
-	if (f[0] != "660" && f[0] != "666") || f[1] != "kvm" {
-		return fmt.Sprintf("/dev/kvm is 0%s %s, expected 0660 kvm", f[0], f[1])
+	if ok && ((mode != "660" && mode != "666") || group != "kvm") {
+		return fmt.Sprintf("/dev/kvm is 0%s %s, expected 0660 kvm", mode, group)
 	}
 	return ""
+}
+
+// kvmDevice returns the mode and the group of /dev/kvm. ok is false without a clear answer.
+func kvmDevice(conn connector.Connector) (mode, group string, ok bool) {
+	out, err := connector.QueryStdout(conn, probe+"stat -c '%a %G' /dev/kvm")
+	f := strings.Fields(out)
+	if err != nil || len(f) != 2 {
+		return "", "", false
+	}
+	return f[0], f[1], true
 }
 
 // probeTrue runs test, a shell condition, on the node: answered reports
 // that it ran and gave an answer, which the exit status of the command
 // alone cannot tell apart from a lost connection.
 func probeTrue(conn connector.Connector, test string) (yes, answered bool) {
-	out, err := connector.Query(conn, probe+"sh -c "+connector.ShellQuote(test+" && echo yes || echo no"))
+	out, err := connector.QueryStdout(conn, probe+"sh -c "+connector.ShellQuote(test+" && echo yes || echo no"))
 	if err != nil {
 		return false, false
 	}
@@ -86,7 +96,7 @@ func Versions(conn connector.Connector, p *Profile) (libvirt, qemu string, err e
 }
 
 func versionOf(conn connector.Connector, cmd string) (string, error) {
-	out, err := connector.Query(conn, probe+cmd)
+	out, err := connector.QueryStdout(conn, probe+cmd)
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", cmd, err)
 	}
