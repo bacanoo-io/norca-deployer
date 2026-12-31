@@ -184,11 +184,12 @@ func TestMake(t *testing.T) {
 		stubs := shelltest.Commands(t, map[string]string{"chown": `echo "chown $*"`, "chmod": `echo "chmod $*"`})
 		dir := n.root + "/new/pool"
 		// The file system of the moment of the question is gone.
-		out, err := shelltest.Run(t, shell, stubs, makeCommand(n.at, dir, n.root+"/new"))
+		standIns := shelltest.Functions(t, stubs)
+		out, err := shelltest.Run(t, shell, stubs, standIns+makeCommand(n.at, dir, n.root+"/new"))
 		if err == nil || !strings.Contains(out, "is that of / now") || strings.Contains(out, "chmod") || n.look(t, shell, "new")[0].Exists {
 			t.Fatalf("made on another file system: %v %s", err, out)
 		}
-		out, err = shelltest.Run(t, shell, stubs, makeCommand(n.at, dir, "/"))
+		out, err = shelltest.Run(t, shell, stubs, standIns+makeCommand(n.at, dir, "/"))
 		if err != nil || out != "chown 0:0 "+dir+"\nchmod 0711 "+dir+"\n" || !n.look(t, shell, "new/pool")[0].Exists {
 			t.Fatalf("%v: %q", err, out)
 		}
@@ -231,8 +232,11 @@ func TestParse_Late(t *testing.T) {
 func TestProbe_Limit(t *testing.T) {
 	shelltest.Each(t, func(t *testing.T, shell []string) {
 		n := newNode(t, shell)
-		stubs := shelltest.Commands(t, map[string]string{"awk": "exec sleep 3 >/dev/null"})
-		out, err := shelltest.Run(t, shell, stubs, probeCommand(n.at, time.Second, []string{n.root + "/pool"}, nil))
+		// A pipe that says nothing for 3 seconds. A stand-in for awk is not possible: a
+		// busybox can start its own timeout, shell and awk.
+		n.at.mountinfo = n.root + "/pipe"
+		slow := "mkfifo '" + n.at.mountinfo + "'\nsleep 3 <>'" + n.at.mountinfo + "' >/dev/null 2>&1 &\n"
+		out, err := shelltest.Run(t, shell, "", slow+probeCommand(n.at, time.Second, []string{n.root + "/pool"}, nil))
 		if err != nil {
 			t.Fatalf("%v: %s", err, out)
 		}

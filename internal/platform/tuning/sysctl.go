@@ -195,20 +195,18 @@ func (OpenRC) VMSteps() []step.Step {
 
 // openrcServices puts services into the boot runlevel when they are in none.
 func openrcServices(name string, services ...string) step.Step {
-	checks := make([]string, len(services))
-	for i, s := range services {
-		checks[i] = "{ [ ! -e /etc/init.d/" + s + " ] || openrc_enabled " + s + "; }"
+	var checks, applies []string
+	for _, s := range services {
+		checks = append(checks, "{ [ ! -e /etc/init.d/"+s+" ] || openrc_enabled "+s+"; }")
+		applies = append(applies, "if [ -e /etc/init.d/"+s+" ] && ! openrc_enabled "+s+"; then\n"+
+			"  rc-update add "+s+" boot >/dev/null\n"+
+			"  log \""+s+" added to the boot runlevel\"\nfi")
 	}
 	return step.Step{
 		Name:      name,
 		Functions: openrcFunctions,
 		Check:     strings.Join(checks, " &&\n  "),
-		Apply: "for openrc_svc in " + strings.Join(services, " ") + "; do\n" +
-			"  if [ -e \"/etc/init.d/$openrc_svc\" ] && ! openrc_enabled \"$openrc_svc\"; then\n" +
-			"    rc-update add \"$openrc_svc\" boot >/dev/null\n" +
-			"    log \"$openrc_svc added to the boot runlevel\"\n" +
-			"  fi\n" +
-			"done",
+		Apply:     strings.Join(applies, "\n"),
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/bacanoo-io/norca-deployer/internal/platform/step"
+	"github.com/bacanoo-io/norca-deployer/internal/shelltest"
 )
 
 // The OpenRC tuning writes the files of Linux (the modules and sysctl
@@ -184,7 +185,7 @@ func (n *openrcNode) run(t *testing.T, argv []string, s step.Step, env ...string
 	t.Helper()
 	fix := strings.NewReplacer("/etc/", n.root+"/etc/", "/run/openrc", n.root+"/run/openrc", "/proc/mounts", n.root+"/proc/mounts").Replace
 	stubs := "log() { printf 'log %s\\n' \"$*\"; }\nwarn() { printf 'warn %s\\n' \"$*\"; }\n"
-	prog := stubs + "set -eu\nexec 3>&2\n" + fix(s.Functions) + "\n"
+	prog := stubs + shelltest.Functions(t, n.bin) + "set -eu\nexec 3>&2\n" + fix(s.Functions) + "\n"
 	if s.Check != "" {
 		prog += "if {\n" + fix(s.Check) + "\n}; then\n  echo done\n  exit 0\nfi\n"
 	}

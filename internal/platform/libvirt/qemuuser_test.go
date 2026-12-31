@@ -96,7 +96,8 @@ echo 36; exit `
 				bin := shelltest.Commands(t, map[string]string{"id": id + tt.id, "timeout": "shift\nexec \"$@\""})
 				c := connector.NewFakeConnector()
 				c.Handler = func(cmd string) (string, error, bool) {
-					out, err := shelltest.Run(t, shell, bin, strings.ReplaceAll(cmd, "/etc/group", shelltest.Path(file)))
+					// With the stand-in for timeout, the shell that it starts finds the one for id.
+					out, err := shelltest.Run(t, shell, bin, shelltest.Functions(t, bin)+strings.ReplaceAll(cmd, "/etc/group", shelltest.Path(file)))
 					return out, err, true
 				}
 				got, err := MissingQEMUAccounts(connector.Preview(c), p)

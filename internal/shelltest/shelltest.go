@@ -80,6 +80,26 @@ func Commands(t testing.TB, bodies map[string]string) string {
 	return dir
 }
 
+// Functions defines a shell function for each command of bin, to be put before a
+// script. Some builds of busybox, such as the one of Debian, run a command of their
+// own before one of the PATH, but a function comes before both. A name with a hyphen
+// gets none, because dash does not take it. Another shell that the script starts does
+// not know the functions.
+func Functions(t testing.TB, bin string) string {
+	t.Helper()
+	entries, err := os.ReadDir(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sb strings.Builder
+	for _, e := range entries {
+		if !strings.Contains(e.Name(), "-") {
+			sb.WriteString(e.Name() + "() { '" + Path(filepath.Join(bin, e.Name())) + "' \"$@\"; }\n")
+		}
+	}
+	return sb.String()
+}
+
 // Run runs a script with the commands of bin, "" for none, before those of the
 // machine, and returns its output with what it wrote to standard error.
 func Run(t testing.TB, shell []string, bin, script string) (string, error) {
