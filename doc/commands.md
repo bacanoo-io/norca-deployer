@@ -771,7 +771,7 @@ norca-deployer status [flags]
 
 ## validate
 
-Checks the syntax and the logical constraints of the plan, and prints warnings. It connects to nothing. What only a node can tell, such as its operating system, is checked by plan and apply.
+Checks the syntax and the logical constraints of the plan, and prints warnings. It also shows which nodes the blocks libvirt, vm and storage select. It connects to nothing. What only a node can tell, such as its operating system, is checked by plan and apply.
 
 ```sh
 norca-deployer validate [flags]

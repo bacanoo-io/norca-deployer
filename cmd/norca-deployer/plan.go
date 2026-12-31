@@ -345,6 +345,7 @@ func printPlan(out io.Writer, plan *config.DeploymentPlan, offline bool, hide fu
 			fmt.Fprintf(out, "  - %s: %s\n", hide(np.Name), hide(np.Description))
 		}
 	}
+	printSelected(out, plan, hide)
 	namespaces := plan.EnsuredNamespaces()
 	fmt.Fprintf(out, "Namespaces (%d):\n", len(namespaces))
 	for _, ns := range namespaces {
