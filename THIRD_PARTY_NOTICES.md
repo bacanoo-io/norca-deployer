@@ -29,9 +29,9 @@ amd64 and arm64).
 | [github.com/emirpasic/gods](#go-github-com-emirpasic-gods-v1-18-1) | v1.18.1 | BSD-2-Clause |
 | [github.com/go-git/gcfg](#go-github-com-go-git-gcfg-v1-5-1-0-20230307220236-3a3c6141e376) | v1.5.1-0.20230307220236-3a3c6141e376 | BSD-3-Clause |
 | [github.com/go-git/gcfg/v2](#go-github-com-go-git-gcfg-v2-v2-0-3) | v2.0.3 | BSD-3-Clause |
-| [github.com/go-git/go-billy/v5](#go-github-com-go-git-go-billy-v5-v5-9-0) | v5.9.0 | Apache-2.0 |
+| [github.com/go-git/go-billy/v5](#go-github-com-go-git-go-billy-v5-v5-9-2) | v5.9.2 | Apache-2.0 |
 | [github.com/go-git/go-billy/v6](#go-github-com-go-git-go-billy-v6-v6-0-0-beta-1) | v6.0.0-beta.1 | Apache-2.0 |
-| [github.com/go-git/go-git/v5](#go-github-com-go-git-go-git-v5-v5-19-2) | v5.19.2 | Apache-2.0 |
+| [github.com/go-git/go-git/v5](#go-github-com-go-git-go-git-v5-v5-19-5) | v5.19.5 | Apache-2.0 |
 | [github.com/go-git/go-git/v6](#go-github-com-go-git-go-git-v6-v6-0-0-beta-2) | v6.0.0-beta.2 | Apache-2.0 |
 | [github.com/golang/groupcache](#go-github-com-golang-groupcache-v0-0-0-20241129210726-2c02b8208cf8) | v0.0.0-20241129210726-2c02b8208cf8 | Apache-2.0 |
 | [github.com/google/go-cmp](#go-github-com-google-go-cmp-v0-7-0) | v0.7.0 | BSD-3-Clause |
@@ -2680,9 +2680,9 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-<a id="go-github-com-go-git-go-billy-v5-v5-9-0"></a>
+<a id="go-github-com-go-git-go-billy-v5-v5-9-2"></a>
 
-### github.com/go-git/go-billy/v5 v5.9.0
+### github.com/go-git/go-billy/v5 v5.9.2
 
 #### LICENSE
 
@@ -3100,9 +3100,9 @@ Apache License
    limitations under the License.
 ```
 
-<a id="go-github-com-go-git-go-git-v5-v5-19-2"></a>
+<a id="go-github-com-go-git-go-git-v5-v5-19-5"></a>
 
-### github.com/go-git/go-git/v5 v5.19.2
+### github.com/go-git/go-git/v5 v5.19.5
 
 #### LICENSE
 
