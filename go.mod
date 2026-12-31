@@ -31,9 +31,9 @@ require (
 	github.com/bacanoo-io/norca/norca/api v0.0.0-20230103221135-ce00d683f9be
 	github.com/bacanoo-io/norca/norca/controller v0.0.0-00010101000000-000000000000
 	github.com/bacanoo-io/norca/rigger v0.0.0
-	github.com/go-git/go-billy/v5 v5.9.0
+	github.com/go-git/go-billy/v5 v5.9.2
 	github.com/go-git/go-billy/v6 v6.0.0-beta.1
-	github.com/go-git/go-git/v5 v5.19.2
+	github.com/go-git/go-git/v5 v5.19.5
 	github.com/go-git/go-git/v6 v6.0.0-beta.2
 	github.com/hashicorp/cronexpr v1.1.3
 	github.com/hashicorp/hcl v1.0.0
