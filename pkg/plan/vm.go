@@ -43,9 +43,11 @@ var vmPoolNameRe = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9._-]{0,126}[a-zA-Z
 // VMConfig turns the VM driver of Norca on, on nodes that the libvirt block
 // prepares.
 type VMConfig struct {
-	// Hosts select the nodes, as in host_packages; empty: all clients that the
-	// libvirt block selects.
-	Hosts []string `yaml:"hosts,omitempty" json:"hosts,omitempty"`
+	// Hosts and NodePools select the nodes: those in hosts and those in one of the
+	// node pools. With neither of them it is all clients that the libvirt block
+	// selects.
+	Hosts     []string `yaml:"hosts,omitempty" json:"hosts,omitempty"`
+	NodePools []string `yaml:"node_pools,omitempty" json:"node_pools,omitempty"`
 	// Pools are the directories for the disks of the VMs.
 	Pools []VMPool `yaml:"pools,omitempty" json:"pools,omitempty"`
 	// ImageCache says where the images are and how much space they take.
@@ -80,7 +82,17 @@ type VMImageCache struct {
 func (p *DeploymentPlan) VMSelects(node *NodeConfig, isMaster bool) bool {
 	return p.VM != nil && p.Libvirt != nil && p.Libvirt.DaemonOn() &&
 		p.LibvirtSelects(node, isMaster) && (!isMaster || node.ClientSettings != nil) &&
-		AppliesTo(nil, p.VM.Hosts, node, isMaster)
+		p.VM.selection().selects(node, isMaster)
+}
+
+// selection leaves an arm64 node out of a pool, because the driver takes no VMs there.
+func (c *VMConfig) selection() *selection {
+	return &selection{block: "vm", hosts: c.Hosts, pools: c.NodePools, unfit: func(n *NodeConfig, isMaster bool) string {
+		if why := linuxOnly(n, isMaster); why != "" || n.Arch == "amd64" {
+			return why
+		}
+		return "not amd64"
+	}}
 }
 
 // MaxKillTimeout is the max_kill_timeout that the deployer writes for a client, "" for
@@ -213,9 +225,17 @@ func (p *DeploymentPlan) validateVMHosts() []error {
 	if err := p.validateHosts("vm", p.VM.Hosts); err != nil {
 		return []error{fmt.Errorf("%w (the machines of node scaling cannot be VM hosts)", err)}
 	}
+	s := p.VM.selection()
+	if err := p.validatePools(s); err != nil {
+		return []error{err}
+	}
 	var errs []error
+	var outside []string
 	for _, n := range p.libvirtInventory() {
-		if len(p.VM.Hosts) == 0 || !AppliesTo(nil, p.VM.Hosts, n.Node, n.IsMaster) {
+		if !s.names(n.Node) {
+			if len(s.pools) > 0 && s.selects(n.Node, n.IsMaster) && !p.LibvirtSelects(n.Node, n.IsMaster) {
+				outside = append(outside, NodeKey(n.Node))
+			}
 			continue
 		}
 		what := placeOf(n.Node, NodeKey(n.Node))
@@ -227,6 +247,10 @@ func (p *DeploymentPlan) validateVMHosts() []error {
 		case !p.LibvirtSelects(n.Node, n.IsMaster):
 			errs = append(errs, fmt.Errorf("vm.hosts: the libvirt block does not select %s", what))
 		}
+	}
+	if len(outside) > 0 {
+		errs = append(errs, fmt.Errorf("vm.node_pools: the libvirt block does not select %d of the nodes in these pools (%s). It must select each VM host: name the pools in libvirt.node_pools too",
+			len(outside), FewNames(outside)))
 	}
 	return errs
 }

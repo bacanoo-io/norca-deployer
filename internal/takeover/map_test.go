@@ -46,6 +46,7 @@ var notRead = map[string]string{
 	"metadata.name":        "no node has the name of the plan. It becomes the region",
 	"inventory.dir":        "how the files of a plan are cut, and nothing of the cluster",
 	"inventory.bastions[]": "from the options, see TestMap_Login",
+	"storage[].node_pools": "the record of a node does not say why the entry selected it, so the plan has its name in hosts",
 	"storage[].adopt":      "the file system has its record, and is one of the deployer",
 
 	"release.source":            "a node has the program, and not where it is from",

@@ -584,6 +584,50 @@ func TestApply_VMPoolLeaves(t *testing.T) {
 	}
 }
 
+// The blocks select by the node pool, and the two clients change their pools: the pool of the
+// VMs leaves the one as if a list of hosts had changed, and the other gets it.
+func TestApply_VMNodeChangesPool(t *testing.T) {
+	fastHealthPolls(t)
+	c := newReadCluster(t, vmPlan)
+	for _, h := range c.hosts {
+		agreeHost(h)
+	}
+	f, second := withPools(c.hosts[vmHost]), withPools(c.hosts[vmOther])
+	pools := func(first, second string) {
+		c.plan.Inventory.Clients[0].ClientSettings = &config.ClientSettings{NodePool: first}
+		c.plan.Inventory.Clients[1].ClientSettings = &config.ClientSettings{NodePool: second}
+	}
+	pools("kvm", "web")
+	c.plan.Libvirt.Hosts, c.plan.Libvirt.NodePools, c.plan.VM.NodePools = nil, []string{"kvm"}, []string{"kvm"}
+	c.apply(t)
+	if len(second.made) > 0 || !slices.Contains(f.made, vmDir) {
+		t.Fatalf("the clients got %v and %v", f.made, second.made)
+	}
+
+	f.dirs[vmDir].Pool, f.dirs[vmDir].VMs = true, 2
+	pools("web", "kvm")
+	c.refuses(t, "2 VMs have disks in it (/srv/vms/vms)", "vm.pools[local]", "drain the node")
+
+	f.dirs[vmDir].VMs = 0
+	if out := c.applyKeep(t); strings.Count(out, "The directory /srv/vms stays") != 1 || f.dirs[vmDir] == nil {
+		t.Errorf("the apply:\n%s", out)
+	}
+	for host, want := range map[string]int{vmHost: 0, vmOther: 1} {
+		if rec, err := vmpool.ReadRecord(c.hosts[host]); err != nil || len(rec.Pools) != want {
+			t.Errorf("%s: the record is %+v %v", host, rec, err)
+		}
+	}
+	for _, h := range c.hosts {
+		h.cmds = nil
+	}
+	c.applyKeep(t)
+	for host, h := range c.hosts {
+		if slices.ContainsFunc(h.cmds, func(cmd string) bool { return strings.Contains(cmd, "systemctl restart norca") }) {
+			t.Errorf("%s: a second apply restarts the agent", host)
+		}
+	}
+}
+
 // The disk of the pool broke: nobody can count its VMs, and the pool has to be able to go.
 func TestApply_VMPoolLeavesWithoutMount(t *testing.T) {
 	c, f := newVMCluster(t, "")

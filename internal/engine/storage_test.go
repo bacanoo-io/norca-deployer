@@ -452,6 +452,29 @@ func TestPreview_Storage(t *testing.T) {
 	}
 }
 
+// A client that changes its node pool leaves an entry as one that hosts does not name any
+// more: the file system stays mounted, and nothing on the disk is touched.
+func TestApply_StorageNodeChangesPool(t *testing.T) {
+	c, nodes := newStorageCluster(t)
+	c.plan.Inventory.Clients[0].ClientSettings = &config.ClientSettings{NodePool: "kvm"}
+	c.plan.Storage[1].Hosts, c.plan.Storage[1].NodePools = nil, []string{"kvm"}
+	c.apply(t)
+	f := nodes[storageClient]
+	if f.mounts["/srv/vms"] == nil || len(nodes[storageOther].log) > 0 {
+		t.Fatalf("the client has %v, the other one did %v", f.mounts, nodes[storageOther].log)
+	}
+	f.log = nil
+	fstab := f.fstab()
+	c.plan.Inventory.Clients[0].ClientSettings.NodePool = "web"
+	c.plan.Inventory.Clients[0].StorageDevices = nil
+	if out := c.applyKeep(t); strings.Count(out, "storage[vms] is not in the plan any more") != 1 {
+		t.Errorf("the apply says\n%s", out)
+	}
+	if len(f.log) > 0 || f.mounts["/srv/vms"] == nil || f.fstab() != fstab {
+		t.Errorf("the client did %v, has %v and\n%s", f.log, f.mounts, f.fstab())
+	}
+}
+
 // An entry that the plan does not have any more stays as it is.
 func TestApply_StorageReleased(t *testing.T) {
 	c, nodes := newStorageCluster(t)

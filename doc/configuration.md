@@ -965,6 +965,7 @@ If this section is in the plan, the nodes that it selects become VM hosts. See [
 | --- | --- | --- |
 | `roles` | `[client]` | Roles of the nodes that the section selects: `master` or `client`. `client` also selects a server that runs a client (it has `client_settings`) |
 | `hosts` | all nodes of the roles | The nodes that the section selects: `host` or `hostname` entries of the inventory |
+| `node_pools` | | Node pools whose nodes the section selects too, if they are of the roles. See [Select nodes by their pool](node-labels-and-pools.md#select-nodes-by-their-pool) |
 | `daemon` | `true` | Install the libvirt daemon, QEMU and the UEFI firmware |
 | `rbd` | `false` | Install the RBD storage backend of libvirt and the RBD block driver of QEMU. The key needs `daemon` |
 | `development` | `false` | Install the libvirt headers |
@@ -983,6 +984,7 @@ If this section is in the plan, the nodes that it selects run the VM driver of N
 | Key | Default | Description |
 | --- | --- | --- |
 | `hosts` | all clients that `libvirt` selects | The nodes that the section selects: `host` or `hostname` entries of the inventory. `libvirt` must select them too |
+| `node_pools` | | Node pools whose clients the section selects too. `libvirt` must select them. See [Select nodes by their pool](node-labels-and-pools.md#select-nodes-by-their-pool) |
 | `pools[].name` | | Name of the pool, which must be unique. In HCL, a pool is a `pools "name" { ... }` block |
 | `pools[].path` | | Directory for the disks of the VMs. The deployer makes it and never deletes it |
 | `pools[].reserved` | `10%` | What stays free in the pool: a part (`10%`) or a size (`20GiB`) |
@@ -997,7 +999,8 @@ Each entry is a file system on a disk of its own, for Linux nodes. The deployer 
 | Key | Default | Description |
 | --- | --- | --- |
 | `name` | | Name of the entry, which must be unique |
-| `hosts` | all nodes | The nodes that the entry selects: `host` or `hostname` entries of the inventory. An entry without `hosts` does not go with `node_scaling` |
+| `hosts` | all nodes | The nodes that the entry selects: `host` or `hostname` entries of the inventory. An entry without `hosts` and `node_pools` does not go with `node_scaling` |
+| `node_pools` | | Node pools whose Linux nodes the entry selects too. See [Select nodes by their pool](node-labels-and-pools.md#select-nodes-by-their-pool) |
 | `device` | | The disk, as a link in `/dev/disk/by-id/`. `storage_devices` of a node counts before it, and one of the two is required for each node |
 | `filesystem` | `xfs` | `xfs` or `ext4` |
 | `mount` | | Absolute path of the directory where the file system is mounted. It must be empty or missing on the node |
@@ -1539,7 +1542,7 @@ The deployer checks the [host keys](security.md#host-keys-behind-a-bastion) in b
 | `native_app_volumes.enable_defaults` | `false` | Set up host volumes for native applications under `apps_dir` |
 | `custom_host_volumes[]` | | Host volumes of your own. An entry has the keys `name`, `path` (absolute), `read_only`, `owner` and `mode` |
 | `node_class` | | Class of the node, which jobs read as `${node.class}` |
-| `node_pool` | `default` | Node pool of the node |
+| `node_pool` | `default` | Node pool of the node. `libvirt`, `vm` and `storage` can [select nodes by it](node-labels-and-pools.md#select-nodes-by-their-pool) |
 | `meta` | | Labels of the node, which jobs read as `${meta.<key>}` |
 | `host_networks[]` | | Host networks. An entry has the keys `name`, `interface` or `cidr`, and `reserved_ports` |
 | `reserved` | | Resources that the client keeps free for the node: `cpu`, `memory`, `disk`, `reserved_ports` |

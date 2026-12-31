@@ -94,12 +94,14 @@ func TestExamplesSingleFormat(t *testing.T) {
 
 // The example of an inventory directory: two regions with one directory.
 func TestExamplesInventory(t *testing.T) {
+	var data []string // the nodes of the entry data of storage
 	load := func(region string) []NodeConfig {
 		t.Helper()
 		p, err := LoadFromFile(filepath.Join("..", "..", "examples", "inventory", region, "cluster.hcl"))
 		if err != nil {
 			t.Fatalf("%s: %v", region, err)
 		}
+		data = nodesOf(p, "storage[data]")
 		return slices.Concat(p.Inventory.Masters, p.Inventory.Clients)
 	}
 
@@ -107,6 +109,9 @@ func TestExamplesInventory(t *testing.T) {
 	nodes := load("us-east")
 	if len(nodes) != 6 {
 		t.Fatalf("us-east has %d nodes, want 6", len(nodes))
+	}
+	if !slices.Equal(data, []string{"us-east-db-1"}) {
+		t.Errorf("the entry of the pool storage selects %v", data)
 	}
 	db := nodes[3]
 	if db.Hostname != "us-east-db-1" || db.Connection.SSHUser != "deploy" || !db.Connection.Become || db.ClientSettings.NodePool != "storage" ||

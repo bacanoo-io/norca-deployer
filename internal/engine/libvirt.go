@@ -102,7 +102,7 @@ func (r *Runner) checkLibvirtFacts(t *target) []error {
 		return []error{errors.New("libvirt: the node has no package manager (host_facts.package_manager none): libvirt is installed with the package manager of the node")}
 	}
 	if r.plan.VMSelects(t.node, t.isMaster) && f.Arch != "amd64" {
-		return []error{fmt.Errorf("vm: the VM driver of Norca takes VMs only on amd64, and this node is %s. Name only amd64 nodes in vm.hosts", f.Arch)}
+		return []error{fmt.Errorf("vm: the VM driver of Norca takes VMs only on amd64, and this node is %[1]s. Name only amd64 nodes in vm.hosts, or set arch: %[1]s on this node, so that vm.node_pools leaves it out", f.Arch)}
 	}
 	if t.conn != nil {
 		if err := r.libvirtUserPreflight(t); err != nil {

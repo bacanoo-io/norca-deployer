@@ -29,6 +29,7 @@ The `libvirt` block is a top-level block beside `host_packages`, `consul` and `t
 libvirt:
   roles: [client]                 # master | client; default [client]
   hosts: [vm-01, vm-02, vm-03]    # host or hostname; empty = all nodes of the roles
+  node_pools: []                  # and the nodes of these node pools
   daemon: true                    # libvirt daemon, QEMU/KVM (default true)
   rbd: true                       # libvirt RBD storage backend + QEMU RBD block driver
   development: false              # libvirt headers (libvirt-dev / libvirt-devel)
@@ -48,6 +49,7 @@ libvirt:
 | --- | --- | --- |
 | `roles` | `[client]` | The roles of the nodes that the block selects: `master` or `client`. `client` also selects a server that runs a client too (it has `client_settings`) |
 | `hosts` | all nodes of the roles | Entries of the inventory, by `host` or `hostname`. Every entry must exist |
+| `node_pools` | | Node pools. The block selects the nodes of the roles that are in `hosts` or in one of these pools. See [Select nodes by their pool](node-labels-and-pools.md#select-nodes-by-their-pool) |
 | `daemon` | `true` | The libvirt daemon, QEMU and the UEFI firmware (amd64). `false` with `development: true` makes a build machine |
 | `rbd` | `false` | The RBD storage backend of libvirt and the RBD block driver of QEMU. Needs `daemon` |
 | `development` | `false` | The libvirt headers |
@@ -120,7 +122,7 @@ The deployer refuses these nodes before anything changes:
 - A system with an older version than the ones above, for example Debian 11 and Ubuntu 20.04 (`Debian 11 is not supported for libvirt: it needs Debian 12 or newer`, `Ubuntu 20.04 is not supported for libvirt: it needs Ubuntu 22.04 or newer`).
 - A family or init system other than Debian or RHEL with systemd and Alpine with OpenRC (`libvirt: <family>/<init> is not supported`).
 - An architecture other than amd64 and arm64.
-- An arm64 node that the [`vm` block](#the-vm-driver) selects, because the VM driver of Norca takes VMs only on amd64 (`vm: the VM driver of Norca takes VMs only on amd64, and this node is arm64. Name only amd64 nodes in vm.hosts`).
+- An arm64 node that the [`vm` block](#the-vm-driver) selects, because the VM driver of Norca takes VMs only on amd64 (`vm: the VM driver of Norca takes VMs only on amd64, and this node is arm64. Name only amd64 nodes in vm.hosts, or set arch: arm64 on this node, so that vm.node_pools leaves it out`).
 - A node without a package manager.
 
 It accepts these with a warning:
@@ -128,7 +130,7 @@ It accepts these with a warning:
 - arm64 without the `vm` block (`libvirt on arm64 is not tested`).
 - Fedora and CentOS Stream (`libvirt: Fedora/CentOS Stream are not tested`). Fedora has no CRB, so `enable_crb` does nothing there.
 
-Windows is not supported. If `libvirt.hosts` names a Windows node, that is an error of `validate` (`libvirt.hosts: <host> is a Windows node`). `roles` never selects a Windows node.
+Windows is not supported. If `libvirt.hosts` names a Windows node, that is an error of `validate` (`libvirt.hosts: <host> is a Windows node`). `roles` and `node_pools` never select a Windows node.
 
 ### The packages of the block
 
@@ -440,6 +442,7 @@ libvirt:
   hosts: [vm-01, vm-02]
 vm:
   hosts: [vm-01, vm-02]           # default: all clients that the libvirt block selects
+  # node_pools: [kvm]             # and the clients of these node pools
   pools:
     - name: local
       path: /var/lib/norca-vms    # the directory for the disks of the VMs
@@ -451,6 +454,7 @@ vm:
 | Key | Default | Description |
 | --- | --- | --- |
 | `hosts` | all clients that the `libvirt` block selects | The nodes with the VM driver: `host` or `hostname` entries of the inventory. The `libvirt` block must select each of them |
+| `node_pools` | | Node pools. The block selects the clients that are in `hosts` or in one of these pools. A node whose `arch` is not `amd64` is left out. The `libvirt` block must select all others. See [Select nodes by their pool](node-labels-and-pools.md#select-nodes-by-their-pool) |
 | `pools[].name` | | The name of the pool, with up to 128 letters, digits, `.`, `_` and `-`. It begins and ends with a letter or a digit, because a job cannot name another one. In HCL, a pool is a `pools "local" { ... }` block |
 | `pools[].path` | | The directory of the pool, an absolute path. See [The directory of a pool](#the-directory-of-a-pool) |
 | `pools[].reserved` | `10%` | What stays free in the pool: a part, such as `10%`, or a size, such as `20GiB` |
@@ -574,6 +578,7 @@ The deployer does not change these programs. If a VM host runs a DHCP client suc
   - An unknown key.
   - A `roles` value other than `master` or `client` (`libvirt.roles: <role> must be master or client`).
   - A `hosts` entry that is no host or hostname of the inventory (`libvirt.hosts: <host> is not a host or hostname of the inventory`), or that is a Windows node.
+  - A `node_pools` entry without a node of the inventory (`libvirt: node_pools[0]: no node of the inventory is in the pool "kvm"`), or with no node that the block can take.
 - Dependencies between keys: `libvirt.rbd needs libvirt.daemon`, `libvirt.migration needs libvirt.daemon`, `libvirt.enable_crb needs libvirt.development`.
 - Migration:
   - A `metadata.name` that breaks the rules above.
@@ -592,6 +597,7 @@ The deployer does not change these programs. If a VM host runs a DHCP client suc
   - A block without a pool, a name or a path that two pools have, and a path that breaks [the rules](#the-directory-of-a-pool).
   - A value of `reserved`, `overcommit` or `max_size` that is no part, number or size, and an `image_cache.pool` that does not exist.
   - A `hosts` entry that is no node of the inventory, a Windows node, a server that runs no client, or a node that the `libvirt` block does not select. A machine of node scaling cannot be a VM host.
+  - A `node_pools` entry without a node of the inventory, or with no node that the block can take, or with a node that the `libvirt` block does not select.
 
 `validate` also prints warnings. The plan then stays valid, and with `-o json` they are in `warnings`:
 

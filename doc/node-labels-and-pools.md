@@ -90,6 +90,59 @@ node_pools:
 
 Jobs run only in their pool. A job without `node_pool` runs in the pool `default`. If the clients are in another pool, set `node_pool` in the jobs and in the values of the modules, as the cluster example does. Most modules have a `node_pool` variable.
 
+### Select nodes by their pool
+
+The blocks [`libvirt`](libvirt.md), [`vm`](libvirt.md#the-vm-driver) and [`storage`](storage.md) of the plan select nodes. With many machines, a list of names in `hosts` is long and easy to forget. Write the node pool in `node_pools` in its place:
+
+```yaml
+libvirt:
+  node_pools: [kvm]
+vm:
+  node_pools: [kvm]
+  pools:
+    - name: local
+      path: /srv/vms
+storage:
+  - name: vms
+    node_pools: [kvm]
+    hosts: [server-01]          # hosts still works, and it adds this node
+    mount: /srv/vms
+```
+
+`hosts` and `node_pools` together select the nodes that are in `hosts`, and the nodes that are in one of the pools. If a block has neither, it selects its default, for example all clients for `libvirt`. The roles of `libvirt` count for both keys.
+
+The deployer takes the pool from the plan and does not ask the cluster:
+
+- The pool of a node is its `client_settings.node_pool`, also if the value comes from `client_defaults` or from the defaults of an [inventory directory](inventory.md#one-block-for-many-machines).
+- A client without `node_pool` is in the pool `default`.
+- A server without `client_settings` runs no client, so it is in no pool.
+- A `node_pool` that you write in `extra` does not count here.
+- The machines of [node scaling](node-scaling-machines.md) are not in the inventory. No block selects them, also if they are in the same pool.
+
+A block leaves out a node of a pool that it cannot take. For all three blocks, this is a Windows node. `libvirt` leaves out the nodes that are not in its `roles`, and `vm` leaves out a node whose `arch` is not `amd64`. If you name such a node in `hosts`, this is still an error.
+
+These are errors of `validate`:
+
+- No node of the inventory is in the pool. The error names some of the pools that have nodes.
+- The pool has nodes, but the block can take none of them.
+- `vm.node_pools` has a node that `libvirt` does not select.
+
+`validate` and `plan` show how many nodes each block selects, with the first names, and how many nodes it leaves out:
+
+```text
+Selected Nodes:
+  - libvirt: 412 nodes (kvm-001, kvm-002, kvm-003, kvm-004, kvm-005 and 407 more). Left out of its pools: 2 (Windows)
+  - vm: 412 nodes (kvm-001, kvm-002, kvm-003, kvm-004, kvm-005 and 407 more). Left out of its pools: 2 (Windows)
+  - storage[vms]: 413 nodes (server-01, kvm-001, kvm-002, kvm-003, kvm-004 and 408 more). Left out of its pools: 2 (Windows)
+```
+
+With `-o json`, `selected_nodes` has the names of all these nodes.
+
+> [!IMPORTANT]
+> A new machine in the pool gets all blocks of the pool with the next `apply`. For `storage`, this means that an empty disk is formatted. `plan` shows it as `FORMATS` first.
+
+If you change `node_pool` of a node, the node leaves the blocks of the old pool and enters those of the new one. This is the same as a change in `hosts`: `apply` stops while VMs have disks in a [pool of the VM driver](libvirt.md#the-directory-of-a-pool) that leaves, and a file system stays mounted with everything in it.
+
 ## Host networks
 
 If a node has several networks (for example a public and a private interface), you can name them in the plan, and the ports of a job choose one:
