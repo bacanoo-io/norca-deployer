@@ -129,7 +129,7 @@ jobs:
           go-version-file: norca-deployer/go.mod
           cache-dependency-path: norca-deployer/go.sum
 
-      - uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@v10
         with:
           version: v2.15.0
           working-directory: norca-deployer
