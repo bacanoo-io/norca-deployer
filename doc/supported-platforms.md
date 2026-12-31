@@ -35,7 +35,7 @@ The Norca releases for Linux are for `amd64` and `arm64`, each with glibc and wi
 
 ### libvirt on the VM hosts
 
-The [`libvirt` block](libvirt.md) supports Debian 12+, Ubuntu 22.04+, RHEL 9+ and its rebuilds, and Alpine 3.22+ on amd64. The deployer refuses Debian 11 and Ubuntu 20.04 for this block before it changes anything. It accepts arm64, Fedora and CentOS Stream with a warning. Windows is not supported.
+The [`libvirt` block](libvirt.md) supports Debian 12+, Ubuntu 22.04+, RHEL 9+ and its rebuilds, and Alpine 3.22+ on amd64. The deployer refuses Debian 11 and Ubuntu 20.04 for this block before it changes anything. It accepts arm64, Fedora and CentOS Stream with a warning. If the [`vm` block](libvirt.md#the-vm-driver) selects an arm64 node, the deployer refuses it, because the VM driver of Norca takes VMs only on amd64. Windows is not supported.
 
 ### Root rights and the shell
 
